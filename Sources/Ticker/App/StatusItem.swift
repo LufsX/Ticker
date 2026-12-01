@@ -3,6 +3,9 @@ import AppKit
 /// Owns the NSStatusItem. Rebuilds the drawn image only when the rendered
 /// content actually changes (hash of text + colours + appearance).
 final class StatusItem: NSObject {
+    var onOpen: ((NSStatusBarButton) -> Void)?
+    func openPanel() { if let button = item.button { onOpen?(button) } }
+    func setIssue(_ issue: String?) { item.button?.toolTip = issue }
     private let item: NSStatusItem
     private let menu = NSMenu()
 
@@ -88,9 +91,8 @@ final class StatusItem: NSObject {
 
     @objc private func handleClick(_ sender: Any?) {
         let isRight = NSApp.currentEvent?.type == .rightMouseUp
-        if isRight || !NSEvent.modifierFlags.contains(.option) {
-            popMenu()
-        }
+        if isRight { popMenu() }
+        else if let button = item.button { onOpen?(button) }
     }
 
     private func popMenu() {

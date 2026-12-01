@@ -1,37 +1,46 @@
 import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let sampler = Sampler()
     private var statusItem: StatusItem?
-    private var cpu = CPUProvider()
-    private var interval = Sampler.baseInterval
-
+    private lazy var panel = PanelController()
+    private var observations: [(NotificationCenter, NSObjectProtocol)] = []
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = StatusItem()
         statusItem = item
-
-        Sampler.shared.onCPU = { [weak item] load in
-            item?.showCPU(load)
-        }
-        Sampler.shared.addStage("cpu", period: 1) { [weak self] in
+        panel.onVisibility = { [weak self] in self?.sampler.setPanelOpen($0) }
+        item.onOpen = { [weak self] button in
             guard let self else { return }
-            let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .init(rawValue: ~0)!)
-            let nextInterval = idle >= 60 ? 5.0 : Sampler.baseInterval
-            if self.interval != nextInterval {
-                self.interval = nextInterval
-                Sampler.shared.setBaseInterval(nextInterval)
-            }
-            let load = self.cpu.sample()
-            let cb = Sampler.shared.onCPU
-            DispatchQueue.main.async { cb?(load) }
+            self.panel.show(relativeTo: button, snapshot: self.sampler.store.snapshot())
         }
-        Sampler.shared.start()
+        sampler.onConfig = { [weak self] config, issue in
+            let panel = config.panel
+            self?.panel.configure(width: panel.width, cards: panel.cards.filter { !panel.hiddenCards.contains($0) })
+            item.setIssue(issue)
+        }
+        sampler.onSample = { [weak self] load, snapshot in
+            if load.isMeasured { item.showCPU(load) }
+            if let snapshot { self?.panel.update(snapshot) }
+        }
+        let workspace = NSWorkspace.shared.notificationCenter
+        observe(workspace, NSWorkspace.willSleepNotification, "sleep", true)
+        observe(workspace, NSWorkspace.didWakeNotification, "sleep", false)
+        observe(workspace, NSWorkspace.screensDidSleepNotification, "display", true)
+        observe(workspace, NSWorkspace.screensDidWakeNotification, "display", false)
+        let distributed = DistributedNotificationCenter.default()
+        observe(distributed, .init("com.apple.screenIsLocked"), "lock", true)
+        observe(distributed, .init("com.apple.screenIsUnlocked"), "lock", false)
+        sampler.start()
+        if CommandLine.arguments.contains("--open-panel") {
+            DispatchQueue.main.async { item.openPanel() }
+        }
     }
-
+    private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ reason: String, _ paused: Bool) {
+        observations.append((center, center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.sampler.setPaused(reason, paused) }))
+    }
     func applicationWillTerminate(_ notification: Notification) {
-        Sampler.shared.stop()
+        for (center, token) in observations { center.removeObserver(token) }
+        sampler.stop()
     }
-
-    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
-        true
-    }
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 }
