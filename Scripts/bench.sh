@@ -21,7 +21,7 @@ fi
 pkill -x Ticker 2>/dev/null
 sleep 0.3
 
-open -n "./$APP" || { echo "bench: failed to open app" >&2; exit 1; }
+open -n --env "TICKER_CONFIG=${TICKER_CONFIG:-$PWD/.build/bench-config.json}" "./$APP" || { echo "bench: failed to open app" >&2; exit 1; }
 sleep 1
 for _ in $(seq 1 30); do
     PID=$(pgrep -x Ticker | head -1)

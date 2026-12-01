@@ -1,7 +1,12 @@
 import SwiftUI
 
+final class PanelModel: ObservableObject {
+    @Published var snapshot: PanelSnapshot?
+}
+
 struct MetricsPanel: View {
-    let snapshot: PanelSnapshot?
+    @ObservedObject var model: PanelModel
+    private var snapshot: PanelSnapshot? { model.snapshot }
     let cards: [String]
     let width: CGFloat
     let heightLimit: CGFloat
@@ -35,23 +40,10 @@ struct MetricsPanel: View {
                     case "cpu":
                         cardView("CPU", icon: "cpu") {
                             metric("cpu.usage", label: "Utilization", percent: true)
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 63), spacing: 6)], spacing: 5) {
-                                ForEach(coreIDs, id: \.self) { core in
-                                    if let value = snapshot?.values["cpu.core.\(core)"] {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            HStack {
-                                                Text("C\(core)").foregroundStyle(.secondary)
-                                                Spacer(minLength: 1)
-                                                Text(Self.percent(value))
-                                            }
-                                            ProgressView(value: min(max(value, 0), 100), total: 100)
-                                        }
-                                        .font(.caption2.monospacedDigit())
-                                        .accessibilityElement(children: .ignore)
-                                        .accessibilityLabel("Core \(core), \(Self.percent(value))")
-                                    }
-                                }
-                            }
+                            detail("cpu.freq.e", label: "Efficiency cluster")
+                            detail("cpu.freq.p", label: "Performance cluster")
+                            detail("cpu.power", label: "CPU power")
+                            coreChart
                         }
                     case "memory":
                         cardView("Memory", icon: "memorychip") {
@@ -67,8 +59,44 @@ struct MetricsPanel: View {
                         cardView("Swap", icon: "internaldrive") { metric("swap.used", label: "Used") }
                     case "network":
                         cardView("Network", icon: "network") {
-                            metric("net.down", label: "Download", rate: true)
-                            metric("net.up", label: "Upload", rate: true)
+                            metric("net.down", label: "Download")
+                            metric("net.up", label: "Upload")
+                        }
+                    case "gpu":
+                        cardView("GPU", icon: "cpu") {
+                            metric("gpu.usage", label: "Utilization", percent: true)
+                            metric("gpu.power", label: "GPU power")
+                            detail("ane.power", label: "Neural Engine")
+                        }
+                    case "thermal":
+                        cardView("Thermal", icon: "thermometer.medium") {
+                            metric("temp.cpu", label: "CPU die")
+                            metric("temp.gpu", label: "GPU")
+                            detail("temp.soc", label: "SoC")
+                            detail("temp.ane", label: "Neural Engine")
+                            detail("power.total", label: "Compute power")
+                        }
+                    case "fan":
+                        if snapshot?.values["fan.rpm"] != nil {
+                            cardView("Fan", icon: "fan") {
+                                metric("fan.rpm", label: "Speed")
+                                detail("fan.target", label: "Target")
+                                detail("fan.min", label: "Minimum")
+                                detail("fan.max", label: "Maximum")
+                            }
+                        }
+                    case "disk":
+                        cardView("Disk", icon: "internaldrive") {
+                            metric("disk.free", label: "Available")
+                            detail("disk.read", label: "Read")
+                            detail("disk.write", label: "Write")
+                        }
+                    case "battery":
+                        if snapshot?.values["battery.pct"] != nil {
+                            cardView("Battery", icon: "battery.75percent") {
+                                metric("battery.pct", label: "Charge", percent: true)
+                                detail("battery.watt", label: "Battery power")
+                            }
                         }
                     default: EmptyView()
                     }
@@ -77,6 +105,24 @@ struct MetricsPanel: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var coreChart: some View {
+        let ids = coreIDs
+        return Canvas { context, size in
+            let columns = 4, width = size.width / 4
+            for (index, id) in ids.enumerated() {
+                guard let usage = snapshot?.values["cpu.core." + String(id)] else { continue }
+                let x = CGFloat(index % columns) * width, y = CGFloat(index / columns) * 23
+                let label = Text("C" + String(id) + "  " + String(Int(usage.rounded())) + "%").font(.caption2.monospacedDigit())
+                context.draw(label, at: CGPoint(x: x, y: y), anchor: .topLeading)
+                let bar = CGRect(x: x, y: y + 15, width: width - 8, height: 2)
+                context.fill(Path(bar), with: .color(.secondary.opacity(0.2)))
+                context.fill(Path(CGRect(x: x, y: bar.minY, width: bar.width * usage / 100, height: 2)), with: .color(.accentColor))
+            }
+        }
+        .frame(height: CGFloat((ids.count + 3) / 4) * 23)
+        .accessibilityLabel(ids.compactMap { id in snapshot?.values["cpu.core." + String(id)].map { "Core " + String(id) + " " + Self.percent($0) } }.joined(separator: ", "))
     }
 
     private func cardView<Rows: View>(_ title: String, icon: String, @ViewBuilder rows: () -> Rows) -> some View {
@@ -89,7 +135,7 @@ struct MetricsPanel: View {
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func metric(_ key: String, label: String, percent: Bool = false, rate: Bool = false) -> some View {
+    private func metric(_ key: String, label: String, percent: Bool = false) -> some View {
         HStack(spacing: 6) {
             Text(label)
             Spacer(minLength: 2)
@@ -98,7 +144,7 @@ struct MetricsPanel: View {
                     .frame(width: 55, height: 16).accessibilityHidden(true)
             }
             if let value = snapshot?.values[key] {
-                Text(percent ? Self.percent(value) : Self.bytes(value) + (rate ? "/s" : ""))
+                Text(MetricFormat.display(key, value))
                     .monospacedDigit()
             } else { Text("—").foregroundStyle(.secondary) }
         }
@@ -106,17 +152,12 @@ struct MetricsPanel: View {
 
     @ViewBuilder private func detail(_ key: String, label: String) -> some View {
         if let value = snapshot?.values[key] {
-            LabeledContent(label, value: Self.bytes(value)).monospacedDigit()
+            LabeledContent(label, value: MetricFormat.display(key, value)).monospacedDigit()
         }
     }
 
     private static func percent(_ value: Double) -> String {
         value.formatted(.number.precision(.fractionLength(0))) + "%"
-    }
-
-    private static func bytes(_ value: Double) -> String {
-        let bytes = value >= Double(Int64.max) ? Int64.max : Int64(max(0, value))
-        return bytes.formatted(.byteCount(style: .decimal, spellsOutZero: false))
     }
 
     private static func pressure(_ value: Double) -> String {

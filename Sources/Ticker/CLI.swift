@@ -1,32 +1,31 @@
-import Darwin
 import Foundation
 
-/// Headless probe mode: `Ticker --sample [count] [intervalMs]`.
-///
-/// Exists so every provider can be cross-checked against `top`/`vm_stat`/
-/// `powermetrics` without a GUI or a screenshot. Uses a blocking loop, not a
-/// timer — the GUI's single DispatchSourceTimer rule still holds.
+/// Synchronous samples for comparison with system tools, using the GUI providers.
 enum CLI {
     static func runIfRequested() -> Bool {
         let args = CommandLine.arguments
-        guard let idx = args.firstIndex(of: "--sample") else { return false }
-
-        var count = 5
-        var intervalMs = 1000
-        if idx + 1 < args.count, let v = Int(args[idx + 1]) { count = max(v, 1) }
-        if idx + 2 < args.count, let v = Int(args[idx + 2]) { intervalMs = max(v, 50) }
-
-        var cpu = CPUProvider()
-        _ = cpu.sample()  // prime the delta baseline
-
-        for i in 0..<count {
-            if i > 0 { usleep(useconds_t(intervalMs) * 1000) }
+        guard let i = args.firstIndex(of: "--sample") else { return false }
+        let count = i + 1 < args.count ? max(1, Int(args[i + 1]) ?? 5) : 5
+        let milliseconds = i + 2 < args.count ? max(50, Int(args[i + 2]) ?? 1000) : 1000
+        var cpu = CPUProvider(), net = NetworkProvider()
+        let memory = MemoryProvider(), hardware = HardwareProvider()
+        _ = cpu.sample()
+        _ = net.sample()
+        _ = hardware.sample(at: ProcessInfo.processInfo.systemUptime)
+        for _ in 0..<count {
+            Thread.sleep(forTimeInterval: Double(milliseconds) / 1000)
             let load = cpu.sample()
-            let cores = load.cores.map { String(format: "%.0f", $0 * 100) }.joined(separator: ",")
-            print(String(format: "t=%d cpu=%.1f%% user=%.1f%% sys=%.1f%% idle=%.1f%% cores=[%@]",
-                         i, load.total * 100, load.user * 100,
-                         load.system * 100, load.idle * 100, cores))
-            fflush(stdout)
+            var values = memory.sample()
+            values.merge(net.sample()) { _, new in new }
+            values.merge(hardware.sample(at: ProcessInfo.processInfo.systemUptime)) { _, new in new }
+            if load.isMeasured {
+                values["cpu.usage"] = 100 * load.total
+                for (index, value) in load.cores.enumerated() { values["cpu.core." + String(index)] = value * 100 }
+            }
+            if let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) {
+                print(String(decoding: data, as: UTF8.self))
+                fflush(stdout)
+            }
         }
         return true
     }

@@ -5,6 +5,7 @@ import IOKit.ps
 final class Sampler {
     let queue = DispatchQueue(label: "com.ticker.sampler", qos: .utility)
     private lazy var timer = DispatchSource.makeTimerSource(queue: queue)
+    private lazy var hardware = HardwareProvider()
     private var cpu = CPUProvider()
     private var memory = MemoryProvider()
     private var network = NetworkProvider()
@@ -38,6 +39,7 @@ final class Sampler {
             else if wasPaused {
                 self.cpu = CPUProvider()
                 self.network = NetworkProvider()
+                self.hardware.reset()
                 self.interval = 0
                 self.segment += 1
                 self.timer.schedule(deadline: .now())
@@ -68,6 +70,7 @@ final class Sampler {
         scheduleNextTick()
         let load = cpu.sample()
         var values = memory.sample()
+        values.merge(hardware.sample(at: now)) { _, new in new }
         values.merge(network.sample()) { _, new in new }
         if load.isMeasured {
             values["cpu.usage"] = load.total * 100
