@@ -1,0 +1,7 @@
+.build/
+.swiftpm/
+Ticker.app/
+*.dSYM/
+*.o
+.DS_Store
+bench-*.txt
