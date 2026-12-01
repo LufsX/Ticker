@@ -41,3 +41,13 @@ clean:
 
 probe: build
 	@$(BIN) --sample 5 1000
+
+.PHONY: release-local release-sign release-notarize
+release-local:
+	@bash Scripts/release.sh local
+
+release-sign:
+	@bash Scripts/release.sh signed
+
+release-notarize:
+	@bash Scripts/release.sh notarize

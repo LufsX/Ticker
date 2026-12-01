@@ -5,7 +5,7 @@ if CLI.runIfRequested() {
 }
 
 if CommandLine.arguments.contains("--version") {
-    print("Ticker 0.1.0")
+    print("Ticker " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development"))
     exit(0)
 }
 
