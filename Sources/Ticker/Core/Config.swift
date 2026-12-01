@@ -43,7 +43,7 @@ struct Config: Codable {
     }
     var version = 1, sampling = Sampling(), menubar = Menu(), panel = Panel(), ports = Ports()
     var alerts = [Alert(metric: "cpu.usage", op: ">", value: .number(90), duration: 30, action: "notify"), Alert(metric: "mem.pressure", op: "==", value: .text("critical"), duration: nil, action: "notify")]
-    var hotkey = "ctrl+opt+t"
+    var hotkey = "ctrl+opt+t", theme = "system"
 }
 
 final class ConfigFile {
@@ -64,17 +64,157 @@ final class ConfigFile {
         return try encoder.encode(Config())
     }
 
-    static func decode(_ data: Data) throws -> Config {
-        func merged(_ base: [String: Any], _ overrides: [String: Any]) -> [String: Any] {
-            base.merging(overrides) { a, b in
-                if let x = a as? [String: Any], let y = b as? [String: Any] { return merged(x, y) }
-                return b
+    static func document(_ data: Data) throws -> [String: Any] {
+        func merged(_ base: [String: Any], _ overrides: [String: Any], path: String = "") -> [String: Any] {
+            var result = base
+            for (key, value) in overrides {
+                let field = path + key
+                if field != "menubar.thresholds", let x = base[key] as? [String: Any], let y = value as? [String: Any] {
+                    result[key] = merged(x, y, path: field + ".")
+                } else { result[key] = value }
             }
+            return result
         }
         let defaults = try JSONSerialization.jsonObject(with: defaults()) as! [String: Any]
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CocoaError(.propertyListReadCorrupt) }
-        let json = try JSONSerialization.data(withJSONObject: merged(defaults, object))
-        return try JSONDecoder().decode(Config.self, from: json)
+        return merged(defaults, object)
+    }
+
+    struct Problem: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    static func decode(_ data: Data) throws -> Config {
+        var object = try document(data)
+        logUnknownFields(object)
+        func supported(_ metric: String) -> Bool {
+            if metric.isEmpty || isKnownMetric(metric) { return true }
+            NSLog("Ticker: ignoring unknown metric %@", metric)
+            return false
+        }
+        func supportedEntry(_ value: Any) -> Bool {
+            guard let metric = (value as? [String: Any])?["metric"] as? String else { return true }
+            return supported(metric)
+        }
+        if var menu = object["menubar"] as? [String: Any] {
+            if let items = menu["items"] as? [Any] { menu["items"] = items.filter(supportedEntry) }
+            if let rules = menu["thresholds"] as? [String: Any] { menu["thresholds"] = rules.filter { supported($0.key) } }
+            object["menubar"] = menu
+        }
+        if let alerts = object["alerts"] as? [Any] { object["alerts"] = alerts.filter(supportedEntry) }
+        let json = try JSONSerialization.data(withJSONObject: object)
+        let c: Config
+        do { c = try JSONDecoder().decode(Config.self, from: json) }
+        catch let error as DecodingError {
+            let context: DecodingError.Context
+            switch error {
+            case .typeMismatch(_, let value), .valueNotFound(_, let value), .keyNotFound(_, let value), .dataCorrupted(let value): context = value
+            @unknown default: throw error
+            }
+            throw Problem(message: context.codingPath.map { $0.stringValue }.joined(separator: ".") + " — " + context.debugDescription)
+        }
+        func require(_ condition: Bool, _ message: String) throws {
+            if !condition { throw Problem(message: message) }
+        }
+        try require(c.version == 1, "配置版本必须为 1。")
+        try require(["system", "light", "dark"].contains(c.theme), "主题必须为 system、light 或 dark。")
+        try require([c.sampling.active, c.sampling.onBattery, c.sampling.panelOpen, c.sampling.idle].allSatisfy { (0.25...60).contains($0) }, "采样间隔须在 0.25 至 60 秒之间。")
+        try require(c.ports.refresh >= 0.25, "端口刷新间隔须至少为 0.25 秒。")
+        try require(c.hotkey.isEmpty || HotKeys.parse(c.hotkey) != nil, "快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。")
+        try require(c.panel.width >= 240, "面板宽度须至少为 240 点。")
+        try require(!c.panel.curveWindow.isEmpty && c.panel.curveWindow.allSatisfy { (1...21600).contains($0) }, "曲线窗口需要至少一个 1 至 21600 之间的整数秒数。")
+        try require(c.ports.excludePorts.allSatisfy { (0...65535).contains($0) }, "排除端口须在 0 到 65535 之间。")
+        try require(!c.menubar.font.name.isEmpty && (6...16).contains(c.menubar.font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
+        for item in c.menubar.items {
+            try require(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), "菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。")
+        }
+        for (metric, threshold) in c.menubar.thresholds {
+            try require(threshold.warn <= threshold.crit && threshold.colors.count == 3 && threshold.colors.compactMap { $0 }.allSatisfy { $0.range(of: "^#[0-9A-Fa-f]{6}$", options: .regularExpression) != nil }, "阈值 " + metric + " 需要 warn ≤ crit 及三个颜色（null 或 #RRGGBB）。")
+        }
+        for rule in c.alerts {
+            if case .text(let value) = rule.value {
+                try require(rule.metric == "mem.pressure" && ["normal", "warning", "critical"].contains(value.lowercased()), "告警 " + rule.metric + " 需要数值。mem.pressure 也可使用 normal、warning 或 critical。")
+            }
+            try require(!rule.metric.isEmpty && [">", "<", ">=", "<=", "==", "!="].contains(rule.op) && rule.action == "notify" && (rule.duration ?? 0) >= 0, "告警需要指标、比较符、非负持续时间及 notify 动作。")
+        }
+        return c
+    }
+
+    static func isKnownMetric(_ metric: String) -> Bool {
+        metrics.contains(metric) || (metric.hasPrefix("cpu.core.") && (Int(metric.dropFirst(9)) ?? -1) >= 0)
+    }
+
+    private static let metrics = Set("cpu.usage cpu.freq cpu.freq.e cpu.freq.p cpu.power gpu.usage gpu.power ane.power power.total temp.cpu temp.gpu temp.soc temp.ane mem.used mem.physicalUsed mem.wired mem.compressed mem.pressure swap.used swap.total net.down net.up fan.rpm fan.min fan.max fan.target disk.free disk.io disk.read disk.write battery.pct battery.watt".components(separatedBy: " "))
+
+    private static func logUnknownFields(_ object: [String: Any]) {
+        func check(_ value: Any?, _ path: String, _ keys: String) {
+            guard let fields = value as? [String: Any] else { return }
+            let allowed = Set(keys.components(separatedBy: " "))
+            for key in fields.keys where !allowed.contains(key) { NSLog("Ticker: ignoring unknown field %@%@", path, key) }
+        }
+        check(object, "", "version sampling menubar panel ports alerts hotkey theme")
+        check(object["sampling"], "sampling.", "active onBattery panelOpen idle")
+        check(object["panel"], "panel.", "width cards hiddenCards curveWindow")
+        check(object["ports"], "ports.", "refresh showEstablished showListening excludePorts confirmBeforeKill gracefulFirst")
+        let menu = object["menubar"] as? [String: Any]
+        check(menu, "menubar.", "font separator compact items thresholds hideWhenIdle")
+        check(menu?["font"], "menubar.font.", "name size")
+        for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth") }
+        for (key, value) in menu?["thresholds"] as? [String: Any] ?? [:] { check(value, "menubar.thresholds." + key + ".", "warn crit colors") }
+        for rule in object["alerts"] as? [Any] ?? [] { check(rule, "alerts.", "metric op value for action") }
+    }
+
+    static func contents() throws -> Data? {
+        do { return try Data(contentsOf: url) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+    }
+
+    private static let backupLock = NSLock()
+    private static func backup(_ data: Data) throws {
+        backupLock.lock()
+        defer { backupLock.unlock() }
+        let backup = url.appendingPathExtension("bak")
+        try data.write(to: backup, options: .atomic)
+    }
+
+    static func save(_ data: Data, replacing baseline: Data?) throws {
+        _ = try decode(data)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var coordinationError: NSError?, writeError: Error?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { target in
+            do {
+                guard try contents() == baseline else { throw Problem(message: "磁盘配置已修改。请保留所需编辑，再重新载入。") }
+                try install(data, at: target, replacing: baseline)
+            } catch { writeError = error }
+        }
+        if let error = writeError ?? coordinationError { throw error }
+    }
+
+    struct Displaced: LocalizedError {
+        let location: URL
+        var errorDescription: String? { "设置已写入，先前的磁盘版本保留在 " + location.path }
+    }
+
+    // Keep the displaced inode, including writes from editors that bypass NSFileCoordinator.
+    private static func install(_ data: Data, at target: URL, replacing baseline: Data?) throws {
+        let displaced = target.appendingPathExtension("conflict-" + UUID().uuidString)
+        try data.write(to: displaced, options: .withoutOverwriting)
+        let flags = baseline == nil ? RENAME_EXCL : RENAME_SWAP
+        guard renameatx_np(AT_FDCWD, displaced.path, AT_FDCWD, target.path, UInt32(flags)) == 0 else {
+            let code = errno
+            try? FileManager.default.removeItem(at: displaced)
+            if code == EEXIST || code == ENOENT { throw Problem(message: "磁盘配置已修改。当前编辑已保留，请重新载入。") }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        guard let baseline else { return }
+        // A second swap to roll back could itself displace a newer edit.
+        guard (try? Data(contentsOf: displaced)) == baseline else { throw Displaced(location: displaced) }
+        backupLock.lock()
+        defer { backupLock.unlock() }
+        if rename(displaced.path, target.appendingPathExtension("bak").path) != 0 {
+            throw Displaced(location: displaced)
+        }
     }
 
     func reload() -> Bool {
@@ -90,7 +230,7 @@ final class ConfigFile {
         do {
             let data = try Data(contentsOf: url)
             do { config = try Self.decode(data) }
-            catch { try data.write(to: url.appendingPathExtension("bak"), options: .atomic); throw error }
+            catch { try Self.backup(data); throw error }
         } catch {
             issue = "配置读取失败，已恢复默认显示。 " + error.localizedDescription
             NSLog("Ticker: %@", issue!)

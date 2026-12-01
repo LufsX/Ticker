@@ -50,10 +50,26 @@ private struct MetricRing {
     }
 }
 
+enum HistoryWindows {
+    static let defaults = [60, 300, 3600]
+    static let maximum = 6 * 3600
+
+    static func bounded(_ windows: [Int]) -> [Int] {
+        let choices = Set(windows.lazy.filter { $0 > 0 }.map { min($0, maximum) })
+        return choices.isEmpty ? defaults : choices.sorted()
+    }
+}
+
 final class MetricsStore {
     private final class Series {
         var recent = MetricRing(capacity: 60, seconds: 1)
-        var history = MetricRing(capacity: 180, seconds: 10)
+        var history: MetricRing
+        var lastSamplerSegment: Int?
+        var lineSegment = 0
+
+        init(capacity: Int) {
+            history = MetricRing(capacity: capacity, seconds: 10)
+        }
     }
 
     private let lock = NSLock()
@@ -62,11 +78,39 @@ final class MetricsStore {
     private var previous: [String: Double] = [:]
     private var timestamp = -Double.infinity
 
-    /// Records a complete sampler frame. Both calls may run on different queues.
+    private var historyCapacity = (HistoryWindows.defaults.max()! + 9) / 10 + 1
+
+    func configureHistory(windows: [Int]) {
+        let longest = HistoryWindows.bounded(windows).max()!
+        let capacity = max(180, (longest + 9) / 10 + 1)
+        lock.lock()
+        defer { lock.unlock() }
+        guard historyCapacity != capacity else { return }
+        for samples in series.values {
+            var resized = MetricRing(capacity: capacity, seconds: 10)
+            for point in samples.history.points(at: timestamp) { resized.append(point) }
+            samples.history = resized
+        }
+        historyCapacity = capacity
+    }
+
+    func menuTrends(keys: [String]) -> [String: [MetricPoint]] {
+        guard !keys.isEmpty else { return [:] }
+        lock.lock()
+        defer { lock.unlock() }
+        var trends: [String: [MetricPoint]] = [:]
+        for key in keys where trends[key] == nil {
+            trends[key] = series[key]?.recent.points(at: timestamp)
+        }
+        return trends
+    }
+
+    /// Records a complete sampler frame.
     func record(_ values: [String: Double], at time: Double, segment: Int = 0) {
         lock.lock()
         defer { lock.unlock() }
         guard time.isFinite, time >= timestamp else { return }
+        let missedTicks = time - timestamp > 65  // Sampler cadence is at most 60 seconds.
         previous = current
         current = values
         timestamp = time
@@ -79,10 +123,15 @@ final class MetricsStore {
             if let existing = series[key] {
                 samples = existing
             } else {
-                samples = Series()
+                samples = Series(capacity: historyCapacity)
                 series[key] = samples
             }
-            let point = MetricPoint(timestamp: time, value: value, segment: segment)
+            if samples.lastSamplerSegment != nil,
+               previous[key] == nil || samples.lastSamplerSegment != segment || missedTicks {
+                samples.lineSegment += 1
+            }
+            samples.lastSamplerSegment = segment
+            let point = MetricPoint(timestamp: time, value: value, segment: samples.lineSegment)
             samples.recent.append(point)
             samples.history.append(point)
         }

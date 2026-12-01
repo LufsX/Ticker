@@ -20,7 +20,15 @@ enum MetricFormat {
             unit = units[i] + (rate ? "/s" : "")
             digits = i > 0 ? 1 : 0
         }
-        return (String(format: "%.*f", digits, number), unit)
+        let factor = digits == 0 ? 1 : digits == 1 ? 10 : 100
+        let magnitude = (abs(number) * Double(factor)).rounded()
+        guard magnitude < Double(Int.max) else { return (String(number), unit) }
+        let scaled = Int(magnitude), remainder = scaled % factor
+        var text = (number < 0 && scaled != 0 ? "−" : "") + String(scaled / factor)
+        if digits > 0 {
+            text += (digits == 2 && remainder < 10 ? ".0" : ".") + String(remainder)
+        }
+        return (text, unit)
     }
     static func display(_ key: String, _ value: Double) -> String {
         let (text, unit) = parts(key, value)

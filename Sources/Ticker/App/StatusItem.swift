@@ -1,113 +1,132 @@
 import AppKit
 
-/// Owns the NSStatusItem. Rebuilds the drawn image only when the rendered
-/// content actually changes (hash of text + colours + appearance).
+/// Keep the system button as the click target. Updating its title or image can
+/// trigger layout of adjacent menu extras even when our reserved width is fixed.
+private final class StatusDrawingView: NSView {
+    var content: NSImage? { didSet { needsDisplay = true } }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let content else { return }
+        let size = content.size
+        let rect = NSRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
+                          width: size.width, height: size.height)
+        content.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+    }
+}
+
 final class StatusItem: NSObject {
     var onOpen: ((NSStatusBarButton) -> Void)?
     var onPorts: (() -> Void)?
-    @objc private func openPorts() { onPorts?() }
-    func openPanel() { if let button = item.button { onOpen?(button) } }
-    func setIssue(_ issue: String?) { item.button?.toolTip = issue }
-    private let item: NSStatusItem
+    var onHistory: (() -> Void)?
+    var onSettings: (() -> Void)?
+
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
+    private let drawing = StatusDrawingView()
+    private var dsl = MenuDSL(Config.Menu())
+    private var hideWhenIdle = false, idle = false, revealed = false
+    private var values: [String: Double] = [:], trends: [String: [MetricPoint]] = [:]
+    private var font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
 
-    private let images = NSCache<NSString, NSImage>()
-    private var lastName = ""
-    private var lastImage: NSImage?
-    private var lastAppearance: NSAppearance.Name?
-
-    private var fontSize: CGFloat = 11
-    private lazy var font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .medium)
+    private struct Environment: Equatable {
+        let appearance: NSAppearance.Name, scale: CGFloat, font: NSFont
+    }
+    private var environment: Environment?
+    private var reservedWidth: CGFloat = 0
+    private var wasHidden = false
+    private var displayed: [MenuBarSegment] = []
+    private var images: [[MenuBarSegment]: NSImage] = [:]
 
     override init() {
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
-        if let b = item.button {
-            b.target = self
-            b.action = #selector(handleClick(_:))
-            b.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            b.imagePosition = .imageOnly
-            b.imageScaling = .scaleNone
-            b.setAccessibilityLabel("Ticker")
+        if let button = item.button {
+            button.target = self
+            button.action = #selector(handleClick)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.imagePosition = .imageOnly
+            button.imageScaling = .scaleNone
+            button.setAccessibilityLabel("Ticker")
+            drawing.frame = button.bounds
+            drawing.autoresizingMask = [.width, .height]
+            button.addSubview(drawing)
         }
-        images.countLimit = 101
-        item.length = 42
-        rebuildMenu()
-        render(segments: [MenuBarSegment(text: "--", color: nil)])
-    }
-
-    private func rebuildMenu() {
-        menu.removeAllItems()
-        let ports = NSMenuItem(title: "Ports…", action: #selector(openPorts), keyEquivalent: "")
-        ports.target = self
-        menu.addItem(ports)
+        add("Ports…", #selector(openPorts))
+        add("History…", #selector(openHistory))
+        add("Settings…", #selector(openSettings), key: ",")
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: "Quit Ticker", action: #selector(quit), keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
+        add("Quit Ticker", #selector(quit), key: "q")
+        configure(Config.Menu())
     }
 
-    // MARK: - Content
+    private func add(_ title: String, _ action: Selector, key: String = "") {
+        menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
+    }
 
-    func show(segments: [MenuBarSegment]) {
-        let name = segments.map { seg -> String in
-            let key = seg.color.map { "\($0.hashValue)" } ?? "-"
-            return seg.text + "\u{1}" + key
-        }.joined(separator: "\u{2}")
+    func configure(_ config: Config.Menu) {
+        reservedWidth = 0
+        dsl = MenuDSL(config)
+        hideWhenIdle = config.hideWhenIdle
+        let size = CGFloat(min(MenuBarRenderer.barHeight - 2, max(6, config.font.size)))
+        font = NSFont(name: config.font.name, size: size) ?? NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium)
+        refresh()
+    }
 
-        let appearance = item.button?.effectiveAppearance.name
-        if name == lastName, appearance == lastAppearance, lastImage != nil {
-            return
+    func update(values: [String: Double], trends: [String: [MetricPoint]], idle: Bool) {
+        self.values = values; self.trends = trends
+        if !idle { revealed = false }
+        self.idle = idle
+        refresh()
+    }
+
+    private func refresh() {
+        guard let button = item.button else { return }
+        let appearance = button.effectiveAppearance
+        let scale = button.window?.backingScaleFactor ?? 2
+        let env = Environment(appearance: appearance.name, scale: scale, font: font)
+        let hidden = hideWhenIdle && idle && !revealed
+        let segments = hidden ? [MenuBarSegment(text: "·")] : dsl.segments(values: values, trends: trends)
+        if environment != env { images.removeAll(); environment = env }
+        else if segments == displayed { return }
+        var image = images[segments]
+        if image == nil {
+            appearance.performAsCurrentDrawingAppearance {
+                image = MenuBarRenderer.render(segments, font: font, scale: scale)
+                    ?? MenuBarRenderer.render([.init(text: "--")], font: font, scale: scale)
+            }
+            // Keep recurring readings cheap without retaining a history of bitmaps.
+            if images.count >= 32 { images.removeAll(keepingCapacity: true) }
+            images[segments] = image
         }
-        lastName = name
-        if appearance != lastAppearance { images.removeAllObjects() }
-        lastAppearance = appearance
-        if let cached = images.object(forKey: name as NSString) {
-            lastImage = cached
-            item.button?.image = cached
-        } else {
-            render(segments: segments)
-            if let lastImage { images.setObject(lastImage, forKey: name as NSString) }
+        // Avoid asking SystemUIServer to lay out the entire menu bar for every digit.
+        if wasHidden != hidden { reservedWidth = 0; wasHidden = hidden }
+        if let image, image.size.width + 8 > reservedWidth {
+            reservedWidth = image.size.width + 8
+            item.length = reservedWidth
         }
+        displayed = segments
+        drawing.content = image
+        button.setAccessibilityValue(hidden ? "Idle" : segments.map { $0.text }.joined())
     }
 
-    func showCPU(_ load: CPULoad) {
-        let pct = Int((load.total * 100).rounded())
-        var color: NSColor? = nil
-        if load.total >= 0.85 {
-            color = NSColor(srgbRed: 1.0, green: 0.27, blue: 0.23, alpha: 1)
-        } else if load.total >= 0.60 {
-            color = NSColor(srgbRed: 1.0, green: 0.62, blue: 0.04, alpha: 1)
-        }
-        show(segments: [MenuBarSegment(text: "\(pct)%", color: color)])
+    /// Both the primary click and global hotkey reveal the metrics before anchoring the popover.
+    public func openPanel() {
+        if hideWhenIdle && idle && !revealed { revealed = true; refresh() }
+        if let button = item.button { onOpen?(button) }
     }
 
-    private func render(segments: [MenuBarSegment]) {
-        let scale = max(item.button?.window?.backingScaleFactor ?? 2, 1)
-        let appearance = item.button?.effectiveAppearance ?? NSApp.effectiveAppearance
-        var image: NSImage?
-        appearance.performAsCurrentDrawingAppearance {
-            image = MenuBarRenderer.render(segments, font: font, scale: scale)
-        }
-        lastImage = image
-        item.button?.image = image
+    func setIssue(_ issue: String?) { item.button?.toolTip = issue }
+
+    @objc private func handleClick() {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            item.menu = menu
+            item.button?.performClick(nil)
+            item.menu = nil
+        } else { openPanel() }
     }
 
-    // MARK: - Actions
-
-    @objc private func handleClick(_ sender: Any?) {
-        let isRight = NSApp.currentEvent?.type == .rightMouseUp
-        if isRight { popMenu() }
-        else if let button = item.button { onOpen?(button) }
-    }
-
-    private func popMenu() {
-        item.menu = menu
-        item.button?.performClick(nil)
-        item.menu = nil
-    }
-
-    @objc private func quit() {
-        NSApp.terminate(nil)
-    }
+    @objc private func openPorts() { onPorts?() }
+    @objc private func openHistory() { onHistory?() }
+    @objc private func openSettings() { onSettings?() }
+    @objc private func quit() { NSApp.terminate(nil) }
 }

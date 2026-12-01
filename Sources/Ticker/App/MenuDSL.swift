@@ -1,0 +1,130 @@
+import Foundation
+
+/// Only visible output participates in image identity, not timestamps or raw samples.
+struct MenuBarSegment: Hashable {
+    var text: String
+    var rgb: UInt32?
+    var sparkWidth = 0
+    var heights: [Int] = []  // 0...10, in drawing order
+}
+
+struct MenuDSL {
+    private enum Token: String { case value = "{v}", unit = "{u}", low = "{min}", high = "{max}" }
+    private enum Part { case literal(String), token(Token) }
+    private struct Item {
+        let key: String, parts: [Part], explicitUnit: Bool, implicitRateUnit: Bool, needsRange: Bool, width: Int
+        let threshold: Config.Menu.Threshold?, colors: [UInt32?]
+        var previous: (Double, Double, Double)?
+        var text = ""
+
+        mutating func segment(_ value: Double, points: [MetricPoint]) -> MenuBarSegment {
+            var low = value, high = value
+            if needsRange {
+                for p in points where p.value.isFinite {
+                    low = min(low, p.value); high = max(high, p.value)
+                }
+            }
+            let keyValues = (value, low, high)
+            if previous.map({ $0 != keyValues }) ?? true {
+                let current = MetricFormat.parts(key, value)
+                text = ""
+                for part in parts {
+                    switch part {
+                    case .literal(let literal): text += literal
+                    case .token(.unit): text += current.1
+                    case .token(let token):
+                        let number = token == .low ? low : token == .high ? high : value
+                        let formatted = number == value ? current : MetricFormat.parts(key, number)
+                        // A shared {u} denotes the current scale, including in "{min}–{max} {u}".
+                        if explicitUnit, formatted.1 != current.1, let factor = MenuDSL.byteScale[current.1] {
+                            text += String(format: "%.*f", factor == 1 ? 0 : 1, number / factor)
+                        } else { text += formatted.0 }
+                        if implicitRateUnit { text += " " + formatted.1 }
+                    }
+                }
+                previous = keyValues
+            }
+            var segment = MenuBarSegment(text: text)
+            if let t = threshold {
+                let band = value >= t.crit ? 2 : value >= t.warn ? 1 : 0
+                if colors.indices.contains(band) { segment.rgb = colors[band] }
+            }
+            if width > 0 {
+                segment.sparkWidth = width
+                segment.heights = MenuDSL.spark(points, width: width)
+            }
+            return segment
+        }
+    }
+
+    private static let byteScale: [String: Double] = ["B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12,
+                                                      "B/s": 1, "KB/s": 1e3, "MB/s": 1e6, "GB/s": 1e9, "TB/s": 1e12]
+    private let separator: String
+    private var items: [Item]
+    private static var logged = Set<String>() // Menu configuration is main-thread confined.
+    init(_ config: Config.Menu) {
+        separator = config.compact ? config.separator.trimmingCharacters(in: .whitespaces) : config.separator
+        items = config.items.compactMap { spec in
+            let key = spec.metric
+            guard ConfigFile.isKnownMetric(key) else {
+                if Self.logged.insert(key).inserted { NSLog("Ticker: ignoring unknown menu metric %@", key) }
+                return nil
+            }
+            let template = spec.template
+            var parts: [Part] = [], literal = "", i = template.startIndex
+            while i < template.endIndex {
+                if template[i] == "{", let token = [Token.value, .unit, .low, .high].first(where: { template[i...].hasPrefix($0.rawValue) }) {
+                    if !literal.isEmpty { parts.append(.literal(literal)); literal = "" }
+                    parts.append(.token(token)); i = template.index(i, offsetBy: token.rawValue.count)
+                } else { literal.append(template[i]); i = template.index(after: i) }
+            }
+            if !literal.isEmpty { parts.append(.literal(literal)) }
+            let threshold = config.thresholds[key]
+            let colors = threshold?.colors.prefix(3).map { hex -> UInt32? in
+                guard let hex, hex.count == 7, hex.first == "#", hex.dropFirst().allSatisfy({ $0.isHexDigit }) else { return nil }
+                return UInt32(hex.dropFirst(), radix: 16)
+            } ?? []
+            let rate = ["net.down", "net.up", "disk.io", "disk.read", "disk.write"].contains(key)
+            let w = spec.sparkWidth ?? 24
+            return Item(key: key, parts: parts, explicitUnit: template.contains("{u}"),
+                        implicitRateUnit: rate && !template.contains("{u}") && !template.contains("/s"),
+                        needsRange: template.contains("{min}") || template.contains("{max}"),
+                        width: spec.sparkline == true ? Int(min(256, max(2, w.isFinite ? w.rounded() : 24))) : 0,
+                        threshold: threshold, colors: colors)
+        }
+    }
+
+    mutating func segments(values: [String: Double], trends: [String: [MetricPoint]]) -> [MenuBarSegment] {
+        var result: [MenuBarSegment] = []
+        result.reserveCapacity(items.count * 2)
+        for i in items.indices {
+            let key = items[i].key
+            guard let value = values[key], value.isFinite else { continue }
+            let s = items[i].segment(value, points: trends[key] ?? [])
+            guard !s.text.isEmpty || s.sparkWidth > 0 else { continue }
+            if !result.isEmpty, !separator.isEmpty { result.append(.init(text: separator)) }
+            result.append(s)
+        }
+        return result.isEmpty ? [.init(text: "--")] : result
+    }
+
+    /// Do not connect across a sleep/resume. Quantize to drawing coordinates before comparing frames.
+    private static func spark(_ points: [MetricPoint], width: Int) -> [Int] {
+        guard let last = points.last else { return [] }
+        var start = points.count - 1
+        while start > 0, points[start - 1].segment == last.segment { start -= 1 }
+        let samples = points[start...]
+        guard samples.count >= 2 else { return [] }
+        var low = last.value, high = low
+        for p in samples { low = min(low, p.value); high = max(high, p.value) }
+        guard high > low, (high - low).isFinite else { return [5, 5] }
+        let n = min(width, samples.count)
+        return (0..<n).map { i in
+            // Preserve brief peaks when a minute of samples is compressed to a few pixels.
+            let from = start + i * samples.count / n, end = start + (i + 1) * samples.count / n
+            var peak = low
+            for p in points[from..<end] where p.value.isFinite { peak = max(peak, p.value) }
+            return Int(((peak - low) / (high - low) * 10).rounded())
+        }
+    }
+}

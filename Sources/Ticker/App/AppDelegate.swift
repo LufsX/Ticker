@@ -4,6 +4,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let sampler = Sampler()
     private var statusItem: StatusItem?
     private lazy var panel = PanelController()
+    private lazy var hotkeys = HotKeys()
+    private var history: HistoryWindow?
+    private var settings: SettingsWindow?
+    private var runtimeIssue: String?
+    private var windows = Config.Panel().curveWindow
+    @MainActor private func openHistory() {
+        if history == nil {
+            let window = HistoryWindow()
+            window.onVisibility = { [weak self] in self?.sampler.setHistoryOpen($0) }
+            history = window
+        }
+        history?.configure(windows)
+        history?.show()
+        history?.update(sampler.store.snapshot(includingHistory: true))
+    }
+    @MainActor private func openSettings() {
+        if settings == nil {
+            let window = SettingsWindow()
+            window.onSaved = { [weak self] in self?.sampler.reloadConfig() }
+            settings = window
+        }
+        settings?.show()
+        settings?.setRuntimeIssue(runtimeIssue)
+    }
     private var ports: PortsWindow?
     private var portConfig = Config.Ports()
     @MainActor private func openPorts() {
@@ -21,6 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = StatusItem()
         statusItem = item
         item.onPorts = { [weak self] in self?.openPorts() }
+        item.onHistory = { [weak self] in self?.openHistory() }
+        item.onSettings = { [weak self] in self?.openSettings() }
+        panel.onHistory = item.onHistory
+        panel.onSettings = item.onSettings
         panel.onPorts = item.onPorts
         sampler.onPorts = { [weak self] rows in
             if let rows { self?.ports?.update(rows) }
@@ -32,14 +60,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.panel.show(relativeTo: button, snapshot: self.sampler.store.snapshot())
         }
         sampler.onConfig = { [weak self] config, issue in
+            let hotkeyIssue = self?.hotkeys.configure(config.hotkey) { [weak item] in item?.openPanel() }
+            self?.windows = config.panel.curveWindow
+            self?.history?.configure(config.panel.curveWindow)
+            self?.settings?.configurationChanged()
+            NSApp.appearance = config.theme == "dark" ? NSAppearance(named: .darkAqua) : config.theme == "light" ? NSAppearance(named: .aqua) : nil
+            item.configure(config.menubar)
             self?.portConfig = config.ports
             self?.ports?.configure(config.ports)
             let panel = config.panel
             self?.panel.configure(width: panel.width, cards: panel.cards.filter { !panel.hiddenCards.contains($0) })
-            item.setIssue(issue)
+            let diagnostic = issue ?? hotkeyIssue
+            self?.runtimeIssue = diagnostic
+            self?.settings?.setRuntimeIssue(diagnostic)
+            item.setIssue(diagnostic)
         }
-        sampler.onSample = { [weak self] load, snapshot in
-            if load.isMeasured { item.showCPU(load) }
+        sampler.onAlert = { AlertNotifications.post($0) }
+        sampler.onSample = { [weak self] values, trends, idle, snapshot, history in
+            item.update(values: values, trends: trends, idle: idle)
+            if let history { self?.history?.update(history) }
             if let snapshot { self?.panel.update(snapshot) }
         }
         let workspace = NSWorkspace.shared.notificationCenter
@@ -51,6 +90,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observe(distributed, .init("com.apple.screenIsLocked"), "lock", true)
         observe(distributed, .init("com.apple.screenIsUnlocked"), "lock", false)
         sampler.start()
+        if CommandLine.arguments.contains("--settings") { openSettings() }
+        if CommandLine.arguments.contains("--history") { openHistory() }
         if CommandLine.arguments.contains("--ports") { openPorts() }
         if CommandLine.arguments.contains("--open-panel") {
             DispatchQueue.main.async { item.openPanel() }

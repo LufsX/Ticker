@@ -18,6 +18,7 @@ private final class PortsModel: ObservableObject {
     private let icons = NSCache<NSString, NSImage>()
 
     init() { icons.countLimit = 128 }
+    func releaseIcons() { icons.removeAllObjects() }
 
     func icon(_ path: String) -> NSImage {
         let key = path as NSString
@@ -101,7 +102,12 @@ final class PortsWindow: NSObject, NSWindowDelegate {
     func configure(_ ports: Config.Ports) { model.configure(ports) }
     func update(_ rows: [PortRow]) { if visible { model.update(rows) } }
 
-    func windowWillClose(_ notification: Notification) { setVisible(false) }
+    func windowWillClose(_ notification: Notification) {
+        setVisible(false)
+        window?.contentView = nil
+        window = nil
+        model.releaseIcons()
+    }
     func windowDidMiniaturize(_ notification: Notification) { setVisible(false) }
     func windowDidDeminiaturize(_ notification: Notification) { setVisible(true) }
 
