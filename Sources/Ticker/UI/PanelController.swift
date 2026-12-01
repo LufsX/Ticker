@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor
 final class PanelController: NSObject, NSPopoverDelegate {
+    var onPorts: (() -> Void)?
     var onVisibility: ((Bool) -> Void)?
 
     private lazy var popover: NSPopover = {
@@ -61,7 +62,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     private func render() {
-        let panel = MetricsPanel(model: model, cards: cards, width: min(width, screenSize.width - 24),
+        let panel = MetricsPanel(onPorts: { [weak self] in self?.popover.performClose(nil); self?.onPorts?() }, model: model, cards: cards, width: min(width, screenSize.width - 24),
                                  heightLimit: screenSize.height - 40)
         if let host {
             host.rootView = panel

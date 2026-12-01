@@ -18,6 +18,31 @@ final class Sampler {
     private var lastPowerCheck = -Double.infinity
     private var onBattery = false
     private var panelOpen = false
+    private var portsOpen = false
+    private var lastScan = -Double.infinity
+    private var rescanUntil = 0.0
+    var onPorts: (([PortRow]?) -> Void)?
+
+    func setPortsOpen(_ value: Bool) {
+        queue.async {
+            self.portsOpen = value
+            if value, self.paused.isEmpty { self.scanPorts(now: ProcessInfo.processInfo.systemUptime) }
+            if self.interval > 0, self.paused.isEmpty { self.scheduleNextTick() }
+        }
+    }
+    func rescanPorts() {
+        queue.async {
+            guard self.portsOpen, self.paused.isEmpty else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            self.rescanUntil = now + 4
+            self.scanPorts(now: now)
+        }
+    }
+    private func scanPorts(now: Double) {
+        let rows = PortScanner.scan()
+        lastScan = now
+        DispatchQueue.main.async { self.onPorts?(rows) }
+    }
     var onConfig: ((Config, String?) -> Void)?
     var onSample: ((CPULoad, PanelSnapshot?) -> Void)?
 
@@ -68,6 +93,11 @@ final class Sampler {
             }
         }
         scheduleNextTick()
+        if portsOpen {
+            let uptime = ProcessInfo.processInfo.systemUptime
+            if uptime < rescanUntil || uptime - lastScan >= max(0.25, file.config.ports.refresh) - 0.05 { scanPorts(now: uptime) }
+            else { DispatchQueue.main.async { self.onPorts?(nil) } }
+        }
         let load = cpu.sample()
         var values = memory.sample()
         values.merge(hardware.sample(at: now)) { _, new in new }
@@ -84,7 +114,7 @@ final class Sampler {
     private func scheduleNextTick() {
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!) >= 60
         let sampling = file.config.sampling
-        let preferred = panelOpen ? sampling.panelOpen : idle ? sampling.idle : onBattery ? sampling.onBattery : sampling.active
+        let preferred = portsOpen ? min(1, min(sampling.panelOpen, file.config.ports.refresh)) : panelOpen ? sampling.panelOpen : idle ? sampling.idle : onBattery ? sampling.onBattery : sampling.active
         let next = min(60, max(0.25, preferred))
         if interval != next {
             interval = next

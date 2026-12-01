@@ -4,6 +4,8 @@ import AppKit
 /// content actually changes (hash of text + colours + appearance).
 final class StatusItem: NSObject {
     var onOpen: ((NSStatusBarButton) -> Void)?
+    var onPorts: (() -> Void)?
+    @objc private func openPorts() { onPorts?() }
     func openPanel() { if let button = item.button { onOpen?(button) } }
     func setIssue(_ issue: String?) { item.button?.toolTip = issue }
     private let item: NSStatusItem
@@ -36,6 +38,10 @@ final class StatusItem: NSObject {
 
     private func rebuildMenu() {
         menu.removeAllItems()
+        let ports = NSMenuItem(title: "Ports…", action: #selector(openPorts), keyEquivalent: "")
+        ports.target = self
+        menu.addItem(ports)
+        menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit Ticker", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)

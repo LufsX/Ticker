@@ -1,13 +1,17 @@
 APP      := Ticker.app
 BIN      := .build/release/Ticker
 PLIST    := Resources/Info.plist
+export TMPDIR := $(CURDIR)/.build/tmp
+export CLANG_MODULE_CACHE_PATH := $(CURDIR)/.build/ModuleCache
+export SWIFTPM_MODULECACHE_OVERRIDE := $(CLANG_MODULE_CACHE_PATH)
 
 .PHONY: all build bundle run stop bench clean
 
 all: bundle
 
 build:
-	@swift build -c release
+	@mkdir -p "$(TMPDIR)"
+	@swift build -c release --cache-path .build/cache --config-path .build/config --security-path .build/security --manifest-cache local
 	@printf 'built %s\n' "$(BIN)"
 
 bundle: build
@@ -33,7 +37,6 @@ bench: bundle
 	@bash Scripts/bench.sh
 
 clean:
-	@swift package clean
 	@rm -rf .build $(APP)
 
 probe: build

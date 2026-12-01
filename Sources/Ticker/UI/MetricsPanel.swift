@@ -5,6 +5,7 @@ final class PanelModel: ObservableObject {
 }
 
 struct MetricsPanel: View {
+    let onPorts: () -> Void
     @ObservedObject var model: PanelModel
     private var snapshot: PanelSnapshot? { model.snapshot }
     let cards: [String]
@@ -30,6 +31,10 @@ struct MetricsPanel: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Spacer()
+                Button("Ports…", action: onPorts)
+            }
             if cards.isEmpty {
                 Text("No cards selected").foregroundStyle(.secondary)
             } else if snapshot?.values.isEmpty != false {
