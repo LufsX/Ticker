@@ -1,4 +1,5 @@
 APP        := Ticker.app
+INSTALL_DIR ?= /Applications
 BIN        := .build/release/Ticker
 PLIST      := Resources/Info.plist
 CARGO      ?= cargo
@@ -14,7 +15,7 @@ export TMPDIR := $(CURDIR)/.build/tmp
 export CLANG_MODULE_CACHE_PATH := $(CURDIR)/.build/ModuleCache
 export SWIFTPM_MODULECACHE_OVERRIDE := $(CLANG_MODULE_CACHE_PATH)
 
-.PHONY: all hardware scripts hardware-check build bundle run stop bench clean probe release-local release-sign release-notarize appcast
+.PHONY: all hardware scripts hardware-check build bundle run install stop bench clean probe release-local release-sign release-notarize appcast
 
 all: bundle
 
@@ -61,6 +62,15 @@ run: bundle
 	@sleep 0.3
 	@open "$(APP)"
 	@printf 'launched %s\n' "$(APP)"
+
+install: bundle
+	@-pkill -x Ticker 2>/dev/null
+	@sleep 0.3
+	@mkdir -p "$(INSTALL_DIR)"
+	@rm -rf "$(INSTALL_DIR)/$(APP)"
+	@ditto "$(APP)" "$(INSTALL_DIR)/$(APP)"
+	@open "$(INSTALL_DIR)/$(APP)"
+	@printf 'installed %s/%s\n' "$(INSTALL_DIR)" "$(APP)"
 
 stop:
 	@-pkill -x Ticker 2>/dev/null
