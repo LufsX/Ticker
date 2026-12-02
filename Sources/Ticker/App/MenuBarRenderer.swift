@@ -7,7 +7,7 @@ final class MenuBarRenderer {
         let index: Int, font: NSFont, sampleWidth: CGFloat, spark: CGFloat
     }
     private struct Column {
-        let rows: [Row], caption: String?, captionFont: NSFont, width: CGFloat
+        let rows: [Row], caption: String?, captionFont: NSFont, width: CGFloat, leadingInset: CGFloat
     }
     private struct GlyphRun {
         let text: String, line: CTLine, width: CGFloat
@@ -81,8 +81,12 @@ final class MenuBarRenderer {
                             : [row(i, paired: false, captioned: !caption.isEmpty)]
             let captionFont = font(items[i].fontName ?? config.font.name, 7)
             let labelWidth = (caption as NSString).size(withAttributes: [.font: captionFont]).width
+            // Paired rows are leading-aligned, unlike centered columns which have natural side breathing room.
+            // Reserve a small leading inset after a separator so ↑/↓ arrows never crowd the divider.
+            let leadingInset: CGFloat = pair && !layout.isEmpty ? 3.5 : 0
             layout.append(Column(rows: rows, caption: caption.isEmpty ? nil : caption, captionFont: captionFont,
-                                 width: max(ceil(labelWidth), rows.map { $0.sampleWidth + $0.spark }.max() ?? 0)))
+                                 width: leadingInset + max(ceil(labelWidth), rows.map { $0.sampleWidth + $0.spark }.max() ?? 0),
+                                 leadingInset: leadingInset))
             i += rows.count
         }
         columns = layout
@@ -128,12 +132,13 @@ final class MenuBarRenderer {
                     let color = segment.rgb.map { NSColor(srgbRed: CGFloat($0 >> 16) / 255, green: CGFloat(($0 >> 8) & 255) / 255, blue: CGFloat($0 & 255) / 255, alpha: 1) } ?? .labelColor
                     let paired = col.rows.count == 2
                     let midY: CGFloat = paired ? (line == 0 ? 16 : 6) : col.caption == nil ? 11 : 15
-                    let textWidth = col.width - row.spark
-                    draw(segment.text, slot: row.index + 1, font: row.font, color: color, x: x, midY: midY, room: textWidth, leading: paired)
+                    let textX = x + col.leadingInset
+                    let textWidth = col.width - col.leadingInset - row.spark
+                    draw(segment.text, slot: row.index + 1, font: row.font, color: color, x: textX, midY: midY, room: textWidth, leading: paired)
                     if segment.heights.count >= 2 {
                         let path = NSBezierPath()
                         for (i, h) in segment.heights.enumerated() {
-                            let p = NSPoint(x: x + textWidth + 1 + CGFloat(i) * (row.spark - 2) / CGFloat(segment.heights.count - 1), y: midY + CGFloat(h - 5) * (stacked ? 0.7 : 1))
+                            let p = NSPoint(x: textX + textWidth + 1 + CGFloat(i) * (row.spark - 2) / CGFloat(segment.heights.count - 1), y: midY + CGFloat(h - 5) * (stacked ? 0.7 : 1))
                             if i == 0 { path.move(to: p) } else { path.line(to: p) }
                         }
                         color.setStroke(); path.stroke()
