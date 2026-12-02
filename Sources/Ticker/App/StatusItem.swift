@@ -1,11 +1,26 @@
 import AppKit
 
-/// Keep the system button as the click target. Updating its title or image can
-/// trigger layout of adjacent menu extras even when our reserved width is fixed.
+/// Draw inside a child view so updating the image never triggers menu bar relayout,
+/// and intercept pointer clicks directly so NSStatusBarButtonCell does not paint a
+/// white/translucent selection bezel around the status item on click.
 private final class StatusDrawingView: NSView {
     var leftPadding: CGFloat = 0
     var content: NSImage? { didSet { needsDisplay = true } }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    var onPrimaryClick: (() -> Void)?
+    var onContextClick: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            onContextClick?()
+        } else {
+            onPrimaryClick?()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onContextClick?()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let content else { return }
         let size = content.size
@@ -16,7 +31,7 @@ private final class StatusDrawingView: NSView {
 }
 
 final class StatusItem: NSObject {
-    var onOpen: ((NSStatusBarButton) -> Void)?
+    var onOpen: ((NSStatusBarButton, Bool) -> Void)?
     var onPorts: (() -> Void)?
     var onHistory: (() -> Void)?
     var onSettings: (() -> Void)?
@@ -46,16 +61,24 @@ final class StatusItem: NSObject {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.imagePosition = .imageOnly
             button.imageScaling = .scaleNone
+            (button.cell as? NSButtonCell)?.highlightsBy = []
+            (button.cell as? NSButtonCell)?.showsStateBy = []
+            button.focusRingType = .none
             button.setAccessibilityLabel("Ticker")
             drawing.frame = button.bounds
             drawing.autoresizingMask = [.width, .height]
+            drawing.onPrimaryClick = { [weak self] in self?.openPanel() }
+            drawing.onContextClick = { [weak self] in self?.showContextMenu() }
             button.addSubview(drawing)
         }
-        add("Ports…", #selector(openPorts))
-        add("History…", #selector(openHistory))
-        add("Settings…", #selector(openSettings), key: ",")
+        add("概览…", #selector(openOverview))
+        add("端口占用…", #selector(openPorts))
+        add("历史曲线…", #selector(openHistory))
+        add("设置…", #selector(openSettings), key: ",")
         menu.addItem(.separator())
-        add("Quit Ticker", #selector(quit), key: "q")
+        add("打开配置文件…", #selector(openConfigFile))
+        menu.addItem(.separator())
+        add("退出 Ticker", #selector(quit), key: "q")
         configure(Config.Menu())
     }
 
@@ -107,24 +130,37 @@ final class StatusItem: NSObject {
     }
 
     /// Both the primary click and global hotkey reveal the metrics before anchoring the popover.
-    public func openPanel() {
+    public func openPanel(byKeyboard: Bool = false) {
         if hideWhenIdle && idle && !revealed { revealed = true; refresh() }
-        if let button = item.button { onOpen?(button) }
+        if let button = item.button { onOpen?(button, byKeyboard) }
     }
 
     func setIssue(_ issue: String?) { item.button?.toolTip = issue }
 
+    private func showContextMenu() {
+        if let button = item.button {
+            button.highlight(false)
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+        }
+    }
+
     @objc private func handleClick() {
         let event = NSApp.currentEvent
+        item.button?.highlight(false)
         if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
-            item.menu = menu
-            item.button?.performClick(nil)
-            item.menu = nil
+            showContextMenu()
         } else { openPanel() }
     }
 
+    @objc private func openOverview() { openPanel() }
     @objc private func openPorts() { onPorts?() }
     @objc private func openHistory() { onHistory?() }
     @objc private func openSettings() { onSettings?() }
+    @objc private func openConfigFile() {
+        guard let url = try? ConfigFile.ensureExists() else { return }
+        if !NSWorkspace.shared.open(url) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
     @objc private func quit() { NSApp.terminate(nil) }
 }
