@@ -47,7 +47,7 @@ struct Config: Codable {
         var width = 320.0, cards = ["cpu", "gpu", "memory", "network", "thermal", "disk", "battery", "fan"], hiddenCards: [String] = [], curveWindow = [60, 300, 3600]
     }
     struct Ports: Codable {
-        var refresh = 2.0, showEstablished = true, showListening = true, excludePorts = [22], confirmBeforeKill = true, gracefulFirst = true
+        var refresh = 2.0, showEstablished = false, showListening = true, excludePorts = [22], confirmBeforeKill = true, gracefulFirst = true
     }
     struct Alert: Codable {
         var metric: String, op: String, value: RuleValue, duration: Double?, action: String

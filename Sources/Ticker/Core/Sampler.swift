@@ -3,7 +3,7 @@ import IOKit.ps
 
 /// All mutable provider and history state belongs to this queue.
 final class Sampler {
-    let queue = DispatchQueue(label: "com.ticker.sampler", qos: .utility)
+    let queue = DispatchQueue(label: "com.ticker.sampler", qos: .utility, autoreleaseFrequency: .workItem)
     private lazy var timer = DispatchSource.makeTimerSource(queue: queue)
     private lazy var hardware = HardwareProvider()
     private var cpu = CPUProvider()
@@ -19,15 +19,12 @@ final class Sampler {
     private var onBattery = false
     private var panelOpen = false
     private var historyOpen = false
+    private var historyMetric = "cpu.usage"
+
+    func selectHistoryMetric(_ key: String) { queue.async { self.historyMetric = key } }
     private var idle = false
     private var rules = Rules()
     private var trendKeys: [String] = []
-    func setHistoryOpen(_ visible: Bool) {
-        queue.async {
-            self.historyOpen = visible
-            if self.paused.isEmpty, self.interval > 0 { self.scheduleNextTick() }
-        }
-    }
     func reloadConfig() {
         queue.async {
             if self.file.reload() {
@@ -41,10 +38,12 @@ final class Sampler {
     private var rescanUntil = 0.0
     var onPorts: (([PortRow]?) -> Void)?
 
-    func setPortsOpen(_ value: Bool) {
+    func setPage(_ page: PanelPage?) {
         queue.async {
-            self.portsOpen = value
-            if value, self.paused.isEmpty { self.scanPorts(now: ProcessInfo.processInfo.systemUptime) }
+            self.panelOpen = page == .metrics
+            self.historyOpen = page == .history
+            self.portsOpen = page == .ports
+            if self.portsOpen, self.paused.isEmpty { self.scanPorts(now: ProcessInfo.processInfo.systemUptime) }
             if self.interval > 0, self.paused.isEmpty { self.scheduleNextTick() }
         }
     }
@@ -63,7 +62,7 @@ final class Sampler {
         DispatchQueue.main.async { self.onPorts?(rows) }
     }
     var onConfig: ((Config, String?) -> Void)?
-    var onSample: (([String:Double], [String:[MetricPoint]], Bool, PanelSnapshot?, PanelSnapshot?) -> Void)?
+    var onSample: (([String:Double], [String:[MetricPoint]], Bool, PanelSnapshot?, HistorySnapshot?) -> Void)?
     var onAlert: ((String) -> Void)?
 
     func start() {
@@ -92,12 +91,6 @@ final class Sampler {
                 self.rules.reset()
                 self.timer.schedule(deadline: .now())
             }
-        }
-    }
-    func setPanelOpen(_ value: Bool) {
-        queue.async {
-            self.panelOpen = value
-            if self.paused.isEmpty, self.interval > 0 { self.scheduleNextTick() }
         }
     }
     private func publishConfig() {
@@ -133,7 +126,6 @@ final class Sampler {
                 onBattery = (type as String) == kIOPSBatteryPowerValue
             }
         }
-        updateCadence()
         let load = cpu.sample()
         var values = memory.sample()
         values.merge(hardware.sample(at: now, cadence: interval)) { _, new in new }
@@ -143,8 +135,8 @@ final class Sampler {
             for (i, usage) in load.cores.enumerated() { values["cpu.core." + String(i)] = usage * 100 }
         }
         store.record(values, at: now, segment: segment)
-        let history = historyOpen ? store.snapshot(includingHistory: true) : nil
-        let snapshot = panelOpen ? history ?? store.snapshot() : nil
+        let history = historyOpen ? store.historySnapshot(for: historyMetric) : nil
+        let snapshot = panelOpen ? store.snapshot() : nil
         let trends = store.menuTrends(keys: trendKeys), isIdle = idle
         let events = rules.evaluate(file.config.alerts, values: values, at: now)
         DispatchQueue.main.async {

@@ -1,63 +1,12 @@
-import AppKit
 import SwiftUI
 
-@MainActor
-final class HistoryWindow: NSObject, NSWindowDelegate {
-    var onVisibility: ((Bool) -> Void)?
-    private let model = HistoryModel()
-    private var windows = HistoryWindows.defaults
-    private var window: NSWindow?
-    private var visible = false
-
-    func show() {
-        if window == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 340),
-                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                                  backing: .buffered, defer: false)
-            window.title = "Metric History"
-            window.contentView = NSHostingView(rootView: HistoryView(model: model))
-            window.contentMinSize = NSSize(width: 380, height: 230)
-            window.isReleasedWhenClosed = false
-            window.delegate = self
-            window.center()
-            self.window = window
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
-        window?.makeKeyAndOrderFront(nil)
-        setVisible(true)
-    }
-
-    func configure(_ windows: [Int]) {
-        self.windows = HistoryWindows.bounded(windows)
-        if visible { model.configure(self.windows) }
-    }
-
-    func update(_ snapshot: PanelSnapshot) {
-        guard visible, snapshot.timestamp >= (model.snapshot?.timestamp ?? 0) else { return }
-        model.update(snapshot)
-    }
-
-    func windowWillClose(_ notification: Notification) { setVisible(false) }
-    func windowDidMiniaturize(_ notification: Notification) { setVisible(false) }
-    func windowDidChangeOcclusionState(_ notification: Notification) {
-        setVisible(window?.occlusionState.contains(.visible) == true && window?.isMiniaturized == false)
-    }
-
-    private func setVisible(_ value: Bool) {
-        guard value != visible else { return }
-        visible = value
-        if value { model.configure(windows) }
-        onVisibility?(value)
-    }
-}
-
-private final class HistoryModel: ObservableObject {
-    @Published var metric = "cpu.usage"
+final class HistoryModel: ObservableObject {
+    var onSelection: ((String) -> Void)?
+    @Published var metric = "cpu.usage" { didSet { if metric != oldValue { onSelection?(metric) } } }
     @Published var window = 60
     @Published private(set) var windows = HistoryWindows.defaults
     @Published private(set) var keys: [String] = []
-    @Published private(set) var snapshot: PanelSnapshot?
+    @Published var snapshot: PanelSnapshot?
 
     func configure(_ choices: [Int]) {
         guard choices != windows else { return }
@@ -65,13 +14,11 @@ private final class HistoryModel: ObservableObject {
         if !choices.contains(window) { window = choices[0] }
     }
 
-    func update(_ frame: PanelSnapshot) {
-        let available = frame.history.compactMap { $0.value.isEmpty ? nil : $0.key }.sorted()
-        if keys != available {
-            keys = available
-            if !keys.contains(metric), let first = keys.first { metric = first }
-        }
-        snapshot = frame
+    func update(_ history: HistorySnapshot) {
+        guard metric == history.requested else { return }
+        if keys != history.keys { keys = history.keys }
+        snapshot = history.frame
+        if metric != history.metric { metric = history.metric }
     }
 }
 
@@ -79,7 +26,7 @@ private func duration(_ seconds: Int) -> String {
     Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
 }
 
-private struct HistoryView: View {
+struct HistoryView: View {
     @ObservedObject var model: HistoryModel
 
     var body: some View {

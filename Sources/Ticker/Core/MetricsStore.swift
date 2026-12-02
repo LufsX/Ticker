@@ -9,41 +9,48 @@ struct MetricPoint {
 struct PanelSnapshot {
     let timestamp: Double
     let values: [String: Double]
-    let previousValues: [String: Double]
     let recent: [String: [MetricPoint]]
     let history: [String: [MetricPoint]]
 }
 
 /// Keeps the last observation in each occupied time bucket. Gaps stay empty.
 private struct MetricRing {
-    private var slots: ContiguousArray<MetricPoint>
+    private var slots = ContiguousArray<MetricPoint>()
+    private let capacity: Int
     private var next = 0
-    private var count = 0
     private let seconds: Double
 
     init(capacity: Int, seconds: Double) {
-        slots = .init(repeating: MetricPoint(timestamp: 0, value: 0), count: capacity)
+        self.capacity = capacity
         self.seconds = seconds
+        slots.reserveCapacity(capacity)
     }
 
     mutating func append(_ point: MetricPoint) {
-        let last = (next + slots.count - 1) % slots.count
-        if count > 0, floor(slots[last].timestamp / seconds) == floor(point.timestamp / seconds) {
+        let last = (next + capacity - 1) % capacity
+        if !slots.isEmpty, floor(slots[last].timestamp / seconds) == floor(point.timestamp / seconds) {
             slots[last] = point
             return
         }
-        slots[next] = point
-        next = (next + 1) % slots.count
-        count = min(count + 1, slots.count)
+        // Reserve once, but only touch memory for buckets that actually have a sample.
+        if slots.count < capacity { slots.append(point) }
+        else { slots[next] = point }
+        next = (next + 1) % capacity
+    }
+
+    func containsPoints(at now: Double) -> Bool {
+        guard !slots.isEmpty else { return false }
+        let last = slots[(next + capacity - 1) % capacity]
+        return floor(now / seconds) - floor(last.timestamp / seconds) < Double(capacity)
     }
 
     func points(at now: Double) -> [MetricPoint] {
-        let oldestBucket = floor(now / seconds) - Double(slots.count - 1)
-        let start = (next + slots.count - count) % slots.count
+        let oldestBucket = floor(now / seconds) - Double(capacity - 1)
+        let start = slots.count == capacity ? next : 0
         var result: [MetricPoint] = []
-        result.reserveCapacity(count)
-        for offset in 0..<count {
-            let point = slots[(start + offset) % slots.count]
+        result.reserveCapacity(slots.count)
+        for offset in slots.indices {
+            let point = slots[(start + offset) % capacity]
             if floor(point.timestamp / seconds) >= oldestBucket { result.append(point) }
         }
         return result
@@ -75,14 +82,13 @@ final class MetricsStore {
     private let lock = NSLock()
     private var series: [String: Series] = [:]
     private var current: [String: Double] = [:]
-    private var previous: [String: Double] = [:]
     private var timestamp = -Double.infinity
 
     private var historyCapacity = (HistoryWindows.defaults.max()! + 9) / 10 + 1
 
     func configureHistory(windows: [Int]) {
         let longest = HistoryWindows.bounded(windows).max()!
-        let capacity = max(180, (longest + 9) / 10 + 1)
+        let capacity = (longest + 9) / 10 + 1
         lock.lock()
         defer { lock.unlock() }
         guard historyCapacity != capacity else { return }
@@ -111,7 +117,7 @@ final class MetricsStore {
         defer { lock.unlock() }
         guard time.isFinite, time >= timestamp else { return }
         let missedTicks = time - timestamp > 65  // Sampler cadence is at most 60 seconds.
-        previous = current
+        let previous = current
         current = values
         timestamp = time
         for (key, value) in values {
@@ -137,13 +143,29 @@ final class MetricsStore {
         }
     }
 
-    func snapshot() -> PanelSnapshot { snapshot(includingHistory: false) }
-
-    func snapshot(includingHistory: Bool) -> PanelSnapshot {
+    // Only these overview rows draw sparklines. Other rows use the current reading.
+    private static let overviewTrends = ["cpu.usage", "mem.used", "swap.used", "net.down", "net.up", "gpu.usage", "gpu.power", "temp.cpu", "temp.gpu", "fan.rpm", "disk.free", "battery.pct"]
+    func snapshot() -> PanelSnapshot {
         lock.lock()
         defer { lock.unlock() }
-        return PanelSnapshot(timestamp: timestamp.isFinite ? timestamp : 0, values: current,
-                             previousValues: previous, recent: series.mapValues { $0.recent.points(at: timestamp) },
-                             history: includingHistory ? series.mapValues { $0.history.points(at: timestamp) } : [:])
+        var recent = [String: [MetricPoint]]()
+        for key in Self.overviewTrends { recent[key] = series[key]?.recent.points(at: timestamp) }
+        return PanelSnapshot(timestamp: timestamp.isFinite ? timestamp : 0, values: current, recent: recent, history: [:])
     }
+
+    func historySnapshot(for requested: String) -> HistorySnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        let keys = series.compactMap { $0.value.history.containsPoints(at: timestamp) ? $0.key : nil }.sorted()
+        let key = keys.contains(requested) ? requested : keys.first ?? requested
+        let samples = series[key]
+        let frame = PanelSnapshot(timestamp: timestamp.isFinite ? timestamp : 0, values: [:],
+                                  recent: [key: samples?.recent.points(at: timestamp) ?? []],
+                                  history: [key: samples?.history.points(at: timestamp) ?? []])
+        return HistorySnapshot(requested: requested, metric: key, keys: keys, frame: frame)
+    }
+}
+
+struct HistorySnapshot {
+    let requested: String, metric: String, keys: [String], frame: PanelSnapshot
 }

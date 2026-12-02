@@ -5,14 +5,9 @@ final class PanelModel: ObservableObject {
 }
 
 struct MetricsPanel: View {
-    let onHistory: () -> Void
-    let onSettings: () -> Void
-    let onPorts: () -> Void
     @ObservedObject var model: PanelModel
     private var snapshot: PanelSnapshot? { model.snapshot }
     let cards: [String]
-    let width: CGFloat
-    let heightLimit: CGFloat
 
     private var coreIDs: [Int] {
         guard let snapshot else { return [] }
@@ -22,29 +17,12 @@ struct MetricsPanel: View {
     }
 
     var body: some View {
-        Group {
-            if cards.count >= 5 {
-                ScrollView { content }.frame(height: min(600, heightLimit))
-            } else {
-                ViewThatFits(in: .vertical) {
-                    content.fixedSize(horizontal: false, vertical: true)
-                    ScrollView { content }
-                }
-            }
-        }
-        .frame(width: width)
-        .frame(maxHeight: heightLimit)
+        ScrollView { content }
         .font(.system(.callout))
     }
 
     private var content: some View {
         LazyVStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Spacer()
-                Button("History…", action: onHistory)
-                Button("Ports…", action: onPorts)
-                Button("Settings…", action: onSettings)
-            }
             if cards.isEmpty {
                 Text("No cards selected").foregroundStyle(.secondary)
             } else if snapshot?.values.isEmpty != false {
