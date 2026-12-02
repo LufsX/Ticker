@@ -6,10 +6,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: StatusItem?
     @MainActor private var panel: PanelController?
     private var config = Config()
-    private var issue: String?
+    private var configIssue: String?
+    private var hotkeyIssue: String?
+    private var issue: String? { configIssue ?? hotkeyIssue }
     private lazy var hotkeys = HotKeys()
-    @MainActor private func open(_ page: PanelPage) {
-        if let button = statusItem?.button { showPanel(button, page: page) }
+    @MainActor private func open(_ page: PanelPage, byKeyboard: Bool = false) {
+        if let button = statusItem?.button { showPanel(button, page: page, byKeyboard: byKeyboard) }
     }
     @MainActor private func showPanel(_ button: NSStatusBarButton, page: PanelPage? = nil, byKeyboard: Bool = false) {
         if panel == nil {
@@ -35,6 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             controller.ports.onRescan = { [weak self] in self?.sampler.rescanPorts() }
             controller.onSaved = { [weak self] in self?.sampler.reloadConfig() }
+            controller.onRecordingHotkey = { [weak self] in
+                guard let self else { return }
+                self.configureHotkey()
+                self.panel?.setIssue(self.issue)
+            }
             controller.onDidClose = { [weak self] hasUnsavedDraft in
                 guard let self, !hasUnsavedDraft else { return }
                 self.panel = nil
@@ -49,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private var observations: [(NotificationCenter, NSObjectProtocol)] = []
     func applicationDidFinishLaunching(_ notification: Notification) {
-        installEditMenu()
+        installMainMenu()
         let item = StatusItem()
         statusItem = item
         item.onPorts = { [weak self] in self?.open(.ports) }
@@ -62,13 +69,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.ports.tick()
         }
         sampler.onConfig = { [weak self] config, issue in
-            let hotkeyIssue = self?.hotkeys.configure(config.hotkey) { [weak item] in item?.openPanel(byKeyboard: true) }
+            guard let self else { return }
+            self.config = config
+            self.configIssue = issue
+            self.configureHotkey()
             NSApp.appearance = config.theme == "dark" ? NSAppearance(named: .darkAqua) : config.theme == "light" ? NSAppearance(named: .aqua) : nil
             item.configure(config.menubar)
-            self?.config = config
-            self?.issue = issue ?? hotkeyIssue
-            self?.panel?.configure(config, issue: issue ?? hotkeyIssue)
-            item.setIssue(issue ?? hotkeyIssue)
+            self.panel?.configure(config, issue: self.issue)
         }
         sampler.onAlert = { AlertNotifications.post($0) }
         sampler.onSample = { [weak self] values, trends, idle, snapshot, history in
@@ -94,8 +101,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { item.openPanel() }
         }
     }
-    private func installEditMenu() {
+    @MainActor private func configureHotkey() {
+        let spec = panel?.isRecordingHotkey == true ? "" : config.hotkey
+        hotkeyIssue = hotkeys.configure(spec) { [weak self] in self?.statusItem?.openPanel(byKeyboard: true) }
+        statusItem?.setIssue(issue)
+    }
+
+    private func installMainMenu() {
         let main = NSMenu()
+
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Ticker")
+        let prefs = appMenu.addItem(withTitle: "设置…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        prefs.target = self
+        let close = appMenu.addItem(withTitle: "关闭窗口", action: #selector(menuClosePanel), keyEquivalent: "w")
+        close.target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出 Ticker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "编辑")
         editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
@@ -108,8 +133,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         main.addItem(editItem)
+
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "视图")
+        for (title, action, key) in [
+            ("概览", #selector(menuOpenMetrics), "1"),
+            ("端口", #selector(menuOpenPorts), "2"),
+            ("历史", #selector(menuOpenHistory), "3"),
+            ("设置", #selector(menuOpenSettings), "4"),
+        ] {
+            let entry = viewMenu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            entry.target = self
+        }
+        viewItem.submenu = viewMenu
+        main.addItem(viewItem)
+
         NSApp.mainMenu = main
     }
+
+    @MainActor @objc private func menuOpenMetrics() { open(.metrics, byKeyboard: true) }
+    @MainActor @objc private func menuOpenPorts() { open(.ports, byKeyboard: true) }
+    @MainActor @objc private func menuOpenHistory() { open(.history, byKeyboard: true) }
+    @MainActor @objc private func menuOpenSettings() { open(.settings, byKeyboard: true) }
+    @MainActor @objc private func menuClosePanel() { panel?.close() }
     private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ reason: String, _ paused: Bool) {
         observations.append((center, center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.sampler.setPaused(reason, paused) }))
     }

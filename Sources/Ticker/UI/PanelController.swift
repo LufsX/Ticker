@@ -75,6 +75,7 @@ private struct PanelShellView: View {
     let onOpenHistoryMetric: (String) -> Void
     let onReturnFromHistory: () -> Void
     let onReleasePage: (PanelPage) -> Void
+    let onRecordingHotkey: (Bool) -> Void
     let onSaved: () -> Void
 
     @Namespace private var tabNamespace
@@ -98,7 +99,6 @@ private struct PanelShellView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .focusEffectDisabled()
-        .background(shortcutOverlay)
     }
 
     private var headerBar: some View {
@@ -197,6 +197,7 @@ private struct PanelShellView: View {
                 SettingsView(
                     draft: settings,
                     previewSamples: previewSamples,
+                    onRecordingHotkey: onRecordingHotkey,
                     onSaved: onSaved
                 )
                 .id(PanelPage.settings)
@@ -207,26 +208,13 @@ private struct PanelShellView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(PanelMotion.snappy(reduced: reduced, keyboard: shell.keyboardTriggered), value: shell.page)
     }
-
-    private var shortcutOverlay: some View {
-        Group {
-            ForEach(PanelPage.allCases) { item in
-                Button("") { onSelectPage(item, true) }
-                    .keyboardShortcut(item.shortcut, modifiers: .command)
-            }
-            Button("") { onSelectPage(.settings, true) }
-                .keyboardShortcut(",", modifiers: .command)
-        }
-        .frame(width: 0, height: 0)
-        .opacity(0)
-        .accessibilityHidden(true)
-    }
 }
 
 @MainActor
 final class PanelController: NSObject, NSPopoverDelegate {
     var onPage: ((PanelPage?) -> Void)?
     var onSaved: (() -> Void)?
+    var onRecordingHotkey: (() -> Void)?
     var onDidClose: ((_ hasUnsavedDraft: Bool) -> Void)?
 
     let ports = PortsModel()
@@ -240,6 +228,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     private weak var anchorButton: NSStatusBarButton?
     private var openedViaKeyboard = false
+    private(set) var isRecordingHotkey = false
     private var closeOnClickOutside = true
     private var autoCloseIdleSeconds = 60.0
     private var lastInteractionAt: TimeInterval = 0
@@ -263,7 +252,6 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
         shell.width = config.panel.width
         shell.cards = selection
-        shell.issue = issue
         closeOnClickOutside = config.panel.closeOnClickOutside
         autoCloseIdleSeconds = config.panel.autoCloseIdleSeconds
         popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
@@ -272,7 +260,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         popover.appearance = NSApp.appearance
         history.configure(HistoryWindows.bounded(config.panel.curveWindow))
         ports.configure(config.ports)
-        settings.runtimeIssue = issue
+        setIssue(issue)
         if showing(.settings) { settings.checkDisk() }
         if popover.isShown {
             updatePopoverSize(animated: true)
@@ -281,9 +269,14 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
     }
 
+    func setIssue(_ issue: String?) {
+        if shell.issue != issue { shell.issue = issue }
+        if settings.runtimeIssue != issue { settings.runtimeIssue = issue }
+    }
+
     func checkIdleAutoClose() {
         guard popover.isShown, autoCloseIdleSeconds > 0 else { return }
-        if settings.dirty || ports.confirmation != nil || ports.waitingFor != nil
+        if isRecordingHotkey || settings.dirty || ports.confirmation != nil || ports.waitingFor != nil
             || !(host?.view.window?.childWindows?.isEmpty ?? true) {
             lastInteractionAt = ProcessInfo.processInfo.systemUptime
             return
@@ -364,9 +357,13 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     func showing(_ target: PanelPage) -> Bool { popover.isShown && shell.page == target }
 
+    func close() {
+        if popover.isShown { popover.performClose(nil) }
+    }
+
     func show(relativeTo button: NSStatusBarButton, page target: PanelPage? = nil, byKeyboard: Bool = false) {
         if popover.isShown {
-            if let target { navigate(target, viaKeyboard: byKeyboard) } else { popover.performClose(nil) }
+            if let target { selectPage(target, viaKeyboard: byKeyboard) } else { popover.performClose(nil) }
             return
         }
         anchorButton = button
@@ -404,8 +401,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
             settings: settings,
             previewSamples: previewSamples,
             onSelectPage: { [weak self] page, keyboard in
-                self?.shell.historyOriginMetric = nil
-                self?.navigate(page, viaKeyboard: keyboard)
+                self?.selectPage(page, viaKeyboard: keyboard)
             },
             onOpenHistoryMetric: { [weak self] metric in
                 guard let self else { return }
@@ -420,6 +416,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
             onReleasePage: { [weak self] departed in
                 guard let self, self.shell.page != departed else { return }
                 self.releasePage(departed)
+            },
+            onRecordingHotkey: { [weak self] recording in
+                guard let self, self.isRecordingHotkey != recording else { return }
+                self.isRecordingHotkey = recording
+                self.onRecordingHotkey?()
             },
             onSaved: { [weak self] in self?.onSaved?() }
         )
@@ -451,6 +452,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
         onPage?(target)
     }
 
+    private func selectPage(_ page: PanelPage, viaKeyboard: Bool) {
+        if shell.historyOriginMetric != nil { shell.historyOriginMetric = nil }
+        navigate(page, viaKeyboard: viaKeyboard)
+    }
+
     private func navigate(_ target: PanelPage, viaKeyboard: Bool = false) {
         guard target != shell.page else { return }
         lastInteractionAt = ProcessInfo.processInfo.systemUptime
@@ -474,6 +480,10 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
+        if isRecordingHotkey {
+            isRecordingHotkey = false
+            onRecordingHotkey?()
+        }
         removeIdleMonitor()
         removeOutsideCloseMonitors()
         onPage?(nil)

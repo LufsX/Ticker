@@ -93,14 +93,6 @@ final class MenuBarRenderer {
         width = max(12, layout.reduce(0) { $0 + $1.width } + CGFloat(max(0, layout.count - 1)) * gap)
     }
 
-    func render(_ segments: [MenuBarSegment], scale: CGFloat) -> NSImage? {
-        guard width * scale <= 16384 else { return nil }
-        return NSImage(size: NSSize(width: width, height: Self.barHeight), flipped: false) { [self] _ in
-            draw(segments, scale: scale)
-            return true
-        }
-    }
-
     func draw(_ segments: [MenuBarSegment], scale: CGFloat) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.textMatrix = .identity

@@ -124,8 +124,8 @@ struct MenuBarItemsEditor: View {
             if currentRows.isEmpty {
                 EmptyStateView(
                     icon: "menubar.rectangle",
-                    title: "菜单栏暂无显示项目",
-                    detail: "点击下方按钮添加要常驻显示的系统指标"
+                    title: "暂无显示项目",
+                    detail: "点击下方添加指标"
                 )
             } else {
                 ForEach(Array(zip(ids, currentRows.indices)), id: \.0) { rowID, i in
@@ -363,24 +363,27 @@ struct MenuBarItemsEditor: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .frame(width: 68, alignment: .leading)
-                    Toggle("自定义", isOn: Binding(
-                        get: { row["label"] != nil },
-                        set: { enabled in mutate(at: i) { $0["label"] = enabled ? labelMeta.caption : nil } }
-                    ))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
                     if row["label"] != nil {
-                        TextField("留空可隐藏标签", text: Binding(
+                        TextField("留空隐藏", text: Binding(
                             get: { row["label"] as? String ?? "" },
                             set: { text in mutate(at: i) { $0["label"] = text } }
                         ))
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5))
                     } else {
-                        Text("默认：\(MetricFormat.isNetworkRate(key) ? "与相邻网速合并" : labelMeta.caption)")
+                        Text("默认：\(MetricFormat.isNetworkRate(key) ? "合并网速" : labelMeta.caption)")
                             .font(.caption)
                             .foregroundStyle(.tertiary)
+                        Spacer(minLength: 4)
                     }
+                    Toggle("", isOn: Binding(
+                        get: { row["label"] != nil },
+                        set: { enabled in mutate(at: i) { $0["label"] = enabled ? labelMeta.caption : nil } }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .accessibilityLabel("自定义底部标签")
                 }
             }
 
@@ -420,14 +423,7 @@ struct MenuBarItemsEditor: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 68, alignment: .leading)
                 let sparkOn = row["sparkline"] as? Bool == true
-                Toggle("显示趋势曲线", isOn: Binding(
-                    get: { sparkOn },
-                    set: { on in mutate(at: i) { $0["sparkline"] = on } }
-                ))
-                .toggleStyle(.switch)
-                .controlSize(.mini)
                 if sparkOn {
-                    Spacer(minLength: 4)
                     let widthVal = row["sparkWidth"] as? Double ?? 24.0
                     Slider(value: Binding(
                         get: { min(64, max(8, widthVal)) },
@@ -439,6 +435,15 @@ struct MenuBarItemsEditor: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 34, alignment: .trailing)
                 }
+                Spacer(minLength: 4)
+                Toggle("", isOn: Binding(
+                    get: { sparkOn },
+                    set: { on in mutate(at: i) { $0["sparkline"] = on } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .accessibilityLabel("显示迷你曲线")
             }
         }
     }
@@ -483,7 +488,7 @@ struct ThresholdsEditor: View {
 
         VStack(alignment: .leading, spacing: 8) {
             if sortedKeys.isEmpty {
-                Text("尚未配置阈值着色规则。添加后，当指标超出警告或严重阈值时，菜单栏文字将自动变色。")
+                Text("暂无阈值规则")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -898,7 +903,7 @@ struct ExcludedPortsEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if ports.isEmpty {
-                Text("未排除任何端口，所有当前用户端口均可见。")
+                Text("暂无排除端口")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
