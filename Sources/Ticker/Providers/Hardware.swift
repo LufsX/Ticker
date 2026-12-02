@@ -1,5 +1,4 @@
 import Foundation
-import TickerHardware
 
 /// Owns one IOReport subscription. All methods run on the sampling queue.
 final class HardwareProvider {
@@ -20,18 +19,24 @@ final class HardwareProvider {
         storage = StoragePowerProvider()
     }
     func sample(at now: Double, cadence: Double = 1) -> [String: Double] {
-        let r = ticker_report_read(report)
-        var values = ["cpu.power": r.cpuMW, "gpu.power": r.gpuMW, "ane.power": r.aneMW,
-                      "cpu.freq.e": r.eMHz, "cpu.freq.p": r.pMHz, "gpu.usage": r.gpuPercent].filter { $0.value.isFinite }
+        var r = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
+        withUnsafeMutablePointer(to: &r) {
+            $0.withMemoryRebound(to: Double.self, capacity: 6) { ticker_report_read(report, $0) }
+        }
+        var values = ["cpu.power": r.0, "gpu.power": r.1, "ane.power": r.2,
+                      "cpu.freq.e": r.3, "cpu.freq.p": r.4, "gpu.usage": r.5].filter { $0.value.isFinite }
         // The short menu metric selects the performance cluster, falling back to efficiency.
         values["cpu.freq"] = values["cpu.freq.p"] ?? values["cpu.freq.e"]
-        if r.cpuMW.isFinite, r.gpuMW.isFinite { values["power.total"] = (r.cpuMW + r.gpuMW + (r.aneMW.isFinite ? r.aneMW : 0)) / 1000 }
+        if r.0.isFinite, r.1.isFinite { values["power.total"] = (r.0 + r.1 + (r.2.isFinite ? r.2 : 0)) / 1000 }
         if now - lastThermal >= 2 * max(1, cadence) - 0.1 {
             lastThermal = now
-            let t = ticker_thermal_read(thermal)
-            sensors = ["temp.cpu": t.cpuC, "temp.gpu": t.gpuC, "temp.soc": t.socC, "temp.ane": t.aneC].filter { $0.value.isFinite }
-            if t.fanCount > 0 {
-                for (key, speed) in [("fan.rpm", t.fanRPM), ("fan.min", t.fanMin), ("fan.max", t.fanMax), ("fan.target", t.fanTarget)] where speed.isFinite { sensors[key] = speed }
+            var t = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
+            let fanCount = withUnsafeMutablePointer(to: &t) {
+                $0.withMemoryRebound(to: Double.self, capacity: 8) { ticker_thermal_read(thermal, $0) }
+            }
+            sensors = ["temp.cpu": t.0, "temp.gpu": t.1, "temp.soc": t.2, "temp.ane": t.3].filter { $0.value.isFinite }
+            if fanCount > 0 {
+                for (key, speed) in [("fan.rpm", t.4), ("fan.min", t.5), ("fan.max", t.6), ("fan.target", t.7)] where speed.isFinite { sensors[key] = speed }
             }
         }
         if now - lastStorage >= 5 * max(1, cadence) - 0.1 {

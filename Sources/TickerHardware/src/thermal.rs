@@ -1,0 +1,354 @@
+use crate::darwin::*;
+use core::ffi::c_int;
+use core::mem::{offset_of, size_of};
+use core::ptr::{from_mut, from_ref, null};
+use core::slice;
+
+const CF_NUMBER_INT: CfIndex = 9;
+const TEMPERATURE_EVENT: i64 = 15;
+const SMC_SELECTOR: u32 = 2;
+const SMC_READ_KEY: u8 = 5;
+const SMC_KEY_INFO: u8 = 9;
+const SMC_UI8: u32 = u32::from_be_bytes(*b"ui8 ");
+const SMC_FPE2: u32 = u32::from_be_bytes(*b"fpe2");
+const SMC_FLOAT: u32 = u32::from_be_bytes(*b"flt ");
+
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum Group {
+    Cpu = 0,
+    Gpu = 1,
+    Soc = 2,
+    Ane = 3,
+}
+
+fn sensor_group(name: &[u8]) -> Option<Group> {
+    let starts_with = |prefix: &[u8]| {
+        name.get(..prefix.len())
+            .is_some_and(|part| part.eq_ignore_ascii_case(prefix))
+    };
+    if starts_with(b"PMU") {
+        let digits = name[3..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        let suffix = &name[3 + digits..];
+        if suffix
+            .get(..5)
+            .is_some_and(|part| part.eq_ignore_ascii_case(b" tdie"))
+        {
+            return Some(Group::Cpu);
+        }
+    }
+    if starts_with(b"CPU MTR") {
+        Some(Group::Cpu)
+    } else if starts_with(b"GPU MTR") {
+        Some(Group::Gpu)
+    } else if starts_with(b"SOC MTR") {
+        Some(Group::Soc)
+    } else if starts_with(b"ANE") {
+        Some(Group::Ane)
+    } else {
+        None
+    }
+}
+
+struct Sensor {
+    service: CfObject,
+    group: Group,
+}
+
+type CreateClient = unsafe extern "C" fn(CfRef) -> CfRef;
+type SetMatching = unsafe extern "C" fn(CfRef, CfRef) -> c_int;
+type CopyServices = unsafe extern "C" fn(CfRef) -> CfRef;
+type CopyProperty = unsafe extern "C" fn(CfRef, CfRef) -> CfRef;
+type CopyEvent = unsafe extern "C" fn(CfRef, i64, i32, i64) -> CfRef;
+type EventValue = unsafe extern "C" fn(CfRef, i64) -> f64;
+
+struct Sensors {
+    sensors: RawBuf<Sensor>,
+    copy_event: CopyEvent,
+    event_value: EventValue,
+    // Keep the HID client alive until its retained services have been released.
+    _client: CfObject,
+}
+
+fn temperature_matching() -> Option<CfObject> {
+    let page_key = CfObject::string(c"PrimaryUsagePage")?;
+    let usage_key = CfObject::string(c"PrimaryUsage")?;
+    let page: c_int = 0xff00;
+    let usage: c_int = 5;
+    unsafe {
+        let page = CfObject::from_owned(CFNumberCreate(
+            null(),
+            CF_NUMBER_INT,
+            from_ref(&page).cast(),
+        ))?;
+        let usage = CfObject::from_owned(CFNumberCreate(
+            null(),
+            CF_NUMBER_INT,
+            from_ref(&usage).cast(),
+        ))?;
+        let keys = [page_key.as_ref(), usage_key.as_ref()];
+        let values = [page.as_ref(), usage.as_ref()];
+        CfObject::from_owned(CFDictionaryCreate(
+            null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            keys.len() as CfIndex,
+            &kCFTypeDictionaryKeyCallBacks,
+            &kCFTypeDictionaryValueCallBacks,
+        ))
+    }
+}
+
+impl Sensors {
+    fn open() -> Option<Self> {
+        // IOKit is already linked; resolve private HID symbols via RTLD_DEFAULT without dlopen.
+        let create = default_symbol!(c"IOHIDEventSystemClientCreate", CreateClient)?;
+        let set_matching = default_symbol!(c"IOHIDEventSystemClientSetMatching", SetMatching)?;
+        let copy_services = default_symbol!(c"IOHIDEventSystemClientCopyServices", CopyServices)?;
+        let copy_property = default_symbol!(c"IOHIDServiceClientCopyProperty", CopyProperty)?;
+        let copy_event = default_symbol!(c"IOHIDServiceClientCopyEvent", CopyEvent)?;
+        let event_value = default_symbol!(c"IOHIDEventGetFloatValue", EventValue)?;
+        let client = unsafe { CfObject::from_owned(create(null())) }?;
+        let matching = temperature_matching()?;
+        unsafe { set_matching(client.as_ref(), matching.as_ref()) };
+        drop(matching);
+        let services = unsafe { CfObject::from_owned(copy_services(client.as_ref())) }?;
+        let count = unsafe { CFArrayGetCount(services.as_ref()) };
+        let product_key = CfObject::string(c"Product")?;
+        let mut sensors = RawBuf::new();
+        let mut name = [0u8; 128];
+        for index in 0..count {
+            let service = unsafe { CFArrayGetValueAtIndex(services.as_ref(), index) };
+            let Some(product) =
+                (unsafe { CfObject::from_owned(copy_property(service, product_key.as_ref())) })
+            else {
+                continue;
+            };
+            if product.copy_string(&mut name)
+                && let Some(group) = sensor_group(&name)
+                && let Some(service) = unsafe { CfObject::retain(service) }
+                && !sensors.push(Sensor { service, group })
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            sensors,
+            copy_event,
+            event_value,
+            _client: client,
+        })
+    }
+
+    fn temperatures(&self, out: &mut [f64; 8]) {
+        let mut sums = [0.0; 4];
+        let mut counts = [0u32; 4];
+        for sensor in self.sensors.as_slice() {
+            let event = unsafe {
+                CfObject::from_owned((self.copy_event)(
+                    sensor.service.as_ref(),
+                    TEMPERATURE_EVENT,
+                    0,
+                    0,
+                ))
+            };
+            if let Some(event) = event {
+                let value = unsafe { (self.event_value)(event.as_ref(), TEMPERATURE_EVENT << 16) };
+                if value > 0.0 && value <= 150.0 {
+                    let idx = sensor.group as usize;
+                    sums[idx] += value;
+                    counts[idx] += 1;
+                }
+            }
+        }
+        for i in 0..4 {
+            out[i] = sums[i] / f64::from(counts[i]);
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct KeyInfo {
+    size: u32,
+    data_type: u32,
+    attributes: u8,
+    _padding: [u8; 3],
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct SmcPacket {
+    key: u32,
+    version_and_power_limit: [u8; 24],
+    info: KeyInfo,
+    result: u8,
+    status: u8,
+    command: u8,
+    _padding: u8,
+    data32: u32,
+    bytes: [u8; 32],
+}
+
+const _: () = {
+    assert!(size_of::<SmcPacket>() == 80);
+    assert!(offset_of!(SmcPacket, result) == 40);
+    assert!(offset_of!(SmcPacket, bytes) == 48);
+};
+
+#[derive(Clone, Copy, Default)]
+struct FanKey {
+    key: u32,
+    info: KeyInfo,
+}
+
+struct SmcConnection(IoHandle);
+
+impl SmcConnection {
+    fn open() -> Option<Self> {
+        let service = IoService::matching(c"AppleSMC")?;
+        let mut connection = 0;
+        let status = unsafe { IOServiceOpen(service.0, task_self(), 0, &mut connection) };
+        (status == 0).then_some(Self(connection))
+    }
+
+    fn call(&self, request: &SmcPacket) -> Option<SmcPacket> {
+        let mut reply = SmcPacket::default();
+        let mut size = size_of::<SmcPacket>();
+        let status = unsafe {
+            IOConnectCallStructMethod(
+                self.0,
+                SMC_SELECTOR,
+                from_ref(request).cast(),
+                size,
+                from_mut(&mut reply).cast(),
+                &mut size,
+            )
+        };
+        (status == 0 && size == size_of::<SmcPacket>() && reply.result == 0).then_some(reply)
+    }
+
+    fn lookup_key(&self, name: [u8; 4]) -> FanKey {
+        let key = u32::from_be_bytes(name);
+        match self.call(&SmcPacket {
+            key,
+            command: SMC_KEY_INFO,
+            ..Default::default()
+        }) {
+            Some(reply) => FanKey {
+                key,
+                info: reply.info,
+            },
+            None => FanKey::default(),
+        }
+    }
+
+    fn read_key(&self, key: FanKey) -> f64 {
+        if key.key == 0 || !(1..=32).contains(&key.info.size) {
+            return f64::NAN;
+        }
+        let Some(reply) = self.call(&SmcPacket {
+            key: key.key,
+            info: key.info,
+            command: SMC_READ_KEY,
+            ..Default::default()
+        }) else {
+            return f64::NAN;
+        };
+        let [a, b, c, d, ..] = reply.bytes;
+        match (key.info.data_type, key.info.size) {
+            (SMC_UI8, 1) => f64::from(a),
+            (SMC_FPE2, 2) => f64::from(u16::from_be_bytes([a, b])) * 0.25,
+            (SMC_FLOAT, 4) => {
+                let value = f32::from_ne_bytes([a, b, c, d]);
+                if value.is_finite() && value >= 0.0 {
+                    f64::from(value)
+                } else {
+                    f64::NAN
+                }
+            }
+            _ => f64::NAN,
+        }
+    }
+}
+
+impl Drop for SmcConnection {
+    #[inline]
+    fn drop(&mut self) {
+        unsafe { IOServiceClose(self.0) };
+    }
+}
+
+struct Fans {
+    smc: SmcConnection,
+    count: c_int,
+    keys: [FanKey; 4],
+}
+
+impl Fans {
+    fn open() -> Option<Self> {
+        let smc = SmcConnection::open()?;
+        let num = smc.lookup_key(*b"FNum");
+        if num.key == 0 || num.info.data_type != SMC_UI8 {
+            return None;
+        }
+        let raw = smc.read_key(num);
+        if !raw.is_finite() || raw <= 0.0 {
+            return None;
+        }
+        Some(Self {
+            count: raw as c_int,
+            keys: [
+                smc.lookup_key(*b"F0Ac"),
+                smc.lookup_key(*b"F0Mn"),
+                smc.lookup_key(*b"F0Mx"),
+                smc.lookup_key(*b"F0Tg"),
+            ],
+            smc,
+        })
+    }
+}
+
+pub struct TickerThermal {
+    sensors: Option<Sensors>,
+    fans: Option<Fans>,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ticker_thermal_create() -> *mut TickerThermal {
+    into_handle(TickerThermal {
+        sensors: Sensors::open(),
+        fans: Fans::open(),
+    })
+}
+
+/// Writes `[cpu_c, gpu_c, soc_c, ane_c, fan_rpm, fan_min, fan_max, fan_target]` to `out[0..8]`
+/// and returns `fan_count` (`0` when fan telemetry is unavailable).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_thermal_read(handle: *mut TickerThermal, out: *mut f64) -> c_int {
+    let mut values = [f64::NAN; 8];
+    let mut fan_count = 0;
+    if let Some(handle) = unsafe { handle.as_ref() } {
+        if let Some(sensors) = &handle.sensors {
+            sensors.temperatures(&mut values);
+        }
+        if let Some(fans) = &handle.fans {
+            fan_count = fans.count;
+            for i in 0..4 {
+                values[4 + i] = fans.smc.read_key(fans.keys[i]);
+            }
+        }
+    }
+    if !out.is_null() {
+        unsafe { slice::from_raw_parts_mut(out, 8).copy_from_slice(&values) };
+    }
+    fan_count
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_thermal_destroy(handle: *mut TickerThermal) {
+    unsafe { drop_handle(handle) };
+}

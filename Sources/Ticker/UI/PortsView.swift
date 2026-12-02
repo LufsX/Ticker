@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import TickerHardware
 
 @MainActor
 final class PortsModel: ObservableObject {

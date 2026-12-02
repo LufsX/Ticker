@@ -1,0 +1,370 @@
+use crate::darwin::proc::*;
+use crate::darwin::{RawBuf, getuid};
+use core::ffi::{CStr, c_char, c_int, c_void};
+use core::ptr;
+
+const AF_INET: c_int = 2;
+const AF_INET6: c_int = 30;
+const IPPROTO_TCP: c_int = 6;
+const IPPROTO_UDP: c_int = 17;
+const SOCKINFO_IN: c_int = 1;
+const SOCKINFO_TCP: c_int = 2;
+const INI_IPV4: u8 = 1;
+const ADDRESS_SIZE: usize = 46 + 12;
+
+unsafe extern "C" {
+    fn inet_ntop(
+        family: c_int,
+        address: *const c_void,
+        dst: *mut c_char,
+        size: u32,
+    ) -> *const c_char;
+}
+
+/// Callback ABI using pure C primitive arrays so Swift `@_extern(c)` needs zero C headers:
+/// - `meta[0..9]`: `[pid, start_time, uid, fd, family, protocol, state_i64_bits, local_port, remote_port]`
+/// - `ptrs[0..4]`: NUL-terminated UTF-8 pointers `[name, path, local_address, remote_address]`
+/// - `lens[0..4]`: byte lengths excluding NUL `[name_len, path_len, local_len, remote_len]`
+pub type PortCallback = unsafe extern "C" fn(
+    meta: *const u64,
+    ptrs: *const *const u8,
+    lens: *const usize,
+    context: *mut c_void,
+);
+
+#[inline]
+fn identity(pid: Pid, uid: Uid) -> Result<BsdInfo, c_int> {
+    let info = bsd_info(pid)?;
+    if info.pid != pid as u32 || info.uid != uid {
+        return Err(EPERM);
+    }
+    Ok(info)
+}
+
+fn process_cwd(pid: Pid, start: u64) -> Result<VnodePathInfo, c_int> {
+    let dirs = vnode_paths(pid)?;
+    if identity(pid, unsafe { getuid() })?.start_time() != start {
+        return Err(ESRCH);
+    }
+    Ok(dirs)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_process_cwd(
+    pid: Pid,
+    start: u64,
+    buffer: *mut c_char,
+    size: usize,
+) -> c_int {
+    let dirs = match process_cwd(pid, start) {
+        Ok(dirs) => dirs,
+        Err(error) => return error,
+    };
+    if size == 0 {
+        return ENAMETOOLONG;
+    }
+    if buffer.is_null() {
+        return EINVAL;
+    }
+    let length = dirs
+        .cwd
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(dirs.cwd.len());
+    let count = length.min(size - 1);
+    unsafe {
+        ptr::copy_nonoverlapping(dirs.cwd.as_ptr(), buffer, count);
+        buffer.add(count).write(0);
+    }
+    if length < size { 0 } else { ENAMETOOLONG }
+}
+
+#[inline]
+fn write_u16_dec(mut n: u16, out: &mut [u8]) -> usize {
+    if n >= 10000 {
+        out[0] = b'0' + (n / 10000) as u8;
+        n %= 10000;
+        out[1] = b'0' + (n / 1000) as u8;
+        n %= 1000;
+        out[2] = b'0' + (n / 100) as u8;
+        n %= 100;
+        out[3] = b'0' + (n / 10) as u8;
+        out[4] = b'0' + (n % 10) as u8;
+        5
+    } else if n >= 1000 {
+        out[0] = b'0' + (n / 1000) as u8;
+        n %= 1000;
+        out[1] = b'0' + (n / 100) as u8;
+        n %= 100;
+        out[2] = b'0' + (n / 10) as u8;
+        out[3] = b'0' + (n % 10) as u8;
+        4
+    } else if n >= 100 {
+        out[0] = b'0' + (n / 100) as u8;
+        n %= 100;
+        out[1] = b'0' + (n / 10) as u8;
+        out[2] = b'0' + (n % 10) as u8;
+        3
+    } else if n >= 10 {
+        out[0] = b'0' + (n / 10) as u8;
+        out[1] = b'0' + (n % 10) as u8;
+        2
+    } else {
+        out[0] = b'0' + n as u8;
+        1
+    }
+}
+
+fn format_address(
+    family: c_int,
+    mut raw: [u8; 16],
+    ifindex: u16,
+    out: &mut [u8; ADDRESS_SIZE],
+) -> Option<usize> {
+    if family == AF_INET {
+        let octets = [raw[12], raw[13], raw[14], raw[15]];
+        if octets == [0, 0, 0, 0] {
+            out[..8].copy_from_slice(b"0.0.0.0\0");
+            return Some(7);
+        }
+        if octets == [127, 0, 0, 1] {
+            out[..10].copy_from_slice(b"127.0.0.1\0");
+            return Some(9);
+        }
+        let mut pos = 0;
+        for (i, &octet) in octets.iter().enumerate() {
+            if i != 0 {
+                out[pos] = b'.';
+                pos += 1;
+            }
+            pos += write_u16_dec(u16::from(octet), &mut out[pos..]);
+        }
+        out[pos] = 0;
+        return Some(pos);
+    }
+
+    let scoped = (raw[0] == 0xfe && raw[1] & 0xc0 == 0x80)
+        || (raw[0] == 0xff && matches!(raw[1] & 0x0f, 1 | 2));
+    let zone = if scoped {
+        let embedded = u16::from_be_bytes([raw[2], raw[3]]);
+        raw[2..4].fill(0);
+        if embedded != 0 { embedded } else { ifindex }
+    } else {
+        if raw == [0; 16] {
+            out[..3].copy_from_slice(b"::\0");
+            return Some(2);
+        }
+        if raw == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] {
+            out[..4].copy_from_slice(b"::1\0");
+            return Some(3);
+        }
+        0
+    };
+
+    #[repr(C, align(4))]
+    struct Aligned([u8; 16]);
+    let aligned = Aligned(raw);
+    let result = unsafe {
+        inet_ntop(
+            AF_INET6,
+            aligned.0.as_ptr().cast(),
+            out.as_mut_ptr().cast(),
+            46,
+        )
+    };
+    if result.is_null() {
+        return None;
+    }
+    let mut len = CStr::from_bytes_until_nul(out).ok()?.to_bytes().len();
+    if zone != 0 {
+        out[len] = b'%';
+        len += 1;
+        len += write_u16_dec(zone, &mut out[len..]);
+        out[len] = 0;
+    }
+    Some(len)
+}
+
+#[inline]
+fn c_bytes_len(bytes: &[c_char]) -> usize {
+    bytes
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(bytes.len())
+}
+
+fn scan_pid(
+    pid: Pid,
+    uid: Uid,
+    fds: &mut RawBuf<FdInfo>,
+    path_buf: &mut [u8; PROC_PIDPATHINFO_MAXSIZE],
+    callback: PortCallback,
+    context: *mut c_void,
+) -> Result<(), c_int> {
+    let owner = identity(pid, uid)?;
+    pid_fds(pid, fds)?;
+    let fd_slice = fds.as_slice();
+    if !fd_slice.iter().any(|fd| fd.fd_type == PROX_FDTYPE_SOCKET) {
+        return Ok(());
+    }
+
+    let mut name = [0u8; 33];
+    let name_len = if owner.name[0] == 0 {
+        let len = c_bytes_len(&owner.comm);
+        for i in 0..len {
+            name[i] = owner.comm[i] as u8;
+        }
+        len
+    } else {
+        let len = c_bytes_len(&owner.name);
+        for i in 0..len {
+            name[i] = owner.name[i] as u8;
+        }
+        len
+    };
+    name[name_len] = 0;
+
+    let mut path_len = 0usize;
+    let mut loaded_path = false;
+    let mut local_buf = [0u8; ADDRESS_SIZE];
+    let mut remote_buf = [0u8; ADDRESS_SIZE];
+    let start_time = owner.start_time();
+
+    for fd in fd_slice {
+        if fd.fd_type != PROX_FDTYPE_SOCKET {
+            continue;
+        }
+        let Some(socket) = socket_info(pid, fd.fd) else {
+            continue;
+        };
+        let local_port = u16::from_be(socket.local_port as u16);
+        if local_port == 0 || !matches!(socket.family, AF_INET | AF_INET6) {
+            continue;
+        }
+        let state = match (socket.kind, socket.protocol) {
+            (SOCKINFO_TCP, IPPROTO_TCP) => socket.tcp_state,
+            (SOCKINFO_IN, IPPROTO_UDP) => -1,
+            _ => continue,
+        };
+        let family = if socket.ip_version == INI_IPV4 {
+            AF_INET
+        } else {
+            socket.family
+        };
+        let Some(local_len) =
+            format_address(family, socket.local_address, socket.ifindex, &mut local_buf)
+        else {
+            continue;
+        };
+        let Some(remote_len) = format_address(
+            family,
+            socket.foreign_address,
+            socket.ifindex,
+            &mut remote_buf,
+        ) else {
+            continue;
+        };
+        if !loaded_path {
+            path_len = pid_path(pid, path_buf);
+            loaded_path = true;
+        }
+        let current = identity(pid, uid)?;
+        if owner.start_seconds != current.start_seconds
+            || owner.start_microseconds != current.start_microseconds
+        {
+            return Err(ESRCH);
+        }
+        let remote_port = u16::from_be(socket.foreign_port as u16);
+        let meta: [u64; 9] = [
+            pid as i64 as u64,
+            start_time,
+            u64::from(uid),
+            fd.fd as i64 as u64,
+            family as i64 as u64,
+            socket.protocol as i64 as u64,
+            state as i64 as u64,
+            u64::from(local_port),
+            u64::from(remote_port),
+        ];
+        let ptrs: [*const u8; 4] = [
+            name.as_ptr(),
+            path_buf.as_ptr(),
+            local_buf.as_ptr(),
+            remote_buf.as_ptr(),
+        ];
+        let lens: [usize; 4] = [name_len, path_len, local_len, remote_len];
+        unsafe { callback(meta.as_ptr(), ptrs.as_ptr(), lens.as_ptr(), context) };
+    }
+    Ok(())
+}
+
+fn scan(pid: Pid, callback: PortCallback, context: *mut c_void) -> Result<(), c_int> {
+    let uid = unsafe { getuid() };
+    let mut fds = RawBuf::new();
+    // Single heap-allocated 4 KiB path buffer shared across all scanned PIDs.
+    let mut path_buf = RawBuf::<[u8; PROC_PIDPATHINFO_MAXSIZE]>::new();
+    if !path_buf.reserve_total(1) {
+        return Err(ENOMEM);
+    }
+    let path_ref = unsafe { &mut *path_buf.as_mut_ptr() };
+    path_ref[0] = 0;
+
+    if pid != 0 {
+        return scan_pid(pid, uid, &mut fds, path_ref, callback, context);
+    }
+    let mut pids = RawBuf::new();
+    user_pids(uid, &mut pids)?;
+    for &p in pids.as_slice() {
+        if p > 0
+            && let Err(error @ (ENOMEM | EOVERFLOW)) =
+                scan_pid(p, uid, &mut fds, path_ref, callback, context)
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_ports_scan(
+    pid: Pid,
+    callback: Option<PortCallback>,
+    context: *mut c_void,
+) -> c_int {
+    match callback {
+        Some(callback) if pid >= 0 => scan(pid, callback, context).err().unwrap_or(0),
+        _ => EINVAL,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipv6_scope_prefers_the_embedded_interface() {
+        let mut out = [0u8; ADDRESS_SIZE];
+        let mut link_local = [0u8; 16];
+        link_local[..4].copy_from_slice(&[0xfe, 0x80, 0, 7]);
+        link_local[15] = 1;
+        let len = format_address(AF_INET6, link_local, 9, &mut out).unwrap();
+        assert_eq!(&out[..len], b"fe80::1%7");
+        assert_eq!(out[len], 0);
+
+        link_local[3] = 0;
+        let len = format_address(AF_INET6, link_local, 9, &mut out).unwrap();
+        assert_eq!(&out[..len], b"fe80::1%9");
+        assert_eq!(out[len], 0);
+    }
+
+    #[test]
+    fn ipv4_and_loopback_fast_paths() {
+        let mut out = [0u8; ADDRESS_SIZE];
+        let mut v4 = [0u8; 16];
+        let len = format_address(AF_INET, v4, 0, &mut out).unwrap();
+        assert_eq!(&out[..len], b"0.0.0.0");
+        v4[12..16].copy_from_slice(&[192, 168, 10, 254]);
+        let len = format_address(AF_INET, v4, 0, &mut out).unwrap();
+        assert_eq!(&out[..len], b"192.168.10.254");
+    }
+}

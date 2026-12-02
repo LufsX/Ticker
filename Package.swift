@@ -8,14 +8,18 @@ let package = Package(
         .executable(name: "Ticker", targets: ["Ticker"])
     ],
     targets: [
-        .target(name: "TickerHardware", linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("CoreFoundation")]),
         .executableTarget(
             name: "Ticker",
-            dependencies: ["TickerHardware"],
             path: "Sources/Ticker",
             swiftSettings: [
                 .swiftLanguageMode(.v5),
-                .unsafeFlags(["-wmo"], .when(configuration: .release))
+                .enableExperimentalFeature("Extern"),
+                .unsafeFlags(["-wmo", "-Osize"], .when(configuration: .release))
+            ],
+            linkerSettings: [
+                .linkedFramework("IOKit"),
+                .linkedFramework("CoreFoundation"),
+                .unsafeFlags(["-Xlinker", "-dead_strip", "-Xlinker", "-no_exported_symbols"], .when(configuration: .release))
             ]
         )
     ]

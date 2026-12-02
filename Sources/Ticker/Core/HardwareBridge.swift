@@ -1,0 +1,44 @@
+import Darwin
+
+typealias TickerPortCallback = @convention(c) (
+    UnsafePointer<UInt64>?,
+    UnsafePointer<UnsafePointer<UInt8>?>?,
+    UnsafePointer<Int>?,
+    UnsafeMutableRawPointer?
+) -> Void
+
+@_extern(c, "ticker_report_create")
+func ticker_report_create() -> UnsafeMutableRawPointer?
+
+@_extern(c, "ticker_report_read")
+func ticker_report_read(_ handle: UnsafeMutableRawPointer?, _ out: UnsafeMutablePointer<Double>)
+
+@_extern(c, "ticker_report_reset")
+func ticker_report_reset(_ handle: UnsafeMutableRawPointer?)
+
+@_extern(c, "ticker_report_destroy")
+func ticker_report_destroy(_ handle: UnsafeMutableRawPointer?)
+
+@_extern(c, "ticker_thermal_create")
+func ticker_thermal_create() -> UnsafeMutableRawPointer?
+
+@_extern(c, "ticker_thermal_read")
+func ticker_thermal_read(_ handle: UnsafeMutableRawPointer?, _ out: UnsafeMutablePointer<Double>) -> Int32
+
+@_extern(c, "ticker_thermal_destroy")
+func ticker_thermal_destroy(_ handle: UnsafeMutableRawPointer?)
+
+@_extern(c, "ticker_ports_scan")
+func ticker_ports_scan(_ pid: Int32, _ callback: TickerPortCallback?, _ context: UnsafeMutableRawPointer?) -> Int32
+
+@_extern(c, "ticker_process_cwd")
+func ticker_process_cwd(_ pid: Int32, _ start: UInt64, _ buffer: UnsafeMutablePointer<CChar>?, _ size: Int) -> Int32
+
+@_extern(c, "ticker_process_alive")
+func ticker_process_alive(_ pid: Int32, _ start: UInt64) -> Bool
+
+@_extern(c, "ticker_process_protected")
+func ticker_process_protected(_ pid: Int32, _ start: UInt64) -> Bool
+
+@_extern(c, "ticker_process_signal")
+func ticker_process_signal(_ pid: Int32, _ start: UInt64, _ force: Bool) -> Int32

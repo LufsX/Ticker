@@ -7,3 +7,5 @@ Ticker.app/
 bench-*.txt
 
 .vscode/
+/Sources/TickerHardware/target/
+/Scripts/target/

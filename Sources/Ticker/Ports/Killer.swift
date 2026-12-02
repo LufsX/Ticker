@@ -1,5 +1,4 @@
 import Foundation
-import TickerHardware
 
 enum Killer {
     static func signal(pid: Int32, start: UInt64, force: Bool) throws {

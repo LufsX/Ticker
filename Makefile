@@ -1,22 +1,55 @@
-APP      := Ticker.app
-BIN      := .build/release/Ticker
-PLIST    := Resources/Info.plist
+APP        := Ticker.app
+BIN        := .build/release/Ticker
+PLIST      := Resources/Info.plist
+CARGO      ?= cargo
+RUSTC      ?= rustc
+HARDWARE   := Sources/TickerHardware
+SCRIPTS    := Scripts
+RUST_OUT   := .build/hardware
+SCRIPT_OUT := .build/scripts
+RUST_LIB   := $(RUST_OUT)/release/libticker_hardware.a
+SCRIPT_BIN := $(SCRIPT_OUT)/release/ticker-scripts
+RUSTFLAGS_HW := -C force-unwind-tables=no -C symbol-mangling-version=v0
 export TMPDIR := $(CURDIR)/.build/tmp
 export CLANG_MODULE_CACHE_PATH := $(CURDIR)/.build/ModuleCache
 export SWIFTPM_MODULECACHE_OVERRIDE := $(CLANG_MODULE_CACHE_PATH)
 
-.PHONY: all build bundle run stop bench clean
+.PHONY: all hardware scripts hardware-check build bundle run stop bench clean probe release-local release-sign release-notarize appcast
 
 all: bundle
 
-build:
+hardware:
 	@mkdir -p "$(TMPDIR)"
-	@swift build -c release --cache-path .build/cache --config-path .build/config --security-path .build/security --manifest-cache local
+	@MACOSX_DEPLOYMENT_TARGET=14.0 RUSTFLAGS="$(RUSTFLAGS_HW)" $(CARGO) build --release --offline --locked \
+		--manifest-path "$(HARDWARE)/Cargo.toml" --target-dir "$(RUST_OUT)"
+
+scripts:
+	@mkdir -p "$(TMPDIR)"
+	@MACOSX_DEPLOYMENT_TARGET=14.0 $(CARGO) build --release --offline --locked \
+		--manifest-path "$(SCRIPTS)/Cargo.toml" --target-dir "$(SCRIPT_OUT)"
+
+build: hardware scripts
+	@# SwiftPM tracks changes to linker arguments, so include the archive digest in the symlink name.
+	@digest=$$("$(SCRIPT_BIN)" sha256 "$(RUST_LIB)") && \
+		archive="$(CURDIR)/$(RUST_OUT)/libticker_hardware-$$digest.a" && \
+		ln -sfn "release/libticker_hardware.a" "$$archive" && \
+		swift build -c release -Xlinker "$$archive" \
+			--cache-path .build/cache --config-path .build/config --security-path .build/security --manifest-cache local
 	@printf 'built %s\n' "$(BIN)"
+
+hardware-check: hardware scripts
+	@mkdir -p "$(RUST_OUT)/checks"
+	@$(CARGO) test --offline --locked --manifest-path "$(HARDWARE)/Cargo.toml" --target-dir "$(RUST_OUT)"
+	@$(CARGO) test --offline --locked --manifest-path "$(SCRIPTS)/Cargo.toml" --target-dir "$(SCRIPT_OUT)"
+	@for name in ports report thermal killer; do \
+		$(RUSTC) --edition 2024 -O -D warnings "docs/spikes/$$name-smoke.rs" \
+			-L "$(RUST_OUT)/release" -lticker_hardware -lframework=IOKit -lframework=CoreFoundation \
+			-C link-arg=-Wl,-dead_strip -o "$(RUST_OUT)/checks/$$name" && "$(RUST_OUT)/checks/$$name" || exit; \
+	done
 
 bundle: build
 	@rm -rf $(APP)
-	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
+	@mkdir -p $(APP)/Contents/MacOS
 	@cp $(PLIST) $(APP)/Contents/Info.plist
 	@cp $(BIN) $(APP)/Contents/MacOS/Ticker
 	@strip -x $(APP)/Contents/MacOS/Ticker
@@ -33,8 +66,8 @@ stop:
 	@-pkill -x Ticker 2>/dev/null
 	@echo stopped
 
-bench: bundle
-	@bash Scripts/bench.sh
+bench: bundle scripts
+	@"$(SCRIPT_BIN)" bench $(BENCH_SECONDS)
 
 clean:
 	@rm -rf .build $(APP)
@@ -42,12 +75,14 @@ clean:
 probe: build
 	@$(BIN) --sample 5 1000
 
-.PHONY: release-local release-sign release-notarize
-release-local:
-	@bash Scripts/release.sh local
+release-local: scripts
+	@"$(SCRIPT_BIN)" release local
 
-release-sign:
-	@bash Scripts/release.sh signed
+release-sign: scripts
+	@"$(SCRIPT_BIN)" release signed
 
-release-notarize:
-	@bash Scripts/release.sh notarize
+release-notarize: scripts
+	@"$(SCRIPT_BIN)" release notarize
+
+appcast: scripts
+	@"$(SCRIPT_BIN)" appcast --url "$(URL)" --signature "$(SIGNATURE)"
