@@ -1,203 +1,1427 @@
+import AppKit
 import SwiftUI
 
-/// Change individual fields so documents from newer versions retain their extra keys.
-struct SettingsCollection: View {
-    let key: String
-    @Binding var value: Any
-    @State private var newMetric = "cpu.usage"
-    private typealias Entry = [String: Any]
-    private static let cards = ["cpu", "gpu", "memory", "swap", "network", "thermal", "disk", "battery", "fan"]
-    private static let metrics = (Array(ConfigFile.metrics) + (0..<ProcessInfo.processInfo.processorCount).map { "cpu.core.\($0)" }).sorted()
-    private static let families = NSFontManager.shared.availableFontFamilies.sorted()
+// MARK: - Menu Bar Items Editor (Drag Reorder + Expandable Style Inspector)
 
-    private func read<T>(_ fallback: T) -> T {
-        value as? T ?? fallback
+struct MenuBarItemsEditor: View {
+    @Binding var value: Any
+    let isStacked: Bool
+
+    @State private var rowIDs: [UUID] = []
+    @State private var expandedID: UUID?
+    @State private var dropTargetID: UUID?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private typealias Entry = [String: Any]
+    private static let quickMetrics = ["cpu.usage", "gpu.usage", "mem.pct", "temp.cpu", "power.total", "net.up", "net.down", "battery.pct", "disk.free"]
+
+    private var rows: [Entry] { value as? [Entry] ?? [] }
+
+    private func resolvedIDs(for count: Int) -> [UUID] {
+        if rowIDs.count == count { return rowIDs }
+        if rowIDs.count > count { return Array(rowIDs.prefix(count)) }
+        return rowIDs + (0..<(count - rowIDs.count)).map { _ in UUID() }
     }
-    private func write(_ value: Any) {
-        self.value = value
+
+    private func syncIDs(for count: Int) {
+        if rowIDs.count != count { rowIDs = resolvedIDs(for: count) }
     }
-    private func entries<T>(_ fallback: [T], at i: Int, update: (inout T) -> Void) {
-        var array = read(fallback)
-        guard array.indices.contains(i) else { return }
-        update(&array[i]); write(array)
+
+    private func write(_ next: [Entry]) {
+        value = next
     }
-    private func field<T>(_ i: Int, _ name: String, _ fallback: T) -> Binding<T> {
-        Binding(get: {
-            let rows = read([Entry]()); return rows.indices.contains(i) ? rows[i][name] as? T ?? fallback : fallback
-        }, set: { value in entries([Entry](), at: i) { $0[name] = value } })
+
+    private func mutate(at index: Int, _ body: (inout Entry) -> Void) {
+        var copy = rows
+        guard copy.indices.contains(index) else { return }
+        body(&copy[index])
+        write(copy)
     }
-    private func actions<T>(_ i: Int, _ array: [T]) -> some View {
-        HStack(spacing: 6) {
-            Button { var a = array; a.swapAt(i, i-1); write(a) } label: { Image(systemName: "arrow.up") }.disabled(i == 0).help("上移")
-            Button { var a = array; a.swapAt(i, i+1); write(a) } label: { Image(systemName: "arrow.down") }.disabled(i+1 == array.count).help("下移")
-            Button { var a = array; a.remove(at: i); write(a) } label: { Image(systemName: "minus.circle") }.help("移除")
-        }.buttonStyle(.borderless)
-    }
-    private func metricPicker(_ label: String, _ selection: Binding<String>) -> some View {
-        Picker(label, selection: selection) {
-            ForEach(Self.metrics.contains(selection.wrappedValue) ? Self.metrics : Self.metrics + [selection.wrappedValue], id: \.self) { Text(MetricFormat.label($0).name).tag($0) }
+
+    private func moveItem(from source: Int, to destination: Int) {
+        var copy = rows
+        var ids = resolvedIDs(for: copy.count)
+        guard copy.indices.contains(source), copy.indices.contains(destination), source != destination else { return }
+        let moved = copy.remove(at: source)
+        let movedID = ids.remove(at: source)
+        copy.insert(moved, at: destination)
+        ids.insert(movedID, at: destination)
+        withAnimation(PanelMotion.reorder(reduced: reduced)) {
+            rowIDs = ids
+            write(copy)
         }
     }
-    private func metricSelection(_ i: Int, menu: Bool) -> Binding<String> {
-        let metric = field(i, "metric", "cpu.usage")
-        return Binding(get: { metric.wrappedValue }, set: { newKey in
-            entries([Entry](), at: i) { row in
-                if menu, let oldKey = row["metric"] as? String, let template = row["template"] as? String {
-                    let old = Config.Menu.Item(metric: oldKey, template: template)
-                    let standard = MetricFormat.menuTemplate(for: oldKey)
-                    let nativeUnit = MetricFormat.parts(oldKey, 0).1
-                    if old.displayTemplate == standard || template == "{v}" + nativeUnit ||
-                        (MetricFormat.isNetworkRate(oldKey) && template == standard.replacingOccurrences(of: " {u}", with: "{u}")) {
-                        row.removeValue(forKey: "template")
-                    }
-                }
-                if let unit = row["unit"] as? String, !MetricFormat.unitChoices(for: newKey).contains(unit) {
-                    row.removeValue(forKey: "unit")
-                }
-                row["metric"] = newKey
-            }
-        })
-    }
-    private func optionalField<T: Equatable>(_ i: Int, _ name: String, inherit: T) -> Binding<T> {
-        Binding(get: { field(i, name, inherit).wrappedValue }, set: { selection in
-            entries([Entry](), at: i) { $0[name] = selection == inherit ? nil : selection }
-        })
+
+    private func removeItem(at index: Int) {
+        var copy = rows
+        var ids = resolvedIDs(for: copy.count)
+        guard copy.indices.contains(index) else { return }
+        let removedID = ids[index]
+        withAnimation(PanelMotion.reorder(reduced: reduced)) {
+            copy.remove(at: index)
+            ids.remove(at: index)
+            if expandedID == removedID { expandedID = nil }
+            rowIDs = ids
+            write(copy)
+        }
     }
 
-    @ViewBuilder private func appearance(_ i: Int, _ row: Entry) -> some View {
-        let key = row["metric"] as? String ?? ""
-        let label = MetricFormat.label(key)
-        let units = MetricFormat.unitChoices(for: key)
-        let template = field(i, "template", MetricFormat.menuTemplate(for: key))
-        DisclosureGroup("样式与格式") {
-            Toggle("自定义底部标签", isOn: Binding(get: { row["label"] != nil }, set: { enabled in
-                entries([Entry](), at: i) { $0["label"] = enabled ? label.caption : nil }
-            })).accessibilityLabel("自定义底部标签")
-            if row["label"] != nil {
-                TextField("底部标签", text: field(i, "label", ""), prompt: Text("留空隐藏"))
-            }
-            let face = optionalField(i, "fontName", inherit: "")
-            Picker("字体", selection: face) {
-                Text("跟随默认字体").tag("")
-                Text("系统常规").tag("System-Regular")
-                Text("系统粗体").tag("System-Bold")
-                ForEach(Self.families, id: \.self) { Text($0).tag($0) }
-                if !["", "System-Regular", "System-Bold"].contains(face.wrappedValue), !Self.families.contains(face.wrappedValue) {
-                    Text(face.wrappedValue).tag(face.wrappedValue)
+    private func duplicateItem(at index: Int) {
+        var copy = rows
+        var ids = resolvedIDs(for: copy.count)
+        guard copy.indices.contains(index) else { return }
+        let newID = UUID()
+        withAnimation(PanelMotion.reorder(reduced: reduced)) {
+            copy.insert(copy[index], at: index + 1)
+            ids.insert(newID, at: index + 1)
+            rowIDs = ids
+            expandedID = newID
+            write(copy)
+        }
+    }
+
+    private func addMetric(_ key: String) {
+        var ids = resolvedIDs(for: rows.count)
+        let newID = UUID()
+        ids.append(newID)
+        withAnimation(PanelMotion.reorder(reduced: reduced)) {
+            rowIDs = ids
+            write(rows + [["metric": key]])
+            expandedID = newID
+        }
+    }
+
+    private func metricBinding(at index: Int) -> Binding<String> {
+        Binding(
+            get: { rows.indices.contains(index) ? rows[index]["metric"] as? String ?? "cpu.usage" : "cpu.usage" },
+            set: { newKey in
+                mutate(at: index) { row in
+                    if let oldKey = row["metric"] as? String, let template = row["template"] as? String {
+                        let old = Config.Menu.Item(metric: oldKey, template: template)
+                        let standard = MetricFormat.menuTemplate(for: oldKey)
+                        let nativeUnit = MetricFormat.parts(oldKey, 0).1
+                        if old.displayTemplate == standard || template == "{v}" + nativeUnit ||
+                            (MetricFormat.isNetworkRate(oldKey) && template == standard.replacingOccurrences(of: " {u}", with: "{u}")) {
+                            row.removeValue(forKey: "template")
+                        }
+                    }
+                    if let unit = row["unit"] as? String, !MetricFormat.unitChoices(for: newKey).contains(unit) {
+                        row.removeValue(forKey: "unit")
+                    }
+                    row["metric"] = newKey
                 }
             }
-            let pointSize = optionalField(i, "fontSize", inherit: 0.0)
-            Picker("字号", selection: pointSize) {
-                Text("跟随默认字号").tag(0.0)
-                ForEach(6...16, id: \.self) { Text("\($0) pt").tag(Double($0)) }
-                if pointSize.wrappedValue.rounded() != pointSize.wrappedValue {
-                    Text("\(pointSize.wrappedValue.formatted()) pt").tag(pointSize.wrappedValue)
+        )
+    }
+
+    var body: some View {
+        let currentRows = rows
+        let ids = resolvedIDs(for: currentRows.count)
+        let existingMetrics = Set(currentRows.compactMap { $0["metric"] as? String })
+        let suggested = Self.quickMetrics.filter { !existingMetrics.contains($0) }.prefix(4)
+
+        VStack(alignment: .leading, spacing: 6) {
+            if currentRows.isEmpty {
+                EmptyStateView(
+                    icon: "menubar.rectangle",
+                    title: "菜单栏暂无显示项目",
+                    detail: "点击下方按钮添加要常驻显示的系统指标"
+                )
+            } else {
+                ForEach(Array(zip(ids, currentRows.indices)), id: \.0) { rowID, i in
+                    itemCard(i, id: rowID, row: currentRows[i], total: currentRows.count)
+                        .zIndex(expandedID == rowID || dropTargetID == rowID ? 2 : 0)
+                        .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.96)))
+                        .draggable(rowID.uuidString) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "line.3.horizontal")
+                                Text(MetricFormat.label(currentRows[i]["metric"] as? String ?? "").name)
+                            }
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .scaleEffect(0.82)
+                        }
+                        .dropDestination(for: String.self) { payloads, _ in
+                            dropTargetID = nil
+                            guard let payload = payloads.first,
+                                  let sourceID = UUID(uuidString: payload),
+                                  let source = resolvedIDs(for: rows.count).firstIndex(of: sourceID),
+                                  let dest = resolvedIDs(for: rows.count).firstIndex(of: rowID) else { return false }
+                            moveItem(from: source, to: dest)
+                            return true
+                        } isTargeted: { targeted in
+                            dropTargetID = targeted ? rowID : (dropTargetID == rowID ? nil : dropTargetID)
+                        }
                 }
-            }.help("双行布局中，有底部标签的读数最高 12 pt，合并显示的网速最高 10 pt。")
-            if let native = units.first {
-                Picker("显示单位", selection: Binding(get: { row["unit"] as? String ?? native }, set: { selected in
-                    entries([Entry](), at: i) { entry in
-                        let old = entry["unit"] as? String ?? native
-                        var format = template.wrappedValue
-                        for token in ["{v}", "{min}", "{max}"] {
-                            for space in ["", " "] {
-                                format = format.replacingOccurrences(of: token + space + old, with: token + space + "{u}")
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    addMetric("cpu.usage")
+                } label: {
+                    Label("添加项目", systemImage: "plus.circle.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                if !suggested.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(Array(suggested), id: \.self) { key in
+                                Button("+ \(MetricFormat.label(key).caption)") {
+                                    addMetric(key)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .help("快速添加 \(MetricFormat.label(key).name)")
                             }
                         }
-                        entry["template"] = format
-                        entry["unit"] = selected == native ? nil : selected
                     }
-                })) { ForEach(units, id: \.self) { Text($0).tag($0) } }
+                }
             }
+            .padding(.top, 2)
+        }
+        .onAppear { syncIDs(for: currentRows.count) }
+        .onChange(of: currentRows.count) { _, newCount in syncIDs(for: newCount) }
+    }
+
+    private func itemCard(_ i: Int, id rowID: UUID, row: Entry, total: Int) -> some View {
+        let key = row["metric"] as? String ?? ""
+        let info = MetricFormat.label(key)
+        let expanded = expandedID == rowID
+        let hasSpark = row["sparkline"] as? Bool == true
+        let template = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate
+        let customLabel = row["label"] as? String
+        let customUnit = row["unit"] as? String
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                    .help("拖拽调整顺序")
+
+                Circle()
+                    .fill(TickerMeta.metricColor(for: key))
+                    .frame(width: 7, height: 7)
+
+                Button {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                        expandedID = expanded ? nil : rowID
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(info.name)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        StatusPill(text: template, color: .secondary)
+                        if let customUnit { StatusPill(text: customUnit, color: .blue) }
+                        if let customLabel {
+                            StatusPill(text: customLabel.isEmpty ? "无标签" : customLabel, color: .teal)
+                        }
+                        if hasSpark {
+                            StatusPill(text: "曲线", color: .purple)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                HStack(spacing: 3) {
+                    iconButton("chevron.up", help: "上移", disabled: i == 0) { moveItem(from: i, to: i - 1) }
+                    iconButton("chevron.down", help: "下移", disabled: i + 1 == total) { moveItem(from: i, to: i + 1) }
+                    iconButton("doc.on.doc", help: "复制项目") { duplicateItem(at: i) }
+                    iconButton("trash", help: "移除项目", destructive: true) { removeItem(at: i) }
+                    Button {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            expandedID = expanded ? nil : rowID
+                        }
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(expanded ? Color.accentColor : Color.secondary)
+                            .frame(width: 22, height: 22)
+                            .background(expanded ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.plain)
+                    .help(expanded ? "收起样式设置" : "展开样式与格式")
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+
+            StagedDisclosure(isExpanded: expanded) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Divider().opacity(0.5).padding(.horizontal, 9)
+                    itemInspector(i, row: row)
+                        .padding(10)
+                }
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.9) : Color(nsColor: .controlBackgroundColor).opacity(0.5))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(
+                    dropTargetID == rowID ? Color.accentColor : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.08)),
+                    lineWidth: dropTargetID == rowID ? 1.5 : 0.75
+                )
+        )
+    }
+
+    @ViewBuilder
+    private func itemInspector(_ i: Int, row: Entry) -> some View {
+        let key = row["metric"] as? String ?? ""
+        let labelMeta = MetricFormat.label(key)
+        let units = MetricFormat.unitChoices(for: key)
+        let currentTemplate = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate
+
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
-                TextField("显示格式", text: Binding(get: {
-                Config.Menu.Item(metric: key, template: template.wrappedValue).displayTemplate
-                }, set: { template.wrappedValue = $0 }))
-                if row["template"] != nil {
-                    Button("恢复指标格式") { entries([Entry](), at: i) { $0.removeValue(forKey: "template") } }
+                Text("监控指标")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 68, alignment: .leading)
+                CategorizedMetricPicker(label: "监控指标", selection: metricBinding(at: i))
+                    .labelsHidden()
+                Spacer()
+                if let native = units.first {
+                    Picker("单位", selection: Binding(
+                        get: { row["unit"] as? String ?? native },
+                        set: { selected in
+                            mutate(at: i) { entry in
+                                let old = entry["unit"] as? String ?? native
+                                var format = entry["template"] as? String ?? MetricFormat.menuTemplate(for: key)
+                                for token in ["{v}", "{min}", "{max}"] {
+                                    for space in ["", " "] {
+                                        format = format.replacingOccurrences(of: token + space + old, with: token + space + "{u}")
+                                    }
+                                }
+                                entry["template"] = format
+                                entry["unit"] = selected == native ? nil : selected
+                            }
+                        }
+                    )) {
+                        ForEach(units, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 96)
                 }
             }
-            Text("{v} 数值　{u} 单位　{min} 最低　{max} 最高").font(.caption).foregroundStyle(.secondary)
-            Toggle("迷你曲线", isOn: field(i, "sparkline", false))
-            if row["sparkline"] as? Bool == true {
-                TextField("曲线宽度", value: field(i, "sparkWidth", 24.0), format: .number)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text("显示格式")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 68, alignment: .leading)
+                    TextField("例如 {v}{u}", text: Binding(
+                        get: { currentTemplate },
+                        set: { newText in mutate(at: i) { $0["template"] = newText } }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5).monospaced())
+                    if row["template"] != nil {
+                        Button("恢复默认") {
+                            mutate(at: i) { $0.removeValue(forKey: "template") }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                HStack(spacing: 4) {
+                    Text("插入占位符")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 68, alignment: .leading)
+                    ForEach([("{v}", "值"), ("{u}", "单位"), ("{min}", "低"), ("{max}", "高")], id: \.0) { token, desc in
+                        Button {
+                            mutate(at: i) { entry in
+                                let base = entry["template"] as? String ?? MetricFormat.menuTemplate(for: key)
+                                entry["template"] = base + token
+                            }
+                        } label: {
+                            Text("\(token) \(desc)")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+            }
+
+            if isStacked {
+                HStack(spacing: 8) {
+                    Text("底部标签")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 68, alignment: .leading)
+                    Toggle("自定义", isOn: Binding(
+                        get: { row["label"] != nil },
+                        set: { enabled in mutate(at: i) { $0["label"] = enabled ? labelMeta.caption : nil } }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    if row["label"] != nil {
+                        TextField("留空可隐藏标签", text: Binding(
+                            get: { row["label"] as? String ?? "" },
+                            set: { text in mutate(at: i) { $0["label"] = text } }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5))
+                    } else {
+                        Text("默认：\(MetricFormat.isNetworkRate(key) ? "与相邻网速合并" : labelMeta.caption)")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text("字体覆写")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 68, alignment: .leading)
+                let fontName = row["fontName"] as? String ?? ""
+                FontFamilyPicker(
+                    selection: Binding(
+                        get: { fontName },
+                        set: { picked in mutate(at: i) { $0["fontName"] = picked.isEmpty ? nil : picked } }
+                    ),
+                    allowInherit: true
+                )
+
+                let fontSize = row["fontSize"] as? Double ?? 0.0
+                Picker("字号", selection: Binding(
+                    get: { fontSize },
+                    set: { picked in mutate(at: i) { $0["fontSize"] = picked == 0 ? nil : picked } }
+                )) {
+                    Text("跟随默认").tag(0.0)
+                    ForEach(6...16, id: \.self) { Text("\($0) pt").tag(Double($0)) }
+                    if fontSize != 0 && fontSize.rounded() != fontSize {
+                        Text("\(fontSize.formatted()) pt").tag(fontSize)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 96)
+                .help("双行布局中，带底部标签最高 12 pt，合并网速最高 10 pt")
+            }
+
+            HStack(spacing: 8) {
+                Text("迷你曲线")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 68, alignment: .leading)
+                let sparkOn = row["sparkline"] as? Bool == true
+                Toggle("显示趋势曲线", isOn: Binding(
+                    get: { sparkOn },
+                    set: { on in mutate(at: i) { $0["sparkline"] = on } }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                if sparkOn {
+                    Spacer(minLength: 4)
+                    let widthVal = row["sparkWidth"] as? Double ?? 24.0
+                    Slider(value: Binding(
+                        get: { min(64, max(8, widthVal)) },
+                        set: { v in mutate(at: i) { $0["sparkWidth"] = v.rounded() } }
+                    ), in: 8...64, step: 2)
+                    .frame(width: 84)
+                    Text("\(Int(widthVal.rounded())) pt")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, alignment: .trailing)
+                }
             }
         }
     }
-    private var itemRows: some View {
-        let rows = read([Entry]()), menu = key == "menubar.items"
-        return VStack(alignment: .leading, spacing: 8) {
-            ForEach(rows.indices, id: \.self) { i in
-                HStack { metricPicker("指标", metricSelection(i, menu: menu)); actions(i, rows) }
-                if menu {
-                    appearance(i, rows[i])
-                } else {
-                    Picker("条件", selection: field(i, "op", ">")) { ForEach([">", ">=", "==", "!=", "<=", "<"], id: \.self) { Text($0) } }
-                    TextField("触发值", text: Binding(get: { String(describing: rows[i]["value"] ?? "") }, set: { text in
-                        entries([Entry](), at: i) { $0["value"] = Double(text).map { $0 as Any } ?? text }
-                    }))
-                    TextField("持续秒数", value: field(i, "for", 0.0), format: .number)
-                }
-                Divider()
-            }
-            Button(menu ? "添加显示项目" : "添加通知规则") {
-                let entry: Entry = menu ? ["metric": "net.up"] : ["metric": "cpu.usage", "op": ">", "value": 90, "for": 30, "action": "notify"]
-                write(rows + [entry])
-            }
+
+    private func iconButton(_ systemName: String, help: String, disabled: Bool = false, destructive: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 10.5))
+                .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : (destructive ? Color.red.opacity(0.8) : Color.secondary))
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(help)
     }
-    private var cardRows: some View {
-        let cards = read([String]())
-        return VStack(alignment: .leading) {
-            ForEach(cards.indices, id: \.self) { i in HStack { Text(cards[i]); Spacer(); actions(i, cards) } }
-            Menu("添加卡片") { ForEach(Self.cards.filter { !cards.contains($0) }, id: \.self) { card in Button(card) { write(cards + [card]) } } }
-        }
+}
+
+// MARK: - Thresholds & Visual Color Picker Editor
+
+struct ThresholdsEditor: View {
+    @Binding var value: Any
+    @State private var newMetric = "temp.cpu"
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private typealias Entry = [String: Any]
+    private var rules: [String: Entry] { value as? [String: Entry] ?? [:] }
+
+    private func write(_ next: [String: Entry]) { value = next }
+
+    private func updateRule(_ metric: String, _ body: (inout Entry) -> Void) {
+        var copy = rules
+        guard var rule = copy[metric] else { return }
+        body(&rule)
+        copy[metric] = rule
+        write(copy)
     }
-    private var numberRows: some View {
-        let numbers = read([Int]())
-        return VStack(alignment: .leading) {
-            ForEach(numbers.indices, id: \.self) { i in
-                HStack {
-                    TextField(key == "ports.excludePorts" ? "端口号" : "秒", value: Binding(get: { numbers[i] }, set: { value in entries([Int](), at: i) { $0 = value } }), format: .number.grouping(.never))
-                    actions(i, numbers)
-                }
-            }
-            Button(key == "ports.excludePorts" ? "添加排除端口" : "添加时间窗口") { write(numbers + [key == "ports.excludePorts" ? 3000 : 60]) }
-        }
-    }
-    private func threshold(_ metric: String, update: (inout Entry) -> Void) {
-        var rules = read([String: Entry]()); guard var rule = rules[metric] else { return }
-        update(&rule); rules[metric] = rule; write(rules)
-    }
-    private var thresholdRows: some View {
-        let rules = read([String: Entry]())
-        return VStack(alignment: .leading, spacing: 6) {
-            ForEach(rules.keys.sorted(), id: \.self) { metric in
-                HStack { Text(MetricFormat.label(metric).name); Spacer(); Button("移除") { var edited = rules; edited.removeValue(forKey: metric); write(edited) } }
-                ForEach(["warn", "crit"], id: \.self) { name in
-                    TextField(name == "warn" ? "警告阈值" : "严重阈值", value: Binding(get: { rules[metric]?[name] as? Double ?? 0 }, set: { value in threshold(metric) { $0[name] = value } }), format: .number)
-                }
-                ForEach(0..<3) { i in
-                    TextField(["正常颜色", "警告颜色", "严重颜色"][i], text: Binding(get: {
-                        let colors = rules[metric]?["colors"] as? [Any] ?? []; return colors.indices.contains(i) ? colors[i] as? String ?? "" : ""
-                    }, set: { color in threshold(metric) {
-                        var colors = $0["colors"] as? [Any] ?? []; while colors.count < 3 { colors.append(NSNull()) }
-                        colors[i] = color.isEmpty ? NSNull() as Any : color; $0["colors"] = colors
-                    } }), prompt: Text("#RRGGBB 或留空跟随系统"))
-                }
-                Divider()
-            }
-            HStack { metricPicker("指标", $newMetric); Button("添加阈值") {
-                var edited = rules; edited[newMetric] = ["warn": 60, "crit": 85, "colors": [NSNull(), "#FF9F0A", "#FF453A"] as [Any]]; write(edited)
-            }.disabled(rules[newMetric] != nil) }
-        }
-    }
+
     var body: some View {
-        switch key {
-        case "menubar.items", "alerts": itemRows
-        case "menubar.thresholds": thresholdRows
-        case "panel.cards", "panel.hiddenCards": cardRows
-        default: numberRows
+        let current = rules
+        let sortedKeys = current.keys.sorted()
+
+        VStack(alignment: .leading, spacing: 8) {
+            if sortedKeys.isEmpty {
+                Text("尚未配置阈值着色规则。添加后，当指标超出警告或严重阈值时，菜单栏文字将自动变色。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(sortedKeys, id: \.self) { metric in
+                    if let rule = current[metric] {
+                        thresholdCard(metric: metric, rule: rule)
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                CategorizedMetricPicker(label: "指标", selection: $newMetric, includeCores: false)
+                    .labelsHidden()
+                    .frame(maxWidth: 190)
+                Button {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                        var edited = current
+                        let defaults: (Double, Double) = newMetric.hasPrefix("temp.") ? (70, 85) : (60, 85)
+                        edited[newMetric] = [
+                            "warn": defaults.0,
+                            "crit": defaults.1,
+                            "colors": [NSNull(), "#FF9F0A", "#FF453A"] as [Any]
+                        ]
+                        write(edited)
+                    }
+                } label: {
+                    Label("添加阈值规则", systemImage: "plus.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(current[newMetric] != nil)
+            }
+        }
+    }
+
+    private func thresholdCard(metric: String, rule: Entry) -> some View {
+        let warn = rule["warn"] as? Double ?? 0
+        let crit = rule["crit"] as? Double ?? 0
+        let invalidOrder = warn > crit
+        let unit = MetricFormat.parts(metric, 0).1
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Circle().fill(TickerMeta.metricColor(for: metric)).frame(width: 7, height: 7)
+                Text(MetricFormat.label(metric).name)
+                    .font(.system(size: 12, weight: .semibold))
+                if !unit.isEmpty {
+                    Text("原始单位：\(unit)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer()
+                Button(role: .destructive) {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                        var edited = rules
+                        edited.removeValue(forKey: metric)
+                        write(edited)
+                    }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red.opacity(0.8))
+                }
+                .buttonStyle(.plain)
+                .help("移除此阈值规则")
+            }
+
+            HStack(spacing: 12) {
+                HStack(spacing: 5) {
+                    Text("警告 ≥").font(.system(size: 11.5)).foregroundStyle(.orange)
+                    TextField("60", value: Binding(
+                        get: { warn },
+                        set: { v in updateRule(metric) { $0["warn"] = v } }
+                    ), format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 72)
+                    .monospacedDigit()
+                }
+                HStack(spacing: 5) {
+                    Text("严重 ≥").font(.system(size: 11.5)).foregroundStyle(.red)
+                    TextField("85", value: Binding(
+                        get: { crit },
+                        set: { v in updateRule(metric) { $0["crit"] = v } }
+                    ), format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 72)
+                    .monospacedDigit()
+                }
+                Spacer()
+            }
+
+            if invalidOrder {
+                Label("警告阈值须小于或等于严重阈值", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                colorSlot(metric: metric, rule: rule, index: 0, title: "正常", defaultHex: "#34C759")
+                colorSlot(metric: metric, rule: rule, index: 1, title: "警告", defaultHex: "#FF9F0A")
+                colorSlot(metric: metric, rule: rule, index: 2, title: "严重", defaultHex: "#FF453A")
+            }
+        }
+        .padding(9)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(invalidOrder ? Color.red.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: 0.75)
+        )
+    }
+
+    private func colorSlot(metric: String, rule: Entry, index: Int, title: String, defaultHex: String) -> some View {
+        let colors = rule["colors"] as? [Any] ?? []
+        let hex = colors.indices.contains(index) ? colors[index] as? String : nil
+
+        func setHex(_ next: String?) {
+            updateRule(metric) { entry in
+                var list = entry["colors"] as? [Any] ?? []
+                while list.count < 3 { list.append(NSNull()) }
+                list[index] = next.map { $0 as Any } ?? NSNull()
+                entry["colors"] = list
+            }
+        }
+
+        return HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, alignment: .leading)
+
+            if let hex {
+                ThresholdColorField(
+                    hex: hex,
+                    fallbackHex: defaultHex,
+                    onChange: { setHex($0) }
+                )
+                .frame(maxWidth: 145)
+            } else {
+                Text("跟随系统")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
+            }
+
+            Spacer(minLength: 4)
+
+            Button(hex == nil ? "自定义颜色" : "恢复默认") {
+                setHex(hex == nil ? defaultHex : nil)
+            }
+            .font(.system(size: 10.5))
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
+        }
+    }
+}
+
+// MARK: - Unified Panel Cards Manager (Order + Visibility)
+
+struct PanelCardsEditor: View {
+    @Binding var cardsValue: Any
+    @Binding var hiddenValue: Any
+    @State private var dropTargetID: String?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var orderedCards: [String] {
+        let configured = cardsValue as? [String] ?? Config.Panel().cards
+        let allKnown = TickerMeta.cards.map(\.id)
+        var seen = Set<String>()
+        var result = configured.filter { seen.insert($0).inserted }
+        for id in allKnown where seen.insert(id).inserted { result.append(id) }
+        return result
+    }
+
+    private var hiddenSet: Set<String> {
+        Set(hiddenValue as? [String] ?? [])
+    }
+
+    private func isVisible(_ id: String) -> Bool {
+        let configured = cardsValue as? [String] ?? Config.Panel().cards
+        return configured.contains(id) && !hiddenSet.contains(id)
+    }
+
+    private func setVisible(_ id: String, _ visible: Bool) {
+        var cards = cardsValue as? [String] ?? Config.Panel().cards
+        var hidden = hiddenValue as? [String] ?? []
+        if visible {
+            if !cards.contains(id) { cards.append(id) }
+            hidden.removeAll { $0 == id }
+        } else {
+            if !cards.contains(id) { cards.append(id) }
+            if !hidden.contains(id) { hidden.append(id) }
+        }
+        withAnimation(PanelMotion.quick(reduced: reduced)) {
+            cardsValue = cards
+            hiddenValue = hidden
+        }
+    }
+
+    private func moveCard(from source: Int, to destination: Int) {
+        var list = orderedCards
+        guard list.indices.contains(source), list.indices.contains(destination), source != destination else { return }
+        let item = list.remove(at: source)
+        list.insert(item, at: destination)
+        // Preserve visibility of cards that were previously omitted from panel.cards by placing them in hiddenCards.
+        let previouslyActive = Set((cardsValue as? [String] ?? Config.Panel().cards))
+        var hidden = hiddenSet
+        for id in list where !previouslyActive.contains(id) {
+            hidden.insert(id)
+        }
+        withAnimation(PanelMotion.reorder(reduced: reduced)) {
+            cardsValue = list
+            hiddenValue = list.filter { hidden.contains($0) }
+        }
+    }
+
+    var body: some View {
+        let list = orderedCards
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(list, id: \.self) { id in
+                let i = list.firstIndex(of: id) ?? 0
+                let meta = TickerMeta.card(id)
+                let visible = isVisible(id)
+                HStack(spacing: 8) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+
+                    Image(systemName: meta.icon)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(visible ? meta.tint : .secondary)
+                        .frame(width: 22, height: 22)
+                        .background((visible ? meta.tint : Color.secondary).opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(meta.title)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(visible ? .primary : .secondary)
+                        if !meta.subtitle.isEmpty {
+                            Text(meta.subtitle)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 2) {
+                        Button { moveCard(from: i, to: i - 1) } label: {
+                            Image(systemName: "chevron.up").font(.system(size: 10)).frame(width: 20, height: 20)
+                        }.buttonStyle(.plain).disabled(i == 0).foregroundStyle(i == 0 ? .quaternary : .secondary)
+                        Button { moveCard(from: i, to: i + 1) } label: {
+                            Image(systemName: "chevron.down").font(.system(size: 10)).frame(width: 20, height: 20)
+                        }.buttonStyle(.plain).disabled(i + 1 == list.count).foregroundStyle(i + 1 == list.count ? .quaternary : .secondary)
+                    }
+
+                    Toggle("", isOn: Binding(get: { visible }, set: { setVisible(id, $0) }))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor).opacity(visible ? 0.65 : 0.30))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(
+                            dropTargetID == id ? Color.accentColor : Color.primary.opacity(visible ? 0.08 : 0.04),
+                            lineWidth: dropTargetID == id ? 1.5 : 0.75
+                        )
+                )
+                .zIndex(dropTargetID == id ? 2 : 0)
+                .draggable(id) {
+                    Label(meta.title, systemImage: meta.icon)
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+                        .scaleEffect(0.82)
+                }
+                .dropDestination(for: String.self) { payloads, _ in
+                    dropTargetID = nil
+                    guard let sourceID = payloads.first,
+                          let source = orderedCards.firstIndex(of: sourceID),
+                          let dest = orderedCards.firstIndex(of: id) else { return false }
+                    moveCard(from: source, to: dest)
+                    return true
+                } isTargeted: { targeted in
+                    dropTargetID = targeted ? id : (dropTargetID == id ? nil : dropTargetID)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Curve Windows Chip Editor
+
+struct CurveWindowsEditor: View {
+    @Binding var value: Any
+    @State private var customSeconds = ""
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private static let presets: [(Int, String)] = [
+        (30, "30 秒"), (60, "1 分钟"), (300, "5 分钟"), (900, "15 分钟"), (3600, "1 小时"), (21600, "6 小时")
+    ]
+
+    private var windows: [Int] { value as? [Int] ?? [60, 300, 3600] }
+
+    private func label(for sec: Int) -> String {
+        if sec < 60 { return "\(sec) 秒" }
+        if sec % 3600 == 0 { return "\(sec / 3600) 小时" }
+        if sec % 60 == 0 { return "\(sec / 60) 分钟" }
+        return "\(sec) 秒"
+    }
+
+    private func add(_ sec: Int) {
+        guard (1...21600).contains(sec), !windows.contains(sec) else { return }
+        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+            value = (windows + [sec]).sorted()
+        }
+    }
+
+    private func remove(_ sec: Int) {
+        guard windows.count > 1 else { return }
+        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+            value = windows.filter { $0 != sec }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            FlowChipRow {
+                ForEach(windows, id: \.self) { sec in
+                    HStack(spacing: 4) {
+                        Text(label(for: sec))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .monospacedDigit()
+                        if windows.count > 1 {
+                            Button { remove(sec) } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.accentColor.opacity(0.13), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 0.75))
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text("快速添加：").font(.caption).foregroundStyle(.secondary)
+                ForEach(Self.presets.filter { !windows.contains($0.0) }, id: \.0) { sec, title in
+                    Button("+ \(title)") { add(sec) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
+            }
+
+            HStack(spacing: 6) {
+                TextField("自定义秒数 (1–21600)", text: $customSeconds)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 155)
+                    .onSubmit(commitCustom)
+                Button("添加", action: commitCustom)
+                    .controlSize(.small)
+                    .disabled(Int(customSeconds).map { !(1...21600).contains($0) || windows.contains($0) } ?? true)
+            }
+        }
+    }
+
+    private func commitCustom() {
+        guard let sec = Int(customSeconds.trimmingCharacters(in: .whitespaces)), (1...21600).contains(sec) else { return }
+        add(sec)
+        customSeconds = ""
+    }
+}
+
+// MARK: - Excluded Ports Chip Editor
+
+struct ExcludedPortsEditor: View {
+    @Binding var value: Any
+    @State private var input = ""
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var ports: [Int] { value as? [Int] ?? [] }
+
+    private func addPort() {
+        guard let port = Int(input.trimmingCharacters(in: .whitespaces)), (0...65535).contains(port) else { return }
+        if !ports.contains(port) {
+            withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                value = (ports + [port]).sorted()
+            }
+        }
+        input = ""
+    }
+
+    private func removePort(_ port: Int) {
+        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+            value = ports.filter { $0 != port }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if ports.isEmpty {
+                Text("未排除任何端口，所有当前用户端口均可见。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                FlowChipRow {
+                    ForEach(ports, id: \.self) { port in
+                        HStack(spacing: 4) {
+                            Text(":\(port)")
+                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            Button { removePort(port) } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                TextField("输入端口号 (0–65535)", text: $input)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 165)
+                    .onSubmit(addPort)
+                Button("添加排除", action: addPort)
+                    .controlSize(.small)
+                    .disabled(Int(input.trimmingCharacters(in: .whitespaces)).map { !(0...65535).contains($0) } ?? true)
+            }
+        }
+    }
+}
+
+// MARK: - Alerts Rule Cards Editor
+
+struct AlertsEditor: View {
+    @Binding var value: Any
+    @State private var rowIDs: [UUID] = []
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private typealias Entry = [String: Any]
+    private var rules: [Entry] { value as? [Entry] ?? [] }
+
+    private func resolvedIDs(for count: Int) -> [UUID] {
+        if rowIDs.count == count { return rowIDs }
+        if rowIDs.count > count { return Array(rowIDs.prefix(count)) }
+        return rowIDs + (0..<(count - rowIDs.count)).map { _ in UUID() }
+    }
+
+    private func mutate(at i: Int, _ body: (inout Entry) -> Void) {
+        var copy = rules
+        guard copy.indices.contains(i) else { return }
+        body(&copy[i])
+        value = copy
+    }
+
+    private func remove(at i: Int) {
+        var copy = rules
+        var ids = resolvedIDs(for: copy.count)
+        guard copy.indices.contains(i) else { return }
+        withAnimation(PanelMotion.reorder(reduced: reduced)) {
+            copy.remove(at: i)
+            ids.remove(at: i)
+            rowIDs = ids
+            value = copy
+        }
+    }
+
+    private func summary(for row: Entry) -> String {
+        let metric = row["metric"] as? String ?? "cpu.usage"
+        let op = row["op"] as? String ?? ">"
+        let rawVal = row["value"]
+        let valStr: String
+        if metric == "mem.pressure", let text = rawVal as? String {
+            switch text.lowercased() {
+            case "normal": valStr = "正常"
+            case "warning": valStr = "警告"
+            case "critical": valStr = "严重"
+            default: valStr = text
+            }
+        } else {
+            let unit = MetricFormat.parts(metric, 0).1
+            valStr = "\(rawVal ?? "")\(unit.isEmpty ? "" : " " + unit)"
+        }
+        let duration = row["for"] as? Double ?? 0
+        let suffix = duration > 0 ? " 持续 \(Int(duration.rounded())) 秒" : ""
+        return "当 \(MetricFormat.label(metric).name) \(op) \(valStr)\(suffix)时通知"
+    }
+
+    var body: some View {
+        let list = rules
+        let ids = resolvedIDs(for: list.count)
+        VStack(alignment: .leading, spacing: 8) {
+            if list.isEmpty {
+                EmptyStateView(
+                    icon: "bell.slash",
+                    title: "尚未设置告警规则",
+                    detail: "当 CPU、温度或内存压力超过阈值时自动发出系统通知"
+                )
+            } else {
+                ForEach(Array(zip(ids, list.indices)), id: \.0) { _, i in
+                    let row = list[i]
+                    let metric = row["metric"] as? String ?? "cpu.usage"
+                    let isPressure = metric == "mem.pressure"
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "bell.badge.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.orange)
+                            Text(summary(for: row))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(2)
+                            Spacer()
+                            Button(role: .destructive) { remove(at: i) } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.red.opacity(0.8))
+                            }
+                            .buttonStyle(.plain)
+                            .help("删除规则")
+                        }
+
+                        HStack(spacing: 6) {
+                            CategorizedMetricPicker(label: "指标", selection: Binding(
+                                get: { metric },
+                                set: { next in
+                                    mutate(at: i) { entry in
+                                        entry["metric"] = next
+                                        if next == "mem.pressure" {
+                                            entry["op"] = "=="
+                                            entry["value"] = "critical"
+                                        } else if entry["value"] is String {
+                                            entry["op"] = ">"
+                                            entry["value"] = 85.0
+                                        }
+                                    }
+                                }
+                            ))
+                            .labelsHidden()
+                            .frame(maxWidth: 165)
+
+                            Picker("条件", selection: Binding(
+                                get: { row["op"] as? String ?? ">" },
+                                set: { op in mutate(at: i) { $0["op"] = op } }
+                            )) {
+                                ForEach([">", ">=", "==", "!=", "<=", "<"], id: \.self) { Text($0).tag($0) }
+                            }
+                            .labelsHidden()
+                            .frame(width: 62)
+
+                            if isPressure {
+                                Picker("等级", selection: Binding(
+                                    get: { (row["value"] as? String)?.lowercased() ?? "critical" },
+                                    set: { level in mutate(at: i) { $0["value"] = level } }
+                                )) {
+                                    Text("正常").tag("normal")
+                                    Text("警告").tag("warning")
+                                    Text("严重").tag("critical")
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                            } else {
+                                TextField("触发值", text: Binding(
+                                    get: {
+                                        if let num = row["value"] as? Double {
+                                            return num.rounded() == num ? String(Int(num)) : String(num)
+                                        }
+                                        return String(describing: row["value"] ?? "")
+                                    },
+                                    set: { text in
+                                        mutate(at: i) { $0["value"] = Double(text).map { $0 as Any } ?? text }
+                                    }
+                                ))
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 78)
+                                .monospacedDigit()
+                            }
+                            Spacer(minLength: 0)
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("持续时间")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            let dur = row["for"] as? Double ?? 0
+                            TextField("0", value: Binding(
+                                get: { dur },
+                                set: { next in mutate(at: i) { $0["for"] = max(0, next) } }
+                            ), format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 58)
+                            .monospacedDigit()
+                            Stepper("", value: Binding(
+                                get: { dur },
+                                set: { next in mutate(at: i) { $0["for"] = max(0, next) } }
+                            ), in: 0...3600, step: 5)
+                            .labelsHidden()
+                            Text("秒（0 表示立即触发）")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(9)
+                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+                }
+            }
+
+            Button {
+                var ids = resolvedIDs(for: list.count)
+                ids.append(UUID())
+                withAnimation(PanelMotion.reorder(reduced: reduced)) {
+                    rowIDs = ids
+                    let entry: Entry = ["metric": "cpu.usage", "op": ">", "value": 90.0, "for": 30.0, "action": "notify"]
+                    value = list + [entry]
+                }
+            } label: {
+                Label("添加告警规则", systemImage: "plus.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .onAppear { if rowIDs.count != list.count { rowIDs = resolvedIDs(for: list.count) } }
+        .onChange(of: list.count) { _, newCount in if rowIDs.count != newCount { rowIDs = resolvedIDs(for: newCount) } }
+    }
+}
+
+// MARK: - On-Demand Font Family Picker (Avoids Eager 400-Font ATS Catalog Load)
+
+struct FontFamilyPicker: View {
+    @Binding var selection: String
+    var allowInherit: Bool = false
+
+    @State private var showBrowser = false
+    @State private var search = ""
+    @State private var allFamilies: [String] = []
+
+    private static let curated = [
+        "SF Mono", "Menlo", "Monaco", "Helvetica Neue", "Avenir Next", "PingFang SC", "DIN Alternate"
+    ]
+
+    private var presetValues: [String] {
+        var list = ["System-Regular", "System-Bold"] + Self.curated
+        if allowInherit { list.insert("", at: 0) }
+        return list
+    }
+
+    private func displayName(_ value: String) -> String {
+        switch value {
+        case "": return "跟随默认字体"
+        case "System-Regular": return "系统常规"
+        case "System-Bold": return "系统粗体"
+        default: return value
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Picker("字体", selection: $selection) {
+                if allowInherit { Text("跟随默认字体").tag("") }
+                Text("系统常规").tag("System-Regular")
+                Text("系统粗体").tag("System-Bold")
+                Divider()
+                ForEach(Self.curated, id: \.self) { Text($0).tag($0) }
+                if !presetValues.contains(selection), !selection.isEmpty {
+                    Divider()
+                    Text(selection).tag(selection)
+                }
+            }
+            .labelsHidden()
+
+            Button {
+                if allFamilies.isEmpty {
+                    allFamilies = NSFontManager.shared.availableFontFamilies.sorted()
+                }
+                showBrowser.toggle()
+            } label: {
+                Image(systemName: "textformat")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .help("浏览全部系统字体")
+            .popover(isPresented: $showBrowser, arrowEdge: .bottom) {
+                FontBrowserPopover(
+                    allFamilies: allFamilies,
+                    selection: $selection,
+                    search: $search,
+                    onClose: { showBrowser = false }
+                )
+            }
+        }
+    }
+}
+
+// MARK: - On-Demand Swatch + ColorPicker Field
+
+private struct ThresholdColorField: View {
+    let hex: String
+    let fallbackHex: String
+    let onChange: (String?) -> Void
+
+    @State private var showPalette = false
+    private static let swatches = [
+        "#34C759", "#30D158", "#0A84FF", "#64D2FF",
+        "#FF9F0A", "#FFD60A", "#FF453A", "#BF5AF2",
+        "#FFFFFF", "#8E8E93"
+    ]
+
+    var body: some View {
+        let swatchColor = Color(hex: hex) ?? Color(hex: fallbackHex) ?? .accentColor
+        HStack(spacing: 5) {
+            Button {
+                showPalette.toggle()
+            } label: {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(swatchColor)
+                    .frame(width: 22, height: 22)
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .help("选择颜色")
+            .popover(isPresented: $showPalette, arrowEdge: .bottom) {
+                ColorPalettePopover(
+                    hex: hex,
+                    swatchColor: swatchColor,
+                    swatches: Self.swatches,
+                    onPick: { code in
+                        onChange(code)
+                        showPalette = false
+                    },
+                    onCustom: { onChange($0) }
+                )
+            }
+
+            TextField("#RRGGBB", text: Binding(
+                get: { hex },
+                set: { typed in onChange(typed.isEmpty ? nil : typed) }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 10.5).monospaced())
+        }
+    }
+}
+
+private struct FontBrowserPopover: View {
+    let allFamilies: [String]
+    @Binding var selection: String
+    @Binding var search: String
+    let onClose: () -> Void
+
+    @State private var revealed = false
+    @State private var hovered: String?
+    @Namespace private var hoverNS
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        let matches = search.isEmpty ? allFamilies : allFamilies.filter { $0.localizedCaseInsensitiveContains(search) }
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("搜索系统字体…", text: $search)
+                .textFieldStyle(.roundedBorder)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(matches.enumerated()), id: \.element) { idx, family in
+                        let isHovered = hovered == family
+                        let isSelected = selection == family
+                        Button {
+                            selection = family
+                            onClose()
+                        } label: {
+                            HStack {
+                                Text(family).font(.system(size: 12))
+                                Spacer()
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background {
+                                if isHovered {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(Color.primary.opacity(0.08))
+                                        .matchedGeometryEffect(id: "font-hover-pill", in: hoverNS)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { over in
+                            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                if over { hovered = family } else if hovered == family { hovered = nil }
+                            }
+                        }
+                        .opacity(revealed ? 1 : 0)
+                        .animation(
+                            reduced
+                                ? PanelMotion.reduceMotionFade
+                                : .easeOut(duration: 0.14).delay(Double(min(idx, 7)) * 0.02),
+                            value: revealed
+                        )
+                    }
+                }
+            }
+            .frame(width: 220, height: 220)
+        }
+        .padding(10)
+        .scaleEffect(revealed || reduced ? 1 : 0.95, anchor: .top)
+        .opacity(revealed ? 1 : 0)
+        .focusEffectDisabled()
+        .onAppear {
+            withAnimation(PanelMotion.snappy(reduced: reduced)) { revealed = true }
+        }
+        .onDisappear { revealed = false; hovered = nil }
+    }
+}
+
+private struct ColorPalettePopover: View {
+    let hex: String
+    let swatchColor: Color
+    let swatches: [String]
+    let onPick: (String) -> Void
+    let onCustom: (String?) -> Void
+
+    @State private var revealed = false
+    @State private var hoveredCode: String?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("常用告警色").font(.caption).foregroundStyle(.secondary)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(22), spacing: 6), count: 5), spacing: 6) {
+                ForEach(Array(swatches.enumerated()), id: \.element) { idx, code in
+                    let isSelected = hex.uppercased() == code
+                    let isHovered = hoveredCode == code
+                    Button {
+                        onPick(code)
+                    } label: {
+                        Circle()
+                            .fill(Color(hex: code) ?? .gray)
+                            .frame(width: 20, height: 20)
+                            .scaleEffect(isHovered && !reduced ? 1.12 : 1.0)
+                            .overlay(Circle().strokeBorder(isSelected ? Color.primary : Color.primary.opacity(0.2), lineWidth: isSelected ? 2 : 0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { over in
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            hoveredCode = over ? code : (hoveredCode == code ? nil : hoveredCode)
+                        }
+                    }
+                    .opacity(revealed ? 1 : 0)
+                    .animation(
+                        reduced
+                            ? PanelMotion.reduceMotionFade
+                            : .easeOut(duration: 0.13).delay(Double(idx) * 0.02),
+                        value: revealed
+                    )
+                }
+            }
+            Divider()
+            ColorPicker("更多颜色…", selection: Binding(
+                get: { swatchColor },
+                set: { picked in if let out = picked.toHex() { onCustom(out) } }
+            ), supportsOpacity: false)
+            .font(.caption)
+        }
+        .padding(10)
+        .frame(width: 164)
+        .scaleEffect(revealed || reduced ? 1 : 0.94, anchor: .topLeading)
+        .opacity(revealed ? 1 : 0)
+        .focusEffectDisabled()
+        .onAppear {
+            withAnimation(PanelMotion.snappy(reduced: reduced)) { revealed = true }
+        }
+        .onDisappear { revealed = false; hoveredCode = nil }
+    }
+}
+
+// MARK: - Simple Wrapping Flow Layout for Chips (macOS 14 Layout protocol)
+
+struct FlowChipRow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth.isFinite ? maxWidth : x, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }

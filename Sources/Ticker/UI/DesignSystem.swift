@@ -1,0 +1,455 @@
+import AppKit
+import SwiftUI
+
+// MARK: - Motion Tokens
+
+enum PanelMotion {
+    static let reduceMotionFade: Animation = .easeOut(duration: 0.15)
+    static let desktopCurve: Animation = .timingCurve(0.32, 0.72, 0, 1, duration: 0.26)
+    static let keyboardCurve: Animation = .timingCurve(0.32, 0.72, 0, 1, duration: 0.17)
+
+    static func snappy(reduced: Bool, keyboard: Bool = false) -> Animation {
+        reduced ? reduceMotionFade : (keyboard ? keyboardCurve : desktopCurve)
+    }
+
+    static func smooth(reduced: Bool) -> Animation {
+        reduced ? reduceMotionFade : .timingCurve(0.32, 0.72, 0, 1, duration: 0.30)
+    }
+
+    static func reorder(reduced: Bool) -> Animation {
+        reduced ? reduceMotionFade : .easeInOut(duration: 0.22)
+    }
+
+    static func quick(reduced: Bool) -> Animation {
+        reduced ? reduceMotionFade : .easeOut(duration: 0.15)
+    }
+
+    static func bar(reduced: Bool) -> Animation? {
+        reduced ? nil : .easeOut(duration: 0.24)
+    }
+
+    static func transition(reduced: Bool) -> Animation {
+        snappy(reduced: reduced)
+    }
+}
+
+// MARK: - Metadata & Semantics
+
+struct MetricGroup: Identifiable {
+    let id: String
+    let title: String
+    let icon: String
+    let keys: [String]
+}
+
+struct CardMeta: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let icon: String
+    let tint: Color
+}
+
+enum TickerMeta {
+    static let cards: [CardMeta] = [
+        CardMeta(id: "cpu", title: "CPU", subtitle: "占用率、簇频率、功耗与核心负载", icon: "cpu", tint: .blue),
+        CardMeta(id: "gpu", title: "GPU", subtitle: "图形占用、功耗与神经引擎", icon: "square.grid.3x3.topleft.filled", tint: .purple),
+        CardMeta(id: "memory", title: "内存", subtitle: "已用、固定、压缩内存与压力状态", icon: "memorychip", tint: .teal),
+        CardMeta(id: "swap", title: "交换空间", subtitle: "虚拟内存交换占用", icon: "arrow.left.arrow.right.square", tint: .indigo),
+        CardMeta(id: "network", title: "网络", subtitle: "实时下行与上行速率", icon: "network", tint: .cyan),
+        CardMeta(id: "thermal", title: "温度与功耗", subtitle: "芯片各传感器温度与总计算功耗", icon: "thermometer.medium", tint: .orange),
+        CardMeta(id: "fan", title: "风扇", subtitle: "转速与目标值（无风扇机型自动隐藏）", icon: "fan", tint: .mint),
+        CardMeta(id: "disk", title: "磁盘", subtitle: "可用容量与读写速率", icon: "internaldrive", tint: .gray),
+        CardMeta(id: "battery", title: "电池", subtitle: "电量百分比与充放电功率", icon: "battery.75percent", tint: .green),
+    ]
+
+    static let cardByID: [String: CardMeta] = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+
+    static func card(_ id: String) -> CardMeta {
+        cardByID[id] ?? CardMeta(id: id, title: id, subtitle: "", icon: "square.grid.2x2", tint: .accentColor)
+    }
+
+    static func metricGroups(includeCores: Bool = true) -> [MetricGroup] {
+        var cpuKeys = ["cpu.usage", "cpu.freq", "cpu.freq.e", "cpu.freq.p", "cpu.power"]
+        if includeCores {
+            cpuKeys += (0..<ProcessInfo.processInfo.processorCount).map { "cpu.core.\($0)" }
+        }
+        return [
+            MetricGroup(id: "cpu", title: "CPU", icon: "cpu", keys: cpuKeys),
+            MetricGroup(id: "gpu", title: "GPU 与神经引擎", icon: "square.grid.3x3.topleft.filled",
+                        keys: ["gpu.usage", "gpu.power", "ane.power"]),
+            MetricGroup(id: "memory", title: "内存与交换", icon: "memorychip",
+                        keys: ["mem.pct", "mem.used", "mem.physicalUsed", "mem.wired", "mem.compressed", "mem.pressure", "swap.used", "swap.total"]),
+            MetricGroup(id: "network", title: "网络", icon: "network",
+                        keys: ["net.down", "net.up"]),
+            MetricGroup(id: "thermal", title: "温度与功耗", icon: "thermometer.medium",
+                        keys: ["temp.cpu", "temp.gpu", "temp.soc", "temp.ane", "power.total"]),
+            MetricGroup(id: "disk", title: "磁盘", icon: "internaldrive",
+                        keys: ["disk.free", "disk.io", "disk.read", "disk.write"]),
+            MetricGroup(id: "battery", title: "电池", icon: "battery.75percent",
+                        keys: ["battery.pct", "battery.watt"]),
+            MetricGroup(id: "fan", title: "风扇", icon: "fan",
+                        keys: ["fan.rpm", "fan.target", "fan.min", "fan.max"]),
+        ]
+    }
+
+    static func metricColor(for key: String) -> Color {
+        if key.hasPrefix("cpu.") { return .blue }
+        if key.hasPrefix("gpu.") || key.hasPrefix("ane.") { return .purple }
+        if key.hasPrefix("mem.") { return .teal }
+        if key.hasPrefix("swap.") { return .indigo }
+        if key == "net.down" { return .cyan }
+        if key == "net.up" { return .blue }
+        if key.hasPrefix("temp.") || key == "power.total" { return .orange }
+        if key.hasPrefix("disk.") { return .secondary }
+        if key.hasPrefix("battery.") { return .green }
+        if key.hasPrefix("fan.") { return .mint }
+        return .accentColor
+    }
+
+    static func loadColor(percent: Double, base: Color = .accentColor) -> Color {
+        if percent >= 85 { return .red }
+        if percent >= 65 { return .orange }
+        return base
+    }
+
+    static func temperatureColor(_ celsius: Double) -> Color {
+        if celsius >= 85 { return .red }
+        if celsius >= 70 { return .orange }
+        return .green
+    }
+
+    static func pressureInfo(_ value: Double) -> (label: String, color: Color) {
+        switch Int(value) {
+        case 1: return ("正常", .green)
+        case 2: return ("警告", .orange)
+        case 4: return ("严重", .red)
+        default: return ("未知", .secondary)
+        }
+    }
+
+    /// Representative fallback values for live menu bar preview when a metric has no live reading yet.
+    static let previewSamples: [String: Double] = [
+        "cpu.usage": 24, "cpu.freq": 2420, "cpu.freq.e": 1380, "cpu.freq.p": 2840, "cpu.power": 3850,
+        "gpu.usage": 18, "gpu.power": 1420, "ane.power": 180, "power.total": 6.45,
+        "temp.cpu": 48.2, "temp.gpu": 45.6, "temp.soc": 44.0, "temp.ane": 41.5,
+        "mem.pct": 62, "mem.used": 10.6e9, "mem.physicalUsed": 11.2e9, "mem.wired": 2.4e9,
+        "mem.compressed": 1.8e9, "mem.pressure": 1, "swap.used": 420e6, "swap.total": 2.0e9,
+        "net.up": 148_000, "net.down": 2_450_000,
+        "fan.rpm": 1850, "fan.min": 1200, "fan.max": 5800, "fan.target": 2000,
+        "disk.free": 186.4e9, "disk.io": 12.5e6, "disk.read": 8.2e6, "disk.write": 4.3e6,
+        "battery.pct": 84, "battery.watt": -7.2,
+    ]
+}
+
+// MARK: - Color Hex Helpers
+
+extension Color {
+    init?(hex: String) {
+        let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count == 7, cleaned.first == "#",
+              let value = UInt32(cleaned.dropFirst(), radix: 16) else { return nil }
+        self.init(
+            .sRGB,
+            red: Double((value >> 16) & 0xFF) / 255,
+            green: Double((value >> 8) & 0xFF) / 255,
+            blue: Double(value & 0xFF) / 255,
+            opacity: 1
+        )
+    }
+
+    func toHex() -> String? {
+        guard let cg = NSColor(self).usingColorSpace(.sRGB)?.cgColor,
+              let components = cg.components, components.count >= 3 else { return nil }
+        let r = Int((min(max(components[0], 0), 1) * 255).rounded())
+        let g = Int((min(max(components[1], 0), 1) * 255).rounded())
+        let b = Int((min(max(components[2], 0), 1) * 255).rounded())
+        return String(format: "#%02X%02X%02X", r, g, b)
+    }
+}
+
+// MARK: - Reusable Surface & Pill Components
+
+struct SurfaceCard<Content: View>: View {
+    let padding: CGFloat
+    let cornerRadius: CGFloat
+    let highlighted: Bool
+    let content: Content
+
+    init(
+        padding: CGFloat = 10,
+        cornerRadius: CGFloat = 10,
+        highlighted: Bool = false,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.padding = padding
+        self.cornerRadius = cornerRadius
+        self.highlighted = highlighted
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.62))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        highlighted ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
+                        lineWidth: highlighted ? 1 : 0.75
+                    )
+            )
+    }
+}
+
+struct StatusPill: View {
+    let text: String
+    var color: Color = .secondary
+    var filled: Bool = false
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .medium))
+            .monospacedDigit()
+            .foregroundStyle(filled ? .white : color)
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(filled ? color : color.opacity(0.14))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(color.opacity(filled ? 0 : 0.25), lineWidth: 0.5)
+            )
+    }
+}
+
+struct FilterChipButton: View {
+    let title: String
+    var icon: String? = nil
+    let active: Bool
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+            }
+            .foregroundStyle(active ? Color.accentColor : Color.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(active ? Color.accentColor.opacity(0.38) : Color.primary.opacity(0.08), lineWidth: 0.75)
+            )
+        }
+        .buttonStyle(.plain)
+        .animation(PanelMotion.quick(reduced: reduced), value: active)
+    }
+}
+
+struct EmptyStateView: View {
+    let icon: String
+    let title: String
+    var detail: String? = nil
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(.tertiary)
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+            if let detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+            }
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+        .padding(.horizontal, 16)
+    }
+}
+
+struct MiniProgressBar: View {
+    let fraction: Double
+    let tint: Color
+    var height: CGFloat = 4
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        let clamped = (min(max(fraction, 0), 1) * 100).rounded() / 100
+        ZStack(alignment: .leading) {
+            Capsule(style: .continuous)
+                .fill(Color.primary.opacity(0.08))
+            Capsule(style: .continuous)
+                .fill(tint)
+                .scaleEffect(x: max(0.001, clamped), y: 1, anchor: .leading)
+                .opacity(clamped > 0.005 ? 1 : 0)
+                .animation(PanelMotion.bar(reduced: reduced), value: clamped)
+        }
+        .frame(height: height)
+    }
+}
+
+struct StagedDisclosure<Content: View>: View {
+    let content: Content?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    init(isExpanded: Bool, @ViewBuilder content: () -> Content) {
+        self.content = isExpanded ? content() : nil
+    }
+
+    var body: some View {
+        if let content {
+            content
+                .transition(
+                    reduced
+                        ? .opacity
+                        : .asymmetric(
+                            insertion: .opacity.animation(.easeOut(duration: 0.14).delay(0.11)),
+                            removal: .opacity.animation(.easeOut(duration: 0.08))
+                        )
+                )
+        }
+    }
+}
+
+struct SmoothSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double = 1
+
+    var body: some View {
+        GeometryReader { geo in
+            let span = max(0.0001, range.upperBound - range.lowerBound)
+            let fraction = min(max((value - range.lowerBound) / span, 0), 1)
+            let knob: CGFloat = 12
+            let travel = max(1, geo.size.width - knob)
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(0.12))
+                    .frame(height: 4)
+                Capsule(style: .continuous)
+                    .fill(Color.accentColor)
+                    .frame(width: max(4, fraction * travel + knob / 2), height: 4)
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5))
+                    .frame(width: knob, height: knob)
+                    .offset(x: fraction * travel)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        let raw = range.lowerBound + min(max(Double((drag.location.x - knob / 2) / travel), 0), 1) * span
+                        let snapped = (raw / step).rounded() * step
+                        value = min(range.upperBound, max(range.lowerBound, snapped))
+                    }
+            )
+        }
+        .frame(height: 18)
+    }
+}
+
+struct IssueBanner: View {
+    let message: String
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.75))
+    }
+}
+
+struct CategorizedMetricPicker: View {
+    let label: String
+    @Binding var selection: String
+    var includeCores: Bool = true
+    var allowedKeys: Set<String>? = nil
+
+    private var groups: [MetricGroup] {
+        TickerMeta.metricGroups(includeCores: includeCores).compactMap { group in
+            let keys = allowedKeys.map { allowed in group.keys.filter { allowed.contains($0) } } ?? group.keys
+            return keys.isEmpty ? nil : MetricGroup(id: group.id, title: group.title, icon: group.icon, keys: keys)
+        }
+    }
+
+    private var extraKeys: [String] {
+        let known = Set(groups.flatMap(\.keys))
+        var extras: [String] = []
+        if let allowedKeys {
+            extras.append(contentsOf: allowedKeys.filter { !known.contains($0) }.sorted())
+        }
+        if !known.contains(selection) && !extras.contains(selection) && !selection.isEmpty {
+            extras.append(selection)
+        }
+        return extras
+    }
+
+    var body: some View {
+        Picker(label, selection: $selection) {
+            ForEach(groups) { group in
+                Section(group.title) {
+                    ForEach(group.keys, id: \.self) { key in
+                        Text(MetricFormat.label(key).name).tag(key)
+                    }
+                }
+            }
+            if !extraKeys.isEmpty {
+                Section("其他") {
+                    ForEach(extraKeys, id: \.self) { key in
+                        Text(MetricFormat.label(key).name).tag(key)
+                    }
+                }
+            }
+        }
+    }
+}

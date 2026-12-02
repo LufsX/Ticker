@@ -1,24 +1,243 @@
 import AppKit
 import SwiftUI
 
-enum PanelPage: String, CaseIterable {
-    case metrics = "概览", ports = "端口", history = "历史", settings = "设置"
+enum PanelPage: String, CaseIterable, Identifiable {
+    case metrics = "概览"
+    case ports = "端口"
+    case history = "历史"
+    case settings = "设置"
+
+    var id: Self { self }
+
+    var icon: String {
+        switch self {
+        case .metrics: return "gauge.with.dots.needle.33percent"
+        case .ports: return "network"
+        case .history: return "chart.xyaxis.line"
+        case .settings: return "slider.horizontal.3"
+        }
+    }
+
+    var order: Int {
+        switch self {
+        case .metrics: return 0
+        case .ports: return 1
+        case .history: return 2
+        case .settings: return 3
+        }
+    }
+
+    var shortcut: KeyEquivalent {
+        switch self {
+        case .metrics: return "1"
+        case .ports: return "2"
+        case .history: return "3"
+        case .settings: return "4"
+        }
+    }
 }
 
-enum PanelMotion {
-    static func transition(reduced: Bool) -> Animation? { reduced ? nil : .easeOut(duration: 0.16) }
+@MainActor
+final class PreviewSampleModel: ObservableObject {
+    @Published var values: [String: Double] = [:]
+    @Published var trends: [String: [MetricPoint]] = [:]
 }
 
-private struct PageBody<Content: View>: View {
-    let page: PanelPage
-    let content: Content
+@MainActor
+final class PanelShellModel: ObservableObject {
+    @Published var page: PanelPage = .metrics
+    @Published var direction: Int = 1
+    @Published var keyboardTriggered = false
+    @Published var historyOriginMetric: String?
+    @Published var width: CGFloat = Config.Panel().width
+    @Published var cards: [String] = Config.Panel().cards
+    @Published var screenSize: CGSize = CGSize(width: 1280, height: 800)
+    @Published var issue: String?
+    @Published var theme: String = "system"
+
+    var colorScheme: ColorScheme? {
+        switch theme {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch theme {
+        case "dark": return NSAppearance(named: .darkAqua)
+        case "light": return NSAppearance(named: .aqua)
+        default: return nil
+        }
+    }
+
+    /// All four pages share one unified size so switching tabs NEVER triggers
+    /// NSPopover window resizing, backdrop blur reallocation, or content reflow.
+    var preferredSize: CGSize {
+        let minWidth: CGFloat = 420
+        let w = min(max(minWidth, width), max(minWidth, screenSize.width - 28))
+        let h = min(540, max(360, screenSize.height - 44))
+        return CGSize(width: w, height: h)
+    }
+}
+
+private struct PanelShellView: View {
+    @ObservedObject var shell: PanelShellModel
+    @ObservedObject var metrics: PanelModel
+    @ObservedObject var ports: PortsModel
+    @ObservedObject var history: HistoryModel
+    @ObservedObject var settings: SettingsDraft
+    let previewSamples: PreviewSampleModel
+    let onSelectPage: (PanelPage, Bool) -> Void
+    let onOpenHistoryMetric: (String) -> Void
+    let onReturnFromHistory: () -> Void
+    let onReleasePage: (PanelPage) -> Void
+    let onSaved: () -> Void
+
+    @Namespace private var tabNamespace
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            content.id(page).transition(.opacity)
+        VStack(spacing: 0) {
+            headerBar
+            Divider().opacity(0.6)
+            if let issue = shell.issue, !issue.isEmpty, shell.page != .settings {
+                IssueBanner(message: issue, actionTitle: "查看设置") {
+                    onSelectPage(.settings, false)
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                .transition(.opacity)
+            }
+            pageStage
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
         }
-        .animation(PanelMotion.transition(reduced: reduced), value: page)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .preferredColorScheme(shell.colorScheme)
+        .focusEffectDisabled()
+        .background(shortcutOverlay)
+    }
+
+    private var headerBar: some View {
+        let pages = PanelPage.allCases
+        let selectedIndex = pages.firstIndex(of: shell.page) ?? 0
+        return ZStack(alignment: .leading) {
+            GeometryReader { geo in
+                let spacing: CGFloat = 3
+                let count = CGFloat(pages.count)
+                let slotWidth = max(1, (geo.size.width - spacing * (count - 1)) / count)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+                    .shadow(color: Color.black.opacity(0.08), radius: 2, y: 1)
+                    .frame(width: slotWidth, height: geo.size.height)
+                    .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
+                    .animation(
+                        reduced ? nil : PanelMotion.snappy(reduced: false, keyboard: shell.keyboardTriggered),
+                        value: selectedIndex
+                    )
+            }
+
+            HStack(spacing: 3) {
+                ForEach(pages) { item in
+                    let selected = shell.page == item
+                    Button {
+                        onSelectPage(item, false)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                            Text(item.rawValue)
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                            if item == .settings && settings.dirty {
+                                Circle()
+                                    .fill(Color.orange)
+                                    .frame(width: 5.5, height: 5.5)
+                            }
+                        }
+                        .foregroundStyle(selected ? .primary : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("\(item.rawValue) (⌘\(item.shortcut.character))")
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(3)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private var pageStage: some View {
+        let transition: AnyTransition = reduced
+            ? .opacity
+            : .asymmetric(
+                insertion: .opacity.combined(with: .offset(x: CGFloat(shell.direction) * 12)),
+                removal: .opacity.combined(with: .offset(x: CGFloat(-shell.direction) * 8))
+            )
+
+        ZStack(alignment: .topLeading) {
+            switch shell.page {
+            case .metrics:
+                MetricsPanel(
+                    model: metrics,
+                    cards: shell.cards,
+                    matchedMetric: shell.historyOriginMetric,
+                    metricNamespace: tabNamespace,
+                    onInspectMetric: onOpenHistoryMetric,
+                    onOpenSettings: { onSelectPage(.settings, false) }
+                )
+                .id(PanelPage.metrics)
+                .transition(transition)
+                .onDisappear { onReleasePage(.metrics) }
+            case .ports:
+                PortsView(model: ports)
+                    .id(PanelPage.ports)
+                    .transition(transition)
+                    .onDisappear { onReleasePage(.ports) }
+            case .history:
+                HistoryView(
+                    model: history,
+                    originMetric: shell.historyOriginMetric,
+                    metricNamespace: tabNamespace,
+                    onReturnToMetrics: shell.historyOriginMetric == nil ? nil : onReturnFromHistory
+                )
+                .id(PanelPage.history)
+                .transition(transition)
+                .onDisappear { onReleasePage(.history) }
+            case .settings:
+                SettingsView(
+                    draft: settings,
+                    previewSamples: previewSamples,
+                    onSaved: onSaved
+                )
+                .id(PanelPage.settings)
+                .transition(transition)
+                .onDisappear { onReleasePage(.settings) }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .animation(PanelMotion.snappy(reduced: reduced, keyboard: shell.keyboardTriggered), value: shell.page)
+    }
+
+    private var shortcutOverlay: some View {
+        Group {
+            ForEach(PanelPage.allCases) { item in
+                Button("") { onSelectPage(item, true) }
+                    .keyboardShortcut(item.shortcut, modifiers: .command)
+            }
+            Button("") { onSelectPage(.settings, true) }
+                .keyboardShortcut(",", modifiers: .command)
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 }
 
@@ -26,100 +245,272 @@ private struct PageBody<Content: View>: View {
 final class PanelController: NSObject, NSPopoverDelegate {
     var onPage: ((PanelPage?) -> Void)?
     var onSaved: (() -> Void)?
+    var onDidClose: ((_ hasUnsavedDraft: Bool) -> Void)?
+
     let ports = PortsModel()
     let history = HistoryModel()
     let settings = SettingsDraft()
     let metrics = PanelModel()
-    private var page = PanelPage.metrics
+    let shell = PanelShellModel()
+    let previewSamples = PreviewSampleModel()
+
+    var hasUnsavedDraft: Bool { settings.dirty }
+
+    private weak var anchorButton: NSStatusBarButton?
+    private var openedViaKeyboard = false
+    private var closeOnClickOutside = true
+    private var autoCloseIdleSeconds = 60.0
+    private var lastInteractionAt: TimeInterval = 0
+    private var interactionMonitor: Any?
+    private var globalClickMonitor: Any?
+    private var resignActiveObserver: NSObjectProtocol?
+
     private lazy var popover: NSPopover = {
         let popover = NSPopover()
-        popover.behavior = .transient
+        popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
         popover.delegate = self
         return popover
     }()
-    private var host: NSHostingController<AnyView>?
-    private var width = Config.Panel().width
-    private var cards = Config.Panel().cards
-    private var screenSize = CGSize(width: 1024, height: 768)
+    private var host: NSHostingController<PanelShellView>?
 
     func configure(_ config: Config, issue: String?) {
         let supported = Set(Config.Panel().cards + ["swap"])
         var seen = Set<String>()
-        let selection = config.panel.cards.filter { supported.contains($0) && !config.panel.hiddenCards.contains($0) && seen.insert($0).inserted }
-        let layoutChanged = width != config.panel.width || cards != selection
-        width = config.panel.width
-        cards = selection
+        let selection = config.panel.cards.filter {
+            supported.contains($0) && !config.panel.hiddenCards.contains($0) && seen.insert($0).inserted
+        }
+        shell.width = config.panel.width
+        shell.cards = selection
+        shell.issue = issue
+        shell.theme = config.theme
+        closeOnClickOutside = config.panel.closeOnClickOutside
+        autoCloseIdleSeconds = config.panel.autoCloseIdleSeconds
+        popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
+        applyAppearance()
         history.configure(HistoryWindows.bounded(config.panel.curveWindow))
         ports.configure(config.ports)
         settings.runtimeIssue = issue
         if showing(.settings) { settings.checkDisk() }
-        if layoutChanged && popover.isShown { render() }
+        if popover.isShown {
+            updatePopoverSize(animated: true)
+            updateIdleMonitor()
+            updateOutsideCloseMonitors()
+        }
     }
 
-    func showing(_ target: PanelPage) -> Bool { popover.isShown && page == target }
-
-    func show(relativeTo button: NSStatusBarButton, page target: PanelPage? = nil) {
-        if popover.isShown {
-            if let target { navigate(target) } else { popover.performClose(nil) }
+    func checkIdleAutoClose() {
+        guard popover.isShown, autoCloseIdleSeconds > 0 else { return }
+        if settings.dirty || ports.confirmation != nil || ports.waitingFor != nil
+            || !(host?.view.window?.childWindows?.isEmpty ?? true) {
+            lastInteractionAt = ProcessInfo.processInfo.systemUptime
             return
         }
-        page = target ?? .metrics
-        if let screen = button.window?.screen { screenSize = screen.visibleFrame.size }
-        render()
-        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        if popover.isShown { activatePage() }
+        if ProcessInfo.processInfo.systemUptime - lastInteractionAt >= autoCloseIdleSeconds {
+            popover.performClose(nil)
+        }
     }
 
-    private func activatePage() {
-        if page == .settings { settings.checkDisk() }
-        onPage?(page)
+    private func updateOutsideCloseMonitors() {
+        removeOutsideCloseMonitors()
+        guard popover.isShown, closeOnClickOutside else { return }
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            guard let self, self.popover.isShown, self.closeOnClickOutside else { return }
+            let pt = NSEvent.mouseLocation
+            if let win = self.host?.view.window {
+                if win.frame.contains(pt) { return }
+                if let children = win.childWindows, children.contains(where: { $0.isVisible && $0.frame.contains(pt) }) {
+                    return
+                }
+            }
+            if let btn = self.anchorButton, let btnWin = btn.window {
+                let rectInWin = btn.convert(btn.bounds, to: nil)
+                let screenRect = btnWin.convertToScreen(rectInWin)
+                if screenRect.contains(pt) { return }
+            }
+            self.popover.performClose(nil)
+        }
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.popover.isShown, self.closeOnClickOutside else { return }
+                self.popover.performClose(nil)
+            }
+        }
     }
-    private func navigate(_ target: PanelPage) {
-        guard target != page else { return }
-        releasePage()
-        page = target
-        render()
-        activatePage()
+
+    private func removeOutsideCloseMonitors() {
+        if let monitor = globalClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalClickMonitor = nil
+        }
+        if let observer = resignActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            resignActiveObserver = nil
+        }
     }
-    private func releasePage() {
-        switch page {
+
+    private func updateIdleMonitor() {
+        removeIdleMonitor()
+        guard popover.isShown, autoCloseIdleSeconds > 0 else { return }
+        lastInteractionAt = ProcessInfo.processInfo.systemUptime
+        interactionMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown]
+        ) { [weak self] event in
+            self?.lastInteractionAt = ProcessInfo.processInfo.systemUptime
+            return event
+        }
+    }
+
+    private func removeIdleMonitor() {
+        if let monitor = interactionMonitor {
+            NSEvent.removeMonitor(monitor)
+            interactionMonitor = nil
+        }
+    }
+
+    private func applyAppearance() {
+        let appearance = shell.nsAppearance
+        popover.appearance = appearance
+        host?.view.appearance = appearance
+        host?.view.window?.appearance = appearance
+    }
+
+    func updateLivePreview(values: [String: Double], trends: [String: [MetricPoint]], force: Bool = false) {
+        guard force || showing(.settings) else { return }
+        previewSamples.values = values
+        previewSamples.trends = trends
+    }
+
+    func showing(_ target: PanelPage) -> Bool { popover.isShown && shell.page == target }
+
+    func show(relativeTo button: NSStatusBarButton, page target: PanelPage? = nil, byKeyboard: Bool = false) {
+        if popover.isShown {
+            if let target { navigate(target, viaKeyboard: byKeyboard) } else { popover.performClose(nil) }
+            return
+        }
+        anchorButton = button
+        openedViaKeyboard = byKeyboard
+        shell.page = target ?? .metrics
+        shell.historyOriginMetric = nil
+        if let screen = button.window?.screen { shell.screenSize = screen.visibleFrame.size }
+        activatePage(shell.page)
+        ensureHost()
+        applyAppearance()
+        popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
+        popover.contentSize = shell.preferredSize
+        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if popover.isShown {
+            NSApp.activate(ignoringOtherApps: true)
+            applyAppearance()
+            updateIdleMonitor()
+            updateOutsideCloseMonitors()
+            // Preserve keyboard/VoiceOver initial focus for accessibility (§5),
+            // while avoiding unwanted mouse-click focus bezels.
+            if !byKeyboard && !NSWorkspace.shared.isVoiceOverEnabled {
+                host?.view.window?.makeFirstResponder(nil)
+            }
+        } else {
+            onPage?(nil)
+        }
+    }
+
+    private func ensureHost() {
+        guard host == nil else { return }
+        let root = PanelShellView(
+            shell: shell,
+            metrics: metrics,
+            ports: ports,
+            history: history,
+            settings: settings,
+            previewSamples: previewSamples,
+            onSelectPage: { [weak self] page, keyboard in
+                self?.shell.historyOriginMetric = nil
+                self?.navigate(page, viaKeyboard: keyboard)
+            },
+            onOpenHistoryMetric: { [weak self] metric in
+                guard let self else { return }
+                self.shell.historyOriginMetric = metric
+                self.history.metric = metric
+                self.navigate(.history, viaKeyboard: false)
+            },
+            onReturnFromHistory: { [weak self] in
+                guard let self else { return }
+                self.navigate(.metrics, viaKeyboard: false)
+            },
+            onReleasePage: { [weak self] departed in
+                guard let self, self.shell.page != departed else { return }
+                self.releasePage(departed)
+            },
+            onSaved: { [weak self] in self?.onSaved?() }
+        )
+        let controller = NSHostingController(rootView: root)
+        controller.sizingOptions = []
+        controller.preferredContentSize = shell.preferredSize
+        controller.view.focusRingType = .none
+        host = controller
+        popover.contentViewController = controller
+    }
+
+    private func updatePopoverSize(animated: Bool) {
+        let target = shell.preferredSize
+        host?.preferredContentSize = target
+        guard popover.contentSize != target else { return }
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                popover.contentSize = target
+            }
+        } else {
+            popover.contentSize = target
+        }
+    }
+
+    private func activatePage(_ target: PanelPage) {
+        if target == .settings { settings.checkDisk() }
+        onPage?(target)
+    }
+
+    private func navigate(_ target: PanelPage, viaKeyboard: Bool = false) {
+        guard target != shell.page else { return }
+        lastInteractionAt = ProcessInfo.processInfo.systemUptime
+        let dir = target.order >= shell.page.order ? 1 : -1
+        activatePage(target)
+        shell.keyboardTriggered = viaKeyboard
+        shell.direction = dir
+        shell.page = target
+    }
+
+    private func releasePage(_ target: PanelPage) {
+        switch target {
         case .metrics: metrics.snapshot = nil
         case .ports: ports.close()
         case .history: history.snapshot = nil
-        case .settings: settings.releaseSavedValues()
+        case .settings:
+            settings.releaseSavedValues()
+            previewSamples.values = [:]
+            previewSamples.trends = [:]
         }
     }
+
     func popoverDidClose(_ notification: Notification) {
+        removeIdleMonitor()
+        removeOutsideCloseMonitors()
         onPage?(nil)
         popover.contentViewController = nil
         host = nil
-        releasePage()
-    }
-
-    @ViewBuilder private var content: some View {
-        switch page {
-        case .metrics: MetricsPanel(model: metrics, cards: cards)
-        case .ports: PortsView(model: ports)
-        case .history: HistoryView(model: history)
-        case .settings: SettingsView(draft: settings) { [weak self] in self?.onSaved?() }
+        for p in PanelPage.allCases { releasePage(p) }
+        if (openedViaKeyboard || NSWorkspace.shared.isVoiceOverEnabled), let button = anchorButton {
+            button.window?.makeFirstResponder(button)
         }
-    }
-    private func render() {
-        let minimum: CGFloat = page == .settings ? 490 : page == .history ? 390 : 280
-        let view = AnyView(VStack(spacing: 0) {
-            Picker("Ticker", selection: Binding(get: { self.page }, set: { self.navigate($0) })) {
-                ForEach(PanelPage.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden().padding(10)
-            Divider()
-            PageBody(page: page, content: content).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }.frame(width: min(max(minimum, width), screenSize.width - 24), height: min(540, screenSize.height - 40)))
-        if let host { host.rootView = view }
-        else {
-            let controller = NSHostingController(rootView: view)
-            controller.sizingOptions = [.preferredContentSize]
-            host = controller
-            popover.contentViewController = controller
-        }
+        anchorButton = nil
+        openedViaKeyboard = false
+        onDidClose?(hasUnsavedDraft)
     }
 }
