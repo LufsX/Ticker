@@ -15,7 +15,13 @@ struct PanelSnapshot {
 
 /// Keeps the last observation in each occupied time bucket. Gaps stay empty.
 private struct MetricRing {
-    private var slots = ContiguousArray<MetricPoint>()
+    private struct Reading {
+        let timestamp: Double, value: Double
+    }
+    private var slots = ContiguousArray<Reading>()
+    // Most rings contain one continuous series. Materialize per-slot IDs on the first gap.
+    private var uniformSegment = 0
+    private var segments = ContiguousArray<Int>()
     private let capacity: Int
     private var next = 0
     private let seconds: Double
@@ -28,14 +34,22 @@ private struct MetricRing {
 
     mutating func append(_ point: MetricPoint) {
         let last = (next + capacity - 1) % capacity
-        if !slots.isEmpty, floor(slots[last].timestamp / seconds) == floor(point.timestamp / seconds) {
-            slots[last] = point
-            return
+        let sameBucket = !slots.isEmpty && floor(slots[last].timestamp / seconds) == floor(point.timestamp / seconds)
+        let index = sameBucket ? last : next
+        if slots.isEmpty { uniformSegment = point.segment }
+        if segments.isEmpty && point.segment != uniformSegment {
+            segments.reserveCapacity(capacity)
+            segments.append(contentsOf: repeatElement(uniformSegment, count: slots.count))
         }
-        // Reserve once, but only touch memory for buckets that actually have a sample.
-        if slots.count < capacity { slots.append(point) }
-        else { slots[next] = point }
-        next = (next + 1) % capacity
+        let reading = Reading(timestamp: point.timestamp, value: point.value)
+        if index == slots.count {
+            slots.append(reading)
+            if !segments.isEmpty { segments.append(point.segment) }
+        } else {
+            slots[index] = reading
+            if !segments.isEmpty { segments[index] = point.segment }
+        }
+        if !sameBucket { next = (next + 1) % capacity }
     }
 
     func containsPoints(at now: Double) -> Bool {
@@ -50,8 +64,12 @@ private struct MetricRing {
         var result: [MetricPoint] = []
         result.reserveCapacity(slots.count)
         for offset in slots.indices {
-            let point = slots[(start + offset) % capacity]
-            if floor(point.timestamp / seconds) >= oldestBucket { result.append(point) }
+            let index = (start + offset) % capacity
+            let reading = slots[index]
+            if floor(reading.timestamp / seconds) >= oldestBucket {
+                result.append(MetricPoint(timestamp: reading.timestamp, value: reading.value,
+                                          segment: segments.isEmpty ? uniformSegment : segments[index]))
+            }
         }
         return result
     }

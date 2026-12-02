@@ -1,14 +1,36 @@
 import AppKit
 import IOKit.ps
 
+/// Assemble each immutable frame in one dictionary, sized from the last sample.
+final class MetricProviders {
+    private let hardware = HardwareProvider()
+    private let memory = MemoryProvider()
+    private var cpu = CPUProvider()
+    private var network = NetworkProvider()
+    private var lastCount = 0
+
+    func reset() {
+        cpu = CPUProvider()
+        network = NetworkProvider()
+        hardware.reset()
+    }
+
+    func sample(at now: Double, cadence: Double = 1) -> [String: Double] {
+        var values = [String: Double](minimumCapacity: lastCount)
+        cpu.sample(into: &values)
+        memory.sample(into: &values)
+        hardware.sample(into: &values, at: now, cadence: cadence)
+        network.sample(into: &values)
+        lastCount = values.count
+        return values
+    }
+}
+
 /// All mutable provider and history state belongs to this queue.
 final class Sampler {
     let queue = DispatchQueue(label: "com.ticker.sampler", qos: .utility, autoreleaseFrequency: .workItem)
     private lazy var timer = DispatchSource.makeTimerSource(queue: queue)
-    private lazy var hardware = HardwareProvider()
-    private var cpu = CPUProvider()
-    private var memory = MemoryProvider()
-    private var network = NetworkProvider()
+    private lazy var providers = MetricProviders()
     let store = MetricsStore()
     let file = ConfigFile()
     private var interval = 0.0
@@ -82,9 +104,7 @@ final class Sampler {
             if value { self.paused.insert(reason) } else { self.paused.remove(reason) }
             if !self.paused.isEmpty { self.timer.schedule(deadline: .distantFuture) }
             else if wasPaused {
-                self.cpu = CPUProvider()
-                self.network = NetworkProvider()
-                self.hardware.reset()
+                self.providers.reset()
                 self.interval = 0
                 self.lastTick = -.infinity
                 self.segment += 1
@@ -126,14 +146,7 @@ final class Sampler {
                 onBattery = (type as String) == kIOPSBatteryPowerValue
             }
         }
-        let load = cpu.sample()
-        var values = memory.sample()
-        values.merge(hardware.sample(at: now, cadence: interval)) { _, new in new }
-        values.merge(network.sample()) { _, new in new }
-        if load.isMeasured {
-            values["cpu.usage"] = load.total * 100
-            for (i, usage) in load.cores.enumerated() { values["cpu.core." + String(i)] = usage * 100 }
-        }
+        let values = providers.sample(at: now, cadence: interval)
         store.record(values, at: now, segment: segment)
         let history = historyOpen ? store.historySnapshot(for: historyMetric) : nil
         let snapshot = panelOpen ? store.snapshot() : nil

@@ -4,8 +4,7 @@ import Foundation
 struct MemoryProvider {
     private static let host = mach_host_self()
     private static let total = Double(ProcessInfo.processInfo.physicalMemory)
-    func sample() -> [String: Double] {
-        var values: [String: Double] = [:]
+    func sample(into values: inout [String: Double]) {
         var vm = vm_statistics64_data_t()
         var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: vm) / MemoryLayout<integer_t>.size)
         let result = withUnsafeMutablePointer(to: &vm) { pointer in
@@ -33,6 +32,5 @@ struct MemoryProvider {
         if sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure, &size, nil, 0) == 0 {
             values["mem.pressure"] = Double(pressure)
         }
-        return values
     }
 }

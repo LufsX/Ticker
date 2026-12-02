@@ -5,9 +5,9 @@ struct NetworkProvider {
     private struct Counters { let received: UInt32, sent: UInt32 }
     private var previous: [String: Counters] = [:]
     private var lastTime: Double?
-    mutating func sample() -> [String: Double] {
+    mutating func sample(into values: inout [String: Double]) {
         var head: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&head) == 0 else { return [:] }
+        guard getifaddrs(&head) == 0 else { return }
         defer { freeifaddrs(head) }
         let now = ProcessInfo.processInfo.systemUptime
         var current: [String: Counters] = [:]
@@ -30,7 +30,8 @@ struct NetworkProvider {
         }
         previous = current
         defer { lastTime = now }
-        guard let lastTime, now > lastTime else { return [:] }
-        return ["net.down": Double(received) / (now - lastTime), "net.up": Double(sent) / (now - lastTime)]
+        guard let lastTime, now > lastTime else { return }
+        values["net.down"] = Double(received) / (now - lastTime)
+        values["net.up"] = Double(sent) / (now - lastTime)
     }
 }
