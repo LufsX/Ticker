@@ -1,11 +1,14 @@
 import AppKit
 
-/// Draw inside a child view so updating the image never triggers menu bar relayout,
+/// Draw inside a child view so updating readings never triggers menu bar relayout,
 /// and intercept pointer clicks directly so NSStatusBarButtonCell does not paint a
 /// white/translucent selection bezel around the status item on click.
 private final class StatusDrawingView: NSView {
     var leftPadding: CGFloat = 0
-    var content: NSImage? { didSet { needsDisplay = true } }
+    var renderer = MenuBarRenderer(Config.Menu())
+    var segments: [MenuBarSegment] = []
+    var placeholder: String?
+    var scale: CGFloat = 1
     var onPrimaryClick: (() -> Void)?
     var onContextClick: (() -> Void)?
 
@@ -22,11 +25,16 @@ private final class StatusDrawingView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let content else { return }
-        let size = content.size
-        let rect = NSRect(x: leftPadding, y: (bounds.height - size.height) / 2,
-                          width: size.width, height: size.height)
-        content.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let height: CGFloat = placeholder == nil ? MenuBarRenderer.barHeight : 18
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: leftPadding, y: (bounds.height - height) / 2)
+        if let placeholder {
+            (placeholder as NSString).draw(at: .zero, withAttributes: [.foregroundColor: NSColor.labelColor])
+        } else {
+            renderer.draw(segments, scale: scale)
+        }
     }
 }
 
@@ -42,7 +50,6 @@ final class StatusItem: NSObject {
     private var dsl = MenuDSL(Config.Menu())
     private var hideWhenIdle = false, idle = false, revealed = false
     private var values: [String: Double] = [:], trends: [String: [MetricPoint]] = [:]
-    private var renderer = MenuBarRenderer(Config.Menu())
     private var horizontalPadding: CGFloat = 0
     var button: NSStatusBarButton? { item.button }
 
@@ -51,7 +58,6 @@ final class StatusItem: NSObject {
     }
     private var environment: Environment?
     private var wasHidden = false
-    private var displayed: [MenuBarSegment] = []
 
     override init() {
         super.init()
@@ -79,7 +85,8 @@ final class StatusItem: NSObject {
         add("打开配置文件…", #selector(openConfigFile))
         menu.addItem(.separator())
         add("退出 Ticker", #selector(quit), key: "q")
-        configure(Config.Menu())
+        applySpacing(Config.Menu())
+        refresh()
     }
 
     private func add(_ title: String, _ action: Selector, key: String = "") {
@@ -89,11 +96,15 @@ final class StatusItem: NSObject {
     func configure(_ config: Config.Menu) {
         dsl = MenuDSL(config)
         hideWhenIdle = config.hideWhenIdle
-        renderer = MenuBarRenderer(config)
-        drawing.leftPadding = CGFloat(config.leftPadding)
-        horizontalPadding = CGFloat(config.leftPadding + config.rightPadding)
+        drawing.renderer = MenuBarRenderer(config)
+        applySpacing(config)
         environment = nil
         refresh()
+    }
+
+    private func applySpacing(_ config: Config.Menu) {
+        drawing.leftPadding = CGFloat(config.leftPadding)
+        horizontalPadding = CGFloat(config.leftPadding + config.rightPadding)
     }
 
     func update(values: [String: Double], trends: [String: [MetricPoint]], idle: Bool) {
@@ -110,22 +121,15 @@ final class StatusItem: NSObject {
         let env = Environment(appearance: appearance.name, scale: scale)
         let hidden = hideWhenIdle && idle && !revealed
         let segments = hidden ? [MenuBarSegment(text: "·")] : dsl.segments(values: values, trends: trends)
-        guard environment != env || wasHidden != hidden || segments != displayed else { return }
+        guard environment != env || wasHidden != hidden || segments != drawing.segments else { return }
         environment = env
-        var image: NSImage?
-        appearance.performAsCurrentDrawingAppearance {
-            if hidden || renderer.width * scale > 16384 {
-                image = NSImage(size: NSSize(width: 12, height: 18), flipped: false) { _ in
-                    ((hidden ? "·" : "—") as NSString).draw(at: .zero, withAttributes: [.foregroundColor: NSColor.labelColor])
-                    return true
-                }
-            } else { image = renderer.render(segments, scale: scale) }
-        }
-        // Avoid asking SystemUIServer to lay out the entire menu bar for every digit.
-        if let image, item.length != image.size.width + horizontalPadding { item.length = image.size.width + horizontalPadding }
+        drawing.scale = scale
+        drawing.segments = segments
+        drawing.placeholder = hidden ? "·" : drawing.renderer.width * scale > 16384 ? "—" : nil
+        let length = (drawing.placeholder == nil ? drawing.renderer.width : 12) + horizontalPadding
+        if item.length != length { item.length = length }
         wasHidden = hidden
-        displayed = segments
-        drawing.content = image
+        drawing.needsDisplay = true
         button.setAccessibilityValue(hidden ? "Idle" : segments.map { $0.text }.joined(separator: " "))
     }
 

@@ -96,58 +96,62 @@ final class MenuBarRenderer {
     func render(_ segments: [MenuBarSegment], scale: CGFloat) -> NSImage? {
         guard width * scale <= 16384 else { return nil }
         return NSImage(size: NSSize(width: width, height: Self.barHeight), flipped: false) { [self] _ in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            context.textMatrix = .identity
-            func draw(_ string: String, slot: Int = 0, font: NSFont, color: NSColor, x: CGFloat, midY: CGFloat, room: CGFloat, leading: Bool = false) {
-                guard !string.isEmpty else { return }
-                let run = glyphs(string, font: font, slot: slot)
-                let fit = min(1, room / max(1, run.width))
-                let left = leading ? x : x + ((room - run.width * fit) / 2).rounded()
-                let baseline = ((midY - (font.ascender + font.descender) / 2) * scale).rounded() / scale
-                color.setFill()
-                if fit < 1 {
-                    context.saveGState()
-                    context.translateBy(x: left, y: baseline)
-                    context.scaleBy(x: fit, y: 1)
-                    context.textPosition = .zero
-                    CTLineDraw(run.line, context)
-                    context.restoreGState()
-                } else {
-                    context.textPosition = CGPoint(x: left, y: baseline)
-                    CTLineDraw(run.line, context)
-                }
-            }
-            var x: CGFloat = 0
-            if columns.isEmpty { draw("—", font: labelFont, color: .labelColor, x: 0, midY: 11, room: width) }
-            for (index, col) in columns.enumerated() {
-                if index > 0 {
-                    if separator == "|" {
-                        NSColor.labelColor.withAlphaComponent(0.75).setFill()
-                        NSBezierPath(rect: NSRect(x: x + floor(gap / 2), y: 3, width: 1 / scale, height: 16)).fill()
-                    } else { draw(separator, font: labelFont, color: .labelColor, x: x, midY: 11, room: gap) }
-                    x += gap
-                }
-                for (line, row) in col.rows.enumerated() where segments.indices.contains(row.index) {
-                    let segment = segments[row.index]
-                    let color = segment.rgb.map { NSColor(srgbRed: CGFloat($0 >> 16) / 255, green: CGFloat(($0 >> 8) & 255) / 255, blue: CGFloat($0 & 255) / 255, alpha: 1) } ?? .labelColor
-                    let paired = col.rows.count == 2
-                    let midY: CGFloat = paired ? (line == 0 ? 16 : 6) : col.caption == nil ? 11 : 15
-                    let textX = x + col.leadingInset
-                    let textWidth = col.width - col.leadingInset - row.spark
-                    draw(segment.text, slot: row.index + 1, font: row.font, color: color, x: textX, midY: midY, room: textWidth, leading: paired)
-                    if segment.heights.count >= 2 {
-                        let path = NSBezierPath()
-                        for (i, h) in segment.heights.enumerated() {
-                            let p = NSPoint(x: textX + textWidth + 1 + CGFloat(i) * (row.spark - 2) / CGFloat(segment.heights.count - 1), y: midY + CGFloat(h - 5) * (stacked ? 0.7 : 1))
-                            if i == 0 { path.move(to: p) } else { path.line(to: p) }
-                        }
-                        color.setStroke(); path.stroke()
-                    }
-                }
-                if let label = col.caption { draw(label, slot: -index-1, font: col.captionFont, color: .labelColor, x: x, midY: 4.5, room: col.width) }
-                x += col.width
-            }
+            draw(segments, scale: scale)
             return true
+        }
+    }
+
+    func draw(_ segments: [MenuBarSegment], scale: CGFloat) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.textMatrix = .identity
+        func draw(_ string: String, slot: Int = 0, font: NSFont, color: NSColor, x: CGFloat, midY: CGFloat, room: CGFloat, leading: Bool = false) {
+            guard !string.isEmpty else { return }
+            let run = glyphs(string, font: font, slot: slot)
+            let fit = min(1, room / max(1, run.width))
+            let left = leading ? x : x + ((room - run.width * fit) / 2).rounded()
+            let baseline = ((midY - (font.ascender + font.descender) / 2) * scale).rounded() / scale
+            color.setFill()
+            if fit < 1 {
+                context.saveGState()
+                context.translateBy(x: left, y: baseline)
+                context.scaleBy(x: fit, y: 1)
+                context.textPosition = .zero
+                CTLineDraw(run.line, context)
+                context.restoreGState()
+            } else {
+                context.textPosition = CGPoint(x: left, y: baseline)
+                CTLineDraw(run.line, context)
+            }
+        }
+        var x: CGFloat = 0
+        if columns.isEmpty { draw("—", font: labelFont, color: .labelColor, x: 0, midY: 11, room: width) }
+        for (index, col) in columns.enumerated() {
+            if index > 0 {
+                if separator == "|" {
+                    NSColor.labelColor.withAlphaComponent(0.75).setFill()
+                    context.fill(CGRect(x: x + floor(gap / 2), y: 3, width: 1 / scale, height: 16))
+                } else { draw(separator, font: labelFont, color: .labelColor, x: x, midY: 11, room: gap) }
+                x += gap
+            }
+            for (line, row) in col.rows.enumerated() where segments.indices.contains(row.index) {
+                let segment = segments[row.index]
+                let color = segment.rgb.map { NSColor(srgbRed: CGFloat($0 >> 16) / 255, green: CGFloat(($0 >> 8) & 255) / 255, blue: CGFloat($0 & 255) / 255, alpha: 1) } ?? .labelColor
+                let paired = col.rows.count == 2
+                let midY: CGFloat = paired ? (line == 0 ? 16 : 6) : col.caption == nil ? 11 : 15
+                let textX = x + col.leadingInset
+                let textWidth = col.width - col.leadingInset - row.spark
+                draw(segment.text, slot: row.index + 1, font: row.font, color: color, x: textX, midY: midY, room: textWidth, leading: paired)
+                if segment.heights.count >= 2 {
+                    let path = NSBezierPath()
+                    for (i, h) in segment.heights.enumerated() {
+                        let p = NSPoint(x: textX + textWidth + 1 + CGFloat(i) * (row.spark - 2) / CGFloat(segment.heights.count - 1), y: midY + CGFloat(h - 5) * (stacked ? 0.7 : 1))
+                        if i == 0 { path.move(to: p) } else { path.line(to: p) }
+                    }
+                    color.setStroke(); path.stroke()
+                }
+            }
+            if let label = col.caption { draw(label, slot: -index-1, font: col.captionFont, color: .labelColor, x: x, midY: 4.5, room: col.width) }
+            x += col.width
         }
     }
 }
