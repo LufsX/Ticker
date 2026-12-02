@@ -1,16 +1,38 @@
 import AppKit
 import SwiftUI
 
+enum ProcessIcon {
+    case image(NSImage)
+    case symbol(String, Color)
+    case badge(String, Color, Bool) // text, tint, hexagon
+}
+
+enum TransportFilter: String {
+    case all, tcp, udp
+
+    init(config: String) {
+        self = TransportFilter(rawValue: config.lowercased()) ?? .all
+    }
+}
+
 @MainActor
 final class PortsModel: ObservableObject {
-    @Published var query = "" { didSet { filterRevision &+= 1; filter() } }
-    @Published var listening = true { didSet { filterRevision &+= 1; filter() } }
-    @Published var established = false { didSet { filterRevision &+= 1; filter() } }
-    @Published private(set) var filterRevision = 0
+    struct Filters: Equatable {
+        static let all = Filters(established: true)
+
+        var query = ""
+        var listening = true
+        var established = false
+        var devOnly = false
+        var transport: TransportFilter = .all
+    }
+
+    @Published var filters = Filters() {
+        didSet { if filters != oldValue { filter() } }
+    }
     @Published var selection: PortRow.ID?
     @Published var waitingFor: PortRow?
     @Published private(set) var visibleRows: [PortRow] = []
-    @Published private(set) var totalCount = 0
     @Published private(set) var emptyMessage = "正在扫描端口…"
     @Published var confirmation: PortRow?
     @Published var force = false
@@ -20,19 +42,125 @@ final class PortsModel: ObservableObject {
 
     private var snapshot: [PortRow]?
     private var excluded = Set<Int>()
+    private var configured = false
     private(set) var defaults = Config.Ports()
     private let username = NSUserName().lowercased()
     private let uid = getuid()
     private var deadline: TimeInterval = 0
-    private var iconCache: [String: NSImage] = [:]
+    private var iconCache: [String: ProcessIcon] = [:]
     var onRescan: (() -> Void)?
 
-    func icon(for path: String) -> NSImage? {
-        guard !path.isEmpty else { return nil }
-        if let cached = iconCache[path] { return cached }
-        if iconCache.count >= 64 { iconCache.removeAll(keepingCapacity: true) }
-        let thumb = autoreleasepool { () -> NSImage in
-            let source = NSWorkspace.shared.icon(forFile: path)
+    private static let devProcessNames: Set<String> = [
+        "node", "bun", "deno", "npm", "pnpm", "yarn", "vite", "next", "nuxt", "esbuild",
+        "webpack", "turbopack", "tsx", "ts-node", "python", "python3", "uvicorn", "gunicorn",
+        "flask", "django", "ruby", "rails", "puma", "php", "php-fpm", "java", "gradle",
+        "mvn", "go", "air", "cargo", "rustc", "dotnet", "beam.smp", "elixir", "mix",
+        "swift", "hugo", "jekyll", "caddy", "nginx", "storybook",
+        "postgres", "postmaster", "mysqld", "mariadbd", "redis-server", "mongod",
+        "memcached", "minio", "nats-server", "clickhouse", "etcd",
+        "docker", "com.docker.backend", "orbstack", "colima", "limactl", "kubectl",
+        "cloudflared", "ngrok", "vite-node", "wrangler", "workerd"
+    ]
+
+    private static let devPathHints = [
+        "/nvm/", "/.nvm/", "/fnm/", "/.fnm/", "/volta/", "/.volta/", "/.bun/", "/.deno/",
+        "/pyenv/", "/.pyenv/", "/.venv/", "/venv/", "/node_modules/", "/pnpm/",
+        "/.cargo/", "/go/bin/", "/target/debug/", "/target/release/"
+    ]
+
+    private static let devPortRanges: [ClosedRange<Int>] = [
+        3000...3099, 5170...5199, 5432...5433, 6379...6379,
+        8000...8099, 8800...8899, 9000...9099, 9229...9229, 27017...27017
+    ]
+
+    private static func matchesDevService(_ row: PortRow, isListener: Bool) -> Bool {
+        if row.path.hasPrefix("/System/") || row.path.hasPrefix("/usr/libexec/") || row.path.hasPrefix("/Library/Apple/") {
+            return false
+        }
+        let lowerName = row.name.lowercased()
+        if devProcessNames.contains(lowerName)
+            || lowerName.hasPrefix("python3.")
+            || lowerName.hasPrefix("node-")
+            || (lowerName.hasPrefix("php") && lowerName.count <= 6) {
+            return true
+        }
+        let lowerPath = row.path.lowercased()
+        if devPathHints.contains(where: { lowerPath.contains($0) }) { return true }
+        // Only apply port-range matching to standalone CLI binaries (never desktop .app bundles like QQ/ControlCenter).
+        if isListener && devPortRanges.contains(where: { $0.contains(row.localPort) }) && enclosingAppPath(for: row.path) == nil {
+            return true
+        }
+        return false
+    }
+
+    private static func enclosingAppPath(for path: String) -> String? {
+        if let range = path.range(of: ".app/") { return String(path[..<range.lowerBound]) + ".app" }
+        return path.hasSuffix(".app") ? path : nil
+    }
+
+    private static func companionAppPath(for lowerName: String) -> String? {
+        let candidates: [String]
+        if lowerName.contains("orb") {
+            candidates = ["/Applications/OrbStack.app"]
+        } else if lowerName.contains("docker") {
+            candidates = ["/Applications/Docker.app", "/Applications/OrbStack.app"]
+        } else if lowerName == "postgres" || lowerName == "postmaster" {
+            candidates = ["/Applications/Postgres.app"]
+        } else {
+            return nil
+        }
+        return candidates.first { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    private static func cliBadge(for lowerName: String) -> ProcessIcon {
+        switch lowerName {
+        case "node", "npm", "pnpm", "yarn", "vite", "vite-node", "next", "nuxt", "esbuild", "webpack", "turbopack", "storybook", "wrangler", "workerd":
+            return .badge("JS", Color(red: 0.22, green: 0.62, blue: 0.27), true)
+        case "bun":
+            return .badge("Bn", Color(red: 0.88, green: 0.56, blue: 0.22), false)
+        case "deno", "tsx", "ts-node":
+            return .badge("TS", Color(red: 0.19, green: 0.47, blue: 0.78), false)
+        case "python", "python3", "uvicorn", "gunicorn", "flask", "django":
+            return .badge("Py", Color(red: 0.22, green: 0.47, blue: 0.68), false)
+        case "go", "air":
+            return .badge("Go", Color(red: 0.0, green: 0.68, blue: 0.85), false)
+        case "cargo", "rustc":
+            return .badge("Rs", Color(red: 0.81, green: 0.26, blue: 0.17), false)
+        case "ruby", "rails", "puma":
+            return .badge("Rb", Color(red: 0.80, green: 0.20, blue: 0.18), false)
+        case "php", "php-fpm":
+            return .badge("Ph", Color(red: 0.47, green: 0.48, blue: 0.71), false)
+        case "java", "gradle", "mvn":
+            return .badge("Jv", Color(red: 0.90, green: 0.44, blue: 0.0), false)
+        case "swift":
+            return .symbol("swift", .orange)
+        default:
+            if lowerName.hasPrefix("python3.") {
+                return .badge("Py", Color(red: 0.22, green: 0.47, blue: 0.68), false)
+            }
+            if lowerName.hasPrefix("node-") {
+                return .badge("JS", Color(red: 0.22, green: 0.62, blue: 0.27), true)
+            }
+            if lowerName.contains("redis") || lowerName.contains("mongo") || lowerName.contains("sql")
+                || lowerName.contains("postgres") || lowerName.contains("maria") || lowerName.contains("memcache")
+                || lowerName.contains("etcd") || lowerName.contains("clickhouse") {
+                return .symbol("cylinder.split.1x2.fill", .teal)
+            }
+            if lowerName.contains("nginx") || lowerName.contains("caddy") || lowerName.contains("cloudflared") || lowerName.contains("ngrok") {
+                return .symbol("globe", .cyan)
+            }
+            if lowerName == "ssh" || lowerName == "sshd" {
+                return .symbol("lock.shield.fill", .orange)
+            }
+            if lowerName.contains("docker") || lowerName.contains("orb") || lowerName.contains("colima") || lowerName.contains("kubectl") {
+                return .symbol("shippingbox.fill", .blue)
+            }
+            return .symbol("terminal.fill", .secondary)
+        }
+    }
+
+    private static func rasterize(_ source: NSImage) -> NSImage {
+        autoreleasepool {
             let pixels = 36
             guard let rep = NSBitmapImageRep(
                 bitmapDataPlanes: nil,
@@ -61,8 +189,23 @@ final class PortsModel: ObservableObject {
             small.addRepresentation(rep)
             return small
         }
-        iconCache[path] = thumb
-        return thumb
+    }
+
+    func icon(for row: PortRow) -> ProcessIcon {
+        let lowerName = row.name.lowercased()
+        let appBundle = Self.enclosingAppPath(for: row.path)
+        let cacheKey = appBundle ?? "cli:\(lowerName)"
+        if let cached = iconCache[cacheKey] { return cached }
+        if iconCache.count >= 64 { iconCache.removeAll(keepingCapacity: true) }
+
+        let resolved: ProcessIcon
+        if let appBundle = appBundle ?? Self.companionAppPath(for: lowerName) {
+            resolved = .image(Self.rasterize(NSWorkspace.shared.icon(forFile: appBundle)))
+        } else {
+            resolved = Self.cliBadge(for: lowerName)
+        }
+        iconCache[cacheKey] = resolved
+        return resolved
     }
 
     func select(_ row: PortRow) {
@@ -89,42 +232,86 @@ final class PortsModel: ObservableObject {
     func update(_ rows: [PortRow]?) {
         guard rows != snapshot else { return }
         snapshot = rows
-        totalCount = rows?.count ?? 0
         filter()
     }
 
     func configure(_ config: Config.Ports) {
-        excluded = Set(config.excludePorts)
-        if defaults.showListening != config.showListening { listening = config.showListening }
-        if defaults.showEstablished != config.showEstablished { established = config.showEstablished }
+        var next = filters
+        if !configured || defaults.showListening != config.showListening { next.listening = config.showListening }
+        if !configured || defaults.showEstablished != config.showEstablished { next.established = config.showEstablished }
+        if !configured || defaults.devOnly != config.devOnly { next.devOnly = config.devOnly }
+        if !configured || defaults.transport != config.transport { next.transport = TransportFilter(config: config.transport) }
+        let newExcluded = Set(config.excludePorts)
+        let exclusionsChanged = excluded != newExcluded
+        excluded = newExcluded
+        configured = true
         defaults = config
-        filter()
+        if next != filters { filters = next }
+        else if exclusionsChanged { filter() }
+    }
+
+    private enum SearchTerm {
+        case port(Int?), user(UInt32?, currentUser: Bool), text(String)
+
+        init(_ term: Substring, username: String) {
+            if term.hasPrefix("port:") { self = .port(Int(term.dropFirst(5))) }
+            else if term.hasPrefix("user:") {
+                let user = term.dropFirst(5)
+                self = .user(UInt32(user), currentUser: user == username)
+            } else { self = .text(String(term)) }
+        }
+
+        func matches(_ row: PortRow, uid: UInt32) -> Bool {
+            switch self {
+            case .port(let port):
+                guard let port, port > 0 else { return false }
+                return port == row.localPort || port == row.remotePort
+            case .user(let id, let currentUser):
+                return row.uid == id || (currentUser && row.uid == uid)
+            case .text(let text):
+                return row.name == text || row.name.localizedCaseInsensitiveContains(text)
+                    || String(row.pid) == text || String(row.localPort) == text
+            }
+        }
     }
 
     private func filter() {
-        let terms = query.lowercased().split(whereSeparator: \.isWhitespace)
+        let filters = self.filters
+        let terms = filters.query.lowercased().split(whereSeparator: \.isWhitespace).map { SearchTerm($0, username: username) }
+        var protection: [Int32: (start: UInt64, isProtected: Bool)] = [:]
         let matches = (snapshot ?? []).filter { row in
             let isListener = row.state == "LISTEN" || row.state == "BOUND"
             let isConnected = row.state == "ESTABLISHED" || row.state == "CONNECTED"
-            guard (listening && isListener) || (established && isConnected),
+            guard (filters.listening && isListener) || (filters.established && isConnected),
                   !excluded.contains(row.localPort) else { return false }
-            return terms.allSatisfy { term in
-                if term.hasPrefix("port:") {
-                    guard let port = Int(term.dropFirst(5)), port > 0 else { return false }
-                    return port == row.localPort || port == row.remotePort
-                }
-                if term.hasPrefix("user:") {
-                    let user = term.dropFirst(5)
-                    return UInt32(user) == row.uid || (row.uid == uid && user == username)
-                }
-                return row.name.localizedCaseInsensitiveContains(String(term)) || String(row.pid) == term || String(row.localPort) == term
+            switch filters.transport {
+            case .all: break
+            case .tcp: guard row.transport.hasPrefix("TCP") else { return false }
+            case .udp: guard row.transport.hasPrefix("UDP") else { return false }
             }
+            guard terms.allSatisfy({ $0.matches(row, uid: uid) }) else { return false }
+            guard filters.devOnly else { return true }
+            guard Self.matchesDevService(row, isListener: isListener) else { return false }
+            // Connections share a process identity. This result is only used for this filter pass.
+            if let cached = protection[row.pid], cached.start == row.start { return !cached.isProtected }
+            let protected = Killer.isProtected(pid: row.pid, start: row.start)
+            protection[row.pid] = (row.start, protected)
+            return !protected
         }
         if let selection, !matches.contains(where: { $0.id == selection }) { self.selection = nil }
         if visibleRows != matches { visibleRows = matches }
         if matches.isEmpty {
-            emptyMessage = snapshot == nil ? "正在扫描端口…" :
-                (snapshot?.isEmpty == true ? "当前用户没有可见端口" : "没有符合筛选条件的端口")
+            let message: String
+            if snapshot == nil {
+                message = "正在扫描端口…"
+            } else if snapshot?.isEmpty == true {
+                message = "当前用户没有可见端口"
+            } else if filters.devOnly && filters.query.isEmpty {
+                message = "未发现运行中的开发服务"
+            } else {
+                message = "没有符合筛选条件的端口"
+            }
+            if message != emptyMessage { emptyMessage = message }
         }
     }
 
@@ -193,13 +380,13 @@ struct PortsView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
-            TextField("搜索进程、PID 或 port:3000", text: $model.query)
+            TextField("搜索进程、PID 或 port:3000", text: $model.filters.query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
-            if !model.query.isEmpty {
+            if !model.filters.query.isEmpty {
                 Button {
                     withAnimation(PanelMotion.quick(reduced: reduced)) {
-                        model.query = ""
+                        model.filters.query = ""
                     }
                 } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -211,7 +398,7 @@ struct PortsView: View {
                 .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.85)))
             }
         }
-        .animation(PanelMotion.quick(reduced: reduced), value: model.query.isEmpty)
+        .animation(PanelMotion.quick(reduced: reduced), value: model.filters.query.isEmpty)
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
         .background(Color(nsColor: .textBackgroundColor).opacity(0.75), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -219,15 +406,24 @@ struct PortsView: View {
     }
 
     private var filterToolbar: some View {
-        HStack(spacing: 6) {
-            FilterChipButton(title: "监听 / 绑定", icon: "antenna.radiowaves.left.and.right", active: model.listening) {
-                model.listening.toggle()
+        HStack(spacing: 4) {
+            FilterChipButton(title: "监听", icon: "antenna.radiowaves.left.and.right", active: model.filters.listening) {
+                model.filters.listening.toggle()
             }
-            FilterChipButton(title: "已建立连接", icon: "link", active: model.established) {
-                model.established.toggle()
+            FilterChipButton(title: "连接", icon: "link", active: model.filters.established) {
+                model.filters.established.toggle()
             }
-            Spacer()
-            StatusPill(text: "\(model.visibleRows.count) 项", color: .secondary)
+            FilterChipButton(title: "开发", icon: "hammer", active: model.filters.devOnly) {
+                model.filters.devOnly.toggle()
+            }
+            FilterChipButton(title: "TCP", active: model.filters.transport == .tcp) {
+                model.filters.transport = model.filters.transport == .tcp ? .all : .tcp
+            }
+            FilterChipButton(title: "UDP", active: model.filters.transport == .udp) {
+                model.filters.transport = model.filters.transport == .udp ? .all : .udp
+            }
+            Spacer(minLength: 2)
+            StatusPill(text: "\(model.visibleRows.count)", color: .secondary)
             Button {
                 withAnimation(PanelMotion.smooth(reduced: reduced)) { refreshSpin += 360 }
                 model.onRescan?()
@@ -240,7 +436,7 @@ struct PortsView: View {
                     .background(Color.primary.opacity(0.05), in: Circle())
             }
             .buttonStyle(.plain)
-            .help("立即刷新端口列表")
+            .help("刷新")
         }
     }
 
@@ -248,18 +444,19 @@ struct PortsView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 5) {
                 if model.visibleRows.isEmpty {
+                    let hasFilter = model.filters != .all
                     EmptyStateView(
-                        icon: model.query.isEmpty ? "network.slash" : "magnifyingglass",
+                        icon: model.filters.devOnly ? "hammer" : (model.filters.query.isEmpty ? "network.slash" : "magnifyingglass"),
                         title: model.emptyMessage,
-                        detail: model.query.isEmpty ? "尝试勾选「已建立连接」或检查端口排除设置" : "支持按进程名、PID、端口号或 port:3000 筛选",
-                        actionTitle: model.query.isEmpty ? nil : "清空筛选",
-                        action: model.query.isEmpty ? nil : { model.query = "" }
+                        detail: model.filters.devOnly ? "匹配 Node、Python、Go、数据库及本地开发服务" : (model.filters.query.isEmpty ? "可切换筛选或检查排除端口" : "支持进程名、PID 或 port:3000"),
+                        actionTitle: hasFilter ? "显示全部" : nil,
+                        action: hasFilter ? { model.filters = .all } : nil
                     )
                 } else {
                     ForEach(model.visibleRows) { row in
                         PortRowCard(
                             row: row,
-                            icon: model.icon(for: row.path),
+                            icon: model.icon(for: row),
                             expanded: model.selection == row.id,
                             directory: model.directory,
                             copiedField: model.copiedField,
@@ -286,7 +483,7 @@ struct PortsView: View {
                 }
             }
             .padding(.vertical, 2)
-            .animation(PanelMotion.reorder(reduced: reduced), value: model.filterRevision)
+            .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
         }
     }
 
@@ -372,7 +569,7 @@ struct PortsView: View {
 
 private struct PortRowCard: View {
     let row: PortRow
-    let icon: NSImage?
+    let icon: ProcessIcon
     let expanded: Bool
     let directory: String
     let copiedField: String?
@@ -396,23 +593,40 @@ private struct PortRowCard: View {
         VStack(alignment: .leading, spacing: 0) {
             Button(action: onToggle) {
                 HStack(spacing: 8) {
-                    if let icon {
-                        Image(nsImage: icon)
+                    switch icon {
+                    case .image(let image):
+                        Image(nsImage: image)
                             .resizable()
                             .frame(width: 18, height: 18)
-                    } else {
-                        Image(systemName: "terminal.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                    case .symbol(let name, let tint):
+                        Image(systemName: name)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(tint)
                             .frame(width: 18, height: 18)
-                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                    case .badge(let label, let tint, let hexagon):
+                        ZStack {
+                            if hexagon {
+                                HexagonShape()
+                                    .fill(tint.opacity(0.18))
+                                    .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9))
+                            } else {
+                                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                    .fill(tint.opacity(0.16))
+                                    .overlay(RoundedRectangle(cornerRadius: 4.5, style: .continuous).strokeBorder(tint.opacity(0.45), lineWidth: 0.75))
+                            }
+                            Text(label)
+                                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(tint)
+                        }
+                        .frame(width: 18, height: 18)
                     }
 
                     VStack(alignment: .leading, spacing: 1) {
                         Text(row.name)
                             .font(.system(size: 12.5, weight: .medium))
                             .lineLimit(1)
-                        Text("PID \(row.pid) · \(row.state)")
+                        Text("PID " + String(row.pid) + " · " + row.state)
                             .font(.system(size: 10))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -421,7 +635,7 @@ private struct PortRowCard: View {
                     Spacer(minLength: 6)
 
                     StatusPill(text: row.transport, color: transportColor)
-                    Text(":\(row.localPort)")
+                    Text(":" + String(row.localPort))
                         .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(.primary)
                         .frame(minWidth: 46, alignment: .trailing)
@@ -518,5 +732,20 @@ private struct PortRowCard: View {
                 .help(copiedField == copyKey ? "已复制" : "复制\(title)")
             }
         }
+    }
+}
+
+private struct HexagonShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let cx = rect.midX, cy = rect.midY
+        let r = min(rect.width, rect.height) * 0.48
+        var path = Path()
+        for i in 0..<6 {
+            let angle = CGFloat(i) * (.pi / 3) - .pi / 2
+            let pt = CGPoint(x: cx + cos(angle) * r, y: cy + sin(angle) * r)
+            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        path.closeSubpath()
+        return path
     }
 }

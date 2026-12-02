@@ -49,7 +49,8 @@ struct Config: Codable {
         var autoCloseIdleSeconds = 60.0
     }
     struct Ports: Codable {
-        var refresh = 2.0, showEstablished = false, showListening = true, excludePorts = [22], confirmBeforeKill = true, gracefulFirst = true
+        var refresh = 2.0, showEstablished = false, showListening = true, devOnly = false, transport = "all"
+        var excludePorts = [22], confirmBeforeKill = true, gracefulFirst = true
     }
     struct Alert: Codable {
         var metric: String, op: String, value: RuleValue, duration: Double?, action: String
@@ -138,6 +139,7 @@ final class ConfigFile {
         try require(["system", "light", "dark"].contains(c.theme), "主题必须为 system、light 或 dark。")
         try require([c.sampling.active, c.sampling.onBattery, c.sampling.panelOpen, c.sampling.idle].allSatisfy { (0.25...60).contains($0) }, "采样间隔须在 0.25 至 60 秒之间。")
         try require(c.ports.refresh >= 0.25, "端口刷新间隔须至少为 0.25 秒。")
+        try require(["all", "tcp", "udp"].contains(c.ports.transport), "端口协议筛选须为 all、tcp 或 udp。")
         try require(c.hotkey.isEmpty || HotKeys.parse(c.hotkey) != nil, "快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。")
         try require(c.panel.width >= 240, "面板宽度须至少为 240 点。")
         try require((0...3600).contains(c.panel.autoCloseIdleSeconds), "闲置自动关闭时间须在 0 至 3600 秒之间（0 为关闭）。")
@@ -178,7 +180,7 @@ final class ConfigFile {
         check(object, "", "version sampling menubar panel ports alerts hotkey theme")
         check(object["sampling"], "sampling.", "active onBattery panelOpen idle")
         check(object["panel"], "panel.", "width cards hiddenCards curveWindow closeOnClickOutside autoCloseIdleSeconds")
-        check(object["ports"], "ports.", "refresh showEstablished showListening excludePorts confirmBeforeKill gracefulFirst")
+        check(object["ports"], "ports.", "refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
         let menu = object["menubar"] as? [String: Any]
         check(menu, "menubar.", "layout font separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle")
         check(menu?["font"], "menubar.font.", "name size")
