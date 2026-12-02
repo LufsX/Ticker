@@ -5,3 +5,5 @@ Ticker.app/
 *.o
 .DS_Store
 bench-*.txt
+
+.vscode/
