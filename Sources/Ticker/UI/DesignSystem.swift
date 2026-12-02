@@ -24,9 +24,7 @@ enum PanelMotion {
         reduced ? reduceMotionFade : .easeOut(duration: 0.15)
     }
 
-    static func bar(reduced: Bool) -> Animation? {
-        reduced ? nil : .easeOut(duration: 0.24)
-    }
+    static let barDuration = 0.24
 
     static func transition(reduced: Bool) -> Animation {
         snappy(reduced: reduced)
@@ -304,17 +302,78 @@ struct MiniProgressBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        let clamped = (min(max(fraction, 0), 1) * 100).rounded() / 100
-        ZStack(alignment: .leading) {
-            Capsule(style: .continuous)
-                .fill(Color.primary.opacity(0.08))
-            Capsule(style: .continuous)
-                .fill(tint)
-                .scaleEffect(x: max(0.001, clamped), y: 1, anchor: .leading)
-                .opacity(clamped > 0.005 ? 1 : 0)
-                .animation(PanelMotion.bar(reduced: reduced), value: clamped)
+        ProgressTrack(fraction: (min(max(fraction, 0), 1) * 100).rounded() / 100,
+                      tint: tint, reduced: reduced)
+            .frame(height: height)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Core Animation interpolates the fill between samples on the render server.
+private struct ProgressTrack: NSViewRepresentable {
+    let fraction: CGFloat, tint: Color, reduced: Bool
+
+    final class Track: NSView {
+        private let fill = CALayer()
+        private var fraction: CGFloat?
+        private var tint: NSColor = .clear
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            fill.anchorPoint = CGPoint(x: 0, y: 0.5)
+            layer?.addSublayer(fill)
         }
-        .frame(height: height)
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.cornerRadius = bounds.height / 2
+            fill.bounds = CGRect(origin: .zero, size: bounds.size)
+            fill.position = CGPoint(x: bounds.minX, y: bounds.midY)
+            fill.cornerRadius = bounds.height / 2
+            CATransaction.commit()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateColors()
+        }
+
+        private func updateColors() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+                fill.backgroundColor = tint.cgColor
+                CATransaction.commit()
+            }
+        }
+
+        func update(_ next: CGFloat, color: NSColor, reduced: Bool) {
+            if tint != color { tint = color; updateColors() }
+            if reduced { fill.removeAllAnimations() }
+            guard next != fraction else { return }
+            let scale = max(0.001, next)
+            let opacity: Float = next > 0.005 ? 1 : 0
+            let animate = fraction != nil && window != nil && !reduced
+            CATransaction.begin()
+            CATransaction.setDisableActions(!animate)
+            CATransaction.setAnimationDuration(PanelMotion.barDuration)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            fill.transform = CATransform3DMakeScale(scale, 1, 1)
+            fill.opacity = opacity
+            fraction = next
+            CATransaction.commit()
+        }
+    }
+
+    func makeNSView(context: Context) -> Track { Track(frame: .zero) }
+    func updateNSView(_ view: Track, context: Context) {
+        view.update(fraction, color: NSColor(tint), reduced: reduced)
     }
 }
 

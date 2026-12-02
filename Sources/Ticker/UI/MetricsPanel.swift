@@ -59,157 +59,124 @@ struct MetricsPanel: View {
 
     @ViewBuilder
     private func cardSection(_ card: String) -> some View {
-        switch card {
-        case "cpu":
-            let usage = snapshot?.values["cpu.usage"]
-            let hero = usage.map { MetricFormat.display("cpu.usage", $0) }
-            let heroColor = usage.map { TickerMeta.loadColor(percent: $0, base: .blue) } ?? .secondary
-            metricCard("cpu", hero: hero, heroColor: heroColor) {
-                if let usage {
-                    MiniProgressBar(fraction: usage / 100, tint: heroColor)
-                }
-                metricRow("cpu.usage", label: "总占用率", percent: true, tint: heroColor)
-                detailRow("cpu.freq.p", label: "性能核频率")
-                detailRow("cpu.freq.e", label: "能效核频率")
-                detailRow("cpu.power", label: "CPU 功耗")
-                if !coreIDs.isEmpty {
-                    coreGrid
-                        .padding(.top, 2)
-                }
-            }
-        case "gpu":
-            let usage = snapshot?.values["gpu.usage"]
-            let hero = usage.map { MetricFormat.display("gpu.usage", $0) }
-            let heroColor = usage.map { TickerMeta.loadColor(percent: $0, base: .purple) } ?? .secondary
-            metricCard("gpu", hero: hero, heroColor: heroColor) {
-                if let usage {
-                    MiniProgressBar(fraction: usage / 100, tint: heroColor)
-                }
-                metricRow("gpu.usage", label: "图形占用", percent: true, tint: heroColor)
-                metricRow("gpu.power", label: "GPU 功耗", tint: .purple)
-                detailRow("ane.power", label: "神经引擎功耗")
-            }
-        case "memory":
-            let pct = snapshot?.values["mem.pct"]
-            let hero = pct.map { MetricFormat.display("mem.pct", $0) }
-            let heroColor = pct.map { TickerMeta.loadColor(percent: $0, base: .teal) } ?? .secondary
-            metricCard("memory", hero: hero, heroColor: heroColor) {
-                if let pct {
-                    MiniProgressBar(fraction: pct / 100, tint: heroColor)
-                }
-                metricRow("mem.used", label: "已用内存", tint: .teal)
-                detailRow("mem.wired", label: "固定内存")
-                detailRow("mem.compressed", label: "压缩内存")
-                if let pressure = snapshot?.values["mem.pressure"] {
-                    let info = TickerMeta.pressureInfo(pressure)
-                    HStack {
-                        Text("内存压力")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        StatusPill(text: info.label, color: info.color)
-                    }
-                    .padding(.vertical, 1)
-                }
-                if !cards.contains("swap") {
-                    metricRow("swap.used", label: "交换空间", tint: .indigo)
-                }
-            }
-        case "swap":
-            let hero = snapshot?.values["swap.used"].map { MetricFormat.display("swap.used", $0) }
-            metricCard("swap", hero: hero, heroColor: .indigo) {
-                metricRow("swap.used", label: "已用交换", tint: .indigo)
-                detailRow("swap.total", label: "交换总量")
-            }
-        case "network":
-            let down = snapshot?.values["net.down"].map { "↓ " + MetricFormat.display("net.down", $0) }
-            metricCard("network", hero: down, heroColor: .cyan) {
-                metricRow("net.down", label: "下行速率", tint: .cyan)
-                metricRow("net.up", label: "上行速率", tint: .blue)
-            }
-        case "thermal":
-            let cpuTemp = snapshot?.values["temp.cpu"]
-            let hero = cpuTemp.map { MetricFormat.display("temp.cpu", $0) }
-            let heroColor = cpuTemp.map { TickerMeta.temperatureColor($0) } ?? .orange
-            metricCard("thermal", hero: hero, heroColor: heroColor) {
-                metricRow("temp.cpu", label: "CPU 芯片", tint: heroColor)
-                metricRow("temp.gpu", label: "GPU 传感器", tint: .orange)
-                detailRow("temp.soc", label: "SoC 封装")
-                detailRow("temp.ane", label: "神经引擎")
-                detailRow("power.total", label: "总计算功耗")
-            }
-        case "fan":
-            if let rpm = snapshot?.values["fan.rpm"] {
-                metricCard("fan", hero: MetricFormat.display("fan.rpm", rpm), heroColor: .mint) {
-                    metricRow("fan.rpm", label: "当前转速", tint: .mint)
-                    detailRow("fan.target", label: "目标转速")
-                    detailRow("fan.min", label: "最低转速")
-                    detailRow("fan.max", label: "最高转速")
-                }
-            }
-        case "disk":
-            let hero = snapshot?.values["disk.free"].map { MetricFormat.display("disk.free", $0) }
-            metricCard("disk", hero: hero, heroColor: .secondary) {
-                metricRow("disk.free", label: "可用空间", tint: .secondary)
-                detailRow("disk.read", label: "读取速率")
-                detailRow("disk.write", label: "写入速率")
-            }
-        case "battery":
-            if let pct = snapshot?.values["battery.pct"] {
-                let color: Color = pct <= 20 ? .red : pct <= 40 ? .orange : .green
-                metricCard("battery", hero: MetricFormat.display("battery.pct", pct), heroColor: color) {
-                    MiniProgressBar(fraction: pct / 100, tint: color)
-                    metricRow("battery.pct", label: "剩余电量", percent: true, tint: color)
-                    detailRow("battery.watt", label: "电池功率")
-                }
-            }
-        default:
-            EmptyView()
+        if let reading = headline(for: card) {
+            metricCard(card, value: reading.value, hero: reading.text, heroColor: reading.tint)
         }
     }
 
-    private func metricCard<Rows: View>(
-        _ id: String,
-        hero: String?,
-        heroColor: Color,
-        @ViewBuilder rows: () -> Rows
-    ) -> some View {
+    private func headline(for card: String) -> (value: Double?, text: String?, tint: Color)? {
+        let key: String
+        switch card {
+        case "cpu": key = "cpu.usage"
+        case "gpu": key = "gpu.usage"
+        case "memory": key = "mem.pct"
+        case "swap": key = "swap.used"
+        case "network": key = "net.down"
+        case "thermal": key = "temp.cpu"
+        case "fan": key = "fan.rpm"
+        case "disk": key = "disk.free"
+        case "battery": key = "battery.pct"
+        default: return nil
+        }
+        let value = snapshot?.values[key]
+        if value == nil && (card == "fan" || card == "battery") { return nil }
+        let tint: Color
+        switch card {
+        case "cpu", "gpu", "memory":
+            tint = value.map { TickerMeta.loadColor(percent: $0, base: TickerMeta.card(card).tint) } ?? .secondary
+        case "thermal": tint = value.map(TickerMeta.temperatureColor) ?? .orange
+        case "battery": tint = (value ?? 0) <= 20 ? .red : (value ?? 0) <= 40 ? .orange : .green
+        case "disk": tint = .secondary
+        default: tint = TickerMeta.card(card).tint
+        }
+        let text = value.map { (card == "network" ? "↓ " : "") + MetricFormat.display(key, $0) }
+        return (value, text, tint)
+    }
+
+    @ViewBuilder
+    private func rows(for card: String, value: Double?, heroColor: Color) -> some View {
+        switch card {
+        case "cpu":
+            if let usage = value {
+                MiniProgressBar(fraction: usage / 100, tint: heroColor)
+            }
+            metricRow("cpu.usage", label: "总占用率", percent: true, tint: heroColor)
+            detailRow("cpu.freq.p", label: "性能核频率")
+            detailRow("cpu.freq.e", label: "能效核频率")
+            detailRow("cpu.power", label: "CPU 功耗")
+            let ids = coreIDs
+            if !ids.isEmpty {
+                coreGrid(ids)
+                    .padding(.top, 2)
+            }
+        case "gpu":
+            if let usage = value {
+                MiniProgressBar(fraction: usage / 100, tint: heroColor)
+            }
+            metricRow("gpu.usage", label: "图形占用", percent: true, tint: heroColor)
+            metricRow("gpu.power", label: "GPU 功耗", tint: .purple)
+            detailRow("ane.power", label: "神经引擎功耗")
+        case "memory":
+            if let pct = value {
+                MiniProgressBar(fraction: pct / 100, tint: heroColor)
+            }
+            metricRow("mem.used", label: "已用内存", tint: .teal)
+            detailRow("mem.wired", label: "固定内存")
+            detailRow("mem.compressed", label: "压缩内存")
+            if let pressure = snapshot?.values["mem.pressure"] {
+                let info = TickerMeta.pressureInfo(pressure)
+                HStack {
+                    Text("内存压力")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    StatusPill(text: info.label, color: info.color)
+                }
+                .padding(.vertical, 1)
+            }
+            if !cards.contains("swap") {
+                metricRow("swap.used", label: "交换空间", tint: .indigo)
+            }
+        case "swap":
+            metricRow("swap.used", label: "已用交换", tint: .indigo)
+            detailRow("swap.total", label: "交换总量")
+        case "network":
+            metricRow("net.down", label: "下行速率", tint: .cyan)
+            metricRow("net.up", label: "上行速率", tint: .blue)
+        case "thermal":
+            metricRow("temp.cpu", label: "CPU 芯片", tint: heroColor)
+            metricRow("temp.gpu", label: "GPU 传感器", tint: .orange)
+            detailRow("temp.soc", label: "SoC 封装")
+            detailRow("temp.ane", label: "神经引擎")
+            detailRow("power.total", label: "总计算功耗")
+        case "fan":
+            metricRow("fan.rpm", label: "当前转速", tint: .mint)
+            detailRow("fan.target", label: "目标转速")
+            detailRow("fan.min", label: "最低转速")
+            detailRow("fan.max", label: "最高转速")
+        case "disk":
+            metricRow("disk.free", label: "可用空间", tint: .secondary)
+            detailRow("disk.read", label: "读取速率")
+            detailRow("disk.write", label: "写入速率")
+        case "battery":
+            if let pct = value { MiniProgressBar(fraction: pct / 100, tint: heroColor) }
+            metricRow("battery.pct", label: "剩余电量", percent: true, tint: heroColor)
+            detailRow("battery.watt", label: "电池功率")
+        default: EmptyView()
+        }
+    }
+
+    private func metricCard(_ id: String, value: Double?, hero: String?, heroColor: Color) -> some View {
         let meta = TickerMeta.card(id)
         let collapsed = model.collapsedCards.contains(id)
         return SurfaceCard(padding: 10, cornerRadius: 10) {
             VStack(alignment: .leading, spacing: collapsed ? 0 : 7) {
-                Button {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        model.toggleCollapsed(id)
-                    }
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: meta.icon)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(meta.tint)
-                            .frame(width: 20, height: 20)
-                            .background(meta.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
-                        Text(meta.title)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                        Spacer(minLength: 4)
-                        if let hero {
-                            Text(hero)
-                                .font(.system(size: 13, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(heroColor)
-                        }
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                            .rotationEffect(.degrees(collapsed ? -90 : 0))
-                    }
-                    .contentShape(Rectangle())
+                MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed) {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed(id) }
                 }
-                .buttonStyle(.plain)
 
                 StagedDisclosure(isExpanded: !collapsed) {
                     VStack(alignment: .leading, spacing: 5) {
-                        rows()
+                        rows(for: id, value: value, heroColor: heroColor)
                     }
                 }
             }
@@ -250,8 +217,7 @@ struct MetricsPanel: View {
         }
     }
 
-    private var coreGrid: some View {
-        let ids = coreIDs
+    private func coreGrid(_ ids: [Int]) -> some View {
         let rowCount = (ids.count + 3) / 4
         return VStack(alignment: .leading, spacing: 7) {
             ForEach(0..<rowCount, id: \.self) { row in
@@ -288,6 +254,42 @@ struct MetricsPanel: View {
         .accessibilityLabel(ids.compactMap { id in
             snapshot?.values["cpu.core." + String(id)].map { "核心 \(id) \(Int($0.rounded()))%" }
         }.joined(separator: "，"))
+    }
+}
+
+private struct MetricCardHeader: View {
+    let meta: CardMeta
+    let hero: String?
+    let heroColor: Color
+    let collapsed: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 7) {
+                Image(systemName: meta.icon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(meta.tint)
+                    .frame(width: 20, height: 20)
+                    .background(meta.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                Text(meta.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                if let hero {
+                    Text(hero)
+                        .font(.system(size: 13, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(heroColor)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(collapsed ? -90 : 0))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

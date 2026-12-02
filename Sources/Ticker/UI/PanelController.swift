@@ -53,23 +53,6 @@ final class PanelShellModel: ObservableObject {
     @Published var cards: [String] = Config.Panel().cards
     @Published var screenSize: CGSize = CGSize(width: 1280, height: 800)
     @Published var issue: String?
-    @Published var theme: String = "system"
-
-    var colorScheme: ColorScheme? {
-        switch theme {
-        case "dark": return .dark
-        case "light": return .light
-        default: return nil
-        }
-    }
-
-    var nsAppearance: NSAppearance? {
-        switch theme {
-        case "dark": return NSAppearance(named: .darkAqua)
-        case "light": return NSAppearance(named: .aqua)
-        default: return nil
-        }
-    }
 
     /// All four pages share one unified size so switching tabs NEVER triggers
     /// NSPopover window resizing, backdrop blur reallocation, or content reflow.
@@ -83,9 +66,9 @@ final class PanelShellModel: ObservableObject {
 
 private struct PanelShellView: View {
     @ObservedObject var shell: PanelShellModel
-    @ObservedObject var metrics: PanelModel
-    @ObservedObject var ports: PortsModel
-    @ObservedObject var history: HistoryModel
+    let metrics: PanelModel
+    let ports: PortsModel
+    let history: HistoryModel
     @ObservedObject var settings: SettingsDraft
     let previewSamples: PreviewSampleModel
     let onSelectPage: (PanelPage, Bool) -> Void
@@ -114,7 +97,6 @@ private struct PanelShellView: View {
                 .clipped()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .preferredColorScheme(shell.colorScheme)
         .focusEffectDisabled()
         .background(shortcutOverlay)
     }
@@ -282,11 +264,12 @@ final class PanelController: NSObject, NSPopoverDelegate {
         shell.width = config.panel.width
         shell.cards = selection
         shell.issue = issue
-        shell.theme = config.theme
         closeOnClickOutside = config.panel.closeOnClickOutside
         autoCloseIdleSeconds = config.panel.autoCloseIdleSeconds
         popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
-        applyAppearance()
+        // A status-item popover follows its anchor by default. Apply the app override
+        // at the popover so AppKit and the hosted SwiftUI content inherit it together.
+        popover.appearance = NSApp.appearance
         history.configure(HistoryWindows.bounded(config.panel.curveWindow))
         ports.configure(config.ports)
         settings.runtimeIssue = issue
@@ -373,13 +356,6 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
     }
 
-    private func applyAppearance() {
-        let appearance = shell.nsAppearance
-        popover.appearance = appearance
-        host?.view.appearance = appearance
-        host?.view.window?.appearance = appearance
-    }
-
     func updateLivePreview(values: [String: Double], trends: [String: [MetricPoint]], force: Bool = false) {
         guard force || showing(.settings) else { return }
         previewSamples.values = values
@@ -400,14 +376,12 @@ final class PanelController: NSObject, NSPopoverDelegate {
         if let screen = button.window?.screen { shell.screenSize = screen.visibleFrame.size }
         activatePage(shell.page)
         ensureHost()
-        applyAppearance()
         popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
         popover.contentSize = shell.preferredSize
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         if popover.isShown {
             NSApp.activate(ignoringOtherApps: true)
-            applyAppearance()
             updateIdleMonitor()
             updateOutsideCloseMonitors()
             // Preserve keyboard/VoiceOver initial focus for accessibility (§5),
