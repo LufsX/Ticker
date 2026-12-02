@@ -2,6 +2,7 @@
 #define TICKER_PORTS_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include <sys/types.h>
 
 #ifdef __cplusplus
@@ -27,6 +28,7 @@ typedef void (*TickerPortCallback)(const TickerPort *row, void *context);
  * a positive PID restricts the same scan. Returns 0 or an errno value. The
  * all-PID scan skips inaccessible/exited processes; either scan skips stale
  * or unreadable FDs. Rows can already have been delivered on error. */
+int ticker_process_cwd(pid_t pid, uint64_t start, char *buffer, size_t size);
 int ticker_ports_scan(pid_t pid, TickerPortCallback callback, void *context);
 
 #ifdef __cplusplus

@@ -41,6 +41,17 @@ static int identity(pid_t pid, uid_t uid, struct proc_bsdinfo *info) {
     return info->pbi_pid == (uint32_t)pid && info->pbi_uid == uid ? 0 : EPERM;
 }
 
+int ticker_process_cwd(pid_t pid, uint64_t start, char *buffer, size_t size) {
+    struct proc_vnodepathinfo dirs;
+    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &dirs, sizeof(dirs)) != sizeof(dirs))
+        return errno ? errno : ESRCH;
+    struct proc_bsdinfo info;
+    int err = identity(pid, getuid(), &info);
+    if (err) return err;
+    if (info.pbi_start_tvsec * 1000000 + info.pbi_start_tvusec != start) return ESRCH;
+    return strlcpy(buffer, dirs.pvi_cdir.vip_path, size) < size ? 0 : ENAMETOOLONG;
+}
+
 #define ADDRESS_SIZE (INET6_ADDRSTRLEN + 12)
 static int address(int family, struct in6_addr raw, unsigned ifindex, char *out) {
     if (family == AF_INET)
@@ -72,7 +83,7 @@ static int scan_pid(pid_t pid, uid_t uid, TickerPortCallback callback, void *con
     if (error) return error;
     const struct proc_fdinfo *fds = storage;
     char path[PROC_PIDPATHINFO_MAXSIZE] = "";
-    if (proc_pidpath(pid, path, sizeof(path)) <= 0) path[0] = 0;
+    int loaded_path = 0;
     TickerPort row = {.pid = pid, .uid = uid, .path = path,
         .startTime = owner.pbi_start_tvsec * 1000000 + owner.pbi_start_tvusec,
         .name = owner.pbi_name[0] ? owner.pbi_name : owner.pbi_comm};
@@ -105,7 +116,11 @@ static int scan_pid(pid_t pid, uid_t uid, TickerPortCallback callback, void *con
         if (!error && (owner.pbi_start_tvsec != current.pbi_start_tvsec ||
                        owner.pbi_start_tvusec != current.pbi_start_tvusec)) error = ESRCH;
         if (error) break;
-        callback(&row, context);
+        if (!loaded_path) {
+            if (proc_pidpath(pid, path, sizeof(path)) <= 0) path[0] = 0;
+            loaded_path = 1;
+        }
+        if (row.localPort) callback(&row, context);
     }
     free(storage);
     return error;
