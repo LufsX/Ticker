@@ -103,7 +103,7 @@ final class Sampler {
     private func publishConfig() {
         let config = file.config, issue = file.issue
         trendKeys = Array(Set(config.menubar.items.compactMap { item in
-            item.sparkline == true || item.template.contains("{min}") || item.template.contains("{max}") ? item.metric : nil
+            item.sparkline == true || item.displayTemplate.contains("{min}") || item.displayTemplate.contains("{max}") ? item.metric : nil
         }))
         store.configureHistory(windows: config.panel.curveWindow)
         DispatchQueue.main.async { self.onConfig?(config, issue) }

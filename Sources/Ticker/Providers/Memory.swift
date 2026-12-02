@@ -1,7 +1,9 @@
 import Darwin
+import Foundation
 
 struct MemoryProvider {
     private static let host = mach_host_self()
+    private static let total = Double(ProcessInfo.processInfo.physicalMemory)
     func sample() -> [String: Double] {
         var values: [String: Double] = [:]
         var vm = vm_statistics64_data_t()
@@ -15,7 +17,9 @@ struct MemoryProvider {
         if result == KERN_SUCCESS {
             values["mem.wired"] = Double(vm.wire_count) * page
             values["mem.compressed"] = Double(vm.compressor_page_count) * page
-            values["mem.used"] = (Double(vm.internal_page_count) + Double(vm.wire_count) + Double(vm.compressor_page_count) - Double(vm.purgeable_count)) * page
+            let used = (Double(vm.internal_page_count) + Double(vm.wire_count) + Double(vm.compressor_page_count) - Double(vm.purgeable_count)) * page
+            values["mem.used"] = used
+            if Self.total > 0 { values["mem.pct"] = 100 * used / Self.total }
             values["mem.physicalUsed"] = (Double(vm.active_count) + Double(vm.inactive_count) + Double(vm.wire_count) + Double(vm.compressor_page_count)) * page
         }
         var swap = xsw_usage()

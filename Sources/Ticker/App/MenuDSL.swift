@@ -14,10 +14,11 @@ struct MenuDSL {
     private struct Item {
         let key: String, parts: [Part], explicitUnit: Bool, implicitRateUnit: Bool, needsRange: Bool, width: Int
         let threshold: Config.Menu.Threshold?, colors: [UInt32?]
+        let unit: String?
         var previous: (Double, Double, Double)?
         var text = ""
 
-        mutating func segment(_ value: Double, points: [MetricPoint]) -> MenuBarSegment {
+        mutating func segment(_ value: Double, points: [MetricPoint], wholeDegrees: Bool) -> MenuBarSegment {
             var low = value, high = value
             if needsRange {
                 for p in points where p.value.isFinite {
@@ -26,7 +27,11 @@ struct MenuDSL {
             }
             let keyValues = (value, low, high)
             if previous.map({ $0 != keyValues }) ?? true {
-                let current = MetricFormat.parts(key, value)
+                let scale = needsRange && explicitUnit && MetricFormat.isNetworkRate(key) ? max(abs(low), abs(high)) : nil
+                func format(_ n: Double) -> (String, String) {
+                    MetricFormat.parts(key, n, wholeDegrees: wholeDegrees, displayUnit: unit, rateScaleValue: scale)
+                }
+                let current = format(value)
                 text = ""
                 for part in parts {
                     switch part {
@@ -34,7 +39,7 @@ struct MenuDSL {
                     case .token(.unit): text += current.1
                     case .token(let token):
                         let number = token == .low ? low : token == .high ? high : value
-                        let formatted = number == value ? current : MetricFormat.parts(key, number)
+                        let formatted = number == value ? current : format(number)
                         // A shared {u} denotes the current scale, including in "{min}–{max} {u}".
                         if explicitUnit, formatted.1 != current.1, let factor = MenuDSL.byteScale[current.1] {
                             text += String(format: "%.*f", factor == 1 ? 0 : 1, number / factor)
@@ -57,20 +62,21 @@ struct MenuDSL {
         }
     }
 
-    private static let byteScale: [String: Double] = ["B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12,
+    private static let byteScale: [String: Double] = ["K/s": 1e3, "M/s": 1e6, "G/s": 1e9, "T/s": 1e12,
+                                                      "B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12,
                                                       "B/s": 1, "KB/s": 1e3, "MB/s": 1e6, "GB/s": 1e9, "TB/s": 1e12]
-    private let separator: String
+    private let stacked: Bool
     private var items: [Item]
     private static var logged = Set<String>() // Menu configuration is main-thread confined.
     init(_ config: Config.Menu) {
-        separator = config.compact ? config.separator.trimmingCharacters(in: .whitespaces) : config.separator
+        stacked = config.layout == "stacked"
         items = config.items.compactMap { spec in
             let key = spec.metric
             guard ConfigFile.isKnownMetric(key) else {
                 if Self.logged.insert(key).inserted { NSLog("Ticker: ignoring unknown menu metric %@", key) }
                 return nil
             }
-            let template = spec.template
+            let template = spec.displayTemplate
             var parts: [Part] = [], literal = "", i = template.startIndex
             while i < template.endIndex {
                 if template[i] == "{", let token = [Token.value, .unit, .low, .high].first(where: { template[i...].hasPrefix($0.rawValue) }) {
@@ -90,19 +96,20 @@ struct MenuDSL {
                         implicitRateUnit: rate && !template.contains("{u}") && !template.contains("/s"),
                         needsRange: template.contains("{min}") || template.contains("{max}"),
                         width: spec.sparkline == true ? Int(min(256, max(2, w.isFinite ? w.rounded() : 24))) : 0,
-                        threshold: threshold, colors: colors)
+                        threshold: threshold, colors: colors, unit: spec.unit)
         }
     }
 
     mutating func segments(values: [String: Double], trends: [String: [MetricPoint]]) -> [MenuBarSegment] {
         var result: [MenuBarSegment] = []
-        result.reserveCapacity(items.count * 2)
+        result.reserveCapacity(items.count)
         for i in items.indices {
             let key = items[i].key
-            guard let value = values[key], value.isFinite else { continue }
-            let s = items[i].segment(value, points: trends[key] ?? [])
-            guard !s.text.isEmpty || s.sparkWidth > 0 else { continue }
-            if !result.isEmpty, !separator.isEmpty { result.append(.init(text: separator)) }
+            guard let value = values[key], value.isFinite else {
+                result.append(MenuBarSegment(text: "—", sparkWidth: items[i].width))
+                continue
+            }
+            let s = items[i].segment(value, points: trends[key] ?? [], wholeDegrees: stacked)
             result.append(s)
         }
         return result.isEmpty ? [.init(text: "--")] : result

@@ -1,19 +1,80 @@
 import Foundation
 
 enum MetricFormat {
-    static func parts(_ key: String, _ value: Double) -> (String, String) {
+    // The menu caption and the settings label describe the same selectable metric.
+    static let labels: [String: (caption: String, name: String)] = [
+        "cpu.usage": ("CPU", "CPU 使用率"), "cpu.freq": ("FREQ", "CPU 频率"),
+        "cpu.freq.e": ("E-FREQ", "能效核频率"), "cpu.freq.p": ("P-FREQ", "性能核频率"),
+        "cpu.power": ("CPU PWR", "CPU 功耗"), "gpu.usage": ("GPU", "GPU 使用率"),
+        "gpu.power": ("GPU PWR", "GPU 功耗"), "ane.power": ("ANE PWR", "神经引擎功耗"), "power.total": ("PWR", "计算功耗"),
+        "temp.cpu": ("SEN", "CPU 温度"), "temp.gpu": ("GPU °C", "GPU 温度"), "temp.soc": ("SOC °C", "SoC 温度"), "temp.ane": ("ANE °C", "神经引擎温度"),
+        "mem.pct": ("MEM", "内存使用率"), "mem.used": ("USED", "已用内存"), "mem.physicalUsed": ("PHYS", "已用物理内存"),
+        "mem.wired": ("WIRED", "固定内存"), "mem.compressed": ("COMP", "压缩内存"), "mem.pressure": ("PRESS", "内存压力"),
+        "swap.used": ("SWAP", "已用交换空间"), "swap.total": ("SWAP MAX", "交换空间总量"),
+        "net.up": ("UP", "↑ 上行网速"), "net.down": ("DOWN", "↓ 下行网速"),
+        "fan.rpm": ("FAN", "风扇转速"), "fan.min": ("FAN MIN", "最低风扇转速"), "fan.max": ("FAN MAX", "最高风扇转速"), "fan.target": ("FAN SET", "目标风扇转速"),
+        "disk.free": ("FREE", "可用磁盘空间"), "disk.io": ("I/O", "磁盘读写速率"), "disk.read": ("READ", "磁盘读取速率"), "disk.write": ("WRITE", "磁盘写入速率"),
+        "battery.pct": ("BAT", "电池电量"), "battery.watt": ("BAT PWR", "电池功率")
+    ]
+    static func label(_ key: String) -> (caption: String, name: String) {
+        if let label = labels[key] { return label }
+        if key.hasPrefix("cpu.core.") {
+            let id = key.dropFirst("cpu.core.".count)
+            return ("C" + id, "CPU 核心 " + id)
+        }
+        return (key, key)
+    }
+
+    static func isNetworkRate(_ key: String) -> Bool { key == "net.up" || key == "net.down" }
+
+    static func menuTemplate(for key: String) -> String {
+        switch key {
+        case "net.up": return "↑ {v} {u}"
+        case "net.down": return "↓ {v} {u}"
+        default: return "{v}{u}"
+        }
+    }
+
+    static func unitChoices(for key: String) -> [String] {
+        switch key {
+        case "cpu.power", "gpu.power", "ane.power": return ["mW", "W"]
+        case "power.total", "battery.watt": return ["W", "mW"]
+        case "cpu.freq", "cpu.freq.e", "cpu.freq.p": return ["MHz", "GHz"]
+        default: return []
+        }
+    }
+
+    static func parts(_ key: String, _ value: Double, wholeDegrees: Bool = false,
+                      displayUnit: String? = nil, rateScaleValue: Double? = nil) -> (String, String) {
         var number = value, unit = "", digits = 0
         switch key {
         case "mem.pressure": return ([1: "normal", 2: "warning", 4: "critical"][Int(value)] ?? "unknown", "")
-        case "power.total", "battery.watt": unit = "W"; digits = 2
-        case "cpu.power", "gpu.power", "ane.power": unit = "mW"
-        case "battery.pct", "cpu.usage", "gpu.usage": unit = "%"
+        case "net.up", "net.down":
+            let units = ["K/s", "M/s", "G/s", "T/s", "P/s", "E/s"]
+            var divisor = 1000.0
+            var index = 0
+            let magnitude = abs(rateScaleValue ?? value)
+            while magnitude >= 999.5 * divisor, index < units.count - 1 {
+                divisor *= 1000
+                index += 1
+            }
+            number /= divisor
+            unit = units[index]
+            digits = abs(value) < 99.95 * divisor ? 1 : 0
+        case "power.total", "battery.watt", "cpu.power", "gpu.power", "ane.power":
+            let native = key == "power.total" || key == "battery.watt" ? "W" : "mW"
+            unit = displayUnit ?? native
+            if native != unit { number *= unit == "W" ? 0.001 : 1000 }
+            digits = unit == "W" ? 2 : 0
+        case "mem.pct", "battery.pct", "cpu.usage", "gpu.usage": unit = "%"
         case let id where id.hasPrefix("cpu.core."): unit = "%"
-        case let id where id.hasPrefix("temp."): unit = "°C"; digits = 1
-        case let id where id.hasPrefix("cpu.freq"): unit = "MHz"
+        case let id where id.hasPrefix("temp."): unit = "°C"; digits = wholeDegrees ? 0 : 1
+        case let id where id.hasPrefix("cpu.freq"):
+            unit = displayUnit ?? "MHz"
+            if unit == "GHz" { number /= 1000; digits = 2 }
         case let id where id.hasPrefix("fan."): unit = "RPM"
         default:
-            let rate = key.hasPrefix("net.") || ["disk.io", "disk.read", "disk.write"].contains(key)
+            let rate = ["disk.io", "disk.read", "disk.write"].contains(key)
             let units = ["B", "KB", "MB", "GB", "TB"]
             var i = 0
             while abs(number) >= 1000, i + 1 < units.count { number /= 1000; i += 1 }

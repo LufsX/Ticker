@@ -21,14 +21,26 @@ struct Config: Codable {
         var active = 1.0, onBattery = 2.0, panelOpen = 1.0, idle = 5.0
     }
     struct Menu: Codable {
-        struct Font: Codable { var name = "SFMono-Medium", size = 11.0 }
+        struct Font: Codable { var name = "System-Regular", size = 11.0 }
         struct Item: Codable {
-            var metric: String, template: String
+            var metric: String
+            var template: String? = nil
             var sparkline: Bool?, sparkWidth: Double?
+            var label: String?, fontName: String?, fontSize: Double?, unit: String?
+
+            var displayTemplate: String {
+                guard let template else { return MetricFormat.menuTemplate(for: metric) }
+                // A bare arrow is the built-in network format. An item switched to
+                // another metric must use that metric's unit and direction.
+                if template == "↑{v}" || template == "↓{v}" { return MetricFormat.menuTemplate(for: metric) }
+                return template
+            }
         }
         struct Threshold: Codable { var warn: Double, crit: Double, colors: [String?] }
-        var font = Font(), separator = " · ", compact = false, hideWhenIdle = false
-        var items = [Item(metric: "cpu.usage", template: "{v}%"), Item(metric: "temp.cpu", template: "{v}°"), Item(metric: "power.total", template: "{v}W"), Item(metric: "net.down", template: "↓{v}", sparkline: true, sparkWidth: 24)]
+        var layout = "stacked"
+        var font = Font(), separator = " | ", hideWhenIdle = false
+        var leftPadding = 1, rightPadding = 1, itemSpacing = 1
+        var items = ["cpu.usage", "mem.pct", "temp.cpu", "net.up", "net.down"].map { Item(metric: $0) }
         var thresholds = ["cpu.usage": Threshold(warn: 60, crit: 85, colors: [nil, "#FF9F0A", "#FF453A"])]
     }
     struct Panel: Codable {
@@ -125,9 +137,13 @@ final class ConfigFile {
         try require(c.panel.width >= 240, "面板宽度须至少为 240 点。")
         try require(!c.panel.curveWindow.isEmpty && c.panel.curveWindow.allSatisfy { (1...21600).contains($0) }, "曲线窗口需要至少一个 1 至 21600 之间的整数秒数。")
         try require(c.ports.excludePorts.allSatisfy { (0...65535).contains($0) }, "排除端口须在 0 到 65535 之间。")
+        try require(["stacked", "single"].contains(c.menubar.layout), "请选择双行或单行布局。")
         try require(!c.menubar.font.name.isEmpty && (6...16).contains(c.menubar.font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
+        try require([c.menubar.leftPadding, c.menubar.rightPadding, c.menubar.itemSpacing].allSatisfy { (0...24).contains($0) }, "菜单栏间距须为 0 至 24 之间的整数点。")
         for item in c.menubar.items {
             try require(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), "菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。")
+            try require(item.fontSize.map { (6...16).contains($0) } ?? true, "项目字号须为 6 至 16 点。")
+            try require(item.unit.map { MetricFormat.unitChoices(for: item.metric).contains($0) } ?? true, MetricFormat.label(item.metric).name + " 的显示单位无效。")
         }
         for (metric, threshold) in c.menubar.thresholds {
             try require(threshold.warn <= threshold.crit && threshold.colors.count == 3 && threshold.colors.compactMap { $0 }.allSatisfy { $0.range(of: "^#[0-9A-Fa-f]{6}$", options: .regularExpression) != nil }, "阈值 " + metric + " 需要 warn ≤ crit 及三个颜色（null 或 #RRGGBB）。")
@@ -142,10 +158,10 @@ final class ConfigFile {
     }
 
     static func isKnownMetric(_ metric: String) -> Bool {
-        metrics.contains(metric) || (metric.hasPrefix("cpu.core.") && (Int(metric.dropFirst(9)) ?? -1) >= 0)
+        MetricFormat.labels[metric] != nil || (metric.hasPrefix("cpu.core.") && (Int(metric.dropFirst(9)) ?? -1) >= 0)
     }
 
-    private static let metrics = Set("cpu.usage cpu.freq cpu.freq.e cpu.freq.p cpu.power gpu.usage gpu.power ane.power power.total temp.cpu temp.gpu temp.soc temp.ane mem.used mem.physicalUsed mem.wired mem.compressed mem.pressure swap.used swap.total net.down net.up fan.rpm fan.min fan.max fan.target disk.free disk.io disk.read disk.write battery.pct battery.watt".components(separatedBy: " "))
+    static let metrics = MetricFormat.labels.keys
 
     private static func logUnknownFields(_ object: [String: Any]) {
         func check(_ value: Any?, _ path: String, _ keys: String) {
@@ -158,9 +174,9 @@ final class ConfigFile {
         check(object["panel"], "panel.", "width cards hiddenCards curveWindow")
         check(object["ports"], "ports.", "refresh showEstablished showListening excludePorts confirmBeforeKill gracefulFirst")
         let menu = object["menubar"] as? [String: Any]
-        check(menu, "menubar.", "font separator compact items thresholds hideWhenIdle")
+        check(menu, "menubar.", "layout font separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle")
         check(menu?["font"], "menubar.font.", "name size")
-        for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth") }
+        for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth label fontName fontSize unit") }
         for (key, value) in menu?["thresholds"] as? [String: Any] ?? [:] { check(value, "menubar.thresholds." + key + ".", "warn crit colors") }
         for rule in object["alerts"] as? [Any] ?? [] { check(rule, "alerts.", "metric op value for action") }
     }

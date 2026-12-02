@@ -3,12 +3,13 @@ import AppKit
 /// Keep the system button as the click target. Updating its title or image can
 /// trigger layout of adjacent menu extras even when our reserved width is fixed.
 private final class StatusDrawingView: NSView {
+    var leftPadding: CGFloat = 0
     var content: NSImage? { didSet { needsDisplay = true } }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
         guard let content else { return }
         let size = content.size
-        let rect = NSRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
+        let rect = NSRect(x: leftPadding, y: (bounds.height - size.height) / 2,
                           width: size.width, height: size.height)
         content.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
     }
@@ -26,16 +27,16 @@ final class StatusItem: NSObject {
     private var dsl = MenuDSL(Config.Menu())
     private var hideWhenIdle = false, idle = false, revealed = false
     private var values: [String: Double] = [:], trends: [String: [MetricPoint]] = [:]
-    private var font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+    private var renderer = MenuBarRenderer(Config.Menu())
+    private var horizontalPadding: CGFloat = 0
+    var button: NSStatusBarButton? { item.button }
 
     private struct Environment: Equatable {
-        let appearance: NSAppearance.Name, scale: CGFloat, font: NSFont
+        let appearance: NSAppearance.Name, scale: CGFloat
     }
     private var environment: Environment?
-    private var reservedWidth: CGFloat = 0
     private var wasHidden = false
     private var displayed: [MenuBarSegment] = []
-    private var images: [[MenuBarSegment]: NSImage] = [:]
 
     override init() {
         super.init()
@@ -63,11 +64,12 @@ final class StatusItem: NSObject {
     }
 
     func configure(_ config: Config.Menu) {
-        reservedWidth = 0
         dsl = MenuDSL(config)
         hideWhenIdle = config.hideWhenIdle
-        let size = CGFloat(min(MenuBarRenderer.barHeight - 2, max(6, config.font.size)))
-        font = NSFont(name: config.font.name, size: size) ?? NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium)
+        renderer = MenuBarRenderer(config)
+        drawing.leftPadding = CGFloat(config.leftPadding)
+        horizontalPadding = CGFloat(config.leftPadding + config.rightPadding)
+        environment = nil
         refresh()
     }
 
@@ -82,30 +84,26 @@ final class StatusItem: NSObject {
         guard let button = item.button else { return }
         let appearance = button.effectiveAppearance
         let scale = button.window?.backingScaleFactor ?? 2
-        let env = Environment(appearance: appearance.name, scale: scale, font: font)
+        let env = Environment(appearance: appearance.name, scale: scale)
         let hidden = hideWhenIdle && idle && !revealed
         let segments = hidden ? [MenuBarSegment(text: "·")] : dsl.segments(values: values, trends: trends)
-        if environment != env { images.removeAll(); environment = env }
-        else if segments == displayed { return }
-        var image = images[segments]
-        if image == nil {
-            appearance.performAsCurrentDrawingAppearance {
-                image = MenuBarRenderer.render(segments, font: font, scale: scale)
-                    ?? MenuBarRenderer.render([.init(text: "--")], font: font, scale: scale)
-            }
-            // Keep recurring readings cheap without retaining a history of bitmaps.
-            if images.count >= 32 { images.removeAll(keepingCapacity: true) }
-            images[segments] = image
+        guard environment != env || wasHidden != hidden || segments != displayed else { return }
+        environment = env
+        var image: NSImage?
+        appearance.performAsCurrentDrawingAppearance {
+            if hidden || renderer.width * scale > 16384 {
+                image = NSImage(size: NSSize(width: 12, height: 18), flipped: false) { _ in
+                    ((hidden ? "·" : "—") as NSString).draw(at: .zero, withAttributes: [.foregroundColor: NSColor.labelColor])
+                    return true
+                }
+            } else { image = renderer.render(segments, scale: scale) }
         }
         // Avoid asking SystemUIServer to lay out the entire menu bar for every digit.
-        if wasHidden != hidden { reservedWidth = 0; wasHidden = hidden }
-        if let image, image.size.width + 8 > reservedWidth {
-            reservedWidth = image.size.width + 8
-            item.length = reservedWidth
-        }
+        if let image, item.length != image.size.width + horizontalPadding { item.length = image.size.width + horizontalPadding }
+        wasHidden = hidden
         displayed = segments
         drawing.content = image
-        button.setAccessibilityValue(hidden ? "Idle" : segments.map { $0.text }.joined())
+        button.setAccessibilityValue(hidden ? "Idle" : segments.map { $0.text }.joined(separator: " "))
     }
 
     /// Both the primary click and global hotkey reveal the metrics before anchoring the popover.
