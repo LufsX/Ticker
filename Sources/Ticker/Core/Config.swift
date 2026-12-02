@@ -20,9 +20,9 @@ struct Config: Codable {
     struct Sampling: Codable {
         var active = 1.0, onBattery = 2.0, panelOpen = 1.0, idle = 5.0
     }
-    struct Menu: Codable {
-        struct Font: Codable { var name = "System-Regular", size = 11.0 }
-        struct Item: Codable {
+    struct Menu: Codable, Equatable {
+        struct Font: Codable, Equatable { var name = "System-Regular", size = 11.0 }
+        struct Item: Codable, Equatable {
             var metric: String
             var template: String? = nil
             var sparkline: Bool?, sparkWidth: Double?
@@ -36,7 +36,7 @@ struct Config: Codable {
                 return template
             }
         }
-        struct Threshold: Codable { var warn: Double, crit: Double, colors: [String?] }
+        struct Threshold: Codable, Equatable { var warn: Double, crit: Double, colors: [String?] }
         var layout = "stacked"
         var font = Font(), separator = " | ", hideWhenIdle = false
         var leftPadding = 1, rightPadding = 1, itemSpacing = 1
@@ -45,6 +45,8 @@ struct Config: Codable {
     }
     struct Panel: Codable {
         var width = 320.0, cards = ["cpu", "gpu", "memory", "network", "thermal", "disk", "battery", "fan"], hiddenCards: [String] = [], curveWindow = [60, 300, 3600]
+        var closeOnClickOutside = true
+        var autoCloseIdleSeconds = 60.0
     }
     struct Ports: Codable {
         var refresh = 2.0, showEstablished = false, showListening = true, excludePorts = [22], confirmBeforeKill = true, gracefulFirst = true
@@ -76,6 +78,10 @@ final class ConfigFile {
         return try encoder.encode(Config())
     }
 
+    private static let cachedDefaultDocument: [String: Any] = {
+        (try? JSONSerialization.jsonObject(with: defaults()) as? [String: Any]) ?? [:]
+    }()
+
     static func document(_ data: Data) throws -> [String: Any] {
         func merged(_ base: [String: Any], _ overrides: [String: Any], path: String = "") -> [String: Any] {
             var result = base
@@ -87,9 +93,8 @@ final class ConfigFile {
             }
             return result
         }
-        let defaults = try JSONSerialization.jsonObject(with: defaults()) as! [String: Any]
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CocoaError(.propertyListReadCorrupt) }
-        return merged(defaults, object)
+        return merged(cachedDefaultDocument, object)
     }
 
     struct Problem: LocalizedError {
@@ -135,6 +140,7 @@ final class ConfigFile {
         try require(c.ports.refresh >= 0.25, "端口刷新间隔须至少为 0.25 秒。")
         try require(c.hotkey.isEmpty || HotKeys.parse(c.hotkey) != nil, "快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。")
         try require(c.panel.width >= 240, "面板宽度须至少为 240 点。")
+        try require((0...3600).contains(c.panel.autoCloseIdleSeconds), "闲置自动关闭时间须在 0 至 3600 秒之间（0 为关闭）。")
         try require(!c.panel.curveWindow.isEmpty && c.panel.curveWindow.allSatisfy { (1...21600).contains($0) }, "曲线窗口需要至少一个 1 至 21600 之间的整数秒数。")
         try require(c.ports.excludePorts.allSatisfy { (0...65535).contains($0) }, "排除端口须在 0 到 65535 之间。")
         try require(["stacked", "single"].contains(c.menubar.layout), "请选择双行或单行布局。")
@@ -171,7 +177,7 @@ final class ConfigFile {
         }
         check(object, "", "version sampling menubar panel ports alerts hotkey theme")
         check(object["sampling"], "sampling.", "active onBattery panelOpen idle")
-        check(object["panel"], "panel.", "width cards hiddenCards curveWindow")
+        check(object["panel"], "panel.", "width cards hiddenCards curveWindow closeOnClickOutside autoCloseIdleSeconds")
         check(object["ports"], "ports.", "refresh showEstablished showListening excludePorts confirmBeforeKill gracefulFirst")
         let menu = object["menubar"] as? [String: Any]
         check(menu, "menubar.", "layout font separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle")
@@ -184,6 +190,19 @@ final class ConfigFile {
     static func contents() throws -> Data? {
         do { return try Data(contentsOf: url) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+    }
+
+    @discardableResult
+    static func ensureExists() throws -> URL {
+        if !FileManager.default.fileExists(atPath: url.path) {
+            do {
+                try save(try defaults(), replacing: nil)
+            } catch {
+                // If created concurrently, keep the existing file intact.
+                if !FileManager.default.fileExists(atPath: url.path) { throw error }
+            }
+        }
+        return url
     }
 
     private static let backupLock = NSLock()
