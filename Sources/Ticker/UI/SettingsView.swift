@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import ServiceManagement
 import SwiftUI
 
 private enum SettingsCategory: String, CaseIterable, Identifiable {
@@ -520,6 +521,10 @@ struct SettingsView: View {
                 HotkeyRecorderControl(spec: stringBinding("hotkey"))
             }
 
+            SurfaceCard {
+                LoginItemSetting()
+            }
+
             sectionCard(title: "配置文件", icon: "doc.text", subtitle: ConfigFile.url.path) {
                 HStack(spacing: 8) {
                     Button {
@@ -996,6 +1001,64 @@ struct SettingsView: View {
                 content()
             }
         }
+    }
+}
+
+private struct LoginItemSetting: View {
+    @State private var status: SMAppService.Status = .notRegistered
+    @State private var error: String?
+
+    private var isRegistered: Bool {
+        status == .enabled || status == .requiresApproval
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(get: { isRegistered }, set: setRegistered)) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("登录时启动").font(.system(size: 12, weight: .medium))
+                    Text("登录 macOS 后自动打开 Ticker，切换即生效")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .accessibilityLabel("登录时启动")
+
+            if status == .requiresApproval {
+                Text("等待在 macOS 系统设置中授权")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("打开系统登录项", action: SMAppService.openSystemSettingsLoginItems)
+                    .controlSize(.small)
+            }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .onAppear(perform: refreshStatus)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshStatus()
+        }
+    }
+
+    private func refreshStatus() {
+        let current = SMAppService.mainApp.status
+        if status != current { error = nil }
+        status = current
+    }
+
+    private func setRegistered(_ enabled: Bool) {
+        refreshStatus()
+        guard enabled != isRegistered else { return }
+        let service = SMAppService.mainApp
+        error = nil
+        do {
+            if enabled { try service.register() }
+            else { try service.unregister() }
+        } catch {
+            self.error = "无法更改登录项。\(error.localizedDescription)"
+        }
+        status = service.status
     }
 }
 
