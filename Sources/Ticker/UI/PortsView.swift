@@ -362,6 +362,7 @@ final class PortsModel: ObservableObject {
 struct PortsView: View {
     @ObservedObject var model: PortsModel
     @State private var refreshSpin = 0.0
+    @State private var refreshHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
@@ -378,7 +379,7 @@ struct PortsView: View {
     private var searchBar: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 11.5))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.secondary)
             TextField("搜索进程、PID 或 port:3000", text: $model.filters.query)
                 .textFieldStyle(.plain)
@@ -400,9 +401,9 @@ struct PortsView: View {
         }
         .animation(PanelMotion.quick(reduced: reduced), value: model.filters.query.isEmpty)
         .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.75), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
+        .padding(.vertical, 6.5)
+        .background(Color(nsColor: .textBackgroundColor).opacity(0.85), in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.75))
     }
 
     private var filterToolbar: some View {
@@ -416,6 +417,10 @@ struct PortsView: View {
             FilterChipButton(title: "开发", icon: "hammer", active: model.filters.devOnly) {
                 model.filters.devOnly.toggle()
             }
+            Capsule()
+                .fill(Color.primary.opacity(0.12))
+                .frame(width: 1, height: 12)
+                .padding(.horizontal, 2)
             FilterChipButton(title: "TCP", active: model.filters.transport == .tcp) {
                 model.filters.transport = model.filters.transport == .tcp ? .all : .tcp
             }
@@ -430,12 +435,14 @@ struct PortsView: View {
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(refreshHovered ? .primary : .secondary)
                     .rotationEffect(.degrees(reduced ? 0 : refreshSpin))
                     .frame(width: 22, height: 22)
-                    .background(Color.primary.opacity(0.05), in: Circle())
+                    .background(Color.primary.opacity(refreshHovered ? 0.1 : 0.05), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
             }
             .buttonStyle(.plain)
+            .onHover { refreshHovered = $0 }
             .help("刷新")
         }
     }
@@ -555,14 +562,17 @@ struct PortsView: View {
     }
 
     private var footerBar: some View {
-        HStack {
-            Image(systemName: "person.crop.circle")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
-            Text("仅显示当前用户 \(NSUserName()) 的端口")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
+        VStack(spacing: 6) {
+            Divider().opacity(0.45)
+            HStack(spacing: 5) {
+                Image(systemName: "person.crop.circle")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                Text("仅显示当前用户 \(NSUserName()) 的端口")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
         }
     }
 }
@@ -622,27 +632,36 @@ private struct PortRowCard: View {
                         .frame(width: 18, height: 18)
                     }
 
-                    VStack(alignment: .leading, spacing: 1) {
+                    let isListener = row.state == "LISTEN" || row.state == "BOUND"
+                    VStack(alignment: .leading, spacing: 1.5) {
                         Text(row.name)
                             .font(.system(size: 12.5, weight: .medium))
                             .lineLimit(1)
-                        Text("PID " + String(row.pid) + " · " + row.state)
-                            .font(.system(size: 10))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(isListener ? Color.green : Color.blue)
+                                .frame(width: 5, height: 5)
+                            Text("PID " + String(row.pid) + " · " + row.state)
+                                .font(.system(size: 10))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Spacer(minLength: 6)
 
                     StatusPill(text: row.transport, color: transportColor)
                     Text(":" + String(row.localPort))
-                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.primary)
-                        .frame(minWidth: 46, alignment: .trailing)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .frame(minWidth: 50, alignment: .trailing)
 
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(hovered ? .secondary : .tertiary)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .padding(.horizontal, 9)
@@ -693,16 +712,18 @@ private struct PortRowCard: View {
                         .padding(.top, 2)
                     }
                     .padding(9)
+                    .background(Color.primary.opacity(0.025))
                 }
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.85) : (hovered ? Color.primary.opacity(0.05) : Color(nsColor: .controlBackgroundColor).opacity(0.45)))
+                .fill(expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.88) : (hovered ? Color(nsColor: .controlBackgroundColor).opacity(0.75) : Color(nsColor: .controlBackgroundColor).opacity(0.58)))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(expanded ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.07), lineWidth: 0.75)
+                .strokeBorder(expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.13 : 0.08), lineWidth: 0.75)
         )
         .onHover { hovered = $0 }
     }

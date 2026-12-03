@@ -157,14 +157,14 @@ struct HistoryView: View {
         case .inline:
             windowButtons(expand: false)
                 .padding(2)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(SegmentSurface(radius: 8))
                 .fixedSize(horizontal: true, vertical: false)
 
         case .fullWidth:
             windowButtons(expand: true)
                 .padding(2)
                 .frame(maxWidth: .infinity)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(SegmentSurface(radius: 8))
 
         case .scrollable:
             ScrollViewReader { proxy in
@@ -178,7 +178,7 @@ struct HistoryView: View {
                     }
                 }
             }
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(SegmentSurface(radius: 8))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
@@ -193,7 +193,7 @@ struct HistoryView: View {
                     }
                 } label: {
                     Text(chineseDuration(seconds))
-                        .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                        .font(.system(size: 10.5, weight: active ? .semibold : .medium))
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(expand ? 0.85 : 1)
@@ -204,9 +204,8 @@ struct HistoryView: View {
                         .fixedSize(horizontal: !expand, vertical: true)
                         .background {
                             if active {
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color(nsColor: .controlBackgroundColor))
-                                    .shadow(color: .black.opacity(0.06), radius: 1.5, y: 1)
+                                SegmentSurface(radius: 6, selected: true)
+                                    .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
                                     .matchedGeometryEffect(id: "history-window-pill", in: windowNamespace)
                             }
                         }
@@ -667,7 +666,8 @@ private struct HistoryPlot: View {
                         title: hoverPoint == nil ? (snapshot.currentValue == nil ? "末点" : "当前") : (ageSeconds == 0 ? "最新" : "\(chineseDuration(ageSeconds))前"),
                         value: MetricFormat.display(key, hoverPoint?.value ?? snapshot.currentValue ?? last.value),
                         accent: hoverPoint != nil ? tint : .primary,
-                        highlighted: hoverPoint != nil
+                        highlighted: hoverPoint != nil,
+                        dotColor: tint
                     )
                     statTile(title: "平均", value: average)
                     statTile(title: "最低", value: minimum)
@@ -676,9 +676,12 @@ private struct HistoryPlot: View {
 
                 SurfaceCard(padding: 10, cornerRadius: 10) {
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(tint)
+                                .frame(width: 7, height: 7)
                             Text(MetricFormat.label(key).name)
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .matchedGeometryEffect(
                                     id: matchedFromOverview && !reduced ? "metric-label-\(key)" : "history-title-\(key)",
                                     in: metricNamespace,
@@ -749,28 +752,33 @@ private struct HistoryPlot: View {
             .monospacedDigit()
         }
 
-        private func statTile(title: String, value: String, accent: Color = .primary, highlighted: Bool = false) -> some View {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 10))
-                    .foregroundStyle(highlighted ? tint : .secondary)
-                    .lineLimit(1)
+        private func statTile(title: String, value: String, accent: Color = .primary, highlighted: Bool = false, dotColor: Color? = nil) -> some View {
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 4) {
+                    if let dotColor {
+                        Circle().fill(dotColor).frame(width: 5, height: 5)
+                    }
+                    Text(title)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(highlighted ? tint : .secondary)
+                        .lineLimit(1)
+                }
                 Text(value)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .foregroundStyle(accent)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 6.5)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(highlighted ? tint.opacity(0.10) : Color(nsColor: .controlBackgroundColor).opacity(0.55))
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .fill(highlighted ? tint.opacity(0.11) : Color(nsColor: .controlBackgroundColor).opacity(0.72))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(highlighted ? tint.opacity(0.35) : Color.primary.opacity(0.07), lineWidth: 0.75)
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .strokeBorder(highlighted ? tint.opacity(0.4) : Color.primary.opacity(0.09), lineWidth: 0.75)
             )
         }
 

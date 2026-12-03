@@ -98,7 +98,7 @@ struct MetricsPanel: View {
         switch card {
         case "cpu":
             if let usage = value {
-                MiniProgressBar(fraction: usage / 100, tint: heroColor)
+                MiniProgressBar(fraction: usage / 100, tint: heroColor, height: 4.5)
             }
             metricRow("cpu.usage", label: "总占用率", percent: true, tint: heroColor)
             detailRow("cpu.freq.p", label: "性能核频率")
@@ -111,27 +111,23 @@ struct MetricsPanel: View {
             }
         case "gpu":
             if let usage = value {
-                MiniProgressBar(fraction: usage / 100, tint: heroColor)
+                MiniProgressBar(fraction: usage / 100, tint: heroColor, height: 4.5)
             }
             metricRow("gpu.usage", label: "图形占用", percent: true, tint: heroColor)
             metricRow("gpu.power", label: "GPU 功耗", tint: .purple)
             detailRow("ane.power", label: "神经引擎功耗")
         case "memory":
             if let pct = value {
-                MiniProgressBar(fraction: pct / 100, tint: heroColor)
+                MiniProgressBar(fraction: pct / 100, tint: heroColor, height: 4.5)
             }
             metricRow("mem.used", label: "已用内存", tint: .teal)
             detailRow("mem.wired", label: "固定内存")
             detailRow("mem.compressed", label: "压缩内存")
             if let pressure = snapshot?.values["mem.pressure"] {
                 let info = TickerMeta.pressureInfo(pressure)
-                HStack {
-                    Text("内存压力")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    StatusPill(text: info.label, color: info.color)
+                PressureMetricRow(label: info.label, color: info.color) {
+                    onInspectMetric("mem.pressure")
                 }
-                .padding(.vertical, 1)
             }
             if !cards.contains("swap") {
                 metricRow("swap.used", label: "交换空间", tint: .indigo)
@@ -158,7 +154,7 @@ struct MetricsPanel: View {
             detailRow("disk.read", label: "读取速率")
             detailRow("disk.write", label: "写入速率")
         case "battery":
-            if let pct = value { MiniProgressBar(fraction: pct / 100, tint: heroColor) }
+            if let pct = value { MiniProgressBar(fraction: pct / 100, tint: heroColor, height: 4.5) }
             metricRow("battery.pct", label: "剩余电量", percent: true, tint: heroColor)
             detailRow("battery.watt", label: "电池功率")
         default: EmptyView()
@@ -250,10 +246,51 @@ struct MetricsPanel: View {
                 }
             }
         }
+        .padding(7)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+        )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(ids.compactMap { id in
             snapshot?.values["cpu.core." + String(id)].map { "核心 \(id) \(Int($0.rounded()))%" }
         }.joined(separator: "，"))
+    }
+}
+
+private struct PressureMetricRow: View {
+    let label: String
+    let color: Color
+    let onTap: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 6) {
+                Text("内存压力")
+                    .foregroundStyle(.secondary)
+                if hovered {
+                    Image(systemName: "chart.xyaxis.line")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                        .transition(.opacity)
+                }
+                Spacer(minLength: 4)
+                StatusPill(text: label, color: color)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+            .background(
+                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                    .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
+            )
+            .padding(.horizontal, -6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help("点击查看「内存压力」历史曲线")
     }
 }
 
@@ -263,33 +300,39 @@ private struct MetricCardHeader: View {
     let heroColor: Color
     let collapsed: Bool
     let toggle: () -> Void
+    @State private var hovered = false
 
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: 7) {
-                Image(systemName: meta.icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(meta.tint)
-                    .frame(width: 20, height: 20)
-                    .background(meta.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                SectionIconBadge(icon: meta.icon, tint: meta.tint)
                 Text(meta.title)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.primary)
                 Spacer(minLength: 4)
                 if let hero {
                     Text(hero)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(heroColor)
                 }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(hovered ? .secondary : .tertiary)
                     .rotationEffect(.degrees(collapsed ? -90 : 0))
             }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(hovered ? Color.primary.opacity(0.04) : Color.clear)
+            )
+            .padding(.horizontal, -5)
+            .padding(.vertical, -2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovered = $0 }
     }
 }
 
@@ -356,12 +399,13 @@ private struct InteractiveMetricRow: View {
                         .frame(width: 78, alignment: .trailing)
                 }
             }
-            .padding(.horizontal, 5)
+            .padding(.horizontal, 6)
             .padding(.vertical, 2.5)
             .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
             )
+            .padding(.horizontal, -6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -377,7 +421,8 @@ private struct AreaSparkline: View, Equatable {
     let tint: Color
 
     static func == (lhs: AreaSparkline, rhs: AreaSparkline) -> Bool {
-        lhs.percentage == rhs.percentage
+        lhs.end == rhs.end
+            && lhs.percentage == rhs.percentage
             && lhs.tint == rhs.tint
             && lhs.points.count == rhs.points.count
             && lhs.points.last?.timestamp == rhs.points.last?.timestamp
@@ -388,36 +433,34 @@ private struct AreaSparkline: View, Equatable {
         Canvas { context, size in
             let peak = percentage ? 100 : max(1, points.lazy.map(\.value).max() ?? 0)
             var strokePath = Path()
-            var segmentPoints: [CGPoint] = []
+            var area = Path()
             var previousSegment: Int?
-
-            func flushFill() {
-                guard segmentPoints.count >= 2, let first = segmentPoints.first, let last = segmentPoints.last else { return }
-                var area = Path()
-                area.move(to: CGPoint(x: first.x, y: size.height))
-                for pt in segmentPoints { area.addLine(to: pt) }
-                area.addLine(to: CGPoint(x: last.x, y: size.height))
-                area.closeSubpath()
-                context.fill(area, with: .color(tint.opacity(0.14)))
-            }
-
             var latestPoint: CGPoint?
+
+            func closeArea() {
+                if let last = latestPoint {
+                    area.addLine(to: CGPoint(x: last.x, y: size.height))
+                    area.closeSubpath()
+                }
+            }
             for sample in points {
                 let x = (1 - (end - sample.timestamp) / 60) * (size.width - 3) + 1.5
                 let y = 1.5 + (1 - min(max(sample.value / peak, 0), 1)) * (size.height - 3)
                 let point = CGPoint(x: x, y: y)
                 if previousSegment == sample.segment {
                     strokePath.addLine(to: point)
-                    segmentPoints.append(point)
                 } else {
-                    flushFill()
-                    segmentPoints = [point]
+                    closeArea()
+                    area.move(to: CGPoint(x: x, y: size.height))
                     strokePath.move(to: point)
                 }
+                area.addLine(to: point)
                 previousSegment = sample.segment
                 latestPoint = point
             }
-            flushFill()
+            closeArea()
+            let gradient = Gradient(colors: [tint.opacity(0.24), tint.opacity(0.01)])
+            context.fill(area, with: .linearGradient(gradient, startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
             context.stroke(strokePath, with: .color(tint), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
             if let last = latestPoint {
                 context.fill(Path(ellipseIn: CGRect(x: last.x - 1.75, y: last.y - 1.75, width: 3.5, height: 3.5)), with: .color(tint))
