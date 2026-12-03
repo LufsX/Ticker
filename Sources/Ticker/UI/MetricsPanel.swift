@@ -27,16 +27,16 @@ struct MetricsPanel: View {
                 if cards.isEmpty {
                     EmptyStateView(
                         icon: "square.grid.2x2",
-                        title: "尚未选择概览卡片",
-                        detail: "在设置中勾选想要监控的硬件卡片",
-                        actionTitle: "前往设置",
+                        title: L("尚未选择概览卡片"),
+                        detail: L("在设置中勾选想要监控的硬件卡片"),
+                        actionTitle: L("前往设置"),
                         action: onOpenSettings
                     )
                 } else if snapshot?.values.isEmpty != false {
                     EmptyStateView(
                         icon: "waveform.path.ecg",
-                        title: "正在采集硬件数据…",
-                        detail: "首次采样通常在 1 秒内完成"
+                        title: L("正在采集硬件数据…"),
+                        detail: L("首次采样通常在 1 秒内完成")
                     )
                 } else {
                     ForEach(cards, id: \.self) { card in
@@ -109,6 +109,7 @@ struct MetricsPanel: View {
                     }
                 }
             }
+            .animation(PanelMotion.snappy(reduced: reduced), value: collapsed)
         }
     }
 
@@ -137,10 +138,10 @@ private struct MetricCardRows: View {
             if let usage = value {
                 MiniProgressBar(fraction: usage / 100, tint: heroColor, height: 4.5)
             }
-            metricRow("cpu.usage", label: "总占用率", percent: true, tint: heroColor)
-            detailRow("cpu.freq.p", label: "性能核频率")
-            detailRow("cpu.freq.e", label: "能效核频率")
-            detailRow("cpu.power", label: "CPU 功耗")
+            metricRow("cpu.usage", label: L("总占用率"), percent: true, tint: heroColor)
+            detailRow("cpu.freq.p", label: L("性能核频率"))
+            detailRow("cpu.freq.e", label: L("能效核频率"))
+            detailRow("cpu.power", label: L("CPU 功耗"))
             let ids = coreIDs
             if !ids.isEmpty {
                 coreGrid(ids)
@@ -150,16 +151,16 @@ private struct MetricCardRows: View {
             if let usage = value {
                 MiniProgressBar(fraction: usage / 100, tint: heroColor, height: 4.5)
             }
-            metricRow("gpu.usage", label: "图形占用", percent: true, tint: heroColor)
-            metricRow("gpu.power", label: "GPU 功耗", tint: .purple)
-            detailRow("ane.power", label: "神经引擎功耗")
+            metricRow("gpu.usage", label: L("图形占用"), percent: true, tint: heroColor)
+            metricRow("gpu.power", label: L("GPU 功耗"), tint: .purple)
+            detailRow("ane.power", label: L("神经引擎功耗"))
         case "memory":
             if let pct = value {
                 MiniProgressBar(fraction: pct / 100, tint: heroColor, height: 4.5)
             }
-            metricRow("mem.used", label: "已用内存", tint: .teal)
-            detailRow("mem.wired", label: "固定内存")
-            detailRow("mem.compressed", label: "压缩内存")
+            metricRow("mem.used", label: L("已用内存"), tint: .teal)
+            detailRow("mem.wired", label: L("固定内存"))
+            detailRow("mem.compressed", label: L("压缩内存"))
             if let pressure = snapshot?.values["mem.pressure"] {
                 let info = TickerMeta.pressureInfo(pressure)
                 PressureMetricRow(label: info.label, color: info.color) {
@@ -167,40 +168,40 @@ private struct MetricCardRows: View {
                 }
             }
             if !cards.contains("swap") {
-                metricRow("swap.used", label: "交换空间", tint: .indigo)
+                metricRow("swap.used", label: L("交换空间"), tint: .indigo)
             }
         case "swap":
-            metricRow("swap.used", label: "已用交换", tint: .indigo)
-            detailRow("swap.total", label: "交换总量")
+            metricRow("swap.used", label: L("已用交换"), tint: .indigo)
+            detailRow("swap.total", label: L("交换总量"))
         case "network":
-            metricRow("net.down", label: "下行速率", tint: .cyan)
-            metricRow("net.up", label: "上行速率", tint: .blue)
+            metricRow("net.down", label: L("下行速率"), tint: .cyan)
+            metricRow("net.up", label: L("上行速率"), tint: .blue)
         case "thermal":
-            metricRow("temp.cpu", label: "CPU 芯片", tint: heroColor)
-            metricRow("temp.gpu", label: "GPU 传感器", tint: .orange)
-            detailRow("temp.soc", label: "SoC 封装")
-            detailRow("temp.ane", label: "神经引擎")
-            detailRow("power.total", label: "总计算功耗")
+            metricRow("temp.cpu", label: L("CPU 芯片"), tint: heroColor)
+            metricRow("temp.gpu", label: L("GPU 传感器"), tint: .orange)
+            detailRow("temp.soc", label: L("SoC 封装"))
+            detailRow("temp.ane", label: L("神经引擎"))
+            detailRow("power.total", label: L("总计算功耗"))
         case "fan":
-            metricRow("fan.rpm", label: "当前转速", tint: .mint)
-            detailRow("fan.target", label: "目标转速")
-            detailRow("fan.min", label: "最低转速")
-            detailRow("fan.max", label: "最高转速")
+            metricRow("fan.rpm", label: L("当前转速"), tint: .mint)
+            detailRow("fan.target", label: L("目标转速"))
+            detailRow("fan.min", label: L("最低转速"))
+            detailRow("fan.max", label: L("最高转速"))
         case "disk":
             if let total = snapshot?.values["disk.total"], total > 0, let free = value {
                 MiniProgressBar(fraction: (total - free) / total, tint: heroColor, height: 4.5)
             }
-            metricRow("disk.free", label: "可用空间", tint: heroColor)
+            metricRow("disk.free", label: L("可用空间"), tint: heroColor)
             if let purgeable = snapshot?.values["disk.purgeable"], purgeable >= 1_000_000 {
-                detailRow("disk.physicalFree", label: "直接剩余")
-                detailRow("disk.purgeable", label: "可释放空间")
+                detailRow("disk.physicalFree", label: L("直接剩余"))
+                detailRow("disk.purgeable", label: L("可释放空间"))
             }
-            detailRow("disk.read", label: "读取速率")
-            detailRow("disk.write", label: "写入速率")
+            detailRow("disk.read", label: L("读取速率"))
+            detailRow("disk.write", label: L("写入速率"))
         case "battery":
             if let pct = value { MiniProgressBar(fraction: pct / 100, tint: heroColor, height: 4.5) }
-            metricRow("battery.pct", label: "剩余电量", percent: true, tint: heroColor)
-            detailRow("battery.watt", label: "电池功率")
+            metricRow("battery.pct", label: L("剩余电量"), percent: true, tint: heroColor)
+            detailRow("battery.watt", label: L("电池功率"))
         default: EmptyView()
         }
     }
@@ -280,8 +281,8 @@ private struct MetricCardRows: View {
         )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(ids.compactMap { id in
-            snapshot?.values["cpu.core." + String(id)].map { "核心 \(id) \(Int($0.rounded()))%" }
-        }.joined(separator: "，"))
+            snapshot?.values["cpu.core." + String(id)].map { L("核心 %d %d%%", id, Int($0.rounded())) }
+        }.joined(separator: ", "))
     }
 }
 
@@ -294,7 +295,7 @@ private struct PressureMetricRow: View {
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 6) {
-                Text("内存压力")
+                Text(L("内存压力"))
                     .foregroundStyle(.secondary)
                 if hovered {
                     Image(systemName: "chart.xyaxis.line")
@@ -316,7 +317,7 @@ private struct PressureMetricRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help("点击查看「内存压力」历史曲线")
+        .help(L("点击查看「内存压力」历史曲线"))
     }
 }
 
@@ -437,7 +438,7 @@ private struct InteractiveMetricRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help("点击查看「\(label)」历史曲线")
+        .help(L("点击查看「%@」历史曲线", label))
     }
 }
 

@@ -64,7 +64,10 @@ enum TickerMeta {
     static let cardByID: [String: CardMeta] = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
 
     static func card(_ id: String) -> CardMeta {
-        cardByID[id] ?? CardMeta(id: id, title: id, subtitle: "", icon: "square.grid.2x2", tint: .accentColor)
+        guard let raw = cardByID[id] else {
+            return CardMeta(id: id, title: id, subtitle: "", icon: "square.grid.2x2", tint: .accentColor)
+        }
+        return CardMeta(id: raw.id, title: L(raw.title), subtitle: L(raw.subtitle), icon: raw.icon, tint: raw.tint)
     }
 
     static func metricGroups(includeCores: Bool = true) -> [MetricGroup] {
@@ -73,20 +76,20 @@ enum TickerMeta {
             cpuKeys += (0..<ProcessInfo.processInfo.processorCount).map { "cpu.core.\($0)" }
         }
         return [
-            MetricGroup(id: "cpu", title: "CPU", icon: "cpu", keys: cpuKeys),
-            MetricGroup(id: "gpu", title: "GPU 与神经引擎", icon: "square.grid.3x3.topleft.filled",
+            MetricGroup(id: "cpu", title: L("CPU"), icon: "cpu", keys: cpuKeys),
+            MetricGroup(id: "gpu", title: L("GPU 与神经引擎"), icon: "square.grid.3x3.topleft.filled",
                         keys: ["gpu.usage", "gpu.power", "ane.power"]),
-            MetricGroup(id: "memory", title: "内存与交换", icon: "memorychip",
+            MetricGroup(id: "memory", title: L("内存与交换"), icon: "memorychip",
                         keys: ["mem.pct", "mem.used", "mem.physicalUsed", "mem.wired", "mem.compressed", "mem.pressure", "swap.used", "swap.total"]),
-            MetricGroup(id: "network", title: "网络", icon: "network",
+            MetricGroup(id: "network", title: L("网络"), icon: "network",
                         keys: ["net.down", "net.up"]),
-            MetricGroup(id: "thermal", title: "温度与功耗", icon: "thermometer.medium",
+            MetricGroup(id: "thermal", title: L("温度与功耗"), icon: "thermometer.medium",
                         keys: ["temp.cpu", "temp.gpu", "temp.soc", "temp.ane", "power.total"]),
-            MetricGroup(id: "disk", title: "磁盘", icon: "internaldrive",
+            MetricGroup(id: "disk", title: L("磁盘"), icon: "internaldrive",
                         keys: ["disk.free", "disk.physicalFree", "disk.purgeable", "disk.total", "disk.io", "disk.read", "disk.write"]),
-            MetricGroup(id: "battery", title: "电池", icon: "battery.75percent",
+            MetricGroup(id: "battery", title: L("电池"), icon: "battery.75percent",
                         keys: ["battery.pct", "battery.watt"]),
-            MetricGroup(id: "fan", title: "风扇", icon: "fan",
+            MetricGroup(id: "fan", title: L("风扇"), icon: "fan",
                         keys: ["fan.rpm", "fan.target", "fan.min", "fan.max"]),
         ]
     }
@@ -119,10 +122,10 @@ enum TickerMeta {
 
     static func pressureInfo(_ value: Double) -> (label: String, color: Color) {
         switch Int(value) {
-        case 1: return ("正常", .green)
-        case 2: return ("警告", .orange)
-        case 4: return ("严重", .red)
-        default: return ("未知", .secondary)
+        case 1: return (L("正常"), .green)
+        case 2: return (L("警告"), .orange)
+        case 4: return (L("严重"), .red)
+        default: return (L("未知"), .secondary)
         }
     }
 
@@ -240,6 +243,7 @@ struct SurfaceCard<Content: View>: View {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(Color(nsColor: .controlBackgroundColor).opacity(0.72))
             )
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
@@ -437,25 +441,32 @@ private struct ProgressTrack: NSViewRepresentable {
 }
 
 struct StagedDisclosure<Content: View>: View {
-    let content: Content?
+    let isExpanded: Bool
+    let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    init(isExpanded: Bool, @ViewBuilder content: () -> Content) {
-        self.content = isExpanded ? content() : nil
+    init(isExpanded: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.isExpanded = isExpanded
+        self.content = content
     }
 
     var body: some View {
-        if let content {
-            content
-                .transition(
-                    reduced
-                        ? .opacity
-                        : .asymmetric(
-                            insertion: .opacity.animation(.easeOut(duration: 0.14).delay(0.11)),
-                            removal: .opacity.animation(.easeOut(duration: 0.08))
-                        )
-                )
+        VStack(alignment: .leading, spacing: 0) {
+            if isExpanded {
+                content()
+                    .transition(
+                        reduced
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .opacity.combined(with: .offset(y: -4)),
+                                removal: .opacity.combined(with: .offset(y: -4))
+                            )
+                    )
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .clipped()
+        .animation(PanelMotion.snappy(reduced: reduced), value: isExpanded)
     }
 }
 
@@ -571,7 +582,7 @@ struct CategorizedMetricPicker: View {
                 }
             }
             if !extraKeys.isEmpty {
-                Section("其他") {
+                Section(L("其他")) {
                     ForEach(extraKeys, id: \.self) { key in
                         Text(MetricFormat.label(key).name).tag(key)
                     }

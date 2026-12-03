@@ -1,17 +1,30 @@
+import Combine
 import AppKit
 import Carbon
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum SettingsCategory: String, CaseIterable, Identifiable {
-    case menu = "菜单栏"
-    case panel = "面板"
-    case general = "通用"
-    case sampling = "采样"
-    case ports = "端口"
-    case alerts = "告警"
+    case menu
+    case panel
+    case general
+    case sampling
+    case ports
+    case alerts
 
     var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .menu: return L("菜单栏")
+        case .panel: return L("面板")
+        case .general: return L("通用")
+        case .sampling: return L("采样")
+        case .ports: return L("端口")
+        case .alerts: return L("告警")
+        }
+    }
 
     var order: Int {
         switch self {
@@ -36,7 +49,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
     }
 }
 
-private enum FieldKind { case text, number, toggle, collection }
+private enum FieldKind { case text, number, toggle, collection, optionalNumber, optionalText, optionalToggle }
 
 private struct ManagedField {
     let id: String
@@ -45,12 +58,21 @@ private struct ManagedField {
 }
 
 enum MenuBarPreset: String, CaseIterable, Identifiable {
-    case stackedClassic = "双行经典"
-    case minimalSingle = "极简单行"
-    case developerFull = "开发全览"
-    case sparklineCompact = "迷你曲线"
+    case stackedClassic
+    case minimalSingle
+    case developerFull
+    case sparklineCompact
 
     var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .stackedClassic: return L("双行经典")
+        case .minimalSingle: return L("极简单行")
+        case .developerFull: return L("开发全览")
+        case .sparklineCompact: return L("迷你曲线")
+        }
+    }
 
     var icon: String {
         switch self {
@@ -63,17 +85,26 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
 }
 
 enum SamplingPreset: String, CaseIterable, Identifiable {
-    case balanced = "均衡默认"
-    case powerSaver = "极致省电"
-    case responsive = "高频监控"
+    case balanced
+    case powerSaver
+    case responsive
 
     var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .balanced: return L("均衡默认")
+        case .powerSaver: return L("极致省电")
+        case .responsive: return L("高频监控")
+        }
+    }
 }
 
 @MainActor
 final class SettingsDraft: ObservableObject {
     private static let allFields: [ManagedField] = [
         ManagedField(id: "theme", label: "外观", kind: .text),
+        ManagedField(id: "language", label: "语言", kind: .text),
         ManagedField(id: "hotkey", label: "全局快捷键", kind: .text),
         ManagedField(id: "sampling.active", label: "正常间隔", kind: .number),
         ManagedField(id: "sampling.onBattery", label: "电池供电", kind: .number),
@@ -88,6 +119,15 @@ final class SettingsDraft: ObservableObject {
         ManagedField(id: "menubar.rightPadding", label: "右边距", kind: .number),
         ManagedField(id: "menubar.itemSpacing", label: "项目间距", kind: .number),
         ManagedField(id: "menubar.hideWhenIdle", label: "空闲时隐藏", kind: .toggle),
+        ManagedField(id: "menubar.runner.enabled", label: "启用奔跑动画", kind: .toggle),
+        ManagedField(id: "menubar.runner.style", label: "动画样式", kind: .text),
+        ManagedField(id: "menubar.runner.metric", label: "驱动指标", kind: .text),
+        ManagedField(id: "menubar.runner.position", label: "显示位置", kind: .text),
+        ManagedField(id: "menubar.runner.minValue", label: "起步阈值", kind: .optionalNumber),
+        ManagedField(id: "menubar.runner.maxValue", label: "满速阈值", kind: .optionalNumber),
+        ManagedField(id: "menubar.runner.pauseBelowMin", label: "低于起步时暂停", kind: .optionalToggle),
+        ManagedField(id: "menubar.runner.customPath", label: "自定义动画", kind: .optionalText),
+        ManagedField(id: "menubar.runner.template", label: "自适应单色模板", kind: .optionalToggle),
         ManagedField(id: "menubar.items", label: "显示项目", kind: .collection),
         ManagedField(id: "menubar.thresholds", label: "阈值与颜色", kind: .collection),
         ManagedField(id: "panel.width", label: "面板宽度", kind: .number),
@@ -112,8 +152,25 @@ final class SettingsDraft: ObservableObject {
     private var document = [String: Any]()
     private var original = [String: Any]()
 
+    // Only this draft's unpublished import is disposable. Saved assets may be referenced by backups.
+    private var pendingRunner: String?
+
+    func useImportedRunner(_ name: String, template: Bool) {
+        var next = values
+        next["menubar.runner.enabled"] = "true"
+        next["menubar.runner.style"] = RunnerStyle.custom.rawValue
+        next["menubar.runner.customPath"] = name
+        next["menubar.runner.template"] = template ? "true" : "false"
+        values = next
+        pendingRunner = name
+    }
+
     @Published var values = [String: Any]() {
         didSet {
+            if let pendingRunner, pendingRunner != values["menubar.runner.customPath"] as? String {
+                try? FileManager.default.removeItem(at: MenuBarRunner.runnersDirectory.appendingPathComponent(pendingRunner))
+                self.pendingRunner = nil
+            }
             let nextDirty = !(values as NSDictionary).isEqual(to: original)
             if dirty != nextDirty { dirty = nextDirty }
             if savedBanner && nextDirty { savedBanner = false }
@@ -142,7 +199,7 @@ final class SettingsDraft: ObservableObject {
             let current = try ConfigFile.contents()
             guard !loaded || current != baseline else { return }
             if dirty {
-                var detail = "磁盘配置已在外部修改，当前编辑已保留。可复制内容后点击重新载入。"
+                var detail = L("磁盘配置已在外部修改，当前编辑已保留。可复制内容后点击重新载入。")
                 if let current {
                     do { _ = try ConfigFile.decode(current) }
                     catch { detail += " " + error.localizedDescription }
@@ -169,8 +226,10 @@ final class SettingsDraft: ObservableObject {
                     switch field.kind {
                     case .collection: fields[field.id] = value
                     case .toggle: fields[field.id] = (value as? Bool) == true ? "true" : "false"
-                    case .number: fields[field.id] = (value as? NSNumber)?.stringValue
-                    case .text: fields[field.id] = value as? String
+                    case .optionalToggle:
+                        if let b = value as? Bool { fields[field.id] = b ? "true" : "false" }
+                    case .number, .optionalNumber: fields[field.id] = (value as? NSNumber)?.stringValue
+                    case .text, .optionalText: fields[field.id] = value as? String
                     }
                 }
                 document = object
@@ -179,7 +238,7 @@ final class SettingsDraft: ObservableObject {
             } catch {
                 fields = [:]
                 repair = true
-                message = "配置文件无法解析。可一键恢复默认设置，原文件会自动保留为 .bak 备份。"
+                message = L("配置文件无法解析。可一键恢复默认设置，原文件会自动保留为 .bak 备份。")
             }
             baseline = disk
             original = fields
@@ -293,6 +352,31 @@ final class SettingsDraft: ObservableObject {
         menu.rightPadding = min(24, max(0, Int(Double(values["menubar.rightPadding"] as? String ?? "1") ?? 1)))
         menu.itemSpacing = min(24, max(0, Int(Double(values["menubar.itemSpacing"] as? String ?? "1") ?? 1)))
         menu.hideWhenIdle = (values["menubar.hideWhenIdle"] as? String) == "true"
+        menu.runner.enabled = (values["menubar.runner.enabled"] as? String) == "true"
+        if let style = values["menubar.runner.style"] as? String, RunnerStyle(rawValue: style) != nil {
+            menu.runner.style = style
+        }
+        if let metric = values["menubar.runner.metric"] as? String, ConfigFile.isKnownMetric(metric) {
+            menu.runner.metric = metric
+        }
+        if let pos = values["menubar.runner.position"] as? String, RunnerPosition(rawValue: pos) != nil {
+            menu.runner.position = pos
+        }
+        if let minStr = values["menubar.runner.minValue"] as? String, let v = Double(minStr), v.isFinite {
+            menu.runner.minValue = v
+        }
+        if let maxStr = values["menubar.runner.maxValue"] as? String, let v = Double(maxStr), v.isFinite {
+            menu.runner.maxValue = v
+        }
+        if let pauseStr = values["menubar.runner.pauseBelowMin"] as? String {
+            menu.runner.pauseBelowMin = (pauseStr == "true")
+        }
+        if let pathStr = values["menubar.runner.customPath"] as? String, !pathStr.isEmpty {
+            menu.runner.customPath = pathStr
+        }
+        if let tmplStr = values["menubar.runner.template"] as? String {
+            menu.runner.template = (tmplStr == "true")
+        }
 
         if let rawItems = values["menubar.items"] as? [[String: Any]] {
             menu.items = rawItems.compactMap { entry in
@@ -340,35 +424,63 @@ final class SettingsDraft: ObservableObject {
                 assign(value, to: path.dropFirst(), in: &child)
                 dict[key] = child
             }
+            func remove(at path: ArraySlice<Substring>, in dict: inout [String: Any]) {
+                guard let first = path.first else { return }
+                let key = String(first)
+                if path.count == 1 { dict.removeValue(forKey: key); return }
+                guard var child = dict[key] as? [String: Any] else { return }
+                remove(at: path.dropFirst(), in: &child)
+                dict[key] = child
+            }
             let data: Data
             if repair {
                 data = try ConfigFile.defaults()
             } else {
                 for field in Self.allFields {
-                    guard let entry = values[field.id] as? NSObject, !entry.isEqual(original[field.id]) else { continue }
+                    let cur = values[field.id] as? NSObject
+                    let orig = original[field.id] as? NSObject
+                    if cur == nil && orig == nil { continue }
+                    if let cur, cur.isEqual(orig) { continue }
+                    let path = field.id.split(separator: ".")[...]
+                    guard let entry = cur else {
+                        remove(at: path, in: &object)
+                        continue
+                    }
                     let text = entry as? String ?? ""
                     let value: Any
                     switch field.kind {
                     case .text: value = text
-                    case .toggle: value = text == "true"
+                    case .optionalText:
+                        if text.isEmpty { remove(at: path, in: &object); continue }
+                        value = text
+                    case .toggle, .optionalToggle: value = text == "true"
                     case .number:
                         guard let number = Double(text), number.isFinite else {
-                            throw ConfigFile.Problem(message: field.label + "需要有效数字。")
+                            throw ConfigFile.Problem(message: L("%@需要有效数字。", L(field.label)))
+                        }
+                        value = number
+                    case .optionalNumber:
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty { remove(at: path, in: &object); continue }
+                        guard let number = Double(trimmed), number.isFinite else {
+                            throw ConfigFile.Problem(message: L("%@需要有效数字。", L(field.label)))
                         }
                         value = number
                     case .collection: value = entry
                     }
-                    assign(value, to: field.id.split(separator: ".")[...], in: &object)
+                    assign(value, to: path, in: &object)
                 }
                 data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             }
             try ConfigFile.save(data, replacing: baseline)
+            pendingRunner = nil
             baseline = data
             original = values
             load()
             savedBanner = true
             return true
         } catch let error as ConfigFile.Displaced {
+            pendingRunner = nil
             load()
             message = [error.localizedDescription, message].filter { !$0.isEmpty }.joined(separator: " ")
             savedBanner = true
@@ -462,11 +574,11 @@ struct SettingsView: View {
             Divider().opacity(0.6)
             footerBar
         }
-        .alert("放弃未保存的更改并重新载入？", isPresented: $confirmReload) {
-            Button("取消", role: .cancel) {}
-            Button("放弃并重载", role: .destructive) { draft.load() }
+        .alert(L("放弃未保存的更改并重新载入？"), isPresented: $confirmReload) {
+            Button(L("取消"), role: .cancel) {}
+            Button(L("放弃并重载"), role: .destructive) { draft.load() }
         } message: {
-            Text("当前编辑中的改动将被丢弃，并恢复为磁盘上的配置。")
+            Text(L("当前编辑中的改动将被丢弃，并恢复为磁盘上的配置。"))
         }
     }
 
@@ -487,9 +599,10 @@ struct SettingsView: View {
                     HStack(spacing: 3.5) {
                         Image(systemName: item.icon)
                             .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                        Text(item.rawValue)
+                        Text(item.title)
                             .font(.system(size: 11, weight: selected ? .semibold : .medium))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
                     .frame(maxWidth: .infinity)
@@ -532,11 +645,22 @@ struct SettingsView: View {
 
     private var generalSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionCard(title: "外观", icon: "circle.lefthalf.filled") {
+            sectionCard(title: L("外观"), icon: "circle.lefthalf.filled") {
                 HStack(spacing: 8) {
-                    themeOption("system", title: "跟随系统", icon: "macwindow.on.rectangle")
-                    themeOption("light", title: "浅色", icon: "sun.max.fill")
-                    themeOption("dark", title: "深色", icon: "moon.stars.fill")
+                    themeOption("system", title: L("跟随系统"), icon: "macwindow.on.rectangle")
+                    themeOption("light", title: L("浅色"), icon: "sun.max.fill")
+                    themeOption("dark", title: L("深色"), icon: "moon.stars.fill")
+                }
+            }
+
+            sectionCard(title: L("语言"), icon: "globe", subtitle: L("界面显示语言，保存后立即生效")) {
+                let lang = stringBinding("language", default: "system")
+                HStack(spacing: 5) {
+                    ForEach(AppLanguage.allCases) { item in
+                        FilterChipButton(title: item.nativeTitle, active: lang.wrappedValue == item.rawValue) {
+                            lang.wrappedValue = item.rawValue
+                        }
+                    }
                 }
             }
 
@@ -544,11 +668,11 @@ struct SettingsView: View {
                 LoginItemSetting()
             }
 
-            sectionCard(title: "全局快捷键", icon: "command") {
+            sectionCard(title: L("全局快捷键"), icon: "command") {
                 HotkeyRecorderControl(spec: stringBinding("hotkey"), onRecordingChanged: onRecordingHotkey)
             }
 
-            sectionCard(title: "配置文件", icon: "doc.text", subtitle: ConfigFile.url.path) {
+            sectionCard(title: L("配置文件"), icon: "doc.text", subtitle: ConfigFile.url.path) {
                 HStack(spacing: 8) {
                     Button {
                         do {
@@ -561,7 +685,7 @@ struct SettingsView: View {
                             draft.message = error.localizedDescription
                         }
                     } label: {
-                        Label("打开 JSON", systemImage: "square.and.pencil")
+                        Label(L("打开 JSON"), systemImage: "square.and.pencil")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -575,7 +699,7 @@ struct SettingsView: View {
                             draft.message = error.localizedDescription
                         }
                     } label: {
-                        Label("在访达中显示", systemImage: "folder")
+                        Label(L("在访达中显示"), systemImage: "folder")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -619,12 +743,17 @@ struct SettingsView: View {
     @ViewBuilder
     private var menuSection: some View {
         let menuConfig = draft.previewMenuConfig()
+        let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 64
         MenuBarPreviewCard(config: menuConfig, samples: previewSamples)
 
-        sectionCard(title: "预设", icon: "sparkles") {
+        sectionCard(title: L("动态图标"), icon: "pawprint.fill", subtitle: L("速度随绑定指标变化，支持导入 GIF / RunCat 动画包")) {
+            RunnerSettingsSection(draft: draft, labelWidth: labelWidth)
+        }
+
+        sectionCard(title: L("预设"), icon: "sparkles") {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                     ForEach(MenuBarPreset.allCases) { preset in
-                        PresetTileButton(title: preset.rawValue, icon: preset.icon) {
+                        PresetTileButton(title: preset.title, icon: preset.icon) {
                             withAnimation(PanelMotion.snappy(reduced: reduced)) {
                                 draft.applyMenuPreset(preset)
                             }
@@ -633,16 +762,16 @@ struct SettingsView: View {
                 }
             }
 
-            sectionCard(title: "排版", icon: "textformat.size") {
+            sectionCard(title: L("排版"), icon: "textformat.size") {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        Text("排列方式").font(.system(size: 12)).frame(width: 64, alignment: .leading)
+                        Text(L("排列方式")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
                         let layout = stringBinding("menubar.layout", default: "stacked")
                         HStack(spacing: 5) {
-                            FilterChipButton(title: "双行标签", active: layout.wrappedValue == "stacked") {
+                            FilterChipButton(title: L("双行标签"), active: layout.wrappedValue == "stacked") {
                                 layout.wrappedValue = "stacked"
                             }
-                            FilterChipButton(title: "单行紧凑", active: layout.wrappedValue == "single") {
+                            FilterChipButton(title: L("单行紧凑"), active: layout.wrappedValue == "single") {
                                 layout.wrappedValue = "single"
                             }
                         }
@@ -650,23 +779,23 @@ struct SettingsView: View {
                     }
 
                     HStack {
-                        Text("分隔符").font(.system(size: 12)).frame(width: 64, alignment: .leading)
+                        Text(L("分隔符")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
                         let sep = stringBinding("menubar.separator", default: " | ")
                         HStack(spacing: 5) {
-                            ForEach([(" | ", "竖线 │"), (" · ", "圆点 ·"), (" ", "空格"), ("", "无")], id: \.0) { val, title in
+                            ForEach([(" | ", L("竖线 │")), (" · ", L("圆点 ·")), (" ", L("空格")), ("", L("无"))], id: \.0) { val, title in
                                 FilterChipButton(title: title, active: sep.wrappedValue == val) {
                                     sep.wrappedValue = val
                                 }
                             }
                             if ![" | ", " · ", " ", ""].contains(sep.wrappedValue) {
-                                StatusPill(text: "自定义「\(sep.wrappedValue)」", color: .accentColor)
+                                StatusPill(text: L("自定义「%@」", sep.wrappedValue), color: .accentColor)
                             }
                         }
                         Spacer()
                     }
 
                     HStack(spacing: 8) {
-                        Text("默认字体").font(.system(size: 12)).frame(width: 64, alignment: .leading)
+                        Text(L("默认字体")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
                         FontFamilyPicker(selection: Binding(
                             get: {
                                 let name = draft.values["menubar.font.name"] as? String ?? "System-Regular"
@@ -678,7 +807,7 @@ struct SettingsView: View {
                     }
 
                     HStack(spacing: 8) {
-                        Text("默认字重").font(.system(size: 12)).frame(width: 64, alignment: .leading)
+                        Text(L("默认字重")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
                         FontWeightSelector(currentWeight: menuConfig.font.resolvedWeight) { weight in
                             var next = draft.values
                             next["menubar.font.weight"] = weight.rawValue
@@ -690,7 +819,7 @@ struct SettingsView: View {
                     }
 
                     HStack(spacing: 8) {
-                        Text("默认字号").font(.system(size: 12)).frame(width: 64, alignment: .leading)
+                        Text(L("默认字号")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
                         let sizeBinding = doubleBinding("menubar.font.size", default: 11)
                         SmoothSlider(value: sizeBinding, range: 6...16, step: 0.5)
                         Text("\(sizeBinding.wrappedValue.formatted()) pt")
@@ -701,25 +830,25 @@ struct SettingsView: View {
                     Divider().opacity(0.45)
 
                     HStack(spacing: 12) {
-                        spacingSlider("左边距", key: "menubar.leftPadding")
-                        spacingSlider("右边距", key: "menubar.rightPadding")
-                        spacingSlider("项间距", key: "menubar.itemSpacing")
+                        spacingSlider(L("左边距"), key: "menubar.leftPadding")
+                        spacingSlider(L("右边距"), key: "menubar.rightPadding")
+                        spacingSlider(L("项间距"), key: "menubar.itemSpacing")
                     }
 
                     Divider().opacity(0.45)
 
-                    switchRow("空闲时隐藏", detail: "60 秒无操作后收起为圆点", isOn: boolBinding("menubar.hideWhenIdle"))
+                    switchRow(L("空闲时隐藏"), detail: L("60 秒无操作后收起为圆点"), isOn: boolBinding("menubar.hideWhenIdle"))
                 }
             }
 
-            sectionCard(title: "显示项目", icon: "list.bullet.rectangle", subtitle: "拖拽排序，点右侧按钮自定义样式") {
+            sectionCard(title: L("显示项目"), icon: "list.bullet.rectangle", subtitle: L("拖拽排序，点右侧按钮自定义样式")) {
                 MenuBarItemsEditor(
                     value: anyBinding("menubar.items", fallback: []),
                     isStacked: (draft.values["menubar.layout"] as? String ?? "stacked") == "stacked"
                 )
             }
 
-        sectionCard(title: "阈值配色", icon: "paintpalette", subtitle: "按原始单位比较") {
+        sectionCard(title: L("阈值配色"), icon: "paintpalette", subtitle: L("按原始单位比较")) {
             ThresholdsEditor(value: anyBinding("menubar.thresholds", fallback: [:]))
         }
     }
@@ -744,42 +873,50 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var panelSection: some View {
-        sectionCard(title: "自动关闭", icon: "macwindow.badge.plus") {
+        sectionCard(title: L("自动关闭"), icon: "macwindow.badge.plus") {
+            let idleSec = doubleBinding("panel.autoCloseIdleSeconds", default: 60)
+            let idleEnabled = idleSec.wrappedValue > 0
             VStack(alignment: .leading, spacing: 10) {
-                toggleRow("点击外部关闭", detail: "关闭后弹窗固定显示", key: "panel.closeOnClickOutside")
+                toggleRow(L("点击外部关闭"), detail: L("关闭后弹窗固定显示"), key: "panel.closeOnClickOutside")
 
                 Divider().opacity(0.45)
 
-                let idleSec = doubleBinding("panel.autoCloseIdleSeconds", default: 60)
-                let idleEnabled = idleSec.wrappedValue > 0
-                switchRow("闲置自动关闭", detail: "无操作超时自动收起", isOn: Binding(
+                switchRow(L("闲置自动关闭"), detail: L("无操作超时自动收起"), isOn: Binding(
                     get: { idleEnabled },
-                    set: { enabled in idleSec.wrappedValue = enabled ? (idleSec.wrappedValue > 0 ? idleSec.wrappedValue : 60) : 0 }
-                ))
-
-                if idleEnabled {
-                    HStack(spacing: 5) {
-                        ForEach([(15.0, "15 秒"), (30.0, "30 秒"), (60.0, "1 分钟"), (180.0, "3 分钟"), (300.0, "5 分钟")], id: \.0) { sec, title in
-                            FilterChipButton(title: title, active: abs(idleSec.wrappedValue - sec) < 0.5) {
-                                idleSec.wrappedValue = sec
-                            }
+                    set: { enabled in
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            idleSec.wrappedValue = enabled ? (idleSec.wrappedValue > 0 ? idleSec.wrappedValue : 60) : 0
                         }
                     }
-                    HStack(spacing: 6) {
-                        Text("自定义").font(.caption).foregroundStyle(.secondary)
-                        TextField("60", text: stringBinding("panel.autoCloseIdleSeconds", default: "60"))
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 62)
-                            .monospacedDigit()
-                        Stepper("", value: idleSec, in: 5...3600, step: 15)
-                            .labelsHidden()
-                        Text("秒").font(.caption).foregroundStyle(.secondary)
+                ))
+
+                StagedDisclosure(isExpanded: idleEnabled) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 5) {
+                            ForEach([15, 30, 60, 180, 300], id: \.self) { sec in
+                                FilterChipButton(title: L10n.duration(sec), active: abs(idleSec.wrappedValue - Double(sec)) < 0.5) {
+                                    idleSec.wrappedValue = Double(sec)
+                                }
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            Text(L("自定义")).font(.caption).foregroundStyle(.secondary)
+                            TextField("60", text: stringBinding("panel.autoCloseIdleSeconds", default: "60"))
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 62)
+                                .monospacedDigit()
+                            Stepper("", value: idleSec, in: 5...3600, step: 15)
+                                .labelsHidden()
+                            Text(L("秒")).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
+                    .padding(.top, 2)
                 }
             }
+            .animation(PanelMotion.snappy(reduced: reduced), value: idleEnabled)
         }
 
-        sectionCard(title: "面板宽度", icon: "arrow.left.and.right") {
+        sectionCard(title: L("面板宽度"), icon: "arrow.left.and.right") {
                 VStack(alignment: .leading, spacing: 8) {
                     let widthVal = doubleBinding("panel.width", default: 420)
                     HStack(spacing: 10) {
@@ -792,7 +929,7 @@ struct SettingsView: View {
                             .frame(width: 48, alignment: .trailing)
                     }
                     HStack(spacing: 6) {
-                        ForEach([(420.0, "标准 420"), (480.0, "舒适 480"), (540.0, "宽屏 540")], id: \.0) { w, title in
+                        ForEach([(420.0, L("标准 420")), (480.0, L("舒适 480")), (540.0, L("宽屏 540"))], id: \.0) { w, title in
                             FilterChipButton(title: title, active: abs(max(420, widthVal.wrappedValue) - w) < 1) {
                                 widthVal.wrappedValue = w
                             }
@@ -801,18 +938,18 @@ struct SettingsView: View {
                 }
             }
 
-            sectionCard(title: "概览卡片", icon: "rectangle.grid.1x2", subtitle: "拖拽排序，开关控制显隐") {
+            sectionCard(title: L("概览卡片"), icon: "rectangle.grid.1x2", subtitle: L("拖拽排序，开关控制显隐")) {
                 PanelCardsEditor(
                     cardsValue: anyBinding("panel.cards", fallback: Config.Panel().cards),
                     hiddenValue: anyBinding("panel.hiddenCards", fallback: [String]())
                 )
             }
 
-        sectionCard(title: "历史记录", icon: "clock.arrow.circlepath") {
+        sectionCard(title: L("历史记录"), icon: "clock.arrow.circlepath") {
             VStack(alignment: .leading, spacing: 10) {
                 CurveWindowsEditor(value: anyBinding("panel.curveWindow", fallback: [60, 300, 3600]))
                 Divider().opacity(0.45)
-                switchRow("重启后保留历史", detail: "本地定期缓存，最长 \(HistoryWindows.maximum / 86400) 天", isOn: boolBinding("panel.persistHistory"))
+                switchRow(L("重启后保留历史"), detail: L("本地定期缓存，最长 %d 天", HistoryWindows.maximum / 86400), isOn: boolBinding("panel.persistHistory"))
                 HistoryCacheRow(clear: onClearHistoryCache)
             }
         }
@@ -822,11 +959,11 @@ struct SettingsView: View {
 
     private var samplingSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionCard(title: "预设", icon: "leaf") {
+            sectionCard(title: L("预设"), icon: "leaf") {
                 HStack(spacing: 6) {
                     ForEach(SamplingPreset.allCases) { preset in
                         let icon: String = preset == .powerSaver ? "battery.100percent" : (preset == .responsive ? "bolt.fill" : "dial.medium")
-                        PresetTileButton(title: preset.rawValue, icon: icon) {
+                        PresetTileButton(title: preset.title, icon: icon) {
                             withAnimation(PanelMotion.quick(reduced: reduced)) {
                                 draft.applySamplingPreset(preset)
                             }
@@ -835,15 +972,15 @@ struct SettingsView: View {
                 }
             }
 
-            sectionCard(title: "采样间隔", icon: "timer", subtitle: "0.25–60 秒，间隔越长越省电") {
+            sectionCard(title: L("采样间隔"), icon: "timer", subtitle: L("0.25–60 秒，间隔越长越省电")) {
                 VStack(alignment: .leading, spacing: 10) {
-                    samplingRow("正常", detail: "接电使用", key: "sampling.active")
+                    samplingRow(L("正常"), detail: L("接电使用"), key: "sampling.active")
                     Divider().opacity(0.45)
-                    samplingRow("电池", detail: "未接电源", key: "sampling.onBattery")
+                    samplingRow(L("电池"), detail: L("未接电源"), key: "sampling.onBattery")
                     Divider().opacity(0.45)
-                    samplingRow("面板打开", detail: "弹窗可见时", key: "sampling.panelOpen")
+                    samplingRow(L("面板打开"), detail: L("弹窗可见时"), key: "sampling.panelOpen")
                     Divider().opacity(0.45)
-                    samplingRow("空闲", detail: "60 秒无操作后", key: "sampling.idle")
+                    samplingRow(L("空闲"), detail: L("60 秒无操作后"), key: "sampling.idle")
                 }
             }
         }
@@ -864,7 +1001,7 @@ struct SettingsView: View {
                 .monospacedDigit()
             Stepper("", value: num, in: 0.25...60, step: 0.25)
                 .labelsHidden()
-            Text("秒").font(.caption).foregroundStyle(.secondary)
+            Text(L("秒")).font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -872,18 +1009,18 @@ struct SettingsView: View {
 
     private var portsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionCard(title: "默认筛选", icon: "line.3.horizontal.decrease.circle", subtitle: "进入端口页时的初始筛选，列表顶部仍可随时临时切换") {
+            sectionCard(title: L("默认筛选"), icon: "line.3.horizontal.decrease.circle", subtitle: L("进入端口页时的初始筛选，列表顶部仍可随时临时切换")) {
                 VStack(alignment: .leading, spacing: 9) {
-                    toggleRow("监听与绑定", key: "ports.showListening")
-                    toggleRow("已建立连接", key: "ports.showEstablished")
-                    toggleRow("仅开发服务", detail: "Node、Python、Go 及本地数据库等", key: "ports.devOnly")
+                    toggleRow(L("监听与绑定"), key: "ports.showListening")
+                    toggleRow(L("已建立连接"), key: "ports.showEstablished")
+                    toggleRow(L("仅开发服务"), detail: L("Node、Python、Go 及本地数据库等"), key: "ports.devOnly")
                     Divider().opacity(0.45)
                     HStack {
-                        Text("协议类型").font(.system(size: 12))
+                        Text(L("协议类型")).font(.system(size: 12))
                         Spacer()
                         let proto = stringBinding("ports.transport", default: "all")
                         HStack(spacing: 5) {
-                            ForEach([("all", "全部"), ("tcp", "仅 TCP"), ("udp", "仅 UDP")], id: \.0) { val, title in
+                            ForEach([("all", L("全部")), ("tcp", L("仅 TCP")), ("udp", L("仅 UDP"))], id: \.0) { val, title in
                                 FilterChipButton(title: title, active: proto.wrappedValue == val) {
                                     proto.wrappedValue = val
                                 }
@@ -893,12 +1030,12 @@ struct SettingsView: View {
                 }
             }
 
-            sectionCard(title: "扫描与结束", icon: "network") {
+            sectionCard(title: L("扫描与结束"), icon: "network") {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("刷新间隔").font(.system(size: 12, weight: .medium))
-                            Text("仅端口页可见时扫描").font(.caption).foregroundStyle(.secondary)
+                            Text(L("刷新间隔")).font(.system(size: 12, weight: .medium))
+                            Text(L("仅端口页可见时扫描")).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         TextField("2", text: stringBinding("ports.refresh", default: "2"))
@@ -907,15 +1044,15 @@ struct SettingsView: View {
                             .monospacedDigit()
                         Stepper("", value: doubleBinding("ports.refresh", default: 2), in: 0.25...30, step: 0.5)
                             .labelsHidden()
-                        Text("秒").font(.caption).foregroundStyle(.secondary)
+                        Text(L("秒")).font(.caption).foregroundStyle(.secondary)
                     }
                     Divider().opacity(0.45)
-                    toggleRow("结束前确认", key: "ports.confirmBeforeKill")
-                    toggleRow("优先优雅退出", detail: "先发 SIGTERM 等待 3 秒", key: "ports.gracefulFirst")
+                    toggleRow(L("结束前确认"), key: "ports.confirmBeforeKill")
+                    toggleRow(L("优先优雅退出"), detail: L("先发 SIGTERM 等待 3 秒"), key: "ports.gracefulFirst")
                 }
             }
 
-            sectionCard(title: "排除端口", icon: "eye.slash", subtitle: "始终隐藏的本地端口号") {
+            sectionCard(title: L("排除端口"), icon: "eye.slash", subtitle: L("始终隐藏的本地端口号")) {
                 ExcludedPortsEditor(value: anyBinding("ports.excludePorts", fallback: [22]))
             }
         }
@@ -945,7 +1082,7 @@ struct SettingsView: View {
     // MARK: Alerts Tab
 
     private var alertsSection: some View {
-        sectionCard(title: "告警规则", icon: "bell.badge", subtitle: "越过阈值且持续达标时通知一次") {
+        sectionCard(title: L("告警规则"), icon: "bell.badge", subtitle: L("越过阈值且持续达标时通知一次")) {
             AlertsEditor(value: anyBinding("alerts", fallback: []))
         }
     }
@@ -955,8 +1092,8 @@ struct SettingsView: View {
     private var repairView: some View {
         EmptyStateView(
             icon: "wrench.and.screwdriver",
-            title: "配置文件格式异常",
-            detail: draft.message.isEmpty ? "无法解析当前 config.json，点击右下角恢复默认设置（原文件将自动备份为 .bak）。" : draft.message
+            title: L("配置文件格式异常"),
+            detail: draft.message.isEmpty ? L("无法解析当前 config.json，点击右下角恢复默认设置（原文件将自动备份为 .bak）。") : draft.message
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -965,7 +1102,7 @@ struct SettingsView: View {
         HStack(spacing: 8) {
             statusIndicator
             Spacer(minLength: 6)
-            Button("还原") {
+            Button(L("还原")) {
                 if draft.dirty { confirmReload = true } else { draft.load() }
             }
             .controlSize(.small)
@@ -974,7 +1111,7 @@ struct SettingsView: View {
             Button {
                 if draft.save() { onSaved() }
             } label: {
-                Text(draft.repair ? "恢复默认" : "保存")
+                Text(draft.repair ? L("恢复默认") : L("保存"))
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
@@ -1003,7 +1140,7 @@ struct SettingsView: View {
         } else if draft.dirty {
             HStack(spacing: 5) {
                 Circle().fill(Color.orange).frame(width: 6, height: 6)
-                Text("未保存（⌘S）")
+                Text(L("未保存（⌘S）"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1012,7 +1149,7 @@ struct SettingsView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.green)
-                Text("已保存")
+                Text(L("已保存"))
                     .font(.caption)
                     .foregroundStyle(.green)
             }
@@ -1142,8 +1279,8 @@ private struct LoginItemSetting: View {
             HStack(alignment: .center, spacing: 8) {
                 SectionIconBadge(icon: "power", tint: .accentColor)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("登录时启动").font(.system(size: 12.5, weight: .semibold))
-                    Text("开机自动运行，切换即生效")
+                    Text(L("登录时启动")).font(.system(size: 12.5, weight: .semibold))
+                    Text(L("开机自动运行，切换即生效"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
@@ -1151,15 +1288,15 @@ private struct LoginItemSetting: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
-                    .accessibilityLabel("登录时启动")
+                    .accessibilityLabel(L("登录时启动"))
             }
 
             if status == .requiresApproval {
                 HStack(spacing: 8) {
-                    Text("需在系统设置中允许")
+                    Text(L("需在系统设置中允许"))
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button("打开登录项", action: SMAppService.openSystemSettingsLoginItems)
+                    Button(L("打开登录项"), action: SMAppService.openSystemSettingsLoginItems)
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                 }
@@ -1189,9 +1326,396 @@ private struct LoginItemSetting: View {
             if enabled { try service.register() }
             else { try service.unregister() }
         } catch {
-            self.error = "无法更改登录项。\(error.localizedDescription)"
+            self.error = L("无法更改登录项。%@", error.localizedDescription)
         }
         status = service.status
+    }
+}
+
+// MARK: - Animated Runner Settings (RunCat + Custom GIF/ZIP Import + Thresholds)
+
+private struct RunnerSettingsSection: View {
+    @ObservedObject var draft: SettingsDraft
+    let labelWidth: CGFloat
+
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var enabled: Bool { (draft.values["menubar.runner.enabled"] as? String) == "true" }
+    private var style: String { draft.values["menubar.runner.style"] as? String ?? "cat" }
+    private var metric: String { draft.values["menubar.runner.metric"] as? String ?? "cpu.usage" }
+    private var position: String { draft.values["menubar.runner.position"] as? String ?? "leading" }
+    private var pauseBelowMin: Bool { (draft.values["menubar.runner.pauseBelowMin"] as? String) == "true" }
+
+    var body: some View {
+        let isCustomStyle = style == RunnerStyle.custom.rawValue
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(L("启用奔跑动画")).font(.system(size: 12))
+                    Text(L("空闲或锁屏时自动降频暂停")).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Toggle("", isOn: Binding(
+                    get: { enabled },
+                    set: { on in
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            draft.values["menubar.runner.enabled"] = on ? "true" : "false"
+                        }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .accessibilityLabel(L("启用奔跑动画"))
+            }
+
+            StagedDisclosure(isExpanded: enabled) {
+                VStack(alignment: .leading, spacing: 9) {
+                    Divider().opacity(0.45)
+
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(L("动画样式"))
+                            .font(.system(size: 12))
+                            .frame(width: labelWidth, alignment: .leading)
+                            .padding(.top, 4)
+                        FlowChipRow(spacing: 5) {
+                            ForEach(RunnerStyle.allCases) { item in
+                                FilterChipButton(title: item.title, icon: item.symbol, active: style == item.rawValue) {
+                                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                        draft.values["menubar.runner.style"] = item.rawValue
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    StagedDisclosure(isExpanded: isCustomStyle) {
+                        CustomRunnerEditor(draft: draft)
+                    }
+
+                    HStack(spacing: 8) {
+                        Text(L("绑定指标")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
+                        CategorizedMetricPicker(
+                            label: L("绑定指标"),
+                            selection: Binding(
+                                get: { metric },
+                                set: { nextMetric in
+                                    var next = draft.values
+                                    next["menubar.runner.metric"] = nextMetric
+                                    next.removeValue(forKey: "menubar.runner.minValue")
+                                    next.removeValue(forKey: "menubar.runner.maxValue")
+                                    draft.values = next
+                                }
+                            ),
+                            includeCores: true
+                        )
+                        .labelsHidden()
+                        Spacer(minLength: 0)
+                    }
+
+                    RunnerSpeedThresholds(draft: draft, metric: metric, labelWidth: labelWidth)
+
+                    HStack(alignment: .center, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(L("低于起步时暂停")).font(.system(size: 11.5))
+                            Text(L("低于起步阈值时静止待命，减少空闲唤醒")).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        Toggle("", isOn: Binding(
+                            get: { pauseBelowMin },
+                            set: { on in draft.values["menubar.runner.pauseBelowMin"] = on ? "true" : "false" }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                    }
+
+                    HStack(spacing: 8) {
+                        Text(L("显示位置")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
+                        HStack(spacing: 5) {
+                            ForEach(RunnerPosition.allCases) { pos in
+                                FilterChipButton(title: pos.title, active: position == pos.rawValue) {
+                                    draft.values["menubar.runner.position"] = pos.rawValue
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+        .animation(PanelMotion.snappy(reduced: reduced), value: enabled)
+        .animation(PanelMotion.snappy(reduced: reduced), value: isCustomStyle)
+    }
+}
+
+private struct RunnerSpeedThresholds: View {
+    @ObservedObject var draft: SettingsDraft
+    let metric: String
+    let labelWidth: CGFloat
+
+    private func formattedScaled(_ raw: Double, scale: RunnerMetricScale) -> String {
+        let v = raw / scale.uiScale
+        let rounded = (v * 100).rounded() / 100
+        if let integer = Int(exactly: rounded) { return String(integer) }
+        return String(rounded.isFinite ? rounded : v)
+    }
+
+    private func thresholdBinding(_ key: String, fallback: Double, scale: RunnerMetricScale) -> Binding<String> {
+        Binding(
+            get: {
+                if let str = draft.values[key] as? String, let raw = Double(str), raw.isFinite {
+                    return formattedScaled(raw, scale: scale)
+                }
+                return formattedScaled(fallback, scale: scale)
+            },
+            set: { text in
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                var next = draft.values
+                if trimmed.isEmpty {
+                    next.removeValue(forKey: key)
+                } else if let displayVal = Double(trimmed), displayVal.isFinite {
+                    let rawVal = displayVal * scale.uiScale
+                    next[key] = Int(exactly: rawVal).map(String.init) ?? String(rawVal)
+                } else {
+                    next[key] = trimmed
+                }
+                draft.values = next
+            }
+        )
+    }
+
+    private var hasCustomThresholds: Bool {
+        draft.values["menubar.runner.minValue"] != nil || draft.values["menubar.runner.maxValue"] != nil
+    }
+
+    var body: some View {
+        let scale = MenuBarRunner.metricScale(for: metric)
+        HStack(spacing: 8) {
+            Text(L("速度阈值")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
+            HStack(spacing: 5) {
+                Text(L("起步")).font(.system(size: 11)).foregroundStyle(.secondary)
+                TextField(formattedScaled(scale.defaultMin, scale: scale),
+                          text: thresholdBinding("menubar.runner.minValue", fallback: scale.defaultMin, scale: scale))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 56)
+                    .monospacedDigit()
+                Text("–").foregroundStyle(.tertiary)
+                Text(L("满速")).font(.system(size: 11)).foregroundStyle(.secondary)
+                TextField(formattedScaled(scale.defaultMax, scale: scale),
+                          text: thresholdBinding("menubar.runner.maxValue", fallback: scale.defaultMax, scale: scale))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 56)
+                    .monospacedDigit()
+                if !scale.uiUnit.isEmpty {
+                    Text(scale.uiUnit).font(.caption).foregroundStyle(.secondary)
+                }
+                if hasCustomThresholds {
+                    Button(L("默认")) {
+                        var next = draft.values
+                        next.removeValue(forKey: "menubar.runner.minValue")
+                        next.removeValue(forKey: "menubar.runner.maxValue")
+                        draft.values = next
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+private struct CustomRunnerEditor: View {
+    @ObservedObject var draft: SettingsDraft
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var importID: UUID?
+    @State private var importError: String?
+
+    private var customPath: String? {
+        let raw = draft.values["menubar.runner.customPath"] as? String
+        return (raw?.isEmpty == false) ? raw : nil
+    }
+
+    var body: some View {
+        let loadedCustom = MenuBarRunner.loadCustom(path: customPath)
+        let effectiveTemplate: Bool = {
+            if let str = draft.values["menubar.runner.template"] as? String { return str == "true" }
+            return loadedCustom?.isMonochrome ?? false
+        }()
+
+        VStack(alignment: .leading, spacing: 8) {
+            if let asset = loadedCustom {
+                HStack(spacing: 8) {
+                    RunnerAssetThumb(image: asset.frames[0], template: effectiveTemplate)
+                        .frame(width: max(24, min(40, asset.width)), height: 22)
+                        .padding(.horizontal, 4)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        HStack(spacing: 5) {
+                            Text(asset.displayName)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .lineLimit(1)
+                            StatusPill(text: L("%d 帧", asset.frames.count), color: .accentColor)
+                        }
+                        if let author = asset.author, !author.isEmpty {
+                            Text(author)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Button(L("更换…"), action: openImportPanel)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    Button {
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            var next = draft.values
+                            next.removeValue(forKey: "menubar.runner.customPath")
+                            next.removeValue(forKey: "menubar.runner.template")
+                            draft.values = next
+                            importError = nil
+                        }
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.red.opacity(0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("移除自定义动画"))
+                }
+
+                Divider().opacity(0.4)
+
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L("自适应单色模板")).font(.system(size: 11.5))
+                        Text(L("单色剪影随深浅色与告警色自动着色")).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    Toggle("", isOn: Binding(
+                        get: { effectiveTemplate },
+                        set: { on in draft.values["menubar.runner.template"] = on ? "true" : "false" }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("导入自定义动画"))
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text(L("支持 GIF、APNG、WebP、图片文件夹或 RunCat 动画包 (.zip)"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    Button(L("导入…"), action: openImportPanel)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
+            }
+
+            if let importError {
+                Text(importError)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(9)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+        .disabled(importID != nil)
+        .onDisappear { importID = nil }
+    }
+
+    private func startImport(_ urls: [URL]) {
+        let id = UUID()
+        importID = id
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try MenuBarRunner.importSources(urls) }
+            DispatchQueue.main.async {
+                guard importID == id else {
+                    if case let .success(imported) = result {
+                        let unused = MenuBarRunner.runnersDirectory.appendingPathComponent(imported.storedPath)
+                        try? FileManager.default.removeItem(at: unused)
+                    }
+                    return
+                }
+                importID = nil
+                switch result {
+                case .success(let imported):
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                        draft.useImportedRunner(imported.storedPath, template: imported.asset.isMonochrome)
+                        importError = nil
+                    }
+                case .failure(let error):
+                    importError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func openImportPanel() {
+        let panel = NSOpenPanel()
+        panel.title = L("导入自定义动画")
+        panel.message = L("支持 GIF、APNG、WebP、多张 PNG 帧、帧文件夹或 RunCat 动画包 (.zip)")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        var types: [UTType] = [.gif, .png, .webP, .jpeg, .tiff, .heic, .zip, .folder]
+        if let apng = UTType(filenameExtension: "apng") { types.append(apng) }
+        panel.allowedContentTypes = types
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, !panel.urls.isEmpty else { return }
+            startImport(panel.urls)
+        }
+
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            handleResponse(panel.runModal())
+        }
+    }
+}
+
+private struct RunnerAssetThumb: NSViewRepresentable {
+    let image: CGImage
+    let template: Bool
+
+    final class ThumbView: NSView {
+        var image: CGImage?
+        var template = false
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let image, let ctx = NSGraphicsContext.current?.cgContext else { return }
+            let iw = CGFloat(image.width), ih = CGFloat(image.height)
+            guard iw > 0, ih > 0 else { return }
+            let scale = min((bounds.width - 2) / iw, (bounds.height - 2) / ih)
+            let w = iw * scale, h = ih * scale
+            let rect = CGRect(x: (bounds.width - w) * 0.5, y: (bounds.height - h) * 0.5, width: w, height: h)
+            ctx.saveGState()
+            defer { ctx.restoreGState() }
+            if template {
+                ctx.clip(to: rect, mask: image)
+                NSColor.labelColor.setFill()
+                ctx.fill(rect)
+            } else {
+                ctx.interpolationQuality = .high
+                ctx.draw(image, in: rect)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> ThumbView { ThumbView() }
+    func updateNSView(_ view: ThumbView, context: Context) {
+        view.image = image
+        view.template = template
+        view.needsDisplay = true
     }
 }
 
@@ -1208,8 +1732,8 @@ private final class MenuBarPreviewCache: ObservableObject {
         values: [String: Double],
         trends: [String: [MetricPoint]],
         previewStress: Bool
-    ) -> (renderer: MenuBarRenderer, segments: [MenuBarSegment]) {
-        if lastConfig != config {
+    ) -> (renderer: MenuBarRenderer, segments: [MenuBarSegment], runnerRGB: UInt32?) {
+        if lastConfig != config || renderer.refreshCustomAsset() {
             lastConfig = config
             dsl = MenuDSL(config)
             renderer = MenuBarRenderer(config)
@@ -1217,6 +1741,9 @@ private final class MenuBarPreviewCache: ObservableObject {
         var mergedValues = values
         for item in config.items where mergedValues[item.metric] == nil {
             mergedValues[item.metric] = TickerMeta.previewSamples[item.metric]
+        }
+        if config.runner.enabled && mergedValues[config.runner.metric] == nil {
+            mergedValues[config.runner.metric] = TickerMeta.previewSamples[config.runner.metric]
         }
         if previewStress {
             for (metric, rule) in config.thresholds {
@@ -1234,25 +1761,38 @@ private final class MenuBarPreviewCache: ObservableObject {
             }
         }
         dsl.updateSegments(&buffer, values: mergedValues, trends: activeTrends)
-        return (renderer, buffer)
+        return (renderer, buffer, dsl.runnerRGB(values: mergedValues))
     }
 }
 
 private struct MenuBarPreviewDrawing: NSViewRepresentable {
     let renderer: MenuBarRenderer
     let segments: [MenuBarSegment]
+    let runnerFrame: CurrentValueSubject<Int, Never>
+    let runnerRGB: UInt32?
     let dark: Bool
 
     final class DrawingView: NSView {
         var renderer: MenuBarRenderer?
         var segments: [MenuBarSegment] = []
+        var runnerFrame = 0
+        var subscription: AnyCancellable?
+        var runnerRGB: UInt32?
 
         override func draw(_ dirtyRect: NSRect) {
-            renderer?.draw(segments, scale: window?.backingScaleFactor ?? 2)
+            renderer?.draw(segments, scale: window?.backingScaleFactor ?? 2, runnerFrame: runnerFrame, runnerRGB: runnerRGB, dirtyRect: dirtyRect)
         }
     }
 
-    func makeNSView(context: Context) -> DrawingView { DrawingView() }
+    func makeNSView(context: Context) -> DrawingView {
+        let view = DrawingView()
+        view.subscription = runnerFrame.sink { [weak view] frame in
+            guard let view, view.runnerFrame != frame else { return }
+            view.runnerFrame = frame
+            if let bounds = view.renderer?.runnerBounds, !bounds.isEmpty { view.setNeedsDisplay(bounds) }
+        }
+        return view
+    }
 
     func updateNSView(_ view: DrawingView, context: Context) {
         let appearance: NSAppearance.Name = dark ? .darkAqua : .aqua
@@ -1260,9 +1800,10 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
             view.appearance = NSAppearance(named: appearance)
             view.needsDisplay = true
         }
-        if view.renderer !== renderer || view.segments != segments {
+        if view.renderer !== renderer || view.segments != segments || view.runnerRGB != runnerRGB {
             view.renderer = renderer
             view.segments = segments
+            view.runnerRGB = runnerRGB
             view.needsDisplay = true
         }
     }
@@ -1290,17 +1831,17 @@ private struct MenuBarPreviewCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     SectionIconBadge(icon: "eye.fill", tint: .accentColor)
-                    Text("菜单栏预览")
+                    Text(L("菜单栏预览"))
                         .font(.system(size: 12.5, weight: .semibold))
                     StatusPill(text: "\(Int(totalWidth.rounded())) pt", color: .secondary)
                     Spacer(minLength: 4)
                     if !config.thresholds.isEmpty {
-                        FilterChipButton(title: "告警色", icon: "flame.fill", active: previewStress) {
+                        FilterChipButton(title: L("告警色"), icon: "flame.fill", active: previewStress) {
                             previewStress.toggle()
                         }
                     }
                     HStack(spacing: 2) {
-                        ForEach([(true, "moon.fill", "深色背景"), (false, "sun.max.fill", "浅色背景")], id: \.0) { isDark, icon, helpText in
+                        ForEach([(true, "moon.fill", L("深色背景")), (false, "sun.max.fill", L("浅色背景"))], id: \.0) { isDark, icon, helpText in
                             let active = darkBackdrop == isDark
                             Button { darkBackdrop = isDark } label: {
                                 Image(systemName: icon)
@@ -1326,7 +1867,13 @@ private struct MenuBarPreviewCard: View {
                     HStack(spacing: 10) {
                         Spacer(minLength: 10)
                         if width * displayScale <= 16384 {
-                            MenuBarPreviewDrawing(renderer: preview.renderer, segments: preview.segments, dark: darkBackdrop)
+                            MenuBarPreviewDrawing(
+                                renderer: preview.renderer,
+                                segments: preview.segments,
+                                runnerFrame: samples.runnerFrame,
+                                runnerRGB: preview.runnerRGB,
+                                dark: darkBackdrop
+                            )
                                 .frame(width: width, height: MenuBarRenderer.barHeight)
                                 .padding(.leading, CGFloat(config.leftPadding))
                                 .padding(.trailing, CGFloat(config.rightPadding))
@@ -1407,11 +1954,11 @@ private struct HotkeyRecorderControl: View {
                     HStack(spacing: 5) {
                         if recording {
                             Circle().fill(Color.accentColor).frame(width: 7, height: 7)
-                            Text("按下组合键（Esc 取消）")
+                            Text(L("按下组合键（Esc 取消）"))
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(Color.accentColor)
                         } else if tokens.isEmpty {
-                            Text("点击录制快捷键")
+                            Text(L("点击录制快捷键"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                         } else {
@@ -1425,7 +1972,7 @@ private struct HotkeyRecorderControl: View {
                             }
                         }
                         Spacer(minLength: 4)
-                        Text(recording ? "录制中" : "更改")
+                        Text(recording ? L("录制中") : L("更改"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -1455,14 +2002,14 @@ private struct HotkeyRecorderControl: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("停用全局快捷键")
+                    .help(L("停用全局快捷键"))
                 }
             }
 
             if let hint {
                 Text(hint).font(.caption).foregroundStyle(.orange)
             } else if !isValid {
-                Text("当前快捷键「\(spec)」格式不受支持，请重新录制。").font(.caption).foregroundStyle(.red)
+                Text(L("当前快捷键「%@」格式不受支持，请重新录制。", spec)).font(.caption).foregroundStyle(.red)
             }
         }
         .onDisappear { stopRecording() }
@@ -1480,11 +2027,11 @@ private struct HotkeyRecorderControl: View {
             }
             let flags = event.modifierFlags.intersection([.control, .option, .command, .shift])
             guard !flags.isEmpty else {
-                hint = "请至少搭配一个修饰键（⌃ ⌥ ⇧ ⌘）"
+                hint = L("请至少搭配一个修饰键（⌃ ⌥ ⇧ ⌘）")
                 return nil
             }
             guard let keyName = Self.keyName(for: event.keyCode) else {
-                hint = "此按键暂不支持作为全局快捷键"
+                hint = L("此按键暂不支持作为全局快捷键")
                 return nil
             }
             var parts: [String] = []
@@ -1499,7 +2046,7 @@ private struct HotkeyRecorderControl: View {
                 hint = nil
                 stopRecording()
             } else {
-                hint = "无法识别组合键 \(candidate)"
+                hint = L("无法识别组合键 %@", candidate)
             }
             return nil
         }

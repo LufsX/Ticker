@@ -16,7 +16,7 @@ final class HotKeys {
     func configure(_ spec: String, action: @escaping () -> Void) -> String? {
         guard !spec.isEmpty else { remove(); return nil }
         guard let (key, modifiers) = Self.parse(spec) else {
-            return "不支持的快捷键 \(spec)。"
+            return L("不支持的快捷键 %@。", spec)
         }
         if let shortcut, shortcut == (key, modifiers) {
             self.action = action
@@ -25,7 +25,7 @@ final class HotKeys {
         let target = GetApplicationEventTarget()
         if handler == nil {
             let status = installHandler(on: target)
-            guard status == noErr else { return "无法安装快捷键处理程序（\(status)）。" }
+            guard status == noErr else { return L("无法安装快捷键处理程序（%d）。", Int(status)) }
         }
         Self.nextID &+= 1
         let newID = Self.nextID
@@ -34,7 +34,7 @@ final class HotKeys {
                                          target, 0, &replacement)
         guard status == noErr, let replacement else {
             if registration == nil { remove() }
-            return "无法注册快捷键 \(spec)（\(status)）。"
+            return L("无法注册快捷键 %@（%d）。", spec, Int(status))
         }
         if let registration { UnregisterEventHotKey(registration) }
         registration = replacement

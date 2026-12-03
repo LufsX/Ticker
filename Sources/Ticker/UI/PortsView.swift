@@ -33,7 +33,19 @@ final class PortsModel: ObservableObject {
     @Published var selection: PortRow.ID?
     @Published var waitingFor: PortRow?
     @Published private(set) var visibleRows: [PortRow] = []
-    @Published private(set) var emptyMessage = "正在扫描端口…"
+    enum EmptyStateKind: Equatable {
+        case scanning, noPorts, noDev, noMatch
+        var message: String {
+            switch self {
+            case .scanning: return L("正在扫描端口…")
+            case .noPorts: return L("当前用户没有可见端口")
+            case .noDev: return L("未发现运行中的开发服务")
+            case .noMatch: return L("没有符合筛选条件的端口")
+            }
+        }
+    }
+    @Published private(set) var emptyKind: EmptyStateKind = .scanning
+    var emptyMessage: String { emptyKind.message }
     @Published var confirmation: PortRow?
     @Published var force = false
     @Published var error: String?
@@ -301,17 +313,17 @@ final class PortsModel: ObservableObject {
         if let selection, !matches.contains(where: { $0.id == selection }) { self.selection = nil }
         if visibleRows != matches { visibleRows = matches }
         if matches.isEmpty {
-            let message: String
+            let kind: EmptyStateKind
             if snapshot == nil {
-                message = "正在扫描端口…"
+                kind = .scanning
             } else if snapshot?.isEmpty == true {
-                message = "当前用户没有可见端口"
+                kind = .noPorts
             } else if filters.devOnly && filters.query.isEmpty {
-                message = "未发现运行中的开发服务"
+                kind = .noDev
             } else {
-                message = "没有符合筛选条件的端口"
+                kind = .noMatch
             }
-            if message != emptyMessage { emptyMessage = message }
+            if kind != emptyKind { emptyKind = kind }
         }
     }
 
@@ -381,7 +393,7 @@ struct PortsView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.secondary)
-            TextField("搜索进程、PID 或 port:3000", text: $model.filters.query)
+            TextField(L("搜索进程、PID 或 port:3000"), text: $model.filters.query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
             if !model.filters.query.isEmpty {
@@ -395,7 +407,7 @@ struct PortsView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("清空搜索")
+                .help(L("清空搜索"))
                 .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.85)))
             }
         }
@@ -408,13 +420,13 @@ struct PortsView: View {
 
     private var filterToolbar: some View {
         HStack(spacing: 4) {
-            FilterChipButton(title: "监听", icon: "antenna.radiowaves.left.and.right", active: model.filters.listening) {
+            FilterChipButton(title: L("监听"), icon: "antenna.radiowaves.left.and.right", active: model.filters.listening) {
                 model.filters.listening.toggle()
             }
-            FilterChipButton(title: "连接", icon: "link", active: model.filters.established) {
+            FilterChipButton(title: L("连接"), icon: "link", active: model.filters.established) {
                 model.filters.established.toggle()
             }
-            FilterChipButton(title: "开发", icon: "hammer", active: model.filters.devOnly) {
+            FilterChipButton(title: L("开发"), icon: "hammer", active: model.filters.devOnly) {
                 model.filters.devOnly.toggle()
             }
             Capsule()
@@ -443,7 +455,7 @@ struct PortsView: View {
             }
             .buttonStyle(.plain)
             .onHover { refreshHovered = $0 }
-            .help("刷新")
+            .help(L("刷新"))
         }
     }
 
@@ -455,8 +467,8 @@ struct PortsView: View {
                     EmptyStateView(
                         icon: model.filters.devOnly ? "hammer" : (model.filters.query.isEmpty ? "network.slash" : "magnifyingglass"),
                         title: model.emptyMessage,
-                        detail: model.filters.devOnly ? "匹配 Node、Python、Go、数据库及本地开发服务" : (model.filters.query.isEmpty ? "可切换筛选或检查排除端口" : "支持进程名、PID 或 port:3000"),
-                        actionTitle: hasFilter ? "显示全部" : nil,
+                        detail: model.filters.devOnly ? L("匹配 Node、Python、Go、数据库及本地开发服务") : (model.filters.query.isEmpty ? L("可切换筛选或检查排除端口") : L("支持进程名、PID 或 port:3000")),
+                        actionTitle: hasFilter ? L("显示全部") : nil,
                         action: hasFilter ? { model.filters = .all } : nil
                     )
                 } else {
@@ -502,19 +514,19 @@ struct PortsView: View {
                 HStack(spacing: 6) {
                     Image(systemName: model.force ? "bolt.circle.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(color)
-                    Text("\(model.force ? "强制结束 (SIGKILL)" : "请求退出 (SIGTERM)") \(row.name)")
+                    Text("\(model.force ? L("强制结束 (SIGKILL)") : L("请求退出 (SIGTERM)")) \(row.name)")
                         .font(.system(size: 12, weight: .semibold))
                 }
-                Text("PID \(row.pid) · 该进程的全部网络连接将被关闭。")
+                Text(L("PID %d · 该进程的全部网络连接将被关闭。", Int(row.pid)))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack {
                     Spacer()
-                    Button("取消") {
+                    Button(L("取消")) {
                         withAnimation(PanelMotion.quick(reduced: reduced)) { model.confirmation = nil }
                     }
                     .controlSize(.small)
-                    Button(model.force ? "强制结束" : "确认结束", role: .destructive) {
+                    Button(model.force ? L("强制结束") : L("确认结束"), role: .destructive) {
                         model.send(row)
                     }
                     .buttonStyle(.borderedProminent)
@@ -531,10 +543,10 @@ struct PortsView: View {
         if let row = model.waitingFor {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("正在等待 \(row.name)（PID \(row.pid)）退出…")
+                Text(L("正在等待 %@（PID %d）退出…", row.name, Int(row.pid)))
                     .font(.caption)
                 Spacer()
-                Button("立即强制") { model.requestEnd(row, force: true) }
+                Button(L("立即强制")) { model.requestEnd(row, force: true) }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .tint(.red)
@@ -568,7 +580,7 @@ struct PortsView: View {
                 Image(systemName: "person.crop.circle")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
-                Text("仅显示当前用户 \(NSUserName()) 的端口")
+                Text(L("仅显示当前用户 %@ 的端口", NSUserName()))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -674,26 +686,26 @@ private struct PortRowCard: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Divider().opacity(0.5).padding(.horizontal, 9)
                     VStack(alignment: .leading, spacing: 6) {
-                        detailLine("本地端点", value: row.localEndpoint, copyKey: "local")
+                        detailLine(L("本地端点"), value: row.localEndpoint, copyKey: "local")
                         if row.remotePort != 0 {
-                            detailLine("远程端点", value: row.remoteEndpoint, copyKey: "remote")
+                            detailLine(L("远程端点"), value: row.remoteEndpoint, copyKey: "remote")
                         }
-                        detailLine("工作目录", value: directory.isEmpty ? "无法读取" : directory, copyKey: directory.isEmpty ? nil : "cwd")
-                        detailLine("可执行文件", value: row.path.isEmpty ? "无法读取" : row.path, copyKey: row.path.isEmpty ? nil : "path")
+                        detailLine(L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory, copyKey: directory.isEmpty ? nil : "cwd")
+                        detailLine(L("可执行文件"), value: row.path.isEmpty ? L("无法读取") : row.path, copyKey: row.path.isEmpty ? nil : "path")
 
                         HStack(spacing: 6) {
                             if !row.path.isEmpty {
                                 Button {
                                     onReveal()
                                 } label: {
-                                    Label("在访达中显示", systemImage: "folder")
+                                    Label(L("在访达中显示"), systemImage: "folder")
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
                             Spacer()
                             if isProtected {
-                                Label("系统保护进程", systemImage: "lock.shield")
+                                Label(L("系统保护进程"), systemImage: "lock.shield")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 7)
@@ -701,7 +713,7 @@ private struct PortRowCard: View {
                                     .background(Color.primary.opacity(0.05), in: Capsule())
                             } else {
                                 Button(role: .destructive, action: onEnd) {
-                                    Label("结束进程…", systemImage: "xmark.circle")
+                                    Label(L("结束进程…"), systemImage: "xmark.circle")
                                 }
                                 .buttonStyle(.bordered)
                                 .tint(.red)
@@ -733,7 +745,7 @@ private struct PortRowCard: View {
             Text(title)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
-                .frame(width: 58, alignment: .leading)
+                .frame(width: L10n.resolved == .en ? 68 : 58, alignment: .leading)
             Text(value)
                 .font(.system(size: 11).monospaced())
                 .foregroundStyle(.primary)
@@ -750,7 +762,7 @@ private struct PortRowCard: View {
                         .foregroundStyle(copiedField == copyKey ? .green : .secondary)
                 }
                 .buttonStyle(.plain)
-                .help(copiedField == copyKey ? "已复制" : "复制\(title)")
+                .help(copiedField == copyKey ? L("已复制") : L("复制%@", title))
             }
         }
     }

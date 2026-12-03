@@ -124,8 +124,8 @@ struct MenuBarItemsEditor: View {
             if currentRows.isEmpty {
                 EmptyStateView(
                     icon: "menubar.rectangle",
-                    title: "暂无显示项目",
-                    detail: "点击下方添加指标"
+                    title: L("暂无显示项目"),
+                    detail: L("点击下方添加指标")
                 )
             } else {
                 ForEach(Array(zip(ids, currentRows.indices)), id: \.0) { rowID, i in
@@ -161,7 +161,7 @@ struct MenuBarItemsEditor: View {
                 Button {
                     addMetric("cpu.usage")
                 } label: {
-                    Label("添加项目", systemImage: "plus.circle.fill")
+                    Label(L("添加项目"), systemImage: "plus.circle.fill")
                         .font(.system(size: 11.5, weight: .medium))
                 }
                 .buttonStyle(.borderedProminent)
@@ -176,7 +176,7 @@ struct MenuBarItemsEditor: View {
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.mini)
-                                .help("快速添加 \(MetricFormat.label(key).name)")
+                                .help(L("快速添加 %@", MetricFormat.label(key).name))
                             }
                         }
                     }
@@ -203,7 +203,7 @@ struct MenuBarItemsEditor: View {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
-                    .help("拖拽调整顺序")
+                    .help(L("拖拽调整顺序"))
 
                 Circle()
                     .fill(TickerMeta.metricColor(for: key))
@@ -223,10 +223,10 @@ struct MenuBarItemsEditor: View {
                         if let customUnit { StatusPill(text: customUnit, color: .blue) }
                         if let customWeight { StatusPill(text: customWeight.title, color: .indigo) }
                         if let customLabel {
-                            StatusPill(text: customLabel.isEmpty ? "无标签" : customLabel, color: .teal)
+                            StatusPill(text: customLabel.isEmpty ? L("无标签") : customLabel, color: .teal)
                         }
                         if hasSpark {
-                            StatusPill(text: "曲线", color: .purple)
+                            StatusPill(text: L("曲线"), color: .purple)
                         }
                         Spacer(minLength: 4)
                     }
@@ -235,10 +235,10 @@ struct MenuBarItemsEditor: View {
                 .buttonStyle(.plain)
 
                 HStack(spacing: 3) {
-                    iconButton("chevron.up", help: "上移", disabled: i == 0) { moveItem(from: i, to: i - 1) }
-                    iconButton("chevron.down", help: "下移", disabled: i + 1 == total) { moveItem(from: i, to: i + 1) }
-                    iconButton("doc.on.doc", help: "复制项目") { duplicateItem(at: i) }
-                    iconButton("trash", help: "移除项目", destructive: true) { removeItem(at: i) }
+                    iconButton("chevron.up", help: L("上移"), disabled: i == 0) { moveItem(from: i, to: i - 1) }
+                    iconButton("chevron.down", help: L("下移"), disabled: i + 1 == total) { moveItem(from: i, to: i + 1) }
+                    iconButton("doc.on.doc", help: L("复制项目")) { duplicateItem(at: i) }
+                    iconButton("trash", help: L("移除项目"), destructive: true) { removeItem(at: i) }
                     Button {
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
                             expandedID = expanded ? nil : rowID
@@ -251,7 +251,7 @@ struct MenuBarItemsEditor: View {
                             .background(expanded ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
                     }
                     .buttonStyle(.plain)
-                    .help(expanded ? "收起样式设置" : "展开样式与格式")
+                    .help(expanded ? L("收起样式设置") : L("展开样式与格式"))
                 }
             }
             .padding(.horizontal, 9)
@@ -287,17 +287,18 @@ struct MenuBarItemsEditor: View {
         let units = MetricFormat.unitChoices(for: key)
         let currentTemplate = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate
 
+        let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 68
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("监控指标")
+                Text(L("监控指标"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
-                    .frame(width: 68, alignment: .leading)
-                CategorizedMetricPicker(label: "监控指标", selection: metricBinding(at: i))
+                    .frame(width: labelWidth, alignment: .leading)
+                CategorizedMetricPicker(label: L("监控指标"), selection: metricBinding(at: i))
                     .labelsHidden()
                 Spacer()
                 if let native = units.first {
-                    Picker("单位", selection: Binding(
+                    Picker(L("单位"), selection: Binding(
                         get: { row["unit"] as? String ?? native },
                         set: { selected in
                             mutate(at: i) { entry in
@@ -323,29 +324,29 @@ struct MenuBarItemsEditor: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Text("显示格式")
+                    Text(L("显示格式"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
-                        .frame(width: 68, alignment: .leading)
-                    TextField("例如 {v}{u}", text: Binding(
+                        .frame(width: labelWidth, alignment: .leading)
+                    TextField(L("例如 {v}{u}"), text: Binding(
                         get: { currentTemplate },
                         set: { newText in mutate(at: i) { $0["template"] = newText } }
                     ))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11.5).monospaced())
                     if row["template"] != nil {
-                        Button("恢复默认") {
+                        Button(L("恢复默认")) {
                             mutate(at: i) { $0.removeValue(forKey: "template") }
                         }
                         .controlSize(.small)
                     }
                 }
                 HStack(spacing: 4) {
-                    Text("插入占位符")
+                    Text(L("插入占位符"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
-                        .frame(width: 68, alignment: .leading)
-                    ForEach([("{v}", "值"), ("{u}", "单位"), ("{min}", "低"), ("{max}", "高")], id: \.0) { token, desc in
+                        .frame(width: labelWidth, alignment: .leading)
+                    ForEach([("{v}", L("值")), ("{u}", L("单位")), ("{min}", L("低")), ("{max}", L("高"))], id: \.0) { token, desc in
                         Button {
                             mutate(at: i) { entry in
                                 let base = entry["template"] as? String ?? MetricFormat.menuTemplate(for: key)
@@ -363,39 +364,43 @@ struct MenuBarItemsEditor: View {
 
             if isStacked {
                 HStack(spacing: 8) {
-                    Text("底部标签")
+                    Text(L("底部标签"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
-                        .frame(width: 68, alignment: .leading)
+                        .frame(width: labelWidth, alignment: .leading)
                     if row["label"] != nil {
-                        TextField("留空隐藏", text: Binding(
+                        TextField(L("留空隐藏"), text: Binding(
                             get: { row["label"] as? String ?? "" },
                             set: { text in mutate(at: i) { $0["label"] = text } }
                         ))
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5))
                     } else {
-                        Text("默认：\(MetricFormat.isNetworkRate(key) ? "合并网速" : labelMeta.caption)")
+                        Text(MetricFormat.isNetworkRate(key) ? L("默认：合并网速") : L("默认：%@", labelMeta.caption))
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                         Spacer(minLength: 4)
                     }
                     Toggle("", isOn: Binding(
                         get: { row["label"] != nil },
-                        set: { enabled in mutate(at: i) { $0["label"] = enabled ? labelMeta.caption : nil } }
+                        set: { enabled in
+                            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                mutate(at: i) { $0["label"] = enabled ? labelMeta.caption : nil }
+                            }
+                        }
                     ))
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.mini)
-                    .accessibilityLabel("自定义底部标签")
+                    .accessibilityLabel(L("自定义底部标签"))
                 }
             }
 
             HStack(spacing: 8) {
-                Text("字体覆写")
+                Text(L("字体覆写"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
-                    .frame(width: 68, alignment: .leading)
+                    .frame(width: labelWidth, alignment: .leading)
                 let rawFontName = row["fontName"] as? String ?? ""
                 FontFamilyPicker(
                     selection: Binding(
@@ -408,13 +413,13 @@ struct MenuBarItemsEditor: View {
             }
 
             HStack(spacing: 8) {
-                Text("字重字号")
+                Text(L("字重字号"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
-                    .frame(width: 68, alignment: .leading)
+                    .frame(width: labelWidth, alignment: .leading)
                 let explicitWeight = (row["fontWeight"] as? String)?.lowercased() ?? ""
                 let displayWeight = explicitWeight.isEmpty && (row["fontName"] as? String) == "System-Bold" ? MenuBarFontWeight.bold.rawValue : explicitWeight
-                Picker("字重", selection: Binding(
+                Picker(L("字重"), selection: Binding(
                     get: { displayWeight },
                     set: { picked in
                         mutate(at: i) { entry in
@@ -425,7 +430,7 @@ struct MenuBarItemsEditor: View {
                         }
                     }
                 )) {
-                    Text("跟随默认").tag("")
+                    Text(L("跟随默认")).tag("")
                     Divider()
                     ForEach(MenuBarFontWeight.allCases) { w in
                         Text(w.title).tag(w.rawValue)
@@ -435,11 +440,11 @@ struct MenuBarItemsEditor: View {
                 .frame(width: 100)
 
                 let fontSize = row["fontSize"] as? Double ?? 0.0
-                Picker("字号", selection: Binding(
+                Picker(L("字号"), selection: Binding(
                     get: { fontSize },
                     set: { picked in mutate(at: i) { $0["fontSize"] = picked == 0 ? nil : picked } }
                 )) {
-                    Text("跟随默认").tag(0.0)
+                    Text(L("跟随默认")).tag(0.0)
                     ForEach(6...16, id: \.self) { Text("\($0) pt").tag(Double($0)) }
                     if fontSize != 0 && fontSize.rounded() != fontSize {
                         Text("\(fontSize.formatted()) pt").tag(fontSize)
@@ -447,15 +452,15 @@ struct MenuBarItemsEditor: View {
                 }
                 .labelsHidden()
                 .frame(width: 96)
-                .help("双行布局中，带底部标签最高 12 pt，合并网速最高 10 pt")
+                .help(L("双行布局中，带底部标签最高 12 pt，合并网速最高 10 pt"))
                 Spacer(minLength: 0)
             }
 
             HStack(spacing: 8) {
-                Text("迷你曲线")
+                Text(L("迷你曲线"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
-                    .frame(width: 68, alignment: .leading)
+                    .frame(width: labelWidth, alignment: .leading)
                 let sparkOn = row["sparkline"] as? Bool == true
                 if sparkOn {
                     let widthVal = row["sparkWidth"] as? Double ?? 24.0
@@ -472,12 +477,16 @@ struct MenuBarItemsEditor: View {
                 Spacer(minLength: 4)
                 Toggle("", isOn: Binding(
                     get: { sparkOn },
-                    set: { on in mutate(at: i) { $0["sparkline"] = on } }
+                    set: { on in
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            mutate(at: i) { $0["sparkline"] = on }
+                        }
+                    }
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.mini)
-                .accessibilityLabel("显示迷你曲线")
+                .accessibilityLabel(L("显示迷你曲线"))
             }
         }
     }
@@ -522,7 +531,7 @@ struct ThresholdsEditor: View {
 
         VStack(alignment: .leading, spacing: 8) {
             if sortedKeys.isEmpty {
-                Text("暂无阈值规则")
+                Text(L("暂无阈值规则"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -534,7 +543,7 @@ struct ThresholdsEditor: View {
             }
 
             HStack(spacing: 8) {
-                CategorizedMetricPicker(label: "指标", selection: $newMetric, includeCores: false)
+                CategorizedMetricPicker(label: L("指标"), selection: $newMetric, includeCores: false)
                     .labelsHidden()
                     .frame(maxWidth: 190)
                 Button {
@@ -549,7 +558,7 @@ struct ThresholdsEditor: View {
                         write(edited)
                     }
                 } label: {
-                    Label("添加阈值规则", systemImage: "plus.circle.fill")
+                    Label(L("添加阈值规则"), systemImage: "plus.circle.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -570,7 +579,7 @@ struct ThresholdsEditor: View {
                 Text(MetricFormat.label(metric).name)
                     .font(.system(size: 12, weight: .semibold))
                 if !unit.isEmpty {
-                    Text("原始单位：\(unit)")
+                    Text(L("原始单位：%@", unit))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
                 }
@@ -587,12 +596,12 @@ struct ThresholdsEditor: View {
                         .foregroundStyle(.red.opacity(0.8))
                 }
                 .buttonStyle(.plain)
-                .help("移除此阈值规则")
+                .help(L("移除此阈值规则"))
             }
 
             HStack(spacing: 12) {
                 HStack(spacing: 5) {
-                    Text("警告 ≥").font(.system(size: 11.5)).foregroundStyle(.orange)
+                    Text(L("警告 ≥")).font(.system(size: 11.5)).foregroundStyle(.orange)
                     TextField("60", value: Binding(
                         get: { warn },
                         set: { v in updateRule(metric) { $0["warn"] = v } }
@@ -602,7 +611,7 @@ struct ThresholdsEditor: View {
                     .monospacedDigit()
                 }
                 HStack(spacing: 5) {
-                    Text("严重 ≥").font(.system(size: 11.5)).foregroundStyle(.red)
+                    Text(L("严重 ≥")).font(.system(size: 11.5)).foregroundStyle(.red)
                     TextField("85", value: Binding(
                         get: { crit },
                         set: { v in updateRule(metric) { $0["crit"] = v } }
@@ -615,15 +624,15 @@ struct ThresholdsEditor: View {
             }
 
             if invalidOrder {
-                Label("警告阈值须小于或等于严重阈值", systemImage: "exclamationmark.triangle.fill")
+                Label(L("警告阈值须小于或等于严重阈值"), systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.red)
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                colorSlot(metric: metric, rule: rule, index: 0, title: "正常", defaultHex: "#34C759")
-                colorSlot(metric: metric, rule: rule, index: 1, title: "警告", defaultHex: "#FF9F0A")
-                colorSlot(metric: metric, rule: rule, index: 2, title: "严重", defaultHex: "#FF453A")
+                colorSlot(metric: metric, rule: rule, index: 0, title: L("正常"), defaultHex: "#34C759")
+                colorSlot(metric: metric, rule: rule, index: 1, title: L("警告"), defaultHex: "#FF9F0A")
+                colorSlot(metric: metric, rule: rule, index: 2, title: L("严重"), defaultHex: "#FF453A")
             }
         }
         .padding(9)
@@ -651,7 +660,7 @@ struct ThresholdsEditor: View {
             Text(title)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
-                .frame(width: 30, alignment: .leading)
+                .frame(width: L10n.resolved == .en ? 46 : 30, alignment: .leading)
 
             if let hex {
                 ThresholdColorField(
@@ -661,7 +670,7 @@ struct ThresholdsEditor: View {
                 )
                 .frame(maxWidth: 145)
             } else {
-                Text("跟随系统")
+                Text(L("跟随系统"))
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 8)
@@ -671,7 +680,7 @@ struct ThresholdsEditor: View {
 
             Spacer(minLength: 4)
 
-            Button(hex == nil ? "自定义颜色" : "恢复默认") {
+            Button(hex == nil ? L("自定义颜色") : L("恢复默认")) {
                 setHex(hex == nil ? defaultHex : nil)
             }
             .font(.system(size: 10.5))
@@ -838,12 +847,12 @@ struct HistoryCacheRow: View {
         VStack(alignment: .leading, spacing: 4) {
             if let formattedSize {
                 HStack(spacing: 8) {
-                    Text("本地缓存 \(formattedSize)")
+                    Text(L("本地缓存 %@", formattedSize))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                     Spacer()
-                    Button("清除缓存") {
+                    Button(L("清除缓存")) {
                         guard !clearing else { return }
                         clearing = true
                         failure = nil
@@ -853,7 +862,7 @@ struct HistoryCacheRow: View {
                                 try await clear()
                                 sizeBytes = nil
                             } catch {
-                                failure = "清除缓存失败：\(error.localizedDescription)"
+                                failure = L("清除缓存失败：%@", error.localizedDescription)
                             }
                         }
                     }
@@ -878,20 +887,14 @@ struct CurveWindowsEditor: View {
     @State private var customInput = ""
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    private static let presets: [(Int, String)] = [
-        (30, "30 秒"), (60, "1 分钟"), (300, "5 分钟"), (900, "15 分钟"),
-        (3600, "1 小时"), (21600, "6 小时"), (86400, "1 天"), (604800, "7 天"),
-        (1209600, "14 天"), (2592000, "30 天"),
+    private static let presetSeconds: [Int] = [
+        30, 60, 300, 900, 3600, 21600, 86400, 604800, 1209600, 2592000,
     ]
 
     private var windows: [Int] { value as? [Int] ?? [60, 300, 3600] }
 
     private func label(for sec: Int) -> String {
-        if sec < 60 { return "\(sec) 秒" }
-        if sec % 86400 == 0 { return "\(sec / 86400) 天" }
-        if sec % 3600 == 0 { return "\(sec / 3600) 小时" }
-        if sec % 60 == 0 { return "\(sec / 60) 分钟" }
-        return "\(sec) 秒"
+        L10n.duration(sec)
     }
 
     private func parseSeconds(_ raw: String) -> Int? {
@@ -925,7 +928,7 @@ struct CurveWindowsEditor: View {
     }
 
     var body: some View {
-        let remainingPresets = Self.presets.filter { !windows.contains($0.0) }
+        let remainingPresets = Self.presetSeconds.filter { !windows.contains($0) }
         let parsedCustom = parseSeconds(customInput)
         VStack(alignment: .leading, spacing: 8) {
             FlowChipRow {
@@ -952,9 +955,9 @@ struct CurveWindowsEditor: View {
 
             if !remainingPresets.isEmpty {
                 FlowChipRow(spacing: 5) {
-                    Text("快速添加").font(.caption).foregroundStyle(.secondary).padding(.vertical, 2)
-                    ForEach(remainingPresets, id: \.0) { sec, title in
-                        Button("+ \(title)") { add(sec) }
+                    Text(L("快速添加")).font(.caption).foregroundStyle(.secondary).padding(.vertical, 2)
+                    ForEach(remainingPresets, id: \.self) { sec in
+                        Button("+ \(label(for: sec))") { add(sec) }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
                     }
@@ -962,11 +965,11 @@ struct CurveWindowsEditor: View {
             }
 
             HStack(spacing: 6) {
-                TextField("自定义（如 12h、14d、30d）", text: $customInput)
+                TextField(L("自定义（如 12h、14d、30d）"), text: $customInput)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 195)
                     .onSubmit(commitCustom)
-                Button("添加", action: commitCustom)
+                Button(L("添加"), action: commitCustom)
                     .controlSize(.small)
                     .disabled(parsedCustom.map { windows.contains($0) } ?? true)
             }
@@ -1008,7 +1011,7 @@ struct ExcludedPortsEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if ports.isEmpty {
-                Text("暂无排除端口")
+                Text(L("暂无排除端口"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -1033,11 +1036,11 @@ struct ExcludedPortsEditor: View {
             }
 
             HStack(spacing: 6) {
-                TextField("输入端口号 (0–65535)", text: $input)
+                TextField(L("输入端口号 (0–65535)"), text: $input)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 165)
                     .onSubmit(addPort)
-                Button("添加排除", action: addPort)
+                Button(L("添加排除"), action: addPort)
                     .controlSize(.small)
                     .disabled(Int(input.trimmingCharacters(in: .whitespaces)).map { !(0...65535).contains($0) } ?? true)
             }
@@ -1087,18 +1090,17 @@ struct AlertsEditor: View {
         let valStr: String
         if metric == "mem.pressure", let text = rawVal as? String {
             switch text.lowercased() {
-            case "normal": valStr = "正常"
-            case "warning": valStr = "警告"
-            case "critical": valStr = "严重"
+            case "normal": valStr = L("正常")
+            case "warning": valStr = L("警告")
+            case "critical": valStr = L("严重")
             default: valStr = text
             }
         } else {
             let unit = MetricFormat.parts(metric, 0).1
             valStr = "\(rawVal ?? "")\(unit.isEmpty ? "" : " " + unit)"
         }
-        let duration = row["for"] as? Double ?? 0
-        let suffix = duration > 0 ? " 持续 \(Int(duration.rounded())) 秒" : ""
-        return "当 \(MetricFormat.label(metric).name) \(op) \(valStr)\(suffix)时通知"
+        let duration = Int((row["for"] as? Double ?? 0).rounded())
+        return L10n.alertSummary(metricName: MetricFormat.label(metric).name, op: op, value: valStr, durationSeconds: duration)
     }
 
     var body: some View {
@@ -1108,8 +1110,8 @@ struct AlertsEditor: View {
             if list.isEmpty {
                 EmptyStateView(
                     icon: "bell.slash",
-                    title: "尚未设置告警规则",
-                    detail: "当 CPU、温度或内存压力超过阈值时自动发出系统通知"
+                    title: L("尚未设置告警规则"),
+                    detail: L("当 CPU、温度或内存压力超过阈值时自动发出系统通知")
                 )
             } else {
                 ForEach(Array(zip(ids, list.indices)), id: \.0) { _, i in
@@ -1132,11 +1134,11 @@ struct AlertsEditor: View {
                                     .foregroundStyle(.red.opacity(0.8))
                             }
                             .buttonStyle(.plain)
-                            .help("删除规则")
+                            .help(L("删除规则"))
                         }
 
                         HStack(spacing: 6) {
-                            CategorizedMetricPicker(label: "指标", selection: Binding(
+                            CategorizedMetricPicker(label: L("指标"), selection: Binding(
                                 get: { metric },
                                 set: { next in
                                     mutate(at: i) { entry in
@@ -1154,7 +1156,7 @@ struct AlertsEditor: View {
                             .labelsHidden()
                             .frame(maxWidth: 165)
 
-                            Picker("条件", selection: Binding(
+                            Picker(L("条件"), selection: Binding(
                                 get: { row["op"] as? String ?? ">" },
                                 set: { op in mutate(at: i) { $0["op"] = op } }
                             )) {
@@ -1164,18 +1166,18 @@ struct AlertsEditor: View {
                             .frame(width: 62)
 
                             if isPressure {
-                                Picker("等级", selection: Binding(
+                                Picker(L("等级"), selection: Binding(
                                     get: { (row["value"] as? String)?.lowercased() ?? "critical" },
                                     set: { level in mutate(at: i) { $0["value"] = level } }
                                 )) {
-                                    Text("正常").tag("normal")
-                                    Text("警告").tag("warning")
-                                    Text("严重").tag("critical")
+                                    Text(L("正常")).tag("normal")
+                                    Text(L("警告")).tag("warning")
+                                    Text(L("严重")).tag("critical")
                                 }
                                 .labelsHidden()
                                 .pickerStyle(.segmented)
                             } else {
-                                TextField("触发值", text: Binding(
+                                TextField(L("触发值"), text: Binding(
                                     get: {
                                         if let num = row["value"] as? Double {
                                             return num.rounded() == num ? String(Int(num)) : String(num)
@@ -1194,7 +1196,7 @@ struct AlertsEditor: View {
                         }
 
                         HStack(spacing: 6) {
-                            Text("持续时间")
+                            Text(L("持续时间"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                             let dur = row["for"] as? Double ?? 0
@@ -1210,7 +1212,7 @@ struct AlertsEditor: View {
                                 set: { next in mutate(at: i) { $0["for"] = max(0, next) } }
                             ), in: 0...3600, step: 5)
                             .labelsHidden()
-                            Text("秒（0 表示立即触发）")
+                            Text(L("秒（0 表示立即触发）"))
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                         }
@@ -1230,7 +1232,7 @@ struct AlertsEditor: View {
                     value = list + [entry]
                 }
             } label: {
-                Label("添加告警规则", systemImage: "plus.circle.fill")
+                Label(L("添加告警规则"), systemImage: "plus.circle.fill")
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
@@ -1262,14 +1264,14 @@ struct FontFamilyPicker: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Picker("字体", selection: $selection) {
-                if allowInherit { Text("跟随默认字体").tag("") }
-                Text("系统字体").tag("System-Regular")
+            Picker(L("字体"), selection: $selection) {
+                if allowInherit { Text(L("跟随默认字体")).tag("") }
+                Text(L("系统字体")).tag("System-Regular")
                 Divider()
                 ForEach(Self.curated, id: \.self) { Text($0).tag($0) }
                 if !presetValues.contains(selection), !selection.isEmpty {
                     Divider()
-                    Text(selection == "System-Bold" ? "系统字体（粗体）" : selection).tag(selection)
+                    Text(selection == "System-Bold" ? L("系统字体（粗体）") : selection).tag(selection)
                 }
             }
             .labelsHidden()
@@ -1287,7 +1289,7 @@ struct FontFamilyPicker: View {
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
             }
             .buttonStyle(.plain)
-            .help("浏览全部系统字体")
+            .help(L("浏览全部系统字体"))
             .popover(isPresented: $showBrowser, arrowEdge: .bottom) {
                 FontBrowserPopover(
                     allFamilies: allFamilies,
@@ -1326,7 +1328,7 @@ private struct ThresholdColorField: View {
                     .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.75))
             }
             .buttonStyle(.plain)
-            .help("选择颜色")
+            .help(L("选择颜色"))
             .popover(isPresented: $showPalette, arrowEdge: .bottom) {
                 ColorPalettePopover(
                     hex: hex,
@@ -1364,7 +1366,7 @@ private struct FontBrowserPopover: View {
     var body: some View {
         let matches = search.isEmpty ? allFamilies : allFamilies.filter { $0.localizedCaseInsensitiveContains(search) }
         VStack(alignment: .leading, spacing: 8) {
-            TextField("搜索系统字体…", text: $search)
+            TextField(L("搜索系统字体…"), text: $search)
                 .textFieldStyle(.roundedBorder)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
@@ -1437,7 +1439,7 @@ private struct ColorPalettePopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("常用告警色").font(.caption).foregroundStyle(.secondary)
+            Text(L("常用告警色")).font(.caption).foregroundStyle(.secondary)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(22), spacing: 6), count: 5), spacing: 6) {
                 ForEach(Array(swatches.enumerated()), id: \.element) { idx, code in
                     let isSelected = hex.uppercased() == code
@@ -1467,7 +1469,7 @@ private struct ColorPalettePopover: View {
                 }
             }
             Divider()
-            ColorPicker("更多颜色…", selection: Binding(
+            ColorPicker(L("更多颜色…"), selection: Binding(
                 get: { swatchColor },
                 set: { picked in if let out = picked.toHex() { onCustom(out) } }
             ), supportsOpacity: false)

@@ -18,10 +18,10 @@ enum MetricFormat {
         "battery.pct": ("BAT", "电池电量"), "battery.watt": ("BAT PWR", "电池功率")
     ]
     static func label(_ key: String) -> (caption: String, name: String) {
-        if let label = labels[key] { return label }
+        if let label = labels[key] { return (label.caption, L(label.name)) }
         if key.hasPrefix("cpu.core.") {
             let id = key.dropFirst("cpu.core.".count)
-            return ("C" + id, "CPU 核心 " + id)
+            return ("C" + id, L10n.coreName(id))
         }
         return (key, key)
     }

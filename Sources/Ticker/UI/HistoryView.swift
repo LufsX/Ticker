@@ -23,25 +23,8 @@ final class HistoryModel: ObservableObject {
     }
 }
 
-private func chineseDuration(_ seconds: Int) -> String {
-    let clamped = max(0, seconds)
-    if clamped < 60 { return "\(clamped) 秒" }
-    if clamped % 86400 == 0 { return "\(clamped / 86400) 天" }
-    if clamped >= 86400 {
-        let d = clamped / 86400
-        let h = (clamped % 86400) / 3600
-        return h > 0 ? "\(d) 天 \(h) 时" : "\(d) 天"
-    }
-    if clamped % 3600 == 0 { return "\(clamped / 3600) 小时" }
-    if clamped % 60 == 0 { return "\(clamped / 60) 分钟" }
-    if clamped >= 3600 {
-        let h = clamped / 3600
-        let m = (clamped % 3600) / 60
-        return m > 0 ? "\(h) 小时 \(m) 分" : "\(h) 小时"
-    }
-    let m = clamped / 60
-    let s = clamped % 60
-    return "\(m) 分 \(s) 秒"
+private func formattedDuration(_ seconds: Int) -> String {
+    L10n.duration(seconds)
 }
 
 private enum HistoryTextMetrics {
@@ -76,7 +59,7 @@ struct HistoryView: View {
     }
 
     private var windowBarLayout: WindowBarLayout {
-        let widths = model.windows.map { HistoryTextMetrics.windowPillWidth(chineseDuration($0)) }
+        let widths = model.windows.map { HistoryTextMetrics.windowPillWidth(formattedDuration($0)) }
         let gaps = CGFloat(max(0, widths.count - 1)) * 2 + 4
         let total = widths.reduce(0, +) + gaps
         if model.windows.count <= 3 && total <= 172 {
@@ -99,7 +82,7 @@ struct HistoryView: View {
                             HStack(spacing: 3) {
                                 Image(systemName: "chevron.left")
                                     .font(.system(size: 10, weight: .semibold))
-                                Text("概览")
+                                Text(L("概览"))
                                     .font(.system(size: 11.5, weight: .medium))
                             }
                             .foregroundStyle(Color.accentColor)
@@ -109,12 +92,12 @@ struct HistoryView: View {
                         }
                         .buttonStyle(.plain)
                         .fixedSize()
-                        .help("返回概览 (⌘[)")
+                        .help(L("返回概览 (⌘[)"))
                         .keyboardShortcut("[", modifiers: .command)
                     }
                     if !model.keys.isEmpty {
                         CategorizedMetricPicker(
-                            label: "指标",
+                            label: L("指标"),
                             selection: $model.metric,
                             includeCores: true,
                             allowedKeys: Set(model.keys)
@@ -142,8 +125,8 @@ struct HistoryView: View {
             } else {
                 EmptyStateView(
                     icon: "chart.xyaxis.line",
-                    title: "正在加载历史采样…",
-                    detail: "请稍候片刻以收集足够的数据点"
+                    title: L("正在加载历史采样…"),
+                    detail: L("请稍候片刻以收集足够的数据点")
                 )
             }
         }
@@ -192,7 +175,7 @@ struct HistoryView: View {
                         model.window = seconds
                     }
                 } label: {
-                    Text(chineseDuration(seconds))
+                    Text(formattedDuration(seconds))
                         .font(.system(size: 10.5, weight: active ? .semibold : .medium))
                         .monospacedDigit()
                         .lineLimit(1)
@@ -225,7 +208,7 @@ private struct AxisScale {
 
     static func make(key: String, low: Double, high: Double) -> AxisScale {
         if key == "mem.pressure" {
-            return AxisScale(min: 1, max: 4, ticks: [(1, "正常"), (2, "警告"), (4, "严重")])
+            return AxisScale(min: 1, max: 4, ticks: L10n.pressureAxisTicks())
         }
 
         // Signed battery wattage: anchor to 0 when single-sided, keep 0 on an exact gridline when crossing.
@@ -477,11 +460,11 @@ private enum TimeAxisFormat {
             while offset > step * 0.35 {
                 let ts = end - offset
                 if ts >= start - 1e-6 {
-                    result.append(Tick(timestamp: ts, label: "−\(Int(offset.rounded()))秒", emphasized: false))
+                    result.append(Tick(timestamp: ts, label: L10n.relativeOffset(Int(offset.rounded())), emphasized: false))
                 }
                 offset -= step
             }
-            result.append(Tick(timestamp: end, label: "现在", emphasized: false))
+            result.append(Tick(timestamp: end, label: L("现在"), emphasized: false))
             return result
         }
 
@@ -505,7 +488,7 @@ private enum TimeAxisFormat {
                 result.append(Tick(timestamp: mono, label: label, emphasized: showDayBoundary && isMidnight))
                 wallTick += step
             }
-            result.append(Tick(timestamp: end, label: "现在", emphasized: false))
+            result.append(Tick(timestamp: end, label: L("现在"), emphasized: false))
             return result
         }
 
@@ -533,7 +516,7 @@ private enum TimeAxisFormat {
                 return Tick(timestamp: mono, label: md.string(from: date), emphasized: true)
             }
             if let last = result.last, (end - last.timestamp) / span > 0.14 {
-                result.append(Tick(timestamp: end, label: "现在", emphasized: false))
+                result.append(Tick(timestamp: end, label: L("现在"), emphasized: false))
             }
             return result
         }
@@ -547,7 +530,7 @@ private enum TimeAxisFormat {
             cursor = next
         }
         if let last = result.last, (end - last.timestamp) / span > 0.16 {
-            result.append(Tick(timestamp: end, label: "现在", emphasized: false))
+            result.append(Tick(timestamp: end, label: L("现在"), emphasized: false))
         }
         return result
     }
@@ -566,7 +549,7 @@ private enum TimeAxisFormat {
             let sameDay = calendar.isDate(startDate, inSameDayAs: nowDate)
             let range = "\(hm.string(from: startDate))–\(hm.string(from: endDate))"
             if sameDay {
-                return effectiveSpan > 86400 ? "今天 \(range)" : range
+                return effectiveSpan > 86400 ? L10n.todayPrefix(range) : range
             }
             return "\(md.string(from: startDate)) \(range)"
         }
@@ -576,16 +559,13 @@ private enum TimeAxisFormat {
             return hms.string(from: date)
         }
         if calendar.isDate(date, inSameDayAs: nowDate) {
-            return "今天 \(hm.string(from: date))"
+            return L10n.todayPrefix(hm.string(from: date))
         }
         return mdHm.string(from: date)
     }
 
     static func resolutionBadge(bucketSeconds: Double, count: Int) -> String {
-        if bucketSeconds >= 3600 { return "1 小时均值" }
-        if bucketSeconds >= 300 { return "5 分钟均值" }
-        if bucketSeconds >= 10 { return "10 秒均值" }
-        return "\(count) 个采样"
+        L10n.resolutionBadge(bucketSeconds: bucketSeconds, count: count)
     }
 }
 
@@ -671,8 +651,8 @@ private struct HistoryPlot: View {
         } else {
             EmptyStateView(
                 icon: "clock.arrow.circlepath",
-                title: "当前窗口暂无采样数据",
-                detail: "切换更短的时间窗口或等待新数据写入"
+                title: L("当前窗口暂无采样数据"),
+                detail: L("切换更短的时间窗口或等待新数据写入")
             )
         }
     }
@@ -882,7 +862,7 @@ private struct HistoryPlot: View {
                     avgLine.addLine(to: CGPoint(x: plotRight, y: avgY))
                     context.stroke(avgLine, with: .color(tint.opacity(0.36)), style: StrokeStyle(lineWidth: 0.9, dash: [4, 3]))
                     let tagY = avgY > geom.padTop + 14 ? avgY - 7 : avgY + 7
-                    let avgTag = Text("均值")
+                    let avgTag = Text(L("均值"))
                         .font(.system(size: 8.5, weight: .medium))
                         .foregroundStyle(tint.opacity(0.8))
                     context.draw(avgTag, at: CGPoint(x: plotRight - 2, y: tagY), anchor: .trailing)
@@ -1005,15 +985,15 @@ private struct HistoryPlot: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     HistoryStatTile(
-                        title: hoverPoint == nil ? (snapshot.currentValue == nil ? "末点" : "当前") : (ageSeconds == 0 ? "最新" : "\(chineseDuration(ageSeconds))前"),
+                        title: hoverPoint == nil ? (snapshot.currentValue == nil ? L("末点") : L("当前")) : (ageSeconds == 0 ? L("最新") : L10n.ago(ageSeconds)),
                         value: MetricFormat.display(key, hoverPoint?.value ?? snapshot.currentValue ?? last.value),
                         accent: hoverPoint != nil ? tint : .primary,
                         highlighted: hoverPoint != nil,
                         dotColor: tint
                     )
-                    HistoryStatTile(title: "平均", value: average)
-                    HistoryStatTile(title: "最低", value: minimum)
-                    HistoryStatTile(title: "最高", value: maximum)
+                    HistoryStatTile(title: L("平均"), value: average)
+                    HistoryStatTile(title: L("最低"), value: minimum)
+                    HistoryStatTile(title: L("最高"), value: maximum)
                 }
 
                 SurfaceCard(padding: 10, cornerRadius: 10) {
@@ -1104,11 +1084,11 @@ private struct HistoryPlot: View {
                                     RoundedRectangle(cornerRadius: 1.5)
                                         .fill(tint.opacity(0.28))
                                         .frame(width: 10, height: 6)
-                                    Text("阴影为时段峰谷")
+                                    Text(L("阴影为时段峰谷"))
                                 }
                             }
                             Spacer(minLength: 4)
-                            Text(hoverPoint == nil ? "悬停图表查看各时段均值与峰谷" : TimeAxisFormat.hoverTime(pointTimestamp: activeSample.timestamp, snapshot: snapshot, effectiveSpan: effectiveSpan))
+                            Text(hoverPoint == nil ? L("悬停图表查看各时段均值与峰谷") : TimeAxisFormat.hoverTime(pointTimestamp: activeSample.timestamp, snapshot: snapshot, effectiveSpan: effectiveSpan))
                                 .foregroundStyle(hoverPoint == nil ? .tertiary : .secondary)
                                 .lineLimit(1)
                         }
@@ -1133,14 +1113,14 @@ private struct HistoryPlot: View {
                     if key != "mem.pressure" && averageValue.isFinite {
                         let diff = point.value - averageValue
                         if abs(diff) > max(1e-6, abs(averageValue) * 0.015) {
-                            Text(diff > 0 ? "高于均值" : "低于均值")
+                            Text(diff > 0 ? L("高于均值") : L("低于均值"))
                                 .font(.system(size: 9, weight: .medium))
                                 .foregroundStyle(diff > 0 ? tint : .secondary)
                         }
                     }
                 }
                 if showSpread {
-                    Text("范围 \(MetricFormat.display(key, point.min)) – \(MetricFormat.display(key, point.max))")
+                    Text(L("范围 %@ – %@", MetricFormat.display(key, point.min), MetricFormat.display(key, point.max)))
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                 }
@@ -1284,7 +1264,7 @@ private struct PlotHeader: View {
                     HStack(spacing: 3) {
                         Image(systemName: fitToData ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                             .font(.system(size: 8.5, weight: .semibold))
-                        Text(fitToData ? "完整窗口" : "适配已有")
+                        Text(fitToData ? L("完整窗口") : L("适配已有"))
                             .font(.system(size: 10, weight: .medium))
                     }
                     .foregroundStyle(fitToData ? Color.accentColor : .secondary)
@@ -1296,9 +1276,9 @@ private struct PlotHeader: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .help(fitToData ? "切回完整 \(chineseDuration(seconds)) 时间轴" : "缩放时间轴以铺满已记录的 \(chineseDuration(spanSeconds))")
+                .help(fitToData ? L("切回完整 %@ 时间轴", formattedDuration(seconds)) : L("缩放时间轴以铺满已记录的 %@", formattedDuration(spanSeconds)))
             } else {
-                Text("已记录 \(chineseDuration(spanSeconds))")
+                Text(L("已记录 %@", formattedDuration(spanSeconds)))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
