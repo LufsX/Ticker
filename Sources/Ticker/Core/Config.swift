@@ -45,6 +45,7 @@ struct Config: Codable {
     }
     struct Panel: Codable {
         var width = 320.0, cards = ["cpu", "gpu", "memory", "network", "thermal", "disk", "battery", "fan"], hiddenCards: [String] = [], curveWindow = [60, 300, 3600]
+        var persistHistory = false
         var closeOnClickOutside = true
         var autoCloseIdleSeconds = 60.0
     }
@@ -143,7 +144,7 @@ final class ConfigFile {
         try require(c.hotkey.isEmpty || HotKeys.parse(c.hotkey) != nil, "快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。")
         try require(c.panel.width >= 240, "面板宽度须至少为 240 点。")
         try require((0...3600).contains(c.panel.autoCloseIdleSeconds), "闲置自动关闭时间须在 0 至 3600 秒之间（0 为关闭）。")
-        try require(!c.panel.curveWindow.isEmpty && c.panel.curveWindow.allSatisfy { (1...21600).contains($0) }, "曲线窗口需要至少一个 1 至 21600 之间的整数秒数。")
+        try require(!c.panel.curveWindow.isEmpty && c.panel.curveWindow.allSatisfy { (1...HistoryWindows.maximum).contains($0) }, "曲线窗口需要至少一个 1 至 \(HistoryWindows.maximum) 之间的整数秒数（最长 7 天）。")
         try require(c.ports.excludePorts.allSatisfy { (0...65535).contains($0) }, "排除端口须在 0 到 65535 之间。")
         try require(["stacked", "single"].contains(c.menubar.layout), "请选择双行或单行布局。")
         try require(!c.menubar.font.name.isEmpty && (6...16).contains(c.menubar.font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
@@ -179,7 +180,7 @@ final class ConfigFile {
         }
         check(object, "", "version sampling menubar panel ports alerts hotkey theme")
         check(object["sampling"], "sampling.", "active onBattery panelOpen idle")
-        check(object["panel"], "panel.", "width cards hiddenCards curveWindow closeOnClickOutside autoCloseIdleSeconds")
+        check(object["panel"], "panel.", "width cards hiddenCards curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
         check(object["ports"], "ports.", "refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
         let menu = object["menubar"] as? [String: Any]
         check(menu, "menubar.", "layout font separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle")

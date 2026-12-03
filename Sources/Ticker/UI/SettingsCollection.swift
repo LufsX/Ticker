@@ -791,26 +791,96 @@ struct PanelCardsEditor: View {
 
 // MARK: - Curve Windows Chip Editor
 
+struct HistoryCacheRow: View {
+    let clear: () async throws -> Void
+    @State private var sizeBytes: Int64?
+    @State private var clearing = false
+    @State private var failure: String?
+
+    private var formattedSize: String? {
+        guard let bytes = sizeBytes, bytes > 0 else { return nil }
+        if bytes < 1024 { return "\(bytes) B" }
+        if bytes < 1024 * 1024 { return String(format: "%.0f KB", Double(bytes) / 1024) }
+        return String(format: "%.1f MB", Double(bytes) / (1024 * 1024))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let formattedSize {
+                HStack(spacing: 8) {
+                    Text("本地缓存 \(formattedSize)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Spacer()
+                    Button("清除缓存") {
+                        guard !clearing else { return }
+                        clearing = true
+                        failure = nil
+                        Task { @MainActor in
+                            defer { clearing = false }
+                            do {
+                                try await clear()
+                                sizeBytes = nil
+                            } catch {
+                                failure = "清除缓存失败：\(error.localizedDescription)"
+                            }
+                        }
+                    }
+                    .disabled(clearing)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+            if let failure {
+                Text(failure).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task {
+            let bytes = await Task.detached(priority: .utility) { MetricsStore.diskHistorySizeBytes() }.value
+            if !Task.isCancelled { sizeBytes = bytes }
+        }
+    }
+}
+
 struct CurveWindowsEditor: View {
     @Binding var value: Any
-    @State private var customSeconds = ""
+    @State private var customInput = ""
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private static let presets: [(Int, String)] = [
-        (30, "30 秒"), (60, "1 分钟"), (300, "5 分钟"), (900, "15 分钟"), (3600, "1 小时"), (21600, "6 小时")
+        (30, "30 秒"), (60, "1 分钟"), (300, "5 分钟"), (900, "15 分钟"),
+        (3600, "1 小时"), (21600, "6 小时"), (86400, "1 天"), (604800, "7 天"),
     ]
 
     private var windows: [Int] { value as? [Int] ?? [60, 300, 3600] }
 
     private func label(for sec: Int) -> String {
         if sec < 60 { return "\(sec) 秒" }
+        if sec % 86400 == 0 { return "\(sec / 86400) 天" }
         if sec % 3600 == 0 { return "\(sec / 3600) 小时" }
         if sec % 60 == 0 { return "\(sec / 60) 分钟" }
         return "\(sec) 秒"
     }
 
+    private func parseSeconds(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return nil }
+        let multiplier: Int
+        let numberPart: Substring
+        if trimmed.hasSuffix("d") { multiplier = 86400; numberPart = trimmed.dropLast() }
+        else if trimmed.hasSuffix("h") { multiplier = 3600; numberPart = trimmed.dropLast() }
+        else if trimmed.hasSuffix("m") { multiplier = 60; numberPart = trimmed.dropLast() }
+        else if trimmed.hasSuffix("s") { multiplier = 1; numberPart = trimmed.dropLast() }
+        else { multiplier = 1; numberPart = trimmed[...] }
+        guard let count = Int(numberPart), count > 0 else { return nil }
+        let (total, overflow) = count.multipliedReportingOverflow(by: multiplier)
+        guard !overflow, (1...HistoryWindows.maximum).contains(total) else { return nil }
+        return total
+    }
+
     private func add(_ sec: Int) {
-        guard (1...21600).contains(sec), !windows.contains(sec) else { return }
+        guard (1...HistoryWindows.maximum).contains(sec), !windows.contains(sec) else { return }
         withAnimation(PanelMotion.snappy(reduced: reduced)) {
             value = (windows + [sec]).sorted()
         }
@@ -824,6 +894,8 @@ struct CurveWindowsEditor: View {
     }
 
     var body: some View {
+        let remainingPresets = Self.presets.filter { !windows.contains($0.0) }
+        let parsedCustom = parseSeconds(customInput)
         VStack(alignment: .leading, spacing: 8) {
             FlowChipRow {
                 ForEach(windows, id: \.self) { sec in
@@ -847,31 +919,33 @@ struct CurveWindowsEditor: View {
                 }
             }
 
-            HStack(spacing: 6) {
-                Text("快速添加：").font(.caption).foregroundStyle(.secondary)
-                ForEach(Self.presets.filter { !windows.contains($0.0) }, id: \.0) { sec, title in
-                    Button("+ \(title)") { add(sec) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
+            if !remainingPresets.isEmpty {
+                FlowChipRow(spacing: 5) {
+                    Text("快速添加").font(.caption).foregroundStyle(.secondary).padding(.vertical, 2)
+                    ForEach(remainingPresets, id: \.0) { sec, title in
+                        Button("+ \(title)") { add(sec) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
                 }
             }
 
             HStack(spacing: 6) {
-                TextField("自定义秒数 (1–21600)", text: $customSeconds)
+                TextField("自定义（如 12h、3d 或秒数）", text: $customInput)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 155)
+                    .frame(width: 195)
                     .onSubmit(commitCustom)
                 Button("添加", action: commitCustom)
                     .controlSize(.small)
-                    .disabled(Int(customSeconds).map { !(1...21600).contains($0) || windows.contains($0) } ?? true)
+                    .disabled(parsedCustom.map { windows.contains($0) } ?? true)
             }
         }
     }
 
     private func commitCustom() {
-        guard let sec = Int(customSeconds.trimmingCharacters(in: .whitespaces)), (1...21600).contains(sec) else { return }
+        guard let sec = parseSeconds(customInput), !windows.contains(sec) else { return }
         add(sec)
-        customSeconds = ""
+        customInput = ""
     }
 }
 

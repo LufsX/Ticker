@@ -15,25 +15,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     @MainActor private func showPanel(_ button: NSStatusBarButton, page: PanelPage? = nil, byKeyboard: Bool = false) {
         if panel == nil {
-            let controller = PanelController()
+            let controller = PanelController { [sampler] in
+                try await sampler.clearPersistedHistory()
+            }
             controller.onPage = { [weak self] page in
                 guard let self, let panel = self.panel else { return }
                 self.sampler.setPage(page)
                 switch page {
                 case .metrics: panel.metrics.snapshot = self.sampler.store.snapshot()
                 case .history:
-                    self.sampler.selectHistoryMetric(panel.history.metric)
-                    panel.history.update(self.sampler.store.historySnapshot(for: panel.history.metric))
+                    self.refreshHistory(in: panel)
                 case .settings:
                     let snap = self.sampler.store.snapshot()
                     panel.updateLivePreview(values: snap.values, trends: snap.recent, force: true)
                 default: break
                 }
             }
-            controller.history.onSelection = { [weak self] key in
+            controller.history.onSelection = { [weak self] _, _ in
                 guard let self, let panel = self.panel, panel.showing(.history) else { return }
-                self.sampler.selectHistoryMetric(key)
-                panel.history.update(self.sampler.store.historySnapshot(for: key))
+                self.refreshHistory(in: panel)
             }
             controller.ports.onRescan = { [weak self] in self?.sampler.rescanPorts() }
             controller.onSaved = { [weak self] in self?.sampler.reloadConfig() }
@@ -54,6 +54,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         panel?.show(relativeTo: button, page: page, byKeyboard: byKeyboard)
     }
+    @MainActor private func refreshHistory(in panel: PanelController) {
+        let metric = panel.history.metric, window = panel.history.window
+        sampler.selectHistory(metric: metric, window: window) { [weak panel] snapshot in
+            guard let panel, panel.showing(.history) else { return }
+            panel.history.update(snapshot)
+        }
+    }
+
     private var observations: [(NotificationCenter, NSObjectProtocol)] = []
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMainMenu()

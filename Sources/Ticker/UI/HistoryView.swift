@@ -2,12 +2,12 @@ import AppKit
 import SwiftUI
 
 final class HistoryModel: ObservableObject {
-    var onSelection: ((String) -> Void)?
-    @Published var metric = "cpu.usage" { didSet { if metric != oldValue { onSelection?(metric) } } }
-    @Published var window = 60
+    var onSelection: ((String, Int) -> Void)?
+    @Published var metric = "cpu.usage" { didSet { if metric != oldValue { onSelection?(metric, window) } } }
+    @Published var window = 60 { didSet { if window != oldValue { onSelection?(metric, window) } } }
     @Published private(set) var windows = HistoryWindows.defaults
     @Published private(set) var keys: [String] = []
-    @Published var snapshot: PanelSnapshot?
+    @Published var snapshot: HistorySnapshot?
 
     func configure(_ choices: [Int]) {
         guard choices != windows else { return }
@@ -16,9 +16,9 @@ final class HistoryModel: ObservableObject {
     }
 
     func update(_ history: HistorySnapshot) {
-        guard metric == history.requested else { return }
+        guard metric == history.requested, window == history.window else { return }
         if keys != history.keys { keys = history.keys }
-        snapshot = history.frame
+        snapshot = history
         if metric != history.metric { metric = history.metric }
     }
 }
@@ -26,6 +26,12 @@ final class HistoryModel: ObservableObject {
 private func chineseDuration(_ seconds: Int) -> String {
     let clamped = max(0, seconds)
     if clamped < 60 { return "\(clamped) 秒" }
+    if clamped % 86400 == 0 { return "\(clamped / 86400) 天" }
+    if clamped >= 86400 {
+        let d = clamped / 86400
+        let h = (clamped % 86400) / 3600
+        return h > 0 ? "\(d) 天 \(h) 时" : "\(d) 天"
+    }
     if clamped % 3600 == 0 { return "\(clamped / 3600) 小时" }
     if clamped % 60 == 0 { return "\(clamped / 60) 分钟" }
     if clamped >= 3600 {
@@ -127,11 +133,9 @@ struct HistoryView: View {
                 }
             }
 
-            if let snapshot = model.snapshot {
+            if let snapshot = model.snapshot, snapshot.metric == model.metric, snapshot.window == model.window {
                 HistoryPlot(
                     snapshot: snapshot,
-                    key: model.metric,
-                    seconds: model.window,
                     matchedFromOverview: originMetric == model.metric,
                     metricNamespace: metricNamespace
                 )
@@ -431,25 +435,14 @@ private struct AxisScale {
     }
 }
 
-struct HistoryPlot: View {
-    let snapshot: PanelSnapshot
-    let key: String
-    let seconds: Int
+private struct HistoryPlot: View {
+    let snapshot: HistorySnapshot
+    private var key: String { snapshot.metric }
+    private var seconds: Int { snapshot.window }
     let matchedFromOverview: Bool
     let metricNamespace: Namespace.ID
 
-    @State private var hoverPoint: MetricPoint?
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
     private var tint: Color { TickerMeta.metricColor(for: key) }
-
-    var points: [MetricPoint] {
-        let start = snapshot.timestamp - Double(seconds)
-        let recent = snapshot.recent[key] ?? []
-        let boundary = recent.first?.timestamp ?? .infinity
-        let older = (snapshot.history[key] ?? []).filter { $0.timestamp >= start && $0.timestamp < boundary }
-        return older + recent.filter { $0.timestamp >= start }
-    }
 
     private struct ChartGeometry {
         let padTop: CGFloat = 8
@@ -457,13 +450,25 @@ struct HistoryPlot: View {
         let padRight: CGFloat = 4
         let axisGap: CGFloat = 8
         let axisWidth: CGFloat
+        func y(_ value: Double, height: CGFloat, axis: AxisScale) -> CGFloat {
+            let span = axis.max - axis.min
+            let fraction = span > 0 ? (axis.max - value) / span : 0.5
+            return padTop + min(max(fraction, 0), 1) * plotHeight(for: height)
+        }
+
+        func position(_ point: MetricPoint, size: CGSize, axis: AxisScale, snapshot: HistorySnapshot) -> CGPoint {
+            let fraction = 1 - (snapshot.timestamp - point.timestamp) / Double(snapshot.window)
+            return CGPoint(x: plotLeft + min(max(fraction, 0), 1) * plotWidth(for: size.width),
+                           y: y(point.value, height: size.height, axis: axis))
+        }
+
         var plotLeft: CGFloat { axisWidth + axisGap }
         func plotWidth(for totalWidth: CGFloat) -> CGFloat { max(1, totalWidth - plotLeft - padRight) }
         func plotHeight(for totalHeight: CGFloat) -> CGFloat { max(1, totalHeight - padTop - padBottom) }
     }
 
     var body: some View {
-        let samples = points
+        let samples = snapshot.points
         if let first = samples.first, let last = samples.last {
             let stats: (low: Double, high: Double, sum: Double) = {
                 var lo = first.value
@@ -486,20 +491,187 @@ struct HistoryPlot: View {
             let geom = ChartGeometry(axisWidth: min(max(maxLabelWidth, 30), 68))
 
             let spanSeconds = max(0, Int((last.timestamp - first.timestamp).rounded()))
+            InteractivePlot(snapshot: snapshot, last: last, geom: geom, axis: axis,
+                            average: MetricFormat.display(key, avg), minimum: MetricFormat.display(key, low),
+                            maximum: MetricFormat.display(key, high), spanSeconds: spanSeconds,
+                            matchedFromOverview: matchedFromOverview, metricNamespace: metricNamespace,
+                            chart: GeometryReader { geo in
+                                chartCanvas(samples: samples, axis: axis, geom: geom, size: geo.size)
+                            })
+        } else {
+            EmptyStateView(
+                icon: "clock.arrow.circlepath",
+                title: "当前窗口暂无采样数据",
+                detail: "切换更短的时间窗口或等待新数据写入"
+            )
+        }
+    }
+
+    private func chartCanvas(samples: [MetricPoint], axis: AxisScale, geom: ChartGeometry, size: CGSize) -> some View {
+        let plotLeft = geom.plotLeft
+        let plotWidth = geom.plotWidth(for: size.width)
+        let plotHeight = geom.plotHeight(for: size.height)
+        let plotRight = plotLeft + plotWidth
+        let plotBottom = geom.padTop + plotHeight
+        let areaBaselineY = axis.min < 0 ? geom.y(0, height: size.height, axis: axis) : plotBottom
+        let renderSamples = decimatedForRender(samples: samples, plotWidth: plotWidth)
+
+        return Canvas { context, _ in
+            // Dedicated left Y-axis gutter + horizontal gridlines
+            for (index, tick) in axis.ticks.enumerated() {
+                let y = geom.y(tick.value, height: size.height, axis: axis)
+                let isZeroCrossing = axis.min < 0 && axis.max > 0 && abs(tick.value) < 1e-9
+                let isBaseline = index == 0 || isZeroCrossing
+
+                var grid = Path()
+                grid.move(to: CGPoint(x: plotLeft, y: y))
+                grid.addLine(to: CGPoint(x: plotRight, y: y))
+                if isBaseline {
+                    context.stroke(grid, with: .color(.primary.opacity(0.14)), lineWidth: 0.75)
+                } else {
+                    context.stroke(grid, with: .color(.primary.opacity(0.08)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                }
+
+                let text = Text(tick.label)
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(.secondary.opacity(0.85))
+                context.draw(text, at: CGPoint(x: geom.axisWidth, y: y), anchor: .trailing)
+            }
+
+            var strokePath = Path(), area = Path(), starts = Path()
+            var segment: Int?, previous = CGPoint.zero, hasLine = false
+            for sample in renderSamples {
+                let point = geom.position(sample, size: size, axis: axis, snapshot: snapshot)
+                if segment == sample.segment {
+                    if !hasLine {
+                        area.move(to: CGPoint(x: previous.x, y: areaBaselineY))
+                        area.addLine(to: previous)
+                        strokePath.move(to: previous)
+                        hasLine = true
+                    }
+                    area.addLine(to: point)
+                    strokePath.addLine(to: point)
+                } else {
+                    if hasLine {
+                        area.addLine(to: CGPoint(x: previous.x, y: areaBaselineY))
+                        area.closeSubpath()
+                    }
+                    hasLine = false
+                    starts.addEllipse(in: CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4))
+                    segment = sample.segment
+                }
+                previous = point
+            }
+            if hasLine {
+                area.addLine(to: CGPoint(x: previous.x, y: areaBaselineY))
+                area.closeSubpath()
+            }
+            let gradient = Gradient(colors: [tint.opacity(0.24), tint.opacity(0.01)])
+            context.fill(area, with: .linearGradient(gradient, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
+            context.fill(starts, with: .color(tint))
+            context.stroke(strokePath, with: .color(tint), style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+
+        }
+    }
+
+    /// Min-max envelope decimation per horizontal pixel bucket when a series has more
+    /// points than the canvas can resolve, keeping spikes, troughs, and segment breaks exact.
+    private func decimatedForRender(samples: [MetricPoint], plotWidth: CGFloat) -> [MetricPoint] {
+        let bucketCount = max(60, Int(plotWidth))
+        guard samples.count > bucketCount * 2 else { return samples }
+
+        let windowSpan = Double(max(1, seconds))
+        var out: [MetricPoint] = []
+        out.reserveCapacity(bucketCount * 2 + 8)
+
+        var currentBucket = Int.min
+        var currentSegment = Int.min
+        var minPt: MetricPoint?
+        var maxPt: MetricPoint?
+        var lastPt: MetricPoint?
+
+        func flushBucket() {
+            guard let lo = minPt, let hi = maxPt else { return }
+            if lo.timestamp == hi.timestamp {
+                if out.last?.timestamp != lo.timestamp { out.append(lo) }
+            } else if lo.timestamp < hi.timestamp {
+                if out.last?.timestamp != lo.timestamp { out.append(lo) }
+                out.append(hi)
+            } else {
+                if out.last?.timestamp != hi.timestamp { out.append(hi) }
+                out.append(lo)
+            }
+            minPt = nil
+            maxPt = nil
+        }
+
+        for p in samples {
+            let xFrac = min(max(1 - (snapshot.timestamp - p.timestamp) / windowSpan, 0), 1)
+            let bucket = Int(xFrac * Double(bucketCount))
+            if p.segment != currentSegment {
+                flushBucket()
+                if let prev = lastPt, out.last?.timestamp != prev.timestamp {
+                    out.append(prev)
+                }
+                currentSegment = p.segment
+                currentBucket = bucket
+                out.append(p) // Always preserve exact segment start
+                minPt = p
+                maxPt = p
+            } else if bucket != currentBucket {
+                flushBucket()
+                currentBucket = bucket
+                minPt = p
+                maxPt = p
+            } else {
+                if let lo = minPt, p.value < lo.value { minPt = p }
+                if let hi = maxPt, p.value > hi.value { maxPt = p }
+            }
+            lastPt = p
+        }
+        flushBucket()
+        if let tail = samples.last, out.last?.timestamp != tail.timestamp {
+            out.append(tail)
+        }
+        return out
+    }
+
+    private struct InteractivePlot<Chart: View>: View {
+        let snapshot: HistorySnapshot
+        let last: MetricPoint
+        let geom: ChartGeometry
+        let axis: AxisScale
+        let average: String
+        let minimum: String
+        let maximum: String
+        let spanSeconds: Int
+        let matchedFromOverview: Bool
+        let metricNamespace: Namespace.ID
+        let chart: Chart
+
+        @State private var hoverFraction: CGFloat?
+        @Environment(\.accessibilityReduceMotion) private var reduced
+        private var key: String { snapshot.metric }
+        private var seconds: Int { snapshot.window }
+        private var tint: Color { TickerMeta.metricColor(for: key) }
+
+        var body: some View {
+            let samples = snapshot.points
+            let hoverPoint = hoverFraction.flatMap { nearestSample(at: $0, samples: samples) }
             let activeSample = hoverPoint ?? last
             let ageSeconds = max(0, Int((snapshot.timestamp - activeSample.timestamp).rounded()))
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     statTile(
-                        title: hoverPoint == nil ? "当前" : (ageSeconds == 0 ? "最新" : "\(chineseDuration(ageSeconds))前"),
-                        value: MetricFormat.display(key, activeSample.value),
+                        title: hoverPoint == nil ? (snapshot.currentValue == nil ? "末点" : "当前") : (ageSeconds == 0 ? "最新" : "\(chineseDuration(ageSeconds))前"),
+                        value: MetricFormat.display(key, hoverPoint?.value ?? snapshot.currentValue ?? last.value),
                         accent: hoverPoint != nil ? tint : .primary,
                         highlighted: hoverPoint != nil
                     )
-                    statTile(title: "平均", value: MetricFormat.display(key, avg))
-                    statTile(title: "最低", value: MetricFormat.display(key, low))
-                    statTile(title: "最高", value: MetricFormat.display(key, high))
+                    statTile(title: "平均", value: average)
+                    statTile(title: "最低", value: minimum)
+                    statTile(title: "最高", value: maximum)
                 }
 
                 SurfaceCard(padding: 10, cornerRadius: 10) {
@@ -519,17 +691,32 @@ struct HistoryPlot: View {
                         }
 
                         GeometryReader { geo in
-                            chartCanvas(samples: samples, axis: axis, geom: geom, size: geo.size)
+                            chart
+                                .overlay {
+                                    if let hoverPoint {
+                                        Canvas { context, size in
+                                            let pos = geom.position(hoverPoint, size: size, axis: axis, snapshot: snapshot)
+                                            var guide = Path()
+                                            guide.move(to: CGPoint(x: pos.x, y: geom.padTop))
+                                            guide.addLine(to: CGPoint(x: pos.x, y: geom.padTop + geom.plotHeight(for: size.height)))
+                                            context.stroke(guide, with: .color(tint.opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                                            context.fill(Path(ellipseIn: CGRect(x: pos.x - 5.5, y: pos.y - 5.5, width: 11, height: 11)), with: .color(tint.opacity(0.22)))
+                                            context.fill(Path(ellipseIn: CGRect(x: pos.x - 3, y: pos.y - 3, width: 6, height: 6)), with: .color(tint))
+                                        }
+                                        .allowsHitTesting(false)
+                                    }
+                                }
                                 .onContinuousHover { phase in
                                     switch phase {
                                     case .active(let location):
-                                        hoverPoint = nearestSample(at: location.x, width: geo.size.width, geom: geom, samples: samples)
+                                        let fraction = min(max((location.x - geom.plotLeft) / geom.plotWidth(for: geo.size.width), 0), 1)
+                                        if hoverFraction != fraction { hoverFraction = fraction }
                                     case .ended:
-                                        hoverPoint = nil
+                                        if hoverFraction != nil { hoverFraction = nil }
                                     }
                                 }
-                                .onChange(of: key) { _, _ in hoverPoint = nil }
-                                .onChange(of: seconds) { _, _ in hoverPoint = nil }
+                                .onChange(of: key) { _, _ in hoverFraction = nil }
+                                .onChange(of: seconds) { _, _ in hoverFraction = nil }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .frame(minHeight: 190)
@@ -560,135 +747,52 @@ struct HistoryPlot: View {
                 }
             }
             .monospacedDigit()
-        } else {
-            EmptyStateView(
-                icon: "clock.arrow.circlepath",
-                title: "当前窗口暂无采样数据",
-                detail: "切换更短的时间窗口或等待新数据写入"
+        }
+
+        private func statTile(title: String, value: String, accent: Color = .primary, highlighted: Bool = false) -> some View {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 10))
+                    .foregroundStyle(highlighted ? tint : .secondary)
+                    .lineLimit(1)
+                Text(value)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(highlighted ? tint.opacity(0.10) : Color(nsColor: .controlBackgroundColor).opacity(0.55))
             )
-        }
-    }
-
-    private func statTile(title: String, value: String, accent: Color = .primary, highlighted: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 10))
-                .foregroundStyle(highlighted ? tint : .secondary)
-                .lineLimit(1)
-            Text(value)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(accent)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(highlighted ? tint.opacity(0.10) : Color(nsColor: .controlBackgroundColor).opacity(0.55))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(highlighted ? tint.opacity(0.35) : Color.primary.opacity(0.07), lineWidth: 0.75)
-        )
-    }
-
-    private func chartCanvas(samples: [MetricPoint], axis: AxisScale, geom: ChartGeometry, size: CGSize) -> some View {
-        let plotLeft = geom.plotLeft
-        let plotWidth = geom.plotWidth(for: size.width)
-        let plotHeight = geom.plotHeight(for: size.height)
-        let plotRight = plotLeft + plotWidth
-        let plotBottom = geom.padTop + plotHeight
-        let span = axis.max - axis.min
-
-        func yFor(_ value: Double) -> CGFloat {
-            let frac = span > 0 ? (axis.max - value) / span : 0.5
-            return geom.padTop + min(max(frac, 0), 1) * plotHeight
-        }
-
-        func pointPos(_ p: MetricPoint) -> CGPoint {
-            let xFrac = 1 - (snapshot.timestamp - p.timestamp) / Double(seconds)
-            return CGPoint(
-                x: plotLeft + min(max(xFrac, 0), 1) * plotWidth,
-                y: yFor(p.value)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(highlighted ? tint.opacity(0.35) : Color.primary.opacity(0.07), lineWidth: 0.75)
             )
         }
 
-        let areaBaselineY = (axis.min < 0 && axis.max > 0) ? yFor(0) : plotBottom
+        private func nearestSample(at fraction: CGFloat, samples: [MetricPoint]) -> MetricPoint? {
+            guard !samples.isEmpty else { return nil }
+            let target = snapshot.timestamp - (1 - fraction) * Double(seconds)
 
-        return Canvas { context, _ in
-            // Dedicated left Y-axis gutter + horizontal gridlines
-            for (index, tick) in axis.ticks.enumerated() {
-                let y = yFor(tick.value)
-                let isZeroCrossing = axis.min < 0 && axis.max > 0 && abs(tick.value) < 1e-9
-                let isBaseline = index == 0 || isZeroCrossing
-
-                var grid = Path()
-                grid.move(to: CGPoint(x: plotLeft, y: y))
-                grid.addLine(to: CGPoint(x: plotRight, y: y))
-                if isBaseline {
-                    context.stroke(grid, with: .color(.primary.opacity(0.14)), lineWidth: 0.75)
+            // Binary search on monotonically ordered timestamps: O(log N)
+            var lo = 0
+            var hi = samples.count - 1
+            while lo < hi {
+                let mid = (lo + hi) >> 1
+                if samples[mid].timestamp < target {
+                    lo = mid + 1
                 } else {
-                    context.stroke(grid, with: .color(.primary.opacity(0.08)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                    hi = mid
                 }
-
-                let text = Text(tick.label)
-                    .font(.system(size: 9.5).monospacedDigit())
-                    .foregroundStyle(.secondary.opacity(0.85))
-                context.draw(text, at: CGPoint(x: geom.axisWidth, y: y), anchor: .trailing)
             }
-
-            // Area fill & line stroke per contiguous segment
-            var strokePath = Path()
-            var segmentCoords: [CGPoint] = []
-            var segment: Int?
-
-            func flushArea() {
-                guard segmentCoords.count >= 2, let first = segmentCoords.first, let last = segmentCoords.last else { return }
-                var area = Path()
-                area.move(to: CGPoint(x: first.x, y: areaBaselineY))
-                for pt in segmentCoords { area.addLine(to: pt) }
-                area.addLine(to: CGPoint(x: last.x, y: areaBaselineY))
-                area.closeSubpath()
-                let gradient = Gradient(colors: [tint.opacity(0.24), tint.opacity(0.01)])
-                context.fill(area, with: .linearGradient(gradient, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
-            }
-
-            for p in samples {
-                let pos = pointPos(p)
-                if segment == p.segment {
-                    strokePath.addLine(to: pos)
-                    segmentCoords.append(pos)
-                } else {
-                    flushArea()
-                    segmentCoords = [pos]
-                    strokePath.move(to: pos)
-                    context.fill(Path(ellipseIn: CGRect(x: pos.x - 2, y: pos.y - 2, width: 4, height: 4)), with: .color(tint))
-                }
-                segment = p.segment
-            }
-            flushArea()
-            context.stroke(strokePath, with: .color(tint), style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
-
-            // Interactive crosshair on hover
-            if let hovered = hoverPoint {
-                let pos = pointPos(hovered)
-                var guide = Path()
-                guide.move(to: CGPoint(x: pos.x, y: geom.padTop))
-                guide.addLine(to: CGPoint(x: pos.x, y: plotBottom))
-                context.stroke(guide, with: .color(tint.opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
-                context.fill(Path(ellipseIn: CGRect(x: pos.x - 5.5, y: pos.y - 5.5, width: 11, height: 11)), with: .color(tint.opacity(0.22)))
-                context.fill(Path(ellipseIn: CGRect(x: pos.x - 3, y: pos.y - 3, width: 6, height: 6)), with: .color(tint))
-            }
+            if lo == 0 { return samples[0] }
+            let right = samples[lo]
+            let left = samples[lo - 1]
+            return abs(left.timestamp - target) <= abs(right.timestamp - target) ? left : right
         }
-    }
-
-    private func nearestSample(at x: CGFloat, width: CGFloat, geom: ChartGeometry, samples: [MetricPoint]) -> MetricPoint? {
-        guard !samples.isEmpty else { return nil }
-        let plotWidth = geom.plotWidth(for: width)
-        let frac = min(max(Double((x - geom.plotLeft) / plotWidth), 0), 1)
-        let targetTimestamp = snapshot.timestamp - (1 - frac) * Double(seconds)
-        return samples.min { abs($0.timestamp - targetTimestamp) < abs($1.timestamp - targetTimestamp) }
     }
 }

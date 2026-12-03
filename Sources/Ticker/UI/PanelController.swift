@@ -76,6 +76,7 @@ private struct PanelShellView: View {
     let onReturnFromHistory: () -> Void
     let onReleasePage: (PanelPage) -> Void
     let onRecordingHotkey: (Bool) -> Void
+    let onClearHistoryCache: () async throws -> Void
     let onSaved: () -> Void
 
     @Namespace private var tabNamespace
@@ -198,6 +199,7 @@ private struct PanelShellView: View {
                     draft: settings,
                     previewSamples: previewSamples,
                     onRecordingHotkey: onRecordingHotkey,
+                    onClearHistoryCache: onClearHistoryCache,
                     onSaved: onSaved
                 )
                 .id(PanelPage.settings)
@@ -212,6 +214,13 @@ private struct PanelShellView: View {
 
 @MainActor
 final class PanelController: NSObject, NSPopoverDelegate {
+    private let onClearHistoryCache: () async throws -> Void
+
+    init(onClearHistoryCache: @escaping () async throws -> Void) {
+        self.onClearHistoryCache = onClearHistoryCache
+        super.init()
+    }
+
     var onPage: ((PanelPage?) -> Void)?
     var onSaved: (() -> Void)?
     var onRecordingHotkey: (() -> Void)?
@@ -422,6 +431,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 self.isRecordingHotkey = recording
                 self.onRecordingHotkey?()
             },
+            onClearHistoryCache: onClearHistoryCache,
             onSaved: { [weak self] in self?.onSaved?() }
         )
         let controller = NSHostingController(rootView: root)

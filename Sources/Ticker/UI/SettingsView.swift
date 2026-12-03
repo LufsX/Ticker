@@ -95,6 +95,7 @@ final class SettingsDraft: ObservableObject {
         ManagedField(id: "panel.cards", label: "卡片顺序", kind: .collection),
         ManagedField(id: "panel.hiddenCards", label: "隐藏卡片", kind: .collection),
         ManagedField(id: "panel.curveWindow", label: "曲线窗口", kind: .collection),
+        ManagedField(id: "panel.persistHistory", label: "重启后保留历史", kind: .toggle),
         ManagedField(id: "ports.refresh", label: "刷新间隔", kind: .number),
         ManagedField(id: "ports.showEstablished", label: "显示已建立的连接", kind: .toggle),
         ManagedField(id: "ports.showListening", label: "显示监听端口", kind: .toggle),
@@ -375,6 +376,7 @@ struct SettingsView: View {
     @ObservedObject var draft: SettingsDraft
     let previewSamples: PreviewSampleModel
     let onRecordingHotkey: (Bool) -> Void
+    let onClearHistoryCache: () async throws -> Void
     let onSaved: () -> Void
 
     @State private var category: SettingsCategory = .menu
@@ -779,8 +781,13 @@ struct SettingsView: View {
                 )
             }
 
-        sectionCard(title: "历史窗口", icon: "clock.arrow.circlepath") {
-            CurveWindowsEditor(value: anyBinding("panel.curveWindow", fallback: [60, 300, 3600]))
+        sectionCard(title: "历史记录", icon: "clock.arrow.circlepath") {
+            VStack(alignment: .leading, spacing: 10) {
+                CurveWindowsEditor(value: anyBinding("panel.curveWindow", fallback: [60, 300, 3600]))
+                Divider().opacity(0.45)
+                switchRow("重启后保留历史", detail: "本地定期缓存，最长 7 天", isOn: boolBinding("panel.persistHistory"))
+                HistoryCacheRow(clear: onClearHistoryCache)
+            }
         }
     }
 

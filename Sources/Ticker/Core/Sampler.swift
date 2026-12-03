@@ -42,8 +42,38 @@ final class Sampler {
     private var panelOpen = false
     private var historyOpen = false
     private var historyMetric = "cpu.usage"
+    private var historyWindow = HistoryWindows.defaults[0]
+    private var persistHistory = false
+    private var lastHistorySave = -Double.infinity
+    private var hasUnsavedHistory = false
+    private static let historySaveInterval = 300.0
 
-    func selectHistoryMetric(_ key: String) { queue.async { self.historyMetric = key } }
+    func selectHistory(metric: String, window: Int, deliver: @escaping (HistorySnapshot) -> Void) {
+        queue.async {
+            self.historyMetric = metric
+            self.historyWindow = window
+            let snapshot = self.store.historySnapshot(for: metric, window: window)
+            DispatchQueue.main.async { deliver(snapshot) }
+        }
+    }
+
+    func clearPersistedHistory() async throws {
+        try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
+            queue.async(execute: DispatchWorkItem {
+                let now = self.monotonicNow()
+                do {
+                    try self.store.clearDiskHistory(at: now)
+                    self.lastHistorySave = now
+                    self.hasUnsavedHistory = false
+                    reply.resume()
+                } catch { reply.resume(throwing: error) }
+            })
+        }
+    }
+
+    private func monotonicNow() -> Double {
+        Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+    }
     private var idle = false
     private var rules = Rules()
     private var trendKeys: [String] = []
@@ -93,15 +123,35 @@ final class Sampler {
             self.timer.schedule(deadline: .now())
             _ = self.file.reload()
             self.publishConfig()
+            if self.persistHistory {
+                let now = self.monotonicNow()
+                self.store.loadFromDisk(monotonicNow: now)
+                self.lastHistorySave = now
+            }
             self.timer.resume()
         }
     }
-    func stop() { queue.async { self.timer.cancel() } }
+    func stop() {
+        queue.sync {
+            self.timer.cancel()
+            if self.persistHistory && self.hasUnsavedHistory {
+                self.saveHistory(at: self.monotonicNow())
+            }
+        }
+    }
 
     func setPaused(_ reason: String, _ value: Bool) {
         queue.async {
             let wasPaused = !self.paused.isEmpty
-            if value { self.paused.insert(reason) } else { self.paused.remove(reason) }
+            if value {
+                if reason == "sleep" && self.persistHistory && self.hasUnsavedHistory {
+                    let now = self.monotonicNow()
+                    self.saveHistory(at: now)
+                }
+                self.paused.insert(reason)
+            } else {
+                self.paused.remove(reason)
+            }
             if !self.paused.isEmpty { self.timer.schedule(deadline: .distantFuture) }
             else if wasPaused {
                 self.providers.reset()
@@ -115,6 +165,11 @@ final class Sampler {
     }
     private func publishConfig() {
         let config = file.config, issue = file.issue
+        let wasPersisting = persistHistory
+        persistHistory = config.panel.persistHistory
+        if persistHistory && !wasPersisting {
+            lastHistorySave = -Double.infinity
+        }
         trendKeys = Array(Set(config.menubar.items.compactMap { item in
             item.sparkline == true || item.displayTemplate.contains("{min}") || item.displayTemplate.contains("{max}") ? item.metric : nil
         }))
@@ -137,9 +192,14 @@ final class Sampler {
         let refresh = max(0.25, file.config.ports.refresh)
         return now < rescanUntil ? min(0.8, refresh) : refresh
     }
+    private func saveHistory(at now: Double) {
+        lastHistorySave = now
+        hasUnsavedHistory = !store.saveToDisk(monotonicNow: now)
+    }
+
     private func sample() {
         if file.reload() { publishConfig() }
-        let now = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+        let now = monotonicNow()
         if now - lastPowerCheck >= 5 {
             lastPowerCheck = now
             if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let type = IOPSGetProvidingPowerSourceType(blob)?.takeUnretainedValue() {
@@ -148,7 +208,13 @@ final class Sampler {
         }
         let values = providers.sample(at: now, cadence: interval)
         store.record(values, at: now, segment: segment)
-        let history = historyOpen ? store.historySnapshot(for: historyMetric) : nil
+        if persistHistory {
+            hasUnsavedHistory = true
+            if now - lastHistorySave >= Self.historySaveInterval {
+                saveHistory(at: now)
+            }
+        }
+        let history = historyOpen ? store.historySnapshot(for: historyMetric, window: historyWindow) : nil
         let snapshot = panelOpen ? store.snapshot() : nil
         let trends = store.menuTrends(keys: trendKeys), isIdle = idle
         let events = rules.evaluate(file.config.alerts, values: values, at: now)
