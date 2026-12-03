@@ -21,7 +21,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
         case .panel: return L("面板")
         case .general: return L("通用")
         case .sampling: return L("采样")
-        case .ports: return L("端口")
+        case .ports: return L("活动")
         case .alerts: return L("告警")
         }
     }
@@ -43,7 +43,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
         case .menu: return "menubar.rectangle"
         case .panel: return "rectangle.grid.1x2"
         case .sampling: return "timer"
-        case .ports: return "network"
+        case .ports: return "waveform.path.ecg"
         case .alerts: return "bell.badge"
         }
     }
@@ -147,6 +147,30 @@ enum SamplingPreset: String, CaseIterable, Identifiable {
         case .responsive: return L("高频监控")
         }
     }
+
+    var icon: String {
+        switch self {
+        case .balanced: return "dial.medium"
+        case .powerSaver: return "battery.100percent"
+        case .responsive: return "bolt.fill"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .balanced: return L("1s · 进程 3s")
+        case .powerSaver: return L("2s · 进程 5s")
+        case .responsive: return L("0.5s · 进程 1s")
+        }
+    }
+
+    var intervals: (active: String, onBattery: String, panelOpen: String, idle: String, processes: String, ports: String) {
+        switch self {
+        case .balanced: return ("1", "2", "1", "5", "3", "2")
+        case .powerSaver: return ("2", "4", "1.5", "10", "5", "4")
+        case .responsive: return ("0.5", "1", "0.5", "3", "1", "1")
+        }
+    }
 }
 
 @MainActor
@@ -155,10 +179,11 @@ final class SettingsDraft: ObservableObject {
         ManagedField(id: "theme", label: "外观", kind: .text),
         ManagedField(id: "language", label: "语言", kind: .text),
         ManagedField(id: "hotkey", label: "全局快捷键", kind: .text),
-        ManagedField(id: "sampling.active", label: "正常间隔", kind: .number),
+        ManagedField(id: "sampling.active", label: "接电活跃", kind: .number),
         ManagedField(id: "sampling.onBattery", label: "电池供电", kind: .number),
-        ManagedField(id: "sampling.panelOpen", label: "面板打开", kind: .number),
-        ManagedField(id: "sampling.idle", label: "空闲间隔", kind: .number),
+        ManagedField(id: "sampling.panelOpen", label: "面板展开", kind: .number),
+        ManagedField(id: "sampling.idle", label: "空闲降频", kind: .number),
+        ManagedField(id: "sampling.processes", label: "进程列表", kind: .number),
         ManagedField(id: "menubar.font.name", label: "默认字体", kind: .text),
         ManagedField(id: "menubar.font.weight", label: "默认字重", kind: .text),
         ManagedField(id: "menubar.font.size", label: "默认字号", kind: .number),
@@ -168,7 +193,7 @@ final class SettingsDraft: ObservableObject {
         ManagedField(id: "menubar.rightPadding", label: "右边距", kind: .number),
         ManagedField(id: "menubar.itemSpacing", label: "项目间距", kind: .number),
         ManagedField(id: "menubar.hideWhenIdle", label: "空闲时隐藏", kind: .toggle),
-        ManagedField(id: "menubar.runner.enabled", label: "启用奔跑动画", kind: .toggle),
+        ManagedField(id: "menubar.runner.enabled", label: "启用动态图标", kind: .toggle),
         ManagedField(id: "menubar.runner.style", label: "动画样式", kind: .text),
         ManagedField(id: "menubar.runner.metric", label: "驱动指标", kind: .text),
         ManagedField(id: "menubar.runner.position", label: "显示位置", kind: .text),
@@ -177,6 +202,7 @@ final class SettingsDraft: ObservableObject {
         ManagedField(id: "menubar.runner.pauseBelowMin", label: "低于起步时暂停", kind: .optionalToggle),
         ManagedField(id: "menubar.runner.customPath", label: "自定义动画", kind: .optionalText),
         ManagedField(id: "menubar.runner.template", label: "自适应单色模板", kind: .optionalToggle),
+        ManagedField(id: "menubar.runner.color", label: "图标颜色", kind: .text),
         ManagedField(id: "menubar.items", label: "显示项目", kind: .collection),
         ManagedField(id: "menubar.thresholds", label: "阈值与颜色", kind: .collection),
         ManagedField(id: "panel.width", label: "面板宽度", kind: .number),
@@ -186,13 +212,17 @@ final class SettingsDraft: ObservableObject {
         ManagedField(id: "panel.hiddenCards", label: "隐藏卡片", kind: .collection),
         ManagedField(id: "panel.curveWindow", label: "曲线窗口", kind: .collection),
         ManagedField(id: "panel.persistHistory", label: "重启后保留历史", kind: .toggle),
-        ManagedField(id: "ports.refresh", label: "刷新间隔", kind: .number),
-        ManagedField(id: "ports.showEstablished", label: "显示已建立的连接", kind: .toggle),
-        ManagedField(id: "ports.showListening", label: "显示监听端口", kind: .toggle),
-        ManagedField(id: "ports.devOnly", label: "默认仅显示开发服务", kind: .toggle),
-        ManagedField(id: "ports.transport", label: "默认协议筛选", kind: .text),
-        ManagedField(id: "ports.confirmBeforeKill", label: "结束进程前确认", kind: .toggle),
-        ManagedField(id: "ports.gracefulFirst", label: "优先请求进程正常退出", kind: .toggle),
+        ManagedField(id: "ports.defaultSubPage", label: "默认子页", kind: .text),
+        ManagedField(id: "ports.processSort", label: "进程排序", kind: .text),
+        ManagedField(id: "ports.groupProcesses", label: "默认合并同名进程", kind: .toggle),
+        ManagedField(id: "ports.processLimit", label: "进程显示数量", kind: .number),
+        ManagedField(id: "ports.refresh", label: "端口列表", kind: .number),
+        ManagedField(id: "ports.showEstablished", label: "已建立连接", kind: .toggle),
+        ManagedField(id: "ports.showListening", label: "监听与绑定", kind: .toggle),
+        ManagedField(id: "ports.devOnly", label: "仅开发服务", kind: .toggle),
+        ManagedField(id: "ports.transport", label: "协议类型", kind: .text),
+        ManagedField(id: "ports.confirmBeforeKill", label: "结束前确认", kind: .toggle),
+        ManagedField(id: "ports.gracefulFirst", label: "优先优雅退出", kind: .toggle),
         ManagedField(id: "ports.excludePorts", label: "排除端口", kind: .collection),
         ManagedField(id: "alerts", label: "告警规则", kind: .collection),
     ]
@@ -321,25 +351,31 @@ final class SettingsDraft: ObservableObject {
     }
 
     func applySamplingPreset(_ preset: SamplingPreset) {
+        let p = preset.intervals
         var next = values
-        switch preset {
-        case .balanced:
-            next["sampling.active"] = "1"
-            next["sampling.onBattery"] = "2"
-            next["sampling.panelOpen"] = "1"
-            next["sampling.idle"] = "5"
-        case .powerSaver:
-            next["sampling.active"] = "2"
-            next["sampling.onBattery"] = "4"
-            next["sampling.panelOpen"] = "1.5"
-            next["sampling.idle"] = "10"
-        case .responsive:
-            next["sampling.active"] = "0.5"
-            next["sampling.onBattery"] = "1"
-            next["sampling.panelOpen"] = "0.5"
-            next["sampling.idle"] = "3"
-        }
+        next["sampling.active"] = p.active
+        next["sampling.onBattery"] = p.onBattery
+        next["sampling.panelOpen"] = p.panelOpen
+        next["sampling.idle"] = p.idle
+        next["sampling.processes"] = p.processes
+        next["ports.refresh"] = p.ports
         values = next
+    }
+
+    func matchesSamplingPreset(_ preset: SamplingPreset) -> Bool {
+        let p = preset.intervals
+        let pairs = [
+            ("sampling.active", p.active),
+            ("sampling.onBattery", p.onBattery),
+            ("sampling.panelOpen", p.panelOpen),
+            ("sampling.idle", p.idle),
+            ("sampling.processes", p.processes),
+            ("ports.refresh", p.ports),
+        ]
+        return pairs.allSatisfy { key, target in
+            guard let cur = Double(values[key] as? String ?? ""), let exp = Double(target) else { return false }
+            return abs(cur - exp) < 0.001
+        }
     }
 
     /// Builds a resilient `Config.Menu` from in-progress edits for real-time preview.
@@ -385,6 +421,9 @@ final class SettingsDraft: ObservableObject {
         }
         if let tmplStr = values["menubar.runner.template"] as? String {
             menu.runner.template = (tmplStr == "true")
+        }
+        if let colorStr = (values["menubar.runner.color"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !colorStr.isEmpty {
+            menu.runner.color = colorStr
         }
 
         if let rawItems = values["menubar.items"] as? [[String: Any]] {
@@ -481,7 +520,7 @@ final class SettingsDraft: ObservableObject {
                 }
                 data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             }
-            try ConfigFile.save(data, replacing: baseline)
+            try ConfigFile.save(data, replacing: baseline, migratingLegacyValues: false)
             pendingRunner = nil
             baseline = data
             original = values
@@ -535,10 +574,14 @@ struct SettingsView: View {
 
     private func doubleBinding(_ key: String, default fallback: Double) -> Binding<Double> {
         Binding(
-            get: { Double(draft.values[key] as? String ?? "") ?? fallback },
+            get: {
+                guard let value = Double(draft.values[key] as? String ?? ""), value.isFinite else { return fallback }
+                return value
+            },
             set: {
-                let rounded = ($0 * 100).rounded() / 100
-                draft.values[key] = rounded.rounded() == rounded ? String(Int(rounded)) : String(rounded)
+                let scaled = $0 * 100
+                let rounded = scaled.isFinite ? scaled.rounded() / 100 : $0
+                draft.values[key] = Int(exactly: rounded).map { String($0) } ?? String(rounded)
             }
         )
     }
@@ -575,24 +618,26 @@ struct SettingsView: View {
         if draft.repair {
             return AnyView(repairView)
         }
+        let slide: AnyTransition = reduced
+            ? .opacity
+            : .asymmetric(
+                insertion: .opacity.combined(with: .offset(x: CGFloat(categoryDirection) * 12)),
+                removal: .opacity
+            )
         return AnyView(VStack(spacing: 0) {
             categoryBar
             Divider().opacity(0.5)
-            ScrollView {
-                let slide: AnyTransition = reduced
-                    ? .opacity
-                    : .asymmetric(
-                        insertion: .opacity.combined(with: .offset(x: CGFloat(categoryDirection) * 12)),
-                        removal: .opacity
-                    )
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    categoryContent
+            ZStack(alignment: .topLeading) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        categoryContent
+                    }
+                    .padding(12)
                 }
                 .id(category)
                 .transition(slide)
-                .padding(12)
-                .animation(PanelMotion.snappy(reduced: reduced), value: category)
             }
+            .animation(PanelMotion.snappy(reduced: reduced), value: category)
             .disabled(!draft.loaded)
         })
     }
@@ -687,7 +732,7 @@ struct SettingsView: View {
             }
 
             sectionCard(title: L("配置文件"), icon: "doc.text", subtitle: ConfigFile.url.path) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     ActionButton(title: L("打开 JSON"), icon: "square.and.pencil") {
                         do {
                             let url = try ConfigFile.ensureExists()
@@ -799,6 +844,7 @@ struct SettingsView: View {
                 stroke: active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
                 lineWidth: active ? 1.25 : 0.75
             )
+            .animation(PanelMotion.quick(reduced: reduced), value: active)
         }
         .buttonStyle(.plain)
     }
@@ -811,7 +857,7 @@ struct SettingsView: View {
         let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 64
         MenuBarPreviewCard(config: menuConfig, samples: previewSamples)
 
-        sectionCard(title: L("动态图标"), icon: "pawprint.fill", subtitle: L("速度随绑定指标变化，支持导入 GIF / RunCat 动画包")) {
+        sectionCard(title: L("动态图标"), icon: "figure.run", subtitle: L("动画速度随指标变化，支持 GIF 与 RunCat 动画包")) {
             RunnerSettingsSection(draft: draft, labelWidth: labelWidth)
         }
 
@@ -937,40 +983,42 @@ struct SettingsView: View {
             let idleSec = doubleBinding("panel.autoCloseIdleSeconds", default: 60)
             let idleEnabled = idleSec.wrappedValue > 0
             VStack(alignment: .leading, spacing: 10) {
-                toggleRow(L("点击外部关闭"), detail: L("关闭后弹窗固定显示"), key: "panel.closeOnClickOutside")
+                toggleRow(L("点击外部关闭"), detail: L("关闭后弹窗不会因点击外部收起"), key: "panel.closeOnClickOutside")
 
                 Divider().opacity(0.45)
 
-                switchRow(L("闲置自动关闭"), detail: L("无操作超时自动收起"), isOn: Binding(
-                    get: { idleEnabled },
-                    set: { enabled in
-                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                            idleSec.wrappedValue = enabled ? (idleSec.wrappedValue > 0 ? idleSec.wrappedValue : 60) : 0
-                        }
-                    }
-                ))
-
-                StagedDisclosure(isExpanded: idleEnabled) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 5) {
-                            ForEach([15, 30, 60, 180, 300], id: \.self) { sec in
-                                FilterChipButton(title: L10n.duration(sec), active: abs(idleSec.wrappedValue - Double(sec)) < 0.5) {
-                                    idleSec.wrappedValue = Double(sec)
-                                }
+                VStack(alignment: .leading, spacing: 0) {
+                    switchRow(L("闲置自动关闭"), detail: L("无操作超时自动收起"), isOn: Binding(
+                        get: { idleEnabled },
+                        set: { enabled in
+                            withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                idleSec.wrappedValue = enabled ? (idleSec.wrappedValue > 0 ? idleSec.wrappedValue : 60) : 0
                             }
                         }
-                        HStack(spacing: 6) {
-                            Text(L("自定义")).font(.caption).foregroundStyle(.secondary)
-                            TextField("60", text: stringBinding("panel.autoCloseIdleSeconds", default: "60"))
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 62)
-                                .monospacedDigit()
-                            Stepper("", value: idleSec, in: 5...3600, step: 15)
-                                .labelsHidden()
-                            Text(L("秒")).font(.caption).foregroundStyle(.secondary)
+                    ))
+
+                    StagedDisclosure(isExpanded: idleEnabled) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 5) {
+                                ForEach([15, 30, 60, 180, 300], id: \.self) { sec in
+                                    FilterChipButton(title: L10n.duration(sec), active: abs(idleSec.wrappedValue - Double(sec)) < 0.5) {
+                                        idleSec.wrappedValue = Double(sec)
+                                    }
+                                }
+                            }
+                            HStack(spacing: 6) {
+                                Text(L("自定义")).font(.caption).foregroundStyle(.secondary)
+                                TextField("60", text: stringBinding("panel.autoCloseIdleSeconds", default: "60"))
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 62)
+                                    .monospacedDigit()
+                                Stepper("", value: idleSec, in: 5...3600, step: 15)
+                                    .labelsHidden()
+                                Text(L("秒")).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
+                        .padding(.top, 10)
                     }
-                    .padding(.top, 2)
                 }
             }
             .animation(PanelMotion.snappy(reduced: reduced), value: idleEnabled)
@@ -1019,11 +1067,15 @@ struct SettingsView: View {
 
     private var samplingSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionCard(title: L("预设"), icon: "leaf") {
+            sectionCard(title: L("采样预设"), icon: "leaf", subtitle: L("一键套用采集与刷新频率")) {
                 HStack(spacing: 6) {
                     ForEach(SamplingPreset.allCases) { preset in
-                        let icon: String = preset == .powerSaver ? "battery.100percent" : (preset == .responsive ? "bolt.fill" : "dial.medium")
-                        PresetTileButton(title: preset.title, icon: icon) {
+                        PresetTileButton(
+                            title: preset.title,
+                            subtitle: preset.summary,
+                            icon: preset.icon,
+                            active: draft.matchesSamplingPreset(preset)
+                        ) {
                             withAnimation(PanelMotion.quick(reduced: reduced)) {
                                 draft.applySamplingPreset(preset)
                             }
@@ -1032,48 +1084,108 @@ struct SettingsView: View {
                 }
             }
 
-            sectionCard(title: L("采样间隔"), icon: "timer", subtitle: L("0.25–60 秒，间隔越长越省电")) {
-                VStack(alignment: .leading, spacing: 10) {
-                    samplingRow(L("正常"), detail: L("接电使用"), key: "sampling.active")
+            sectionCard(title: L("硬件与状态栏"), icon: "timer", subtitle: L("0.25–60 秒，间隔越长越省电")) {
+                VStack(alignment: .leading, spacing: 9) {
+                    samplingRow(L("接电活跃"), detail: L("接通电源且正在使用"), key: "sampling.active", fallback: 1)
                     Divider().opacity(0.45)
-                    samplingRow(L("电池"), detail: L("未接电源"), key: "sampling.onBattery")
+                    samplingRow(L("电池供电"), detail: L("未接电源时自动降频"), key: "sampling.onBattery", fallback: 2)
                     Divider().opacity(0.45)
-                    samplingRow(L("面板打开"), detail: L("弹窗可见时"), key: "sampling.panelOpen")
+                    samplingRow(L("面板展开"), detail: L("弹窗可见时"), key: "sampling.panelOpen", fallback: 1)
                     Divider().opacity(0.45)
-                    samplingRow(L("空闲"), detail: L("60 秒无操作后"), key: "sampling.idle")
+                    samplingRow(L("空闲降频"), detail: L("60 秒无操作后"), key: "sampling.idle", fallback: 5)
+                }
+            }
+
+            sectionCard(title: L("活动页按需刷新"), icon: "waveform.path.ecg", subtitle: L("仅当前子页可见时扫描，收起即停")) {
+                VStack(alignment: .leading, spacing: 9) {
+                    samplingRow(
+                        L("进程列表"),
+                        detail: L("频繁刷新可能更消耗 CPU"),
+                        key: "sampling.processes",
+                        fallback: Config.Sampling.defaultProcessInterval
+                    )
+                    Divider().opacity(0.45)
+                    samplingRow(
+                        L("端口列表"),
+                        detail: L("监听与连接扫描频率"),
+                        key: "ports.refresh",
+                        fallback: Config.Ports().refresh,
+                        intervals: Config.Ports.minimumRefreshInterval...Double.greatestFiniteMagnitude
+                    )
                 }
             }
         }
     }
 
-    private func samplingRow(_ title: String, detail: String, key: String) -> some View {
-        let text = stringBinding(key, default: "1")
-        let num = doubleBinding(key, default: 1)
+    private func samplingRow(
+        _ title: String, detail: String, key: String, fallback: Double,
+        intervals: ClosedRange<Double> = Config.Sampling.intervals
+    ) -> some View {
+        let fallbackText = Int(exactly: fallback).map { String($0) } ?? String(fallback)
+        let text = stringBinding(key, default: fallbackText)
+        let num = doubleBinding(key, default: fallback)
         return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 1.5) {
                 Text(title).font(.system(size: 12, weight: .medium))
                 Text(detail).font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
-            TextField("0.25–60", text: text)
+            TextField(title, text: text, prompt: Text(fallbackText))
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 60)
+                .frame(width: 58)
                 .monospacedDigit()
-            Stepper("", value: num, in: 0.25...60, step: 0.25)
+                .accessibilityLabel(title)
+            Stepper(title, value: num, in: intervals, step: 0.25)
                 .labelsHidden()
             Text(L("秒")).font(.caption).foregroundStyle(.secondary)
         }
     }
 
-    // MARK: Ports Tab
+    // MARK: Activity Tab
+
+    private func activityOptions(_ title: String, selection: Binding<String>, choices: [(id: String, label: String)]) -> some View {
+        HStack {
+            Text(title).font(.system(size: 12))
+            Spacer()
+            ForEach(choices, id: \.id) { choice in
+                FilterChipButton(title: choice.label, active: choice.id == selection.wrappedValue) {
+                    selection.wrappedValue = choice.id
+                }
+            }
+        }
+    }
 
     private var portsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionCard(title: L("默认筛选"), icon: "line.3.horizontal.decrease.circle", subtitle: L("进入端口页时的初始筛选，列表顶部仍可随时临时切换")) {
+            sectionCard(title: L("活动默认项"), icon: "waveform.path.ecg", subtitle: L("打开活动页时的默认视图，页内仍可随时切换")) {
+                VStack(alignment: .leading, spacing: 9) {
+                    activityOptions(L("默认子页"), selection: stringBinding("ports.defaultSubPage", default: "ports"),
+                                    choices: ActivitySubPage.allCases.map { ($0.rawValue, $0.title) })
+                    Divider().opacity(0.45)
+                    activityOptions(L("进程排序"), selection: stringBinding("ports.processSort", default: "cpu"),
+                                    choices: ProcessSort.allCases.map { ($0.rawValue, $0.title) })
+                    toggleRow(L("默认合并同名进程"), detail: L("同名多实例合并为一行"), key: "ports.groupProcesses")
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(L("进程显示数量")).font(.system(size: 12, weight: .medium))
+                            Text(L("列表中最多显示的进程数")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        let limit = intBinding("ports.processLimit", default: 40)
+                        Text("\(limit.wrappedValue)")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .frame(minWidth: 32, alignment: .trailing)
+                        Stepper("", value: limit, in: 10...200, step: 10)
+                            .labelsHidden()
+                    }
+                }
+            }
+
+            sectionCard(title: L("端口默认筛选"), icon: "line.3.horizontal.decrease.circle", subtitle: L("打开端口页时的默认筛选，页内仍可随时切换")) {
                 VStack(alignment: .leading, spacing: 9) {
                     toggleRow(L("监听与绑定"), key: "ports.showListening")
                     toggleRow(L("已建立连接"), key: "ports.showEstablished")
-                    toggleRow(L("仅开发服务"), detail: L("不限端口范围，匹配命令行服务、开发运行时与容器数据库"), key: "ports.devOnly")
+                    toggleRow(L("仅开发服务"), detail: L("保留开发服务与自定义端口，过滤系统及临时回环端口"), key: "ports.devOnly")
                     Divider().opacity(0.45)
                     HStack {
                         Text(L("协议类型")).font(.system(size: 12))
@@ -1090,23 +1202,8 @@ struct SettingsView: View {
                 }
             }
 
-            sectionCard(title: L("扫描与结束"), icon: "network") {
+            sectionCard(title: L("结束进程安全"), icon: "shield.lefthalf.filled", subtitle: L("端口与进程页共用；刷新频率在「采样」中设置")) {
                 VStack(alignment: .leading, spacing: 9) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(L("刷新间隔")).font(.system(size: 12, weight: .medium))
-                            Text(L("仅端口页可见时扫描")).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        TextField("2", text: stringBinding("ports.refresh", default: "2"))
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 60)
-                            .monospacedDigit()
-                        Stepper("", value: doubleBinding("ports.refresh", default: 2), in: 0.25...30, step: 0.5)
-                            .labelsHidden()
-                        Text(L("秒")).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Divider().opacity(0.45)
                     toggleRow(L("结束前确认"), key: "ports.confirmBeforeKill")
                     toggleRow(L("优先优雅退出"), detail: L("先发 SIGTERM 等待 3 秒"), key: "ports.gracefulFirst")
                 }
@@ -1130,11 +1227,11 @@ struct SettingsView: View {
 
     private var alertsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionCard(title: L("告警规则"), icon: "bell.badge", subtitle: L("越过阈值且持续达标时发出系统通知，支持冷却与恢复提醒")) {
+            sectionCard(title: L("告警规则"), icon: "bell.badge", subtitle: L("越过阈值并持续达标时发送通知，支持冷却与恢复提醒")) {
                 AlertsEditor(value: anyBinding("alerts", fallback: []))
             }
 
-            sectionCard(title: L("通知测试"), icon: "bell.and.waves.left.and.right", subtitle: L("验证系统通知权限与横幅展示")) {
+            sectionCard(title: L("通知测试"), icon: "paperplane.fill", subtitle: L("验证系统通知权限与横幅展示")) {
                 TestNotificationControl()
             }
         }
@@ -1152,13 +1249,15 @@ struct SettingsView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 8) {
-            statusIndicator
+        let errorText = [draft.runtimeIssue, draft.message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let statusKey = "\(draft.dirty):\(draft.savedBanner):\(draft.repair):\(errorText)"
+        return HStack(spacing: 8) {
+            statusIndicator(errorText: errorText)
             Spacer(minLength: 6)
             Button(L("还原")) {
                 if draft.dirty { confirmReload = true } else { draft.load() }
             }
-            .controlSize(.small)
+            .buttonStyle(TickerButtonStyle())
             .disabled(!draft.loaded)
 
             Button {
@@ -1166,20 +1265,23 @@ struct SettingsView: View {
             } label: {
                 Text(draft.repair ? L("恢复默认") : L("保存"))
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .buttonStyle(TickerButtonStyle(prominent: true))
             .keyboardShortcut("s")
             .disabled(!draft.dirty && !draft.repair)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
+        .animation(PanelMotion.snappy(reduced: reduced), value: statusKey)
     }
 
-    private var statusIndicator: AnyView {
-        let errorText = [draft.runtimeIssue, draft.message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    @ViewBuilder
+    private func statusIndicator(errorText: String) -> some View {
+        let transition: AnyTransition = reduced
+            ? .opacity
+            : .opacity.combined(with: .scale(scale: 0.92, anchor: .leading))
         if !errorText.isEmpty {
-            return AnyView(HStack(spacing: 5) {
+            HStack(spacing: 5) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.orange)
@@ -1188,16 +1290,18 @@ struct SettingsView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .textSelection(.enabled)
-            })
+            }
+            .transition(transition)
         } else if draft.dirty {
-            return AnyView(HStack(spacing: 5) {
+            HStack(spacing: 5) {
                 Circle().fill(Color.orange).frame(width: 6, height: 6)
                 Text(L("未保存（⌘S）"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            })
+            }
+            .transition(transition)
         } else if draft.savedBanner {
-            return AnyView(HStack(spacing: 5) {
+            HStack(spacing: 5) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.green)
@@ -1205,9 +1309,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.green)
             }
-            .transition(.opacity))
-        } else {
-            return AnyView(EmptyView())
+            .transition(transition)
         }
     }
 
@@ -1305,27 +1407,42 @@ private struct FontWeightSelector: View {
 
 private struct PresetTileButton: View {
     let title: String
+    var subtitle: String? = nil
     let icon: String
+    var active: Bool = false
     let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5.5) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(hovered ? Color.accentColor : Color.secondary)
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color.primary)
+            VStack(spacing: 2.5) {
+                HStack(spacing: 5) {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active || hovered ? Color.accentColor : Color.secondary)
+                    Text(title)
+                        .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? Color.accentColor : Color.primary)
+                        .lineLimit(1)
+                }
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(active ? Color.accentColor.opacity(0.85) : .secondary)
+                        .lineLimit(1)
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 8)
-            .padding(.vertical, 6.5)
+            .padding(.vertical, subtitle == nil ? 6.5 : 6)
             .cardSurface(
                 radius: 7.5,
-                fill: hovered ? Color.accentColor.opacity(0.1) : Color.primary.opacity(0.045),
-                stroke: hovered ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08)
+                fill: active
+                    ? Color.accentColor.opacity(hovered ? 0.17 : 0.13)
+                    : (hovered ? Color.accentColor.opacity(0.09) : Color.primary.opacity(0.045)),
+                stroke: active
+                    ? Color.accentColor.opacity(0.48)
+                    : (hovered ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08))
             )
             .contentShape(Rectangle())
         }
@@ -1365,8 +1482,7 @@ private struct LoginItemSetting: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button(L("打开登录项"), action: SMAppService.openSystemSettingsLoginItems)
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .buttonStyle(TickerButtonStyle(mini: true))
                 }
             }
             if let error {
@@ -1413,12 +1529,22 @@ private struct RunnerSettingsSection: View {
     private var metric: String { draft.values["menubar.runner.metric"] as? String ?? "cpu.usage" }
     private var position: String { draft.values["menubar.runner.position"] as? String ?? "leading" }
     private var pauseBelowMin: Bool { (draft.values["menubar.runner.pauseBelowMin"] as? String) == "true" }
+    private var rawColor: String? { draft.values["menubar.runner.color"] as? String }
+    private var colorMode: String {
+        guard let rawColor else { return "threshold" }
+        if rawColor.lowercased() == "system" { return "system" }
+        return "custom"
+    }
+    private var supportsTint: Bool {
+        style != RunnerStyle.custom.rawValue || (draft.values["menubar.runner.template"] as? String) != "false"
+    }
 
     var body: some View {
         let isCustomStyle = style == RunnerStyle.custom.rawValue
-        VStack(alignment: .leading, spacing: 9) {
+        let isCustomColor = colorMode == "custom"
+        VStack(alignment: .leading, spacing: 0) {
             SwitchRow(
-                title: L("启用奔跑动画"),
+                title: L("启用动态图标"),
                 detail: L("空闲或锁屏时自动降频暂停"),
                 isOn: Binding(
                     get: { enabled },
@@ -1434,24 +1560,27 @@ private struct RunnerSettingsSection: View {
                 VStack(alignment: .leading, spacing: 9) {
                     Divider().opacity(0.45)
 
-                    HStack(alignment: .top, spacing: 8) {
-                        Text(L("动画样式"))
-                            .font(.system(size: 12))
-                            .frame(width: labelWidth, alignment: .leading)
-                            .padding(.top, 4)
-                        FlowChipRow(spacing: 5) {
-                            ForEach(RunnerStyle.allCases) { item in
-                                FilterChipButton(title: item.title, icon: item.symbol, active: style == item.rawValue) {
-                                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                        draft.values["menubar.runner.style"] = item.rawValue
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(L("动画样式"))
+                                .font(.system(size: 12))
+                                .frame(width: labelWidth, alignment: .leading)
+                                .padding(.top, 4)
+                            FlowChipRow(spacing: 5) {
+                                ForEach(RunnerStyle.allCases) { item in
+                                    FilterChipButton(title: item.title, icon: item.symbol, active: style == item.rawValue) {
+                                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                            draft.values["menubar.runner.style"] = item.rawValue
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    StagedDisclosure(isExpanded: isCustomStyle) {
-                        CustomRunnerEditor(draft: draft)
+                        StagedDisclosure(isExpanded: isCustomStyle) {
+                            CustomRunnerEditor(draft: draft)
+                                .padding(.top, 9)
+                        }
                     }
 
                     FormRow(L("绑定指标"), width: labelWidth, primary: true) {
@@ -1485,6 +1614,43 @@ private struct RunnerSettingsSection: View {
                         mini: true
                     )
 
+                    if supportsTint {
+                        VStack(alignment: .leading, spacing: 0) {
+                            FormRow(L("图标颜色"), width: labelWidth, primary: true) {
+                                HStack(spacing: 5) {
+                                    FilterChipButton(title: L("跟随阈值"), active: colorMode == "threshold", compact: true) {
+                                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                            draft.values.removeValue(forKey: "menubar.runner.color")
+                                        }
+                                    }
+                                    FilterChipButton(title: L("跟随系统"), active: colorMode == "system", compact: true) {
+                                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                            draft.values["menubar.runner.color"] = "system"
+                                        }
+                                    }
+                                    FilterChipButton(title: L("自定义"), active: isCustomColor, compact: true) {
+                                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                            if !isCustomColor {
+                                                draft.values["menubar.runner.color"] = "#0A84FF"
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+
+                            StagedDisclosure(isExpanded: isCustomColor) {
+                                FormRow("", width: labelWidth) {
+                                    ThresholdColorField(hex: rawColor ?? "", fallbackHex: "#0A84FF") { picked in
+                                        draft.values["menubar.runner.color"] = picked
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.top, 6)
+                            }
+                        }
+                    }
+
                     FormRow(L("显示位置"), width: labelWidth, primary: true) {
                         HStack(spacing: 5) {
                             ForEach(RunnerPosition.allCases) { pos in
@@ -1496,10 +1662,12 @@ private struct RunnerSettingsSection: View {
                         Spacer(minLength: 0)
                     }
                 }
+                .padding(.top, 9)
             }
         }
         .animation(PanelMotion.snappy(reduced: reduced), value: enabled)
         .animation(PanelMotion.snappy(reduced: reduced), value: isCustomStyle)
+        .animation(PanelMotion.snappy(reduced: reduced), value: isCustomColor)
     }
 }
 
@@ -1598,8 +1766,7 @@ private struct TestNotificationControl: View {
                 } label: {
                     Label(sending ? L("发送中…") : L("发送测试通知"), systemImage: "paperplane")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(TickerButtonStyle())
                 .disabled(sending)
 
                 if let feedback {
@@ -1946,6 +2113,10 @@ private struct RunnerAssetThumb: NSViewRepresentable {
 
 // MARK: - Live Menu Bar Preview (Powered by Real MenuDSL + MenuBarRenderer)
 
+private enum PreviewAlertLevel: Equatable {
+    case none, warn, crit
+}
+
 @MainActor
 private final class MenuBarPreviewCache: ObservableObject {
     private var lastConfig: Config.Menu?
@@ -1956,7 +2127,7 @@ private final class MenuBarPreviewCache: ObservableObject {
         config: Config.Menu,
         values: [String: Double],
         trends: [String: [MetricPoint]],
-        previewStress: Bool
+        alertLevel: PreviewAlertLevel
     ) -> (renderer: MenuBarRenderer, segments: [MenuBarSegment], runnerRGB: UInt32?) {
         if lastConfig != config || renderer.refreshCustomAsset() {
             lastConfig = config
@@ -1970,7 +2141,15 @@ private final class MenuBarPreviewCache: ObservableObject {
         if config.runner.enabled && mergedValues[config.runner.metric] == nil {
             mergedValues[config.runner.metric] = TickerMeta.previewSamples[config.runner.metric]
         }
-        if previewStress {
+        switch alertLevel {
+        case .none: break
+        case .warn:
+            for (metric, rule) in config.thresholds {
+                mergedValues[metric] = rule.crit > rule.warn
+                    ? rule.warn + (rule.crit - rule.warn) * 0.5
+                    : rule.warn
+            }
+        case .crit:
             for (metric, rule) in config.thresholds {
                 mergedValues[metric] = rule.crit + max(1, (rule.crit - rule.warn) * 0.25)
             }
@@ -2040,44 +2219,53 @@ private struct MenuBarPreviewCard: View {
 
     @StateObject private var cache = MenuBarPreviewCache()
     @State private var darkBackdrop = (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
-    @State private var previewStress = false
+    @State private var alertLevel: PreviewAlertLevel = .none
+    @Namespace private var backdropNamespace
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let preview = cache.segments(
             config: config,
             values: samples.frame.values,
             trends: samples.frame.trends,
-            previewStress: previewStress
+            alertLevel: alertLevel
         )
         let width = preview.renderer.width
         let totalWidth = width + CGFloat(config.leftPadding + config.rightPadding)
         SurfaceCard(padding: 10, cornerRadius: 10, highlighted: true) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     SectionIconBadge(icon: "eye.fill", tint: .accentColor)
                     Text(L("菜单栏预览"))
                         .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
                     StatusPill(text: "\(Int(totalWidth.rounded())) pt", color: .secondary)
                     Spacer(minLength: 4)
                     if !config.thresholds.isEmpty {
-                        FilterChipButton(title: L("告警色"), icon: "flame.fill", active: previewStress) {
-                            previewStress.toggle()
-                        }
+                        alertChip(title: L("警告"), icon: "exclamationmark.triangle.fill", tint: .orange, level: .warn, help: L("预览警告色"))
+                        alertChip(title: L("严重"), icon: "flame.fill", tint: .red, level: .crit, help: L("预览严重色"))
                     }
                     HStack(spacing: 2) {
                         ForEach([(true, "moon.fill", L("深色背景")), (false, "sun.max.fill", L("浅色背景"))], id: \.0) { isDark, icon, helpText in
                             let active = darkBackdrop == isDark
-                            Button { darkBackdrop = isDark } label: {
+                            Button {
+                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                    darkBackdrop = isDark
+                                }
+                            } label: {
                                 Image(systemName: icon)
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .foregroundStyle(active ? .primary : .secondary)
                                     .frame(width: 22, height: 20)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(active ? Color(nsColor: .controlBackgroundColor) : Color.clear)
-                                            .shadow(color: active ? .black.opacity(0.08) : .clear, radius: 1, y: 0.5)
-                                    )
+                                    .background {
+                                        if active {
+                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                .fill(Color(nsColor: .controlBackgroundColor))
+                                                .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5)
+                                                .matchedGeometryEffect(id: "preview-backdrop-pill", in: backdropNamespace)
+                                        }
+                                    }
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -2119,20 +2307,54 @@ private struct MenuBarPreviewCard: View {
                     }
                     .frame(minWidth: 374, minHeight: 28, alignment: .trailing)
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(
-                            darkBackdrop
-                                ? LinearGradient(colors: [Color(red: 0.13, green: 0.15, blue: 0.20), Color(red: 0.17, green: 0.19, blue: 0.24)], startPoint: .leading, endPoint: .trailing)
-                                : LinearGradient(colors: [Color(red: 0.89, green: 0.91, blue: 0.95), Color(red: 0.94, green: 0.95, blue: 0.97)], startPoint: .leading, endPoint: .trailing)
-                        )
-                )
+                .background {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(LinearGradient(colors: [Color(red: 0.89, green: 0.91, blue: 0.95), Color(red: 0.94, green: 0.95, blue: 0.97)], startPoint: .leading, endPoint: .trailing))
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(LinearGradient(colors: [Color(red: 0.13, green: 0.15, blue: 0.20), Color(red: 0.17, green: 0.19, blue: 0.24)], startPoint: .leading, endPoint: .trailing))
+                            .opacity(darkBackdrop ? 1 : 0)
+                    }
+                }
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
                 )
+                .animation(PanelMotion.snappy(reduced: reduced), value: darkBackdrop)
             }
         }
+    }
+
+    private func alertChip(title: String, icon: String, tint: Color, level: PreviewAlertLevel, help: String) -> some View {
+        let active = alertLevel == level
+        return Button {
+            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                alertLevel = active ? .none : level
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(active ? tint : .secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(active ? tint.opacity(0.16) : Color.primary.opacity(0.045))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(active ? tint.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: 0.75)
+            )
+        }
+        .buttonStyle(.plain)
+        .animation(PanelMotion.quick(reduced: reduced), value: active)
+        .help(help)
     }
 }
 

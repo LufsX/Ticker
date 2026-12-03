@@ -164,10 +164,8 @@ struct MenuBarItemsEditor: View {
                     addMetric("cpu.usage")
                 } label: {
                     Label(L("添加项目"), systemImage: "plus.circle.fill")
-                        .font(.system(size: 11.5, weight: .medium))
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(TickerButtonStyle(prominent: true))
 
                 if !suggested.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -176,8 +174,7 @@ struct MenuBarItemsEditor: View {
                                 Button("+ \(MetricFormat.label(key).caption)") {
                                     addMetric(key)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                                .buttonStyle(TickerButtonStyle(mini: true))
                                 .help(L("快速添加 %@", MetricFormat.label(key).name))
                             }
                         }
@@ -327,7 +324,7 @@ struct MenuBarItemsEditor: View {
                         Button(L("恢复默认")) {
                             mutate(at: i) { $0.removeValue(forKey: "template") }
                         }
-                        .controlSize(.small)
+                        .buttonStyle(TickerButtonStyle())
                     }
                 }
                 HStack(spacing: 4) {
@@ -343,10 +340,8 @@ struct MenuBarItemsEditor: View {
                             }
                         } label: {
                             Text("\(token) \(desc)")
-                                .font(.system(size: 10, weight: .medium))
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .buttonStyle(TickerButtonStyle(mini: true))
                     }
                 }
             }
@@ -533,8 +528,7 @@ struct ThresholdsEditor: View {
                 } label: {
                     Label(L("添加阈值规则"), systemImage: "plus.circle.fill")
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(TickerButtonStyle(prominent: true))
                 .disabled(current[newMetric] != nil)
             }
         }
@@ -639,7 +633,7 @@ struct ThresholdsEditor: View {
                 ThresholdColorField(
                     hex: hex,
                     fallbackHex: defaultHex,
-                    onChange: { setHex($0) }
+                    onChange: { setHex($0.isEmpty ? nil : $0) }
                 )
                 .frame(maxWidth: 145)
             } else {
@@ -835,8 +829,7 @@ struct HistoryCacheRow: View {
                         }
                     }
                     .disabled(clearing)
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .buttonStyle(TickerButtonStyle(destructive: true, mini: true))
                 }
             }
             if let failure {
@@ -926,8 +919,7 @@ struct CurveWindowsEditor: View {
                     Text(L("快速添加")).font(.caption).foregroundStyle(.secondary).padding(.vertical, 2)
                     ForEach(remainingPresets, id: \.self) { sec in
                         Button("+ \(label(for: sec))") { add(sec) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .buttonStyle(TickerButtonStyle(mini: true))
                     }
                 }
             }
@@ -938,7 +930,7 @@ struct CurveWindowsEditor: View {
                     .frame(width: 195)
                     .onSubmit(commitCustom)
                 Button(L("添加"), action: commitCustom)
-                    .controlSize(.small)
+                    .buttonStyle(TickerButtonStyle())
                     .disabled(parsedCustom.map { windows.contains($0) } ?? true)
             }
         }
@@ -1009,7 +1001,7 @@ struct ExcludedPortsEditor: View {
                     .frame(width: 165)
                     .onSubmit(addPort)
                 Button(L("添加排除"), action: addPort)
-                    .controlSize(.small)
+                    .buttonStyle(TickerButtonStyle())
                     .disabled(Int(input.trimmingCharacters(in: .whitespaces)).map { !(0...65535).contains($0) } ?? true)
             }
         }
@@ -1242,8 +1234,7 @@ struct AlertsEditor: View {
             } label: {
                 Label(L("添加告警规则"), systemImage: "plus.circle.fill")
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .buttonStyle(TickerButtonStyle(prominent: true))
         }
         .onAppear { if rowIDs.count != list.count { rowIDs = resolvedIDs(for: list.count) } }
         .onChange(of: list.count) { _, newCount in if rowIDs.count != newCount { rowIDs = resolvedIDs(for: newCount) } }
@@ -1312,10 +1303,10 @@ struct FontFamilyPicker: View {
 
 // MARK: - On-Demand Swatch + ColorPicker Field
 
-private struct ThresholdColorField: View {
+struct ThresholdColorField: View {
     let hex: String
     let fallbackHex: String
-    let onChange: (String?) -> Void
+    let onChange: (String) -> Void
 
     @State private var showPalette = false
     private static let swatches = [
@@ -1346,16 +1337,17 @@ private struct ThresholdColorField: View {
                         onChange(code)
                         showPalette = false
                     },
-                    onCustom: { onChange($0) }
+                    onCustom: onChange
                 )
             }
 
             TextField("#RRGGBB", text: Binding(
                 get: { hex },
-                set: { typed in onChange(typed.isEmpty ? nil : typed) }
+                set: onChange
             ))
             .textFieldStyle(.roundedBorder)
             .font(.system(size: 10.5).monospaced())
+            .accessibilityLabel(L("十六进制色值"))
         }
     }
 }
@@ -1439,7 +1431,7 @@ private struct ColorPalettePopover: View {
     let swatchColor: Color
     let swatches: [String]
     let onPick: (String) -> Void
-    let onCustom: (String?) -> Void
+    let onCustom: (String) -> Void
 
     @State private var revealed = false
     @State private var hoveredCode: String?

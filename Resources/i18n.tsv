@@ -79,10 +79,8 @@ SoC 温度	SoC 溫度	SoC Temp
 电池电量	電池電量	Battery
 电池功率	電池功率	Battery Power
 尚未选择概览卡片	尚未選擇概覽卡片	No Overview Cards Selected
-在设置中勾选想要监控的硬件卡片	在設定中勾選要監控的硬體卡片	Enable hardware cards in Settings to display them here
 前往设置	前往設定	Open Settings
 正在采集硬件数据…	正在採集硬體資料…	Collecting Hardware Metrics…
-首次采样通常在 1 秒内完成	首次取樣通常在 1 秒內完成	The first sample usually arrives within 1 second
 总占用率	總使用率	Total Usage
 图形占用	圖形使用率	GPU Load
 已用交换	已用交換	Swap Used
@@ -111,8 +109,6 @@ SoC 封装	SoC 封裝	SoC Package
 严重	嚴重	Critical
 未知		Unknown
 正在扫描端口…	正在掃描連接埠…	Scanning Ports…
-当前用户没有可见端口	目前使用者沒有可見連接埠	No visible ports for current user
-未发现运行中的开发服务	未發現執行中的開發服務	No running dev servers found
 没有符合筛选条件的端口	沒有符合篩選條件的連接埠	No ports match the current filters
 搜索进程、PID 或 port:3000	搜尋處理程序、PID 或 port:3000	Search process, PID, or port:3000
 清空搜索	清除搜尋	Clear search
@@ -120,13 +116,10 @@ SoC 封装	SoC 封裝	SoC Package
 连接	連線	Estab
 开发	開發	Dev
 刷新	重新整理	Refresh
-匹配 Node、Python、Go、数据库及本地开发服务	符合 Node、Python、Go、資料庫與本機開發服務	Matches Node, Python, Go, databases & local dev servers
 可切换筛选或检查排除端口	可切換篩選條件或檢查排除連接埠	Try adjusting filters or excluded ports
-支持进程名、PID 或 port:3000	支援處理程序名稱、PID 或 port:3000	Filter by process name, PID, or port:3000
 显示全部	顯示全部	Show All
 强制结束 (SIGKILL)	強制結束 (SIGKILL)	Force Kill (SIGKILL)
 请求退出 (SIGTERM)	要求結束 (SIGTERM)	Terminate (SIGTERM)
-PID %d · 该进程的全部网络连接将被关闭。	PID %d · 此處理程序的全部網路連線將被關閉。	PID %d · All network connections of this process will close.
 取消		Cancel
 强制结束	強制結束	Force Kill
 确认结束	確認結束	Terminate
@@ -146,9 +139,7 @@ PID %d · 该进程的全部网络连接将被关闭。	PID %d · 此處理程�
 返回概览 (⌘[)	返回概覽 (⌘[)	Back to Overview (⌘[)
 指标	指標	Metric
 正在加载历史采样…	正在載入歷史取樣…	Loading History…
-请稍候片刻以收集足够的数据点	請稍候片刻以收集足夠的資料點	Waiting for samples to populate
 当前窗口暂无采样数据	目前時間區間尚無取樣資料	No Data in This Window
-切换更短的时间窗口或等待新数据写入	切換較短的時間區間或等待新資料寫入	Switch to a shorter window or wait for new samples
 现在	現在	Now
 均值		Avg
 末点	末點	Last
@@ -195,8 +186,13 @@ PID %d · 该进程的全部网络连接将被关闭。	PID %d · 此處理程�
 此按键暂不支持作为全局快捷键	此按鍵暫不支援作為全域快速鍵	This key is not supported as a global hotkey
 无法识别组合键 %@	無法識別組合鍵 %@	Unrecognized shortcut %@
 菜单栏预览	選單列預覽	Menu Bar Preview
-告警色	警示色	Alert Tint
-深色背景		Dark Backdrop
+预览警告色	預覽警告色	Preview warning color
+预览严重色	預覽嚴重色	Preview critical color
+图标颜色	圖示顏色	Icon Color
+跟随阈值	跟隨閾值	Thresholds
+动态图标颜色须为 system 或 #RRGGBB 十六进制色值。	動態圖示顏色須為 system 或 #RRGGBB 十六進位色碼。	Runner color must be system or a #RRGGBB hex color.
+十六进制色值	十六進位色碼	Hex Color
+深色背景	深色背景	Dark Backdrop
 浅色背景	淺色背景	Light Backdrop
 预设	預設組合	Presets
 双行经典	雙行經典	Stacked
@@ -204,8 +200,6 @@ PID %d · 该进程的全部网络连接将被关闭。	PID %d · 此處理程�
 开发全览	開發全覽	Developer
 迷你曲线	迷你曲線	Sparkline
 动态图标	動態圖示	Animated Runner
-速度随负载实时变化（类 RunCat）	速度隨負載即時變化（類 RunCat）	Animation speed scales with system load (RunCat-style)
-启用奔跑动画	啟用奔跑動畫	Enable Runner
 空闲或锁屏时自动降频暂停	閒置或鎖定螢幕時自動降頻暫停	Automatically slows when idle and pauses on lock/sleep
 动画样式	動畫樣式	Style
 驱动指标	驅動指標	Driven By
@@ -300,7 +294,6 @@ PID %d · 该进程的全部网络连接将被关闭。	PID %d · 此處理程�
 自动关闭	自動關閉	Auto-Close
 点击外部关闭	點擊外部關閉	Close on Click Outside
 点击弹窗外自动关闭	點擊彈出視窗外自動關閉	Close on Click Outside
-关闭后弹窗固定显示	關閉後彈出視窗固定顯示	Keep popover pinned when disabled
 闲置自动关闭	閒置自動關閉	Auto-Close When Idle
 闲置自动关闭时间	閒置自動關閉時間	Idle Auto-Close Timeout
 无操作超时自动收起	無操作逾時自動收合	Dismiss automatically after inactivity
@@ -327,38 +320,19 @@ PID %d · 该进程的全部网络连接将被关闭。	PID %d · 此處理程�
 均衡默认	均衡預設	Balanced
 极致省电	極致省電	Eco
 高频监控	高頻監控	Fast
-采样间隔	取樣間隔	Sampling Intervals
 0.25–60 秒，间隔越长越省电	0.25–60 秒，間隔越長越省電	0.25–60s; longer intervals save battery
-正常间隔	正常間隔	Active Interval
-接电使用	接電使用	On AC power
 电池供电	電池供電	On Battery
-未接电源	未接電源	Unplugged
-面板打开	面板開啟	Panel Open
 弹窗可见时	彈出視窗可見時	While popover is visible
-空闲	閒置	Idle
-空闲间隔	閒置間隔	Idle Interval
 60 秒无操作后	60 秒無操作後	After 60s of inactivity
-默认筛选	預設篩選	Default Filters
-进入端口页时的初始筛选，列表顶部仍可随时临时切换	進入連接埠頁時的初始篩選，清單頂部仍可隨時切換	Initial filters when opening Ports; can be toggled anytime
 监听与绑定	監聽與繫結	Listening & Bound
-显示监听端口	顯示監聽連接埠	Show Listening Ports
 已建立连接	已建立連線	Established
-显示已建立的连接	顯示已建立的連線	Show Established Connections
 仅开发服务	僅開發服務	Dev Services Only
-默认仅显示开发服务	預設僅顯示開發服務	Show Dev Services Only by Default
-Node、Python、Go 及本地数据库等	Node、Python、Go 與本機資料庫等	Node, Python, Go & local databases
 协议类型	通訊協定類型	Transport
-默认协议筛选	預設通訊協定篩選	Default Transport Filter
 全部		All
 仅 TCP	僅 TCP	TCP Only
 仅 UDP	僅 UDP	UDP Only
-扫描与结束	掃描與結束	Scanning & Termination
-刷新间隔	重新整理間隔	Refresh Interval
-仅端口页可见时扫描	僅連接埠頁可見時掃描	Scans only while Ports tab is open
 结束前确认	結束前確認	Confirm Before Kill
-结束进程前确认	結束處理程序前確認	Confirm Before Killing Process
 优先优雅退出	優先優雅結束	Graceful First
-优先请求进程正常退出	優先要求處理程序正常結束	Send SIGTERM Before SIGKILL
 先发 SIGTERM 等待 3 秒	先發送 SIGTERM 等待 3 秒	Send SIGTERM and wait 3s before force-kill
 排除端口	排除連接埠	Excluded Ports
 始终隐藏的本地端口号	始終隱藏的本機連接埠號	Local port numbers always hidden
@@ -366,7 +340,6 @@ Node、Python、Go 及本地数据库等	Node、Python、Go 與本機資料庫�
 输入端口号 (0–65535)	輸入連接埠號 (0–65535)	Port number (0–65535)
 添加排除	新增排除	Exclude
 告警规则	警示規則	Alert Rules
-越过阈值且持续达标时通知一次	超過閾值且持續達標時通知一次	Notify once when a condition holds for the duration
 尚未设置告警规则	尚未設定警示規則	No Alert Rules
 当 CPU、温度或内存压力超过阈值时自动发出系统通知	當 CPU、溫度或記憶體壓力超過閾值時自動發出系統通知	Send system notifications when CPU, temp, or pressure spikes
 删除规则	刪除規則	Delete rule
@@ -392,7 +365,6 @@ Node、Python、Go 及本地数据库等	Node、Python、Go 與本機資料庫�
 主题必须为 system、light 或 dark。	主題必須為 system、light 或 dark。	Theme must be system, light, or dark.
 语言必须为 system、zh-Hans、zh-Hant 或 en。	語言必須為 system、zh-Hans、zh-Hant 或 en。	Language must be system, zh-Hans, zh-Hant, or en.
 采样间隔须在 0.25 至 60 秒之间。	取樣間隔須在 0.25 至 60 秒之間。	Sampling intervals must be between 0.25 and 60 seconds.
-端口刷新间隔须至少为 0.25 秒。	連接埠重新整理間隔須至少為 0.25 秒。	Port refresh interval must be at least 0.25 seconds.
 端口协议筛选须为 all、tcp 或 udp。	連接埠通訊協定篩選須為 all、tcp 或 udp。	Port transport filter must be all, tcp, or udp.
 快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。	快速鍵需要支援的修飾鍵與按鍵，例如 ctrl+opt+t；留空可停用。	Hotkey needs modifiers + key (e.g. ctrl+opt+t); leave blank to disable.
 面板宽度须至少为 240 点。	面板寬度須至少為 240 點。	Panel width must be at least 240 pt.
@@ -403,7 +375,6 @@ Node、Python、Go 及本地数据库等	Node、Python、Go 與本機資料庫�
 菜单栏需要字体名称和 6 至 16 点的字号。	選單列需要字體名稱和 6 至 16 點的字號。	Menu bar requires a font name and size from 6 to 16 pt.
 菜单栏字重须为 light、regular、medium、semibold、bold 或 heavy。	選單列字重須為 light、regular、medium、semibold、bold 或 heavy。	Menu bar weight must be light, regular, medium, semibold, bold, or heavy.
 菜单栏间距须为 0 至 24 之间的整数点。	選單列間距須為 0 至 24 之間的整數點。	Menu bar spacing must be an integer from 0 to 24 pt.
-动态图标样式须为 cat、dog、bird 或 turbine。	動態圖示樣式須為 cat、dog、bird 或 turbine。	Runner style must be cat, dog, bird, or turbine.
 动态图标位置须为 leading 或 trailing。	動態圖示位置須為 leading 或 trailing。	Runner position must be leading or trailing.
 动态图标驱动指标无效。	動態圖示驅動指標無效。	Invalid metric for animated runner.
 菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。	選單列項目需要指標名稱，迷你曲線寬度須為 2 至 256 點。	Menu bar items require a metric and sparkline width from 2 to 256 pt.
@@ -413,15 +384,12 @@ Node、Python、Go 及本地数据库等	Node、Python、Go 與本機資料庫�
 阈值 %@ 需要 warn ≤ crit 及三个颜色（null 或 #RRGGBB）。	閾值 %@ 需要 warn ≤ crit 及三個顏色（null 或 #RRGGBB）。	Threshold %@ requires warn ≤ crit and 3 colors (null or #RRGGBB).
 告警 %@ 需要数值。mem.pressure 也可使用 normal、warning 或 critical。	警示 %@ 需要數值。mem.pressure 也可使用 normal、warning 或 critical。	Alert %@ requires a number (mem.pressure also accepts normal, warning, critical).
 告警需要指标、比较符、非负持续时间及 notify 动作。	警示需要指標、比較運算子、非負持續時間及 notify 動作。	Alert requires metric, operator, non-negative duration, and notify action.
-磁盘配置已修改。请保留所需编辑，再重新载入。	磁碟設定已修改。請保留所需編輯，再重新載入。	Config changed on disk. Keep your edits and reload.
 设置已写入，先前的磁盘版本保留在 %@	設定已寫入，先前的磁碟版本保留在 %@	Settings saved; previous disk version kept at %@
-磁盘配置已修改。当前编辑已保留，请重新载入。	磁碟設定已修改。目前編輯已保留，請重新載入。	Config changed on disk. Pending edits were kept; please reload.
 配置读取失败，已恢复默认显示。 %@	設定讀取失敗，已恢復預設顯示。 %@	Failed to read config; restored defaults. %@
 不支持的快捷键 %@。	不支援的快速鍵 %@。	Unsupported hotkey %@.
 无法安装快捷键处理程序（%d）。	無法安裝快速鍵處理常式（%d）。	Failed to install hotkey handler (%d).
 无法注册快捷键 %@（%d）。	無法註冊快速鍵 %@（%d）。	Failed to register hotkey %@ (%d).
 %d 帧	%d 幀	%d frames
-ZIP 压缩包中未找到支持的图片帧。	ZIP 壓縮檔中未找到支援的圖片幀。	No supported image frames found in the ZIP archive.
 仅支持 GIF、PNG/APNG、WebP、图片文件夹或 RunCat ZIP 动画包。	僅支援 GIF、PNG/APNG、WebP、圖片資料夾或 RunCat ZIP 動畫包。	Supports GIF, PNG/APNG, WebP, frame folders, or RunCat ZIP packs.
 低于起步时暂停	低於起步時暫停	Pause Below Start
 低于起步阈值时静止待命，减少空闲唤醒	低於起步閾值時靜止待命，減少閒置喚醒	Rest on frame 0 below start threshold to save wakeups
@@ -431,14 +399,9 @@ ZIP 压缩包中未找到支持的图片帧。	ZIP 壓縮檔中未找到支援�
 导入…	匯入…	Import…
 导入自定义动画	匯入自訂動畫	Import Custom Runner
 所选文件不存在或无法读取。	所選檔案不存在或無法讀取。	Selected file does not exist or cannot be read.
-所选文件夹中未找到支持的图片帧。	所選資料夾中未找到支援的圖片幀。	No supported image frames found in the selected folder.
-支持 GIF、APNG、WebP、图片文件夹或 RunCat 动画包 (.zip)	支援 GIF、APNG、WebP、圖片資料夾或 RunCat 動畫包 (.zip)	Supports GIF, APNG, WebP, frame folders, or RunCat packs (.zip)
 支持 GIF、APNG、WebP、多张 PNG 帧、帧文件夹或 RunCat 动画包 (.zip)	支援 GIF、APNG、WebP、多張 PNG 幀、幀資料夾或 RunCat 動畫包 (.zip)	Choose a GIF, APNG, WebP, PNG frames, folder, or RunCat pack (.zip)
 无法解压该 ZIP 动画包。	無法解壓縮此 ZIP 動畫包。	Could not extract the ZIP archive.
-无法解析动画包中的图片帧。	無法解析動畫包中的圖片幀。	Could not decode frames from the runner pack.
-无法解析所选图片序列。	無法解析所選圖片序列。	Could not decode the selected image sequence.
 无法解析所选图片或动画文件。	無法解析所選圖片或動畫檔案。	Could not decode the selected image or animation.
-无法解析所选文件夹中的图片帧。	無法解析所選資料夾中的圖片幀。	Could not decode frames from the selected folder.
 更换…	更換…	Replace…
 未找到支持的图片文件。	未找到支援的圖片檔案。	No supported image files found.
 未选择可导入的动画或图片文件。	未選擇可匯入的動畫或圖片檔案。	No animation or image file selected.
@@ -451,7 +414,6 @@ ZIP 压缩包中未找到支持的图片帧。	ZIP 壓縮檔中未找到支援�
 起步		Min
 起步阈值	起步閾值	Start Threshold
 速度阈值	速度閾值	Speed Range
-速度随绑定指标变化，支持导入 GIF / RunCat 动画包	速度隨綁定指標變化，支援匯入 GIF / RunCat 動畫包	Speed scales with any metric; import GIF or RunCat packs
 默认	預設	Reset
 %@已恢复正常（当前 %@）	%@已恢復正常（目前 %@）	%@ recovered (now %@)
 %@当前 %@（条件 %@ %@）	%@目前 %@（條件 %@ %@）	%@ is %@ (rule: %@ %@)
@@ -494,17 +456,82 @@ Ticker 测试通知	Ticker 測試通知	Ticker Test Notification
 电源供电	電源供電	AC Power
 系统告警通知已就绪，触发条件满足时将在此提醒。	系統警示通知已就緒，觸發條件滿足時將在此提醒。	Alert notifications are ready and will appear here when triggered.
 菜单栏预设	選單列預設	Menu Bar Presets
-越过阈值且持续达标时发出系统通知，支持冷却与恢复提醒	越過閾值且持續達標時發出系統通知，支援冷卻與恢復提醒	Send system notifications when thresholds persist, with optional cooldown & recovery
 通知权限未开启，请在系统设置 → 通知中允许 Ticker。	通知權限未開啟，請在系統設定 → 通知中允許 Ticker。	Notifications are disabled. Enable Ticker in System Settings → Notifications.
 通知测试	通知測試	Notification Test
 配置已导出至 %@	設定已匯出至 %@	Config exported to %@
 预计 %@ 后充满	預計 %@ 後充滿	%@ to full
 预计可用 %@	預計可用 %@	%@ remaining
 预计时间	預計時間	Est. Time
-匹配全部端口的命令行服务、开发运行时与容器数据库	符合全部連接埠的命令列服務、開發執行環境與容器資料庫	Matches CLI listeners, dev runtimes & DB containers on any port
 支持进程名、路径、PID 或 port:3000 / port:10000-20000	支援行程名、路徑、PID 或 port:3000 / port:10000-20000	Search by name, path, PID, port:3000, or port:10000-20000
-不限端口范围，匹配命令行服务、开发运行时与容器数据库	不限連接埠範圍，符合命令列服務、開發執行環境與容器資料庫	Matches CLI listeners, dev runtimes & DB containers on any port
 验证系统通知权限与横幅展示	驗證系統通知權限與橫幅顯示	Verify notification permissions and banner delivery
 请先保存新的动态图标，再删除当前素材。	請先儲存新的動態圖示，再刪除目前素材。	Save the new runner before deleting the current asset.
 分钟	分鐘	min
 放弃未保存的更改并导入配置？	放棄未儲存的變更並匯入設定？	Discard unsaved changes and import a config?
+%d 个实例 · %d 线程	%d 個執行個體 · %d 執行緒	%d instances · %d threads
+PID %d · %d 线程	PID %d · %d 執行緒	PID %d · %d threads
+仅显示当前用户 %@ 的前 %d 项进程	僅顯示目前使用者 %@ 的前 %d 項行程	Showing top %2$d processes for %1$@
+仅显示当前用户 %@ 的全部进程	僅顯示目前使用者 %@ 的全部行程	Showing all processes for %@
+名称	名稱	Name
+另有 %d 个较低占用实例	另有 %d 個較低佔用執行個體	+%d lower-usage instances
+合并同名	合併同名	Group
+尝试更换进程名或 PID 关键词	嘗試更換行程名或 PID 關鍵字	Try another process name or PID
+搜索进程名或 PID	搜尋行程名或 PID	Search process name or PID
+查看占用最高的进程	檢視佔用最高的行程	Inspect top processes
+正在扫描进程…	正在掃描行程…	Scanning processes…
+没有符合筛选条件的进程	沒有符合篩選條件的行程	No matching processes
+该进程及其占用资源将被终止。	此行程與其佔用資源將會被終止。	This process will be terminated.
+该进程的全部网络连接将被关闭。	此行程的所有網路連線將會被關閉。	All network connections of this process will be closed.
+进程	行程	Processes
+进程占用…	行程佔用…	Processes…
+活动	活動	Activity
+暂停自动刷新	暫停自動重新整理	Pause Auto-Refresh
+恢复自动刷新	恢復自動重新整理	Resume Auto-Refresh
+已暂停	已暫停	Paused
+活动默认项	活動預設項	Activity Defaults
+默认子页	預設子頁	Default Sub-Page
+进程排序	行程排序	Process Sort
+默认合并同名进程	預設合併同名行程	Group Same-Name Processes
+进程显示数量	行程顯示數量	Process Limit
+端口默认筛选	連接埠預設篩選	Port Filter Defaults
+采样预设	取樣預設	Sampling Presets
+1s · 进程 3s	1s · 行程 3s	1s · Proc 3s
+2s · 进程 5s	2s · 行程 5s	2s · Proc 5s
+0.5s · 进程 1s	0.5s · 行程 1s	0.5s · Proc 1s
+硬件与状态栏	硬體與狀態列	Hardware & Menu Bar
+接电活跃	接電活躍	On Power
+接通电源且正在使用	接通電源且正在使用	Plugged in and active
+未接电源时自动降频	未接電源時自動降頻	Slower cadence on battery
+面板展开	面板展開	Panel Open
+空闲降频	閒置降頻	Idle
+活动页按需刷新	活動頁按需重新整理	Activity On-Demand Refresh
+进程列表	行程列表	Process List
+频繁刷新可能更消耗 CPU	頻繁重新整理可能更消耗 CPU	Frequent refreshes may use more CPU
+端口列表	連接埠列表	Port List
+监听与连接扫描频率	監聽與連線掃描頻率	Listener and connection scan interval
+结束进程安全	結束行程安全	Termination Safety
+活动默认子页须为 ports 或 processes。	活動預設子頁須為 ports 或 processes。	Default Activity sub-page must be ports or processes.
+进程默认排序须为 cpu、memory 或 name。	行程預設排序須為 cpu、memory 或 name。	Default process sort must be cpu, memory, or name.
+进程显示数量须在 10 至 200 之间。	行程顯示數量須介於 10 至 200 之間。	Process display limit must be between 10 and 200.
+前往「设置 → 面板」勾选需要监控的卡片	前往「設定 → 面板」勾選需要監控的卡片	Choose hardware cards in Settings → Panel
+首次数据通常在 1 秒内就绪	首次資料通常在 1 秒內就緒	Initial readings arrive within a second
+正在收集数据点，请稍候	正在收集資料點，請稍候	Collecting data points…
+可切换更短窗口或等待新数据写入	可切換較短視窗或等待新資料寫入	Try a shorter window or wait for new samples
+当前用户暂无可见端口	目前使用者暫無可見連接埠	No visible ports for current user
+未发现开发服务	未發現開發服務	No dev services running
+自动识别开发服务与自定义监听，过滤系统及临时回环端口	自動識別開發服務與自訂監聽，過濾系統與暫時回環連接埠	Matches dev services & custom listeners; hides system and ephemeral loopback RPC
+正在建立基线，稍后显示 CPU 与内存占用	正在建立基準，稍後顯示 CPU 與記憶體佔用	Building baseline; CPU & memory usage will appear shortly
+进程列表刷新间隔须在 0.25 至 60 秒之间。	行程列表重新整理間隔須介於 0.25 至 60 秒之間。	Process list refresh interval must be between 0.25 and 60 seconds.
+端口列表刷新间隔须至少为 0.25 秒。	連接埠列表重新整理間隔須至少為 0.25 秒。	Port list refresh interval must be at least 0.25 seconds.
+磁盘配置已在外部修改，当前编辑已保留，请重新载入。	磁碟設定已在外部修改，目前編輯已保留，請重新載入。	Config changed on disk. Your edits were kept; please reload.
+启用动态图标	啟用動態圖示	Enable Animated Runner
+动画速度随指标变化，支持 GIF 与 RunCat 动画包	動畫速度隨指標變化，支援 GIF 與 RunCat 動畫包	Speed scales with any metric; supports GIF and RunCat packs
+关闭后弹窗不会因点击外部收起	關閉後彈窗不會因點擊外部收合	Keep popover open until dismissed manually
+一键套用采集与刷新频率	一鍵套用擷取與重新整理頻率	Apply sampling and refresh intervals together
+仅当前子页可见时扫描，收起即停	僅目前子頁可見時掃描，收合即停	Scans only while visible; stops when closed
+打开活动页时的默认视图，页内仍可随时切换	開啟活動頁時的預設檢視，頁內仍可隨時切換	Default view when opening Activity; switchable inline
+同名多实例合并为一行	同名多執行個體合併為一行	Merge multi-instance processes with the same name
+列表中最多显示的进程数	列表中最多顯示的行程數	Maximum processes shown in the list
+打开端口页时的默认筛选，页内仍可随时切换	開啟連接埠頁時的預設篩選，頁內仍可隨時切換	Default filters when opening Ports; adjustable inline
+保留开发服务与自定义端口，过滤系统及临时回环端口	保留開發服務與自訂連接埠，過濾系統與暫時回環連接埠	Keeps dev services & custom ports; hides system and ephemeral loopback RPC
+端口与进程页共用；刷新频率在「采样」中设置	連接埠與行程頁共用；重新整理頻率請在「取樣」中設定	Shared by Ports and Processes; configure refresh in Sampling
+越过阈值并持续达标时发送通知，支持冷却与恢复提醒	越過閾值並持續達標時傳送通知，支援冷卻與恢復提醒	Send notifications when thresholds persist, with cooldown & recovery
