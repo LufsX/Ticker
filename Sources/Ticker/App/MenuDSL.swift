@@ -65,18 +65,27 @@ struct MenuDSL {
     private static let byteScale: [String: Double] = ["K/s": 1e3, "M/s": 1e6, "G/s": 1e9, "T/s": 1e12,
                                                       "B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12,
                                                       "B/s": 1, "KB/s": 1e3, "MB/s": 1e6, "GB/s": 1e9, "TB/s": 1e12]
+    private enum RunnerColorMode {
+        case threshold
+        case system
+        case fixed(UInt32)
+    }
+
     private let stacked: Bool
     private var items: [Item]
     private let runnerMetric: String
     private let runnerThreshold: Config.Menu.Threshold?
     private let runnerColors: [UInt32?]
+    private let runnerColorMode: RunnerColorMode
     private static var logged = Set<String>() // Menu configuration is main-thread confined.
 
+    private static func parseHex(_ hex: String?) -> UInt32? {
+        guard let hex, hex.count == 7, hex.first == "#", hex.dropFirst().allSatisfy({ $0.isHexDigit }) else { return nil }
+        return UInt32(hex.dropFirst(), radix: 16)
+    }
+
     private static func parseColors(_ threshold: Config.Menu.Threshold?) -> [UInt32?] {
-        threshold?.colors.prefix(3).map { hex -> UInt32? in
-            guard let hex, hex.count == 7, hex.first == "#", hex.dropFirst().allSatisfy({ $0.isHexDigit }) else { return nil }
-            return UInt32(hex.dropFirst(), radix: 16)
-        } ?? []
+        threshold?.colors.prefix(3).map(parseHex) ?? []
     }
 
     init(_ config: Config.Menu) {
@@ -84,6 +93,17 @@ struct MenuDSL {
         runnerMetric = config.runner.metric
         runnerThreshold = config.runner.enabled ? config.thresholds[config.runner.metric] : nil
         runnerColors = Self.parseColors(runnerThreshold)
+        if let raw = config.runner.color?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            if raw.lowercased() == "system" {
+                runnerColorMode = .system
+            } else if let rgb = Self.parseHex(raw) {
+                runnerColorMode = .fixed(rgb)
+            } else {
+                runnerColorMode = .threshold
+            }
+        } else {
+            runnerColorMode = .threshold
+        }
         items = config.items.compactMap { spec in
             let key = spec.metric
             guard ConfigFile.isKnownMetric(key) else {
@@ -112,9 +132,14 @@ struct MenuDSL {
     }
 
     func runnerRGB(values: [String: Double]) -> UInt32? {
-        guard let t = runnerThreshold, let value = values[runnerMetric], value.isFinite else { return nil }
-        let band = value >= t.crit ? 2 : value >= t.warn ? 1 : 0
-        return runnerColors.indices.contains(band) ? runnerColors[band] : nil
+        switch runnerColorMode {
+        case .system: return nil
+        case .fixed(let rgb): return rgb
+        case .threshold:
+            guard let t = runnerThreshold, let value = values[runnerMetric], value.isFinite else { return nil }
+            let band = value >= t.crit ? 2 : value >= t.warn ? 1 : 0
+            return runnerColors.indices.contains(band) ? runnerColors[band] : nil
+        }
     }
 
     /// Update the drawing buffer in place. A stable frame neither replaces it nor requests a redraw.
