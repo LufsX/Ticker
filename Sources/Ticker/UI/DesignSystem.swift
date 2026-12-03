@@ -187,15 +187,43 @@ extension MenuBarFontWeight {
 
 // MARK: - Reusable Surface & Pill Components
 
+/// Reusable rounded fill + border background that avoids repeating generic shape/overlay trees.
+struct RoundedCardSurface: View {
+    let radius: CGFloat
+    let fill: Color
+    var stroke: Color = .clear
+    var lineWidth: CGFloat = 0.75
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        shape.fill(fill)
+            .overlay(shape.strokeBorder(stroke, lineWidth: lineWidth))
+    }
+}
+
+extension View {
+    func cardSurface(
+        radius: CGFloat = 8,
+        fill: Color = Color.primary.opacity(0.035),
+        stroke: Color = Color.primary.opacity(0.07),
+        lineWidth: CGFloat = 0.75
+    ) -> some View {
+        background(RoundedCardSurface(radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth))
+    }
+}
+
 /// The tab bars and their selection indicators share the same fill and hairline.
 struct SegmentSurface: View {
     let radius: CGFloat
     var selected = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        shape.fill(selected ? Color(nsColor: .controlBackgroundColor) : Color.primary.opacity(0.055))
-            .overlay(shape.strokeBorder(Color.primary.opacity(selected ? 0.09 : 0.06), lineWidth: 0.5))
+        RoundedCardSurface(
+            radius: radius,
+            fill: selected ? Color(nsColor: .controlBackgroundColor) : Color.primary.opacity(0.055),
+            stroke: Color.primary.opacity(selected ? 0.09 : 0.06),
+            lineWidth: 0.5
+        )
     }
 }
 
@@ -209,21 +237,17 @@ struct SectionIconBadge: View {
             .font(.system(size: size * 0.54, weight: .semibold))
             .foregroundStyle(tint)
             .frame(width: size, height: size)
-            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: size * 0.29, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
-                    .strokeBorder(tint.opacity(0.22), lineWidth: 0.5)
-            )
+            .cardSurface(radius: size * 0.29, fill: tint.opacity(0.13), stroke: tint.opacity(0.22), lineWidth: 0.5)
     }
 }
 
-struct SurfaceCard<Content: View>: View {
+struct SurfaceCard: View {
     let padding: CGFloat
     let cornerRadius: CGFloat
     let highlighted: Bool
-    let content: Content
+    let content: AnyView
 
-    init(
+    init<Content: View>(
         padding: CGFloat = 10,
         cornerRadius: CGFloat = 10,
         highlighted: Bool = false,
@@ -232,25 +256,101 @@ struct SurfaceCard<Content: View>: View {
         self.padding = padding
         self.cornerRadius = cornerRadius
         self.highlighted = highlighted
-        self.content = content()
+        self.content = AnyView(content())
     }
 
     var body: some View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.72))
+            .cardSurface(
+                radius: cornerRadius,
+                fill: Color(nsColor: .controlBackgroundColor).opacity(0.72),
+                stroke: highlighted ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.09),
+                lineWidth: highlighted ? 1 : 0.75
             )
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        highlighted ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.09),
-                        lineWidth: highlighted ? 1 : 0.75
-                    )
-            )
+    }
+}
+
+struct FormRow: View {
+    let label: String
+    let width: CGFloat
+    var spacing: CGFloat = 8
+    var primary: Bool = false
+    let content: AnyView
+
+    init<Content: View>(_ label: String, width: CGFloat, spacing: CGFloat = 8, primary: Bool = false, @ViewBuilder content: () -> Content) {
+        self.label = label
+        self.width = width
+        self.spacing = spacing
+        self.primary = primary
+        self.content = AnyView(content())
+    }
+
+    var body: some View {
+        HStack(spacing: spacing) {
+            Text(label)
+                .font(.system(size: primary ? 12 : 11.5))
+                .foregroundStyle(primary ? Color.primary : Color.secondary)
+                .frame(width: width, alignment: .leading)
+            content
+        }
+    }
+}
+
+struct SwitchRow: View {
+    let title: String
+    var detail: String? = nil
+    @Binding var isOn: Bool
+    var mini: Bool = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: mini ? 8 : 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: mini ? 11.5 : 12))
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(mini ? .caption2 : .caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: mini ? 4 : 8)
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(mini ? .mini : .small)
+                .accessibilityLabel(title)
+        }
+    }
+}
+
+struct ActionButton: View {
+    let title: String
+    var icon: String? = nil
+    var prominent: Bool = false
+    var mini: Bool = false
+    var destructive: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        let role: ButtonRole? = destructive ? .destructive : nil
+        if prominent {
+            Button(role: role, action: action) { labelView }
+                .buttonStyle(.borderedProminent)
+                .controlSize(mini ? .mini : .small)
+        } else {
+            Button(role: role, action: action) { labelView }
+                .buttonStyle(.bordered)
+                .controlSize(mini ? .mini : .small)
+        }
+    }
+
+    @ViewBuilder
+    private var labelView: some View {
+        if let icon {
+            Label(title, systemImage: icon)
+        } else {
+            Text(title)
+        }
     }
 }
 
@@ -440,14 +540,14 @@ private struct ProgressTrack: NSViewRepresentable {
     }
 }
 
-struct StagedDisclosure<Content: View>: View {
+struct StagedDisclosure: View {
     let isExpanded: Bool
-    let content: () -> Content
+    let content: () -> AnyView
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    init(isExpanded: Bool, @ViewBuilder content: @escaping () -> Content) {
+    init<Content: View>(isExpanded: Bool, @ViewBuilder content: @escaping () -> Content) {
         self.isExpanded = isExpanded
-        self.content = content
+        self.content = { AnyView(content()) }
     }
 
     var body: some View {
@@ -542,8 +642,7 @@ struct IssueBanner: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(Color.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.75))
+        .cardSurface(radius: 8, fill: Color.orange.opacity(0.11), stroke: Color.orange.opacity(0.28))
     }
 }
 
