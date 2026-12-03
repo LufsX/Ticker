@@ -62,7 +62,16 @@ final class MenuBarRenderer {
     static let barHeight: CGFloat = 22
     private let columns: [Column]
     private let stacked: Bool, separator: String, gap: CGFloat, labelFont: NSFont
-    let width: CGFloat
+    private let runnerConfig: Config.Menu.Runner?
+    private let runnerPosition: RunnerPosition
+    private var runnerAsset: MenuBarRunner.CustomAsset?
+    private var runnerWidth: CGFloat { runnerAsset?.width ?? MenuBarRunner.width }
+    private let runnerGap: CGFloat = 4
+    private let metricsWidth: CGFloat
+    var width: CGFloat {
+        guard runnerConfig != nil else { return max(12, metricsWidth) }
+        return columns.isEmpty ? runnerWidth : runnerWidth + runnerGap + metricsWidth
+    }
     private struct Face: Hashable {
         let name: String
         let weight: MenuBarFontWeight
@@ -189,11 +198,43 @@ final class MenuBarRenderer {
             i += rows.count
         }
         columns = layout
-        width = max(12, layout.reduce(0) { $0 + $1.width } + CGFloat(max(0, layout.count - 1)) * gap)
+        runnerConfig = config.runner.enabled ? config.runner : nil
+        runnerPosition = RunnerPosition(rawValue: config.runner.position) ?? .leading
+        runnerAsset = config.runner.enabled && config.runner.style == RunnerStyle.custom.rawValue
+            ? MenuBarRunner.loadCustom(path: config.runner.customPath) : nil
+        metricsWidth = layout.reduce(0) { $0 + $1.width } + CGFloat(max(0, layout.count - 1)) * gap
     }
 
-    func draw(_ segments: [MenuBarSegment], scale: CGFloat) {
+    @discardableResult
+    func refreshCustomAsset() -> Bool {
+        guard let runnerConfig, runnerConfig.style == RunnerStyle.custom.rawValue else { return false }
+        let asset = MenuBarRunner.loadCustom(path: runnerConfig.customPath)
+        guard asset?.frames.first !== runnerAsset?.frames.first else { return false }
+        runnerAsset = asset
+        return true
+    }
+
+    var runnerBounds: CGRect {
+        guard runnerConfig != nil else { return .zero }
+        return CGRect(x: runnerPosition == .leading ? 0 : width - runnerWidth, y: 2,
+                      width: runnerWidth, height: MenuBarRunner.height)
+    }
+
+    func draw(_ segments: [MenuBarSegment], scale: CGFloat, runnerFrame: Int = 0, runnerRGB: UInt32? = nil,
+              dirtyRect: CGRect? = nil) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let bounds = runnerBounds
+        if let runner = runnerConfig, dirtyRect?.intersects(bounds) != false {
+            let color = runnerRGB.map {
+                NSColor(srgbRed: CGFloat($0 >> 16) / 255, green: CGFloat(($0 >> 8) & 255) / 255, blue: CGFloat($0 & 255) / 255, alpha: 1)
+            } ?? .labelColor
+            MenuBarRunner.draw(config: runner, asset: runnerAsset, frame: runnerFrame, in: context, origin: bounds.origin, color: color)
+            if let dirtyRect {
+                let onlyRunner = runnerPosition == .leading ? dirtyRect.maxX <= bounds.maxX + runnerGap
+                    : dirtyRect.minX >= bounds.minX - runnerGap
+                if onlyRunner { return }
+            }
+        }
         context.textMatrix = .identity
         func draw(_ string: String, slot: Int = 0, font: NSFont, color: NSColor, x: CGFloat, midY: CGFloat, room: CGFloat, leading: Bool = false) {
             guard !string.isEmpty else { return }
@@ -214,8 +255,8 @@ final class MenuBarRenderer {
                 CTLineDraw(run.line, context)
             }
         }
-        var x: CGFloat = 0
-        if columns.isEmpty { draw("—", font: labelFont, color: .labelColor, x: 0, midY: 11, room: width) }
+        var x: CGFloat = runnerConfig != nil && runnerPosition == .leading ? runnerWidth + runnerGap : 0
+        if columns.isEmpty && runnerConfig == nil { draw("—", font: labelFont, color: .labelColor, x: 0, midY: 11, room: width) }
         for (index, col) in columns.enumerated() {
             if index > 0 {
                 if separator == "|" {

@@ -67,9 +67,23 @@ struct MenuDSL {
                                                       "B/s": 1, "KB/s": 1e3, "MB/s": 1e6, "GB/s": 1e9, "TB/s": 1e12]
     private let stacked: Bool
     private var items: [Item]
+    private let runnerMetric: String
+    private let runnerThreshold: Config.Menu.Threshold?
+    private let runnerColors: [UInt32?]
     private static var logged = Set<String>() // Menu configuration is main-thread confined.
+
+    private static func parseColors(_ threshold: Config.Menu.Threshold?) -> [UInt32?] {
+        threshold?.colors.prefix(3).map { hex -> UInt32? in
+            guard let hex, hex.count == 7, hex.first == "#", hex.dropFirst().allSatisfy({ $0.isHexDigit }) else { return nil }
+            return UInt32(hex.dropFirst(), radix: 16)
+        } ?? []
+    }
+
     init(_ config: Config.Menu) {
         stacked = config.layout == "stacked"
+        runnerMetric = config.runner.metric
+        runnerThreshold = config.runner.enabled ? config.thresholds[config.runner.metric] : nil
+        runnerColors = Self.parseColors(runnerThreshold)
         items = config.items.compactMap { spec in
             let key = spec.metric
             guard ConfigFile.isKnownMetric(key) else {
@@ -86,10 +100,7 @@ struct MenuDSL {
             }
             if !literal.isEmpty { parts.append(.literal(literal)) }
             let threshold = config.thresholds[key]
-            let colors = threshold?.colors.prefix(3).map { hex -> UInt32? in
-                guard let hex, hex.count == 7, hex.first == "#", hex.dropFirst().allSatisfy({ $0.isHexDigit }) else { return nil }
-                return UInt32(hex.dropFirst(), radix: 16)
-            } ?? []
+            let colors = Self.parseColors(threshold)
             let rate = ["net.down", "net.up", "disk.io", "disk.read", "disk.write"].contains(key)
             let w = spec.sparkWidth ?? 24
             return Item(key: key, parts: parts, explicitUnit: template.contains("{u}"),
@@ -98,6 +109,12 @@ struct MenuDSL {
                         width: spec.sparkline == true ? Int(min(256, max(2, w.isFinite ? w.rounded() : 24))) : 0,
                         threshold: threshold, colors: colors, unit: spec.unit)
         }
+    }
+
+    func runnerRGB(values: [String: Double]) -> UInt32? {
+        guard let t = runnerThreshold, let value = values[runnerMetric], value.isFinite else { return nil }
+        let band = value >= t.crit ? 2 : value >= t.warn ? 1 : 0
+        return runnerColors.indices.contains(band) ? runnerColors[band] : nil
     }
 
     /// Update the drawing buffer in place. A stable frame neither replaces it nor requests a redraw.

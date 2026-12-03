@@ -77,6 +77,13 @@ final class Sampler {
     private var idle = false
     private var rules = Rules()
     private var trendKeys: [String] = []
+    private var runnerConfig = Config.Menu.Runner()
+    private var runnerFrameCount = 5
+    private var runnerFrame = 0
+    private var lastRunnerStep = -Double.infinity
+    private var runnerLoad = 0.0
+    private var runnerPausedByThreshold = false
+    var onRunnerFrame: ((Int) -> Void)?
     func reloadConfig() {
         queue.async {
             if self.file.reload() {
@@ -170,23 +177,44 @@ final class Sampler {
         if persistHistory && !wasPersisting {
             lastHistorySave = -Double.infinity
         }
+        let runner = config.menubar.runner
+        runnerConfig = runner
+        runnerFrameCount = runner.enabled ? MenuBarRunner.frameCount(for: runner) : 1
+        runnerFrame %= runnerFrameCount
+        if !runner.enabled {
+            lastRunnerStep = -Double.infinity
+            runnerPausedByThreshold = false
+        }
         trendKeys = Array(Set(config.menubar.items.compactMap { item in
             item.sparkline == true || item.displayTemplate.contains("{min}") || item.displayTemplate.contains("{max}") ? item.metric : nil
         }))
         store.configureHistory(windows: config.panel.curveWindow)
         DispatchQueue.main.async { self.onConfig?(config, issue) }
     }
+    private var runnerActive: Bool {
+        runnerConfig.enabled && runnerFrameCount > 1 && !runnerPausedByThreshold && !(file.config.menubar.hideWhenIdle && idle)
+    }
     private func fire() {
         guard paused.isEmpty else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
-        if uptime >= lastTick + interval - 0.005 {
+        let sampleDue = uptime >= lastTick + interval - 0.005
+        if sampleDue {
             lastTick = uptime
             sample()
         }
         if portsOpen, uptime >= lastScan + scanInterval(at: uptime) - 0.005 {
             scanPorts(now: uptime)
         }
-        scheduleNextTick()
+        if runnerActive {
+            let step = MenuBarRunner.frameInterval(load: runnerLoad, onBattery: onBattery, idle: idle)
+            if uptime >= lastRunnerStep + step - 0.004 {
+                lastRunnerStep = uptime
+                runnerFrame = (runnerFrame + 1) % runnerFrameCount
+                let nextFrame = runnerFrame
+                DispatchQueue.main.async { self.onRunnerFrame?(nextFrame) }
+            }
+        }
+        scheduleNextTick(refreshCadence: sampleDue)
     }
     private func scanInterval(at now: Double) -> Double {
         let refresh = max(0.25, file.config.ports.refresh)
@@ -207,6 +235,17 @@ final class Sampler {
             }
         }
         let values = providers.sample(at: now, cadence: interval)
+        if runnerConfig.enabled {
+            if runnerConfig.style == RunnerStyle.custom.rawValue { runnerFrameCount = MenuBarRunner.frameCount(for: runnerConfig) }
+            let eval = MenuBarRunner.evaluateLoad(config: runnerConfig, value: values[runnerConfig.metric])
+            runnerLoad = eval.load
+            let wasPaused = runnerPausedByThreshold
+            runnerPausedByThreshold = eval.paused
+            if eval.paused && !wasPaused && runnerFrame != 0 {
+                runnerFrame = 0
+                DispatchQueue.main.async { self.onRunnerFrame?(0) }
+            }
+        }
         store.record(values, at: now, segment: segment)
         if persistHistory {
             hasUnsavedHistory = true
@@ -224,12 +263,18 @@ final class Sampler {
         }
     }
 
-    private func scheduleNextTick() {
-        updateCadence()
+    private func scheduleNextTick(refreshCadence: Bool = true) {
+        if refreshCadence { updateCadence() }
         let now = ProcessInfo.processInfo.systemUptime
         var earliest = lastTick + interval
         if portsOpen { earliest = min(earliest, lastScan + scanInterval(at: now)) }
-        timer.schedule(deadline: .now() + max(0, earliest - now), leeway: .milliseconds(100))
+        var leewayMs = 100
+        if runnerActive && !idle {
+            let step = MenuBarRunner.frameInterval(load: runnerLoad, onBattery: onBattery, idle: idle)
+            earliest = min(earliest, lastRunnerStep + step)
+            leewayMs = max(10, min(50, Int((step * 200).rounded())))
+        }
+        timer.schedule(deadline: .now() + max(0, earliest - now), leeway: .milliseconds(leewayMs))
     }
     private func updateCadence() {
         idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!) >= 60

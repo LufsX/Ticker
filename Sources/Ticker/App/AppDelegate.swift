@@ -80,10 +80,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.config = config
             self.configIssue = issue
+            if L10n.shared.setLanguage(config.language) {
+                self.installMainMenu()
+                item.rebuildMenu()
+            }
             self.configureHotkey()
             NSApp.appearance = config.theme == "dark" ? NSAppearance(named: .darkAqua) : config.theme == "light" ? NSAppearance(named: .aqua) : nil
             item.configure(config.menubar)
             self.panel?.configure(config, issue: self.issue)
+        }
+        sampler.onRunnerFrame = { [weak self] frame in
+            item.updateRunnerFrame(frame)
+            if self?.panel?.showing(.settings) == true {
+                self?.panel?.updateRunnerFrame(frame)
+            }
         }
         sampler.onAlert = { AlertNotifications.post($0) }
         sampler.onSample = { [weak self] values, trends, idle, snapshot, history in
@@ -120,35 +130,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Ticker")
-        let prefs = appMenu.addItem(withTitle: "设置…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        let prefs = appMenu.addItem(withTitle: L("设置…"), action: #selector(menuOpenSettings), keyEquivalent: ",")
         prefs.target = self
-        let close = appMenu.addItem(withTitle: "关闭窗口", action: #selector(menuClosePanel), keyEquivalent: "w")
+        let close = appMenu.addItem(withTitle: L("关闭窗口"), action: #selector(menuClosePanel), keyEquivalent: "w")
         close.target = self
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "退出 Ticker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L("退出 Ticker"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
 
         let editItem = NSMenuItem()
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        let editMenu = NSMenu(title: L("编辑"))
+        editMenu.addItem(withTitle: L("撤销"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: L("重做"), action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L("剪切"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L("拷贝"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L("粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L("全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         main.addItem(editItem)
 
         let viewItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "视图")
+        let viewMenu = NSMenu(title: L("视图"))
         for (title, action, key) in [
-            ("概览", #selector(menuOpenMetrics), "1"),
-            ("端口", #selector(menuOpenPorts), "2"),
-            ("历史", #selector(menuOpenHistory), "3"),
-            ("设置", #selector(menuOpenSettings), "4"),
+            (L("概览"), #selector(menuOpenMetrics), "1"),
+            (L("端口"), #selector(menuOpenPorts), "2"),
+            (L("历史"), #selector(menuOpenHistory), "3"),
+            (L("设置"), #selector(menuOpenSettings), "4"),
         ] {
             let entry = viewMenu.addItem(withTitle: title, action: action, keyEquivalent: key)
             entry.target = self

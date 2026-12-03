@@ -7,6 +7,8 @@ private final class StatusDrawingView: NSView {
     var leftPadding: CGFloat = 0
     var renderer = MenuBarRenderer(Config.Menu())
     var segments: [MenuBarSegment] = []
+    var runnerFrame = 0
+    var runnerRGB: UInt32?
     var placeholder: String?
     var scale: CGFloat = 1
     var onPrimaryClick: (() -> Void)?
@@ -33,7 +35,8 @@ private final class StatusDrawingView: NSView {
         if let placeholder {
             (placeholder as NSString).draw(at: .zero, withAttributes: [.foregroundColor: NSColor.labelColor])
         } else {
-            renderer.draw(segments, scale: scale)
+            renderer.draw(segments, scale: scale, runnerFrame: runnerFrame, runnerRGB: runnerRGB,
+                          dirtyRect: dirtyRect.offsetBy(dx: -leftPadding, dy: -(bounds.height - height) / 2))
         }
     }
 }
@@ -77,16 +80,21 @@ final class StatusItem: NSObject {
             drawing.onContextClick = { [weak self] in self?.showContextMenu() }
             button.addSubview(drawing)
         }
-        add("概览…", #selector(openOverview))
-        add("端口占用…", #selector(openPorts))
-        add("历史曲线…", #selector(openHistory))
-        add("设置…", #selector(openSettings), key: ",")
-        menu.addItem(.separator())
-        add("打开配置文件…", #selector(openConfigFile))
-        menu.addItem(.separator())
-        add("退出 Ticker", #selector(quit), key: "q")
+        rebuildMenu()
         applySpacing(Config.Menu())
         refresh()
+    }
+
+    func rebuildMenu() {
+        menu.removeAllItems()
+        add(L("概览…"), #selector(openOverview))
+        add(L("端口占用…"), #selector(openPorts))
+        add(L("历史曲线…"), #selector(openHistory))
+        add(L("设置…"), #selector(openSettings), key: ",")
+        menu.addItem(.separator())
+        add(L("打开配置文件…"), #selector(openConfigFile))
+        menu.addItem(.separator())
+        add(L("退出 Ticker"), #selector(quit), key: "q")
     }
 
     private func add(_ title: String, _ action: Selector, key: String = "") {
@@ -114,6 +122,13 @@ final class StatusItem: NSObject {
         refresh()
     }
 
+    func updateRunnerFrame(_ frame: Int) {
+        guard !wasHidden, drawing.placeholder == nil, drawing.runnerFrame != frame else { return }
+        drawing.runnerFrame = frame
+        drawing.setNeedsDisplay(drawing.renderer.runnerBounds.offsetBy(dx: drawing.leftPadding,
+            dy: (drawing.bounds.height - MenuBarRenderer.barHeight) / 2))
+    }
+
     private func refresh() {
         guard let button = item.button else { return }
         let appearance = button.effectiveAppearance
@@ -121,9 +136,13 @@ final class StatusItem: NSObject {
         let env = Environment(appearance: appearance.name, scale: scale)
         let hidden = hideWhenIdle && idle && !revealed
         let changed = !hidden && dsl.updateSegments(&drawing.segments, values: values, trends: trends)
-        guard changed || environment != env || wasHidden != hidden else { return }
+        let nextRunnerRGB = hidden ? nil : dsl.runnerRGB(values: values)
+        let runnerColorChanged = drawing.runnerRGB != nextRunnerRGB
+        let assetChanged = !hidden && drawing.renderer.refreshCustomAsset()
+        guard assetChanged || changed || runnerColorChanged || environment != env || wasHidden != hidden else { return }
         environment = env
         drawing.scale = scale
+        drawing.runnerRGB = nextRunnerRGB
         drawing.placeholder = hidden ? "·" : drawing.renderer.width * scale > 16384 ? "—" : nil
         let length = (drawing.placeholder == nil ? drawing.renderer.width : 12) + horizontalPadding
         if item.length != length { item.length = length }

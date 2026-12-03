@@ -1,13 +1,23 @@
+import Combine
 import AppKit
 import SwiftUI
 
 enum PanelPage: String, CaseIterable, Identifiable {
-    case metrics = "概览"
-    case ports = "端口"
-    case history = "历史"
-    case settings = "设置"
+    case metrics
+    case ports
+    case history
+    case settings
 
     var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .metrics: return L("概览")
+        case .ports: return L("端口")
+        case .history: return L("历史")
+        case .settings: return L("设置")
+        }
+    }
 
     var icon: String {
         switch self {
@@ -40,6 +50,7 @@ enum PanelPage: String, CaseIterable, Identifiable {
 @MainActor
 final class PreviewSampleModel: ObservableObject {
     @Published var frame: (values: [String: Double], trends: [String: [MetricPoint]]) = ([:], [:])
+    let runnerFrame = CurrentValueSubject<Int, Never>(0)
 }
 
 @MainActor
@@ -80,6 +91,7 @@ private struct PanelShellView: View {
 
     @Namespace private var tabNamespace
     @State private var hoveredTab: PanelPage?
+    @ObservedObject private var l10n = L10n.shared
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
@@ -87,7 +99,7 @@ private struct PanelShellView: View {
             headerBar
             Divider().opacity(0.6)
             if let issue = shell.issue, !issue.isEmpty, shell.page != .settings {
-                IssueBanner(message: issue, actionTitle: "查看设置") {
+                IssueBanner(message: issue, actionTitle: L("查看设置")) {
                     onSelectPage(.settings, false)
                 }
                 .padding(.horizontal, 10)
@@ -98,6 +110,7 @@ private struct PanelShellView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
         }
+        .id(l10n.revision)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .focusEffectDisabled()
     }
@@ -148,9 +161,10 @@ private struct PanelShellView: View {
                 Image(systemName: item.icon)
                     .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
                     .foregroundStyle(iconColor)
-                Text(item.rawValue)
+                Text(item.title)
                     .font(.system(size: 12, weight: selected ? .semibold : .medium))
                     .foregroundStyle(titleColor)
+                    .lineLimit(1)
                 if item == .settings && settings.dirty {
                     Circle()
                         .fill(Color.orange)
@@ -168,7 +182,7 @@ private struct PanelShellView: View {
         }
         .buttonStyle(.plain)
         .onHover { over in hoveredTab = over ? item : (hoveredTab == item ? nil : hoveredTab) }
-        .help("\(item.rawValue) (⌘\(item.shortcut.character))")
+        .help("\(item.title) (⌘\(item.shortcut.character))")
     }
 
     @ViewBuilder
@@ -268,7 +282,10 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }()
     private var host: NSHostingController<PanelShellView>?
 
+    private var runnerEnabled = false
+
     func configure(_ config: Config, issue: String?) {
+        runnerEnabled = config.menubar.runner.enabled
         let supported = Set(Config.Panel().cards + ["swap"])
         var seen = Set<String>()
         let selection = config.panel.cards.filter {
@@ -298,9 +315,13 @@ final class PanelController: NSObject, NSPopoverDelegate {
         if settings.runtimeIssue != issue { settings.runtimeIssue = issue }
     }
 
+    private var hasActiveModalOrFilePanel: Bool {
+        NSApp.modalWindow != nil || NSApp.windows.contains { $0 is NSOpenPanel && $0.isVisible }
+    }
+
     func checkIdleAutoClose() {
         guard popover.isShown, autoCloseIdleSeconds > 0 else { return }
-        if isRecordingHotkey || settings.dirty || ports.confirmation != nil || ports.waitingFor != nil
+        if isRecordingHotkey || hasActiveModalOrFilePanel || settings.dirty || ports.confirmation != nil || ports.waitingFor != nil
             || !(host?.view.window?.childWindows?.isEmpty ?? true) {
             lastInteractionAt = ProcessInfo.processInfo.systemUptime
             return
@@ -316,7 +337,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] _ in
-            guard let self, self.popover.isShown, self.closeOnClickOutside else { return }
+            guard let self, self.popover.isShown, self.closeOnClickOutside, !self.hasActiveModalOrFilePanel else { return }
             let pt = NSEvent.mouseLocation
             if let win = self.host?.view.window {
                 if win.frame.contains(pt) { return }
@@ -337,7 +358,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.popover.isShown, self.closeOnClickOutside else { return }
+                guard let self, self.popover.isShown, self.closeOnClickOutside, !self.hasActiveModalOrFilePanel else { return }
                 self.popover.performClose(nil)
             }
         }
@@ -376,6 +397,14 @@ final class PanelController: NSObject, NSPopoverDelegate {
     func updateLivePreview(values: [String: Double], trends: [String: [MetricPoint]], force: Bool = false) {
         guard force || showing(.settings) else { return }
         previewSamples.frame = (values, trends)
+        if !force && !runnerEnabled {
+            previewSamples.runnerFrame.send((previewSamples.runnerFrame.value + 1) % 60)
+        }
+    }
+
+    func updateRunnerFrame(_ frame: Int) {
+        guard showing(.settings) else { return }
+        previewSamples.runnerFrame.send(frame)
     }
 
     func showing(_ target: PanelPage) -> Bool { popover.isShown && shell.page == target }
