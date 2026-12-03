@@ -2,6 +2,7 @@ APP        := Ticker.app
 INSTALL_DIR ?= /Applications
 BIN        := .build/release/Ticker
 PLIST      := Resources/Info.plist
+I18N_TSV   := Resources/i18n.tsv
 CARGO      ?= cargo
 RUSTC      ?= rustc
 HARDWARE   := Sources/TickerHardware
@@ -52,8 +53,9 @@ hardware-check: hardware scripts
 
 bundle: build
 	@rm -rf $(APP)
-	@mkdir -p $(APP)/Contents/MacOS
+	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	@cp $(PLIST) $(APP)/Contents/Info.plist
+	@/usr/bin/compression_tool -encode -a lzma -i "$(I18N_TSV)" -o "$(APP)/Contents/Resources/i18n.xz"
 	@cp $(BIN) $(APP)/Contents/MacOS/Ticker
 	@# dyld binds imports from chained fixups. Keep debug symbols in the release dSYM.
 	@strip -N $(APP)/Contents/MacOS/Ticker
