@@ -57,7 +57,7 @@ enum TickerMeta {
         CardMeta(id: "network", title: "网络", subtitle: "实时下行与上行速率", icon: "network", tint: .cyan),
         CardMeta(id: "thermal", title: "温度与功耗", subtitle: "芯片各传感器温度与总计算功耗", icon: "thermometer.medium", tint: .orange),
         CardMeta(id: "fan", title: "风扇", subtitle: "转速与目标值（无风扇机型自动隐藏）", icon: "fan", tint: .mint),
-        CardMeta(id: "disk", title: "磁盘", subtitle: "可用容量与读写速率", icon: "internaldrive", tint: .gray),
+        CardMeta(id: "disk", title: "磁盘", subtitle: "可用容量（含可释放）与读写速率", icon: "internaldrive", tint: .gray),
         CardMeta(id: "battery", title: "电池", subtitle: "电量百分比与充放电功率", icon: "battery.75percent", tint: .green),
     ]
 
@@ -83,7 +83,7 @@ enum TickerMeta {
             MetricGroup(id: "thermal", title: "温度与功耗", icon: "thermometer.medium",
                         keys: ["temp.cpu", "temp.gpu", "temp.soc", "temp.ane", "power.total"]),
             MetricGroup(id: "disk", title: "磁盘", icon: "internaldrive",
-                        keys: ["disk.free", "disk.io", "disk.read", "disk.write"]),
+                        keys: ["disk.free", "disk.physicalFree", "disk.purgeable", "disk.total", "disk.io", "disk.read", "disk.write"]),
             MetricGroup(id: "battery", title: "电池", icon: "battery.75percent",
                         keys: ["battery.pct", "battery.watt"]),
             MetricGroup(id: "fan", title: "风扇", icon: "fan",
@@ -135,7 +135,8 @@ enum TickerMeta {
         "mem.compressed": 1.8e9, "mem.pressure": 1, "swap.used": 420e6, "swap.total": 2.0e9,
         "net.up": 148_000, "net.down": 2_450_000,
         "fan.rpm": 1850, "fan.min": 1200, "fan.max": 5800, "fan.target": 2000,
-        "disk.free": 186.4e9, "disk.io": 12.5e6, "disk.read": 8.2e6, "disk.write": 4.3e6,
+        "disk.free": 186.4e9, "disk.physicalFree": 142.0e9, "disk.purgeable": 44.4e9, "disk.total": 494.4e9,
+        "disk.io": 12.5e6, "disk.read": 8.2e6, "disk.write": 4.3e6,
         "battery.pct": 84, "battery.watt": -7.2,
     ]
 }

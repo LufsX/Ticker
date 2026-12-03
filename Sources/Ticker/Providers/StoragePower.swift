@@ -38,6 +38,9 @@ struct StoragePowerProvider {
     private var refreshedAt = 0.0
     private var previous: [UInt64: Counters] = [:]
     private var lastSample: Double?
+    private var cachedPurgeable = 0.0
+    private var lastPurgeableCheck = -Double.infinity
+    private var lastPurgeableFree = -Double.infinity
 
     init() {}
 
@@ -51,7 +54,28 @@ struct StoragePowerProvider {
         var values: [String: Double] = [:]
         var fs = statfs()
         if statfs("/", &fs) == 0 {
-            values["disk.free"] = Double(fs.f_bavail) * Double(fs.f_bsize)
+            let blockSize = Double(fs.f_bsize)
+            let physicalFree = Double(fs.f_bavail) * blockSize
+            let total = Double(fs.f_blocks) * blockSize
+            // Query macOS purgeable space via CacheDelete at most once per minute
+            // (or after a >= 256 MB shift with a 10s cooldown) to avoid XPC churn.
+            let elapsed = now - lastPurgeableCheck
+            let significantShift = abs(physicalFree - lastPurgeableFree) >= 256_000_000 && elapsed >= 10
+            if elapsed >= 60 || significantShift {
+                let url = URL(fileURLWithPath: "/")
+                if let important = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+                   important >= 0 {
+                    let available = max(physicalFree, min(total, Double(important)))
+                    cachedPurgeable = max(0, available - physicalFree)
+                }
+                lastPurgeableCheck = now
+                lastPurgeableFree = physicalFree
+            }
+            let available = min(total, physicalFree + cachedPurgeable)
+            values["disk.free"] = available
+            values["disk.physicalFree"] = physicalFree
+            values["disk.purgeable"] = max(0, available - physicalFree)
+            if total > 0 { values["disk.total"] = total }
         }
         guard let services else { return values }
         if services.battery != 0 {

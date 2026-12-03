@@ -13,7 +13,8 @@ enum MetricFormat {
         "swap.used": ("SWAP", "已用交换空间"), "swap.total": ("SWAP MAX", "交换空间总量"),
         "net.up": ("UP", "↑ 上行网速"), "net.down": ("DOWN", "↓ 下行网速"),
         "fan.rpm": ("FAN", "风扇转速"), "fan.min": ("FAN MIN", "最低风扇转速"), "fan.max": ("FAN MAX", "最高风扇转速"), "fan.target": ("FAN SET", "目标风扇转速"),
-        "disk.free": ("FREE", "可用磁盘空间"), "disk.io": ("I/O", "磁盘读写速率"), "disk.read": ("READ", "磁盘读取速率"), "disk.write": ("WRITE", "磁盘写入速率"),
+        "disk.free": ("FREE", "可用磁盘空间"), "disk.physicalFree": ("RAW", "直接剩余空间"), "disk.purgeable": ("PURGE", "可释放空间"), "disk.total": ("DISK", "磁盘总容量"),
+        "disk.io": ("I/O", "磁盘读写速率"), "disk.read": ("READ", "磁盘读取速率"), "disk.write": ("WRITE", "磁盘写入速率"),
         "battery.pct": ("BAT", "电池电量"), "battery.watt": ("BAT PWR", "电池功率")
     ]
     static func label(_ key: String) -> (caption: String, name: String) {
