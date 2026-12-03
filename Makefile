@@ -30,11 +30,13 @@ scripts:
 		--manifest-path "$(SCRIPTS)/Cargo.toml" --target-dir "$(SCRIPT_OUT)"
 
 build: hardware scripts
+	@# Retain the LTO object until SwiftPM has generated the release dSYM.
 	@# SwiftPM tracks changes to linker arguments, so include the archive digest in the symlink name.
 	@digest=$$("$(SCRIPT_BIN)" sha256 "$(RUST_LIB)") && \
 		archive="$(CURDIR)/$(RUST_OUT)/libticker_hardware-$$digest.a" && \
 		ln -sfn "release/libticker_hardware.a" "$$archive" && \
-		swift build -c release -Xlinker "$$archive" \
+		swift build -c release --experimental-lto-mode full -Xlinker "$$archive" \
+			-Xlinker -object_path_lto -Xlinker "$(TMPDIR)/Ticker-lto.o" \
 			--cache-path .build/cache --config-path .build/config --security-path .build/security --manifest-cache local
 	@printf 'built %s\n' "$(BIN)"
 
