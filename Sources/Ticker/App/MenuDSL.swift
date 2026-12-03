@@ -4,15 +4,17 @@ import Foundation
 struct MenuBarSegment: Hashable {
     var text: String
     var rgb: UInt32?
-    var sparkWidth = 0
     var heights: [Int] = []  // 0...10, in drawing order
+    var level = 0            // 0...100, normalized fill for bar/ring
 }
 
 struct MenuDSL {
     private enum Token: String { case value = "{v}", unit = "{u}", low = "{min}", high = "{max}" }
     private enum Part { case literal(String), token(Token) }
     private struct Item {
-        let key: String, parts: [Part], explicitUnit: Bool, implicitRateUnit: Bool, needsRange: Bool, width: Int
+        let key: String, parts: [Part], explicitUnit: Bool, implicitRateUnit: Bool, needsRange: Bool
+        let stacked: Bool
+        let graph: MenuBarGraph, width: Int
         let threshold: Config.Menu.Threshold?, colors: [UInt32?]
         let unit: String?
         var previous: (Double, Double, Double)?
@@ -54,12 +56,43 @@ struct MenuDSL {
                 let band = value >= t.crit ? 2 : value >= t.warn ? 1 : 0
                 if colors.indices.contains(band) { segment.rgb = colors[band] }
             }
-            if width > 0 {
-                segment.sparkWidth = width
-                segment.heights = MenuDSL.spark(points, width: width)
+            switch graph {
+            case .none: break
+            case .sparkline:
+                if width > 0 {
+                    segment.heights = MenuDSL.spark(points, width: width)
+                }
+            case .bar, .ring:
+                segment.level = MenuDSL.normalizedLevel(key: key, value: value)
             }
             return segment
         }
+    }
+
+    private static let totalMemory = Double(ProcessInfo.processInfo.physicalMemory)
+
+    private static func normalizedLevel(key: String, value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        let fraction: Double
+        if key == "cpu.usage" || key == "cpu.user" || key == "cpu.system"
+            || key == "gpu.usage" || key == "mem.pct" || key == "battery.pct"
+            || key == "battery.health" || key.hasPrefix("cpu.core.") {
+            fraction = value / 100
+        } else if key.hasPrefix("temp.") || key == "battery.temp" {
+            fraction = (value - 25) / 75
+        } else if key == "mem.used" || key == "mem.app" || key == "mem.wired"
+            || key == "mem.compressed" || key == "mem.physicalUsed" {
+            fraction = totalMemory > 0 ? value / totalMemory : 0
+        } else if key == "gpu.freq" {
+            fraction = value / 1500
+        } else if key.hasPrefix("cpu.freq") {
+            fraction = value / 4000
+        } else {
+            let scale = MenuBarRunner.metricScale(for: key)
+            let span = max(1e-6, scale.defaultMax - scale.defaultMin)
+            fraction = (abs(value) - scale.defaultMin) / span
+        }
+        return Int((min(1, max(0, fraction)) * 100).rounded())
     }
 
     private static let byteScale: [String: Double] = ["K/s": 1e3, "M/s": 1e6, "G/s": 1e9, "T/s": 1e12,
@@ -71,7 +104,6 @@ struct MenuDSL {
         case fixed(UInt32)
     }
 
-    private let stacked: Bool
     private var items: [Item]
     private let runnerMetric: String
     private let runnerThreshold: Config.Menu.Threshold?
@@ -89,7 +121,6 @@ struct MenuDSL {
     }
 
     init(_ config: Config.Menu) {
-        stacked = config.layout == "stacked"
         runnerMetric = config.runner.metric
         runnerThreshold = config.runner.enabled ? config.thresholds[config.runner.metric] : nil
         runnerColors = Self.parseColors(runnerThreshold)
@@ -122,11 +153,14 @@ struct MenuDSL {
             let threshold = config.thresholds[key]
             let colors = Self.parseColors(threshold)
             let rate = ["net.down", "net.up", "disk.io", "disk.read", "disk.write"].contains(key)
+            let graph = spec.resolvedGraph
             let w = spec.sparkWidth ?? 24
             return Item(key: key, parts: parts, explicitUnit: template.contains("{u}"),
                         implicitRateUnit: rate && !template.contains("{u}") && !template.contains("/s"),
                         needsRange: template.contains("{min}") || template.contains("{max}"),
-                        width: spec.sparkline == true ? Int(min(256, max(2, w.isFinite ? w.rounded() : 24))) : 0,
+                        stacked: spec.resolvedStacked(defaultLayout: config.layout),
+                        graph: graph,
+                        width: graph == .sparkline ? Int(min(256, max(2, w.isFinite ? w.rounded() : 24))) : 0,
                         threshold: threshold, colors: colors, unit: spec.unit)
         }
     }
@@ -161,9 +195,9 @@ struct MenuDSL {
             let key = items[i].key
             let segment: MenuBarSegment
             if let value = values[key], value.isFinite {
-                segment = items[i].segment(value, points: trends[key] ?? [], wholeDegrees: stacked)
+                segment = items[i].segment(value, points: trends[key] ?? [], wholeDegrees: items[i].stacked)
             } else {
-                segment = MenuBarSegment(text: "—", sparkWidth: items[i].width)
+                segment = MenuBarSegment(text: "—")
             }
             if result[i] != segment {
                 result[i] = segment
