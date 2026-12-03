@@ -154,6 +154,14 @@ final class L10n: ObservableObject {
         }
     }
 
+    static func batteryStateAxisTicks() -> [(Double, String)] {
+        switch resolved {
+        case .en: return [(0, "Battery"), (1, "Charge"), (2, "AC")]
+        case .zhHant: return [(0, "使用電池"), (1, "充電中"), (2, "電源供電")]
+        case .zhHans: return [(0, "使用电池"), (1, "充电中"), (2, "电源供电")]
+        }
+    }
+
     static func alertSummary(metricName: String, op: String, value: String, durationSeconds: Int) -> String {
         switch resolved {
         case .en:

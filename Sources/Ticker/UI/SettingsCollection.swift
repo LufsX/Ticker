@@ -187,14 +187,20 @@ struct MenuBarItemsEditor: View {
         .onChange(of: currentRows.count) { _, newCount in syncIDs(for: newCount) }
     }
 
+    private static func resolvedGraph(for row: Entry) -> MenuBarGraph {
+        if let raw = (row["graph"] as? String)?.lowercased(), let g = MenuBarGraph(rawValue: raw) { return g }
+        return (row["sparkline"] as? Bool) == true ? .sparkline : .none
+    }
+
     private func itemCard(_ i: Int, id rowID: UUID, row: Entry, total: Int) -> some View {
         let key = row["metric"] as? String ?? ""
         let info = MetricFormat.label(key)
         let expanded = expandedID == rowID
-        let hasSpark = row["sparkline"] as? Bool == true
+        let graph = Self.resolvedGraph(for: row)
         let template = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate
         let customLabel = row["label"] as? String
         let customUnit = row["unit"] as? String
+        let customLayout = (row["layout"] as? String)?.lowercased()
         let customWeight = ((row["fontWeight"] as? String)?.lowercased()).flatMap(MenuBarFontWeight.init(rawValue:))
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -219,13 +225,16 @@ struct MenuBarItemsEditor: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         StatusPill(text: template, color: .secondary)
+                        if let customLayout, customLayout == "single" || customLayout == "stacked" {
+                            StatusPill(text: customLayout == "stacked" ? L("双行") : L("单行"), color: .orange)
+                        }
                         if let customUnit { StatusPill(text: customUnit, color: .blue) }
                         if let customWeight { StatusPill(text: customWeight.title, color: .indigo) }
                         if let customLabel {
                             StatusPill(text: customLabel.isEmpty ? L("无标签") : customLabel, color: .teal)
                         }
-                        if hasSpark {
-                            StatusPill(text: L("曲线"), color: .purple)
+                        if graph != .none {
+                            StatusPill(text: graph.title, color: .purple)
                         }
                         Spacer(minLength: 4)
                     }
@@ -346,33 +355,59 @@ struct MenuBarItemsEditor: View {
                 }
             }
 
-            if isStacked {
-                FormRow(L("底部标签"), width: labelWidth) {
-                    if row["label"] != nil {
-                        TextField(L("留空隐藏"), text: Binding(
-                            get: { row["label"] as? String ?? "" },
-                            set: { text in mutate(at: i) { $0["label"] = text } }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11.5))
-                    } else {
-                        Text(MetricFormat.isNetworkRate(key) ? L("默认：合并网速") : L("默认：%@", labelMeta.caption))
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                        Spacer(minLength: 4)
-                    }
-                    Toggle("", isOn: Binding(
-                        get: { row["label"] != nil },
-                        set: { enabled in
-                            withAnimation(PanelMotion.quick(reduced: reduced)) {
-                                mutate(at: i) { $0["label"] = enabled ? labelMeta.caption : nil }
+            let customLayout = (row["layout"] as? String)?.lowercased()
+            let itemIsStacked = customLayout == "stacked" ? true : (customLayout == "single" ? false : isStacked)
+
+            VStack(alignment: .leading, spacing: 0) {
+                FormRow(L("布局样式"), width: labelWidth) {
+                    HStack(spacing: 4) {
+                        let choices: [(value: String?, title: String)] = [
+                            (nil, L("跟随全局")),
+                            ("single", L("单行")),
+                            ("stacked", L("双行"))
+                        ]
+                        ForEach(Array(choices.enumerated()), id: \.offset) { _, choice in
+                            let active = (choice.value == nil && customLayout != "single" && customLayout != "stacked")
+                                || (choice.value != nil && customLayout == choice.value)
+                            FilterChipButton(title: choice.title, active: active, compact: true) {
+                                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                    mutate(at: i) { $0["layout"] = choice.value }
+                                }
                             }
                         }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .accessibilityLabel(L("自定义底部标签"))
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                StagedDisclosure(isExpanded: itemIsStacked) {
+                    FormRow(L("底部标签"), width: labelWidth) {
+                        if row["label"] != nil {
+                            TextField(L("留空隐藏"), text: Binding(
+                                get: { row["label"] as? String ?? "" },
+                                set: { text in mutate(at: i) { $0["label"] = text } }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5))
+                        } else {
+                            Text(MetricFormat.isNetworkRate(key) ? L("默认：合并网速") : L("默认：%@", labelMeta.caption))
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                            Spacer(minLength: 4)
+                        }
+                        Toggle("", isOn: Binding(
+                            get: { row["label"] != nil },
+                            set: { enabled in
+                                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                    mutate(at: i) { $0["label"] = enabled ? labelMeta.caption : nil }
+                                }
+                            }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .accessibilityLabel(L("自定义底部标签"))
+                    }
+                    .padding(.top, 9)
                 }
             }
 
@@ -428,33 +463,38 @@ struct MenuBarItemsEditor: View {
                 Spacer(minLength: 0)
             }
 
-            FormRow(L("迷你曲线"), width: labelWidth) {
-                let sparkOn = row["sparkline"] as? Bool == true
-                if sparkOn {
-                    let widthVal = row["sparkWidth"] as? Double ?? 24.0
-                    Slider(value: Binding(
-                        get: { min(64, max(8, widthVal)) },
-                        set: { v in mutate(at: i) { $0["sparkWidth"] = v.rounded() } }
-                    ), in: 8...64, step: 2)
-                    .frame(width: 84)
-                    Text("\(Int(widthVal.rounded())) pt")
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 34, alignment: .trailing)
-                }
-                Spacer(minLength: 4)
-                Toggle("", isOn: Binding(
-                    get: { sparkOn },
-                    set: { on in
-                        withAnimation(PanelMotion.quick(reduced: reduced)) {
-                            mutate(at: i) { $0["sparkline"] = on }
+            VStack(alignment: .leading, spacing: 0) {
+                let graph = Self.resolvedGraph(for: row)
+                FormRow(L("微图表"), width: labelWidth) {
+                    HStack(spacing: 4) {
+                        ForEach(MenuBarGraph.allCases) { option in
+                            FilterChipButton(title: option.title, active: graph == option, compact: true) {
+                                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                    mutate(at: i) { entry in
+                                        entry["graph"] = option == .none ? nil : option.rawValue
+                                        entry["sparkline"] = option == .sparkline
+                                    }
+                                }
+                            }
                         }
                     }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .accessibilityLabel(L("显示迷你曲线"))
+                    Spacer(minLength: 0)
+                }
+
+                StagedDisclosure(isExpanded: graph == .sparkline) {
+                    FormRow(L("曲线宽度"), width: labelWidth) {
+                        let widthVal = row["sparkWidth"] as? Double ?? 24.0
+                        SmoothSlider(value: Binding(
+                            get: { min(64, max(8, widthVal)) },
+                            set: { v in mutate(at: i) { $0["sparkWidth"] = v.rounded() } }
+                        ), range: 8...64, step: 2)
+                        Text("\(Int(widthVal.rounded())) pt")
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 36, alignment: .trailing)
+                    }
+                    .padding(.top, 6)
+                }
             }
         }
     }

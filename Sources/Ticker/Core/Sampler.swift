@@ -261,7 +261,7 @@ final class Sampler {
             runnerPausedByThreshold = false
         }
         trendKeys = Array(Set(config.menubar.items.compactMap { item in
-            item.sparkline == true || item.displayTemplate.contains("{min}") || item.displayTemplate.contains("{max}") ? item.metric : nil
+            item.resolvedGraph == .sparkline || item.displayTemplate.contains("{min}") || item.displayTemplate.contains("{max}") ? item.metric : nil
         }))
         store.configureHistory(windows: config.panel.curveWindow)
         DispatchQueue.main.async { self.onConfig?(config, issue) }

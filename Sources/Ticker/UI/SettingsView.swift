@@ -434,6 +434,8 @@ final class SettingsDraft: ObservableObject {
                     template: entry["template"] as? String,
                     sparkline: entry["sparkline"] as? Bool,
                     sparkWidth: (entry["sparkWidth"] as? NSNumber)?.doubleValue,
+                    graph: entry["graph"] as? String,
+                    layout: entry["layout"] as? String,
                     label: entry["label"] as? String,
                     fontName: entry["fontName"] as? String,
                     fontSize: (entry["fontSize"] as? NSNumber)?.doubleValue,
@@ -2155,7 +2157,7 @@ private final class MenuBarPreviewCache: ObservableObject {
             }
         }
         var activeTrends = trends
-        for item in config.items where item.sparkline == true {
+        for item in config.items where item.resolvedGraph == .sparkline {
             if (activeTrends[item.metric]?.count ?? 0) < 2 {
                 let base = mergedValues[item.metric] ?? 40
                 let pattern: [Double] = [0.65, 0.78, 0.72, 0.90, 0.84, 1.05, 0.96, 1.0]

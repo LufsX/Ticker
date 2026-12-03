@@ -51,9 +51,13 @@ struct InitLabels {
     energy_counters: CfObject,
     cpu_stats: CfObject,
     complex_states: CfObject,
+    gpu_stats: CfObject,
+    gpu_states: CfObject,
+    gpuph: CfObject,
     efficiency: CfObject,
     performance: CfObject,
     idle: CfObject,
+    off: CfObject,
     nanojoules: CfObject,
     microjoules: CfObject,
     microjoules_unicode: CfObject,
@@ -74,9 +78,13 @@ impl InitLabels {
             energy_counters: CfObject::string(c"Energy Counters")?,
             cpu_stats: CfObject::string(c"CPU Stats")?,
             complex_states: CfObject::string(c"CPU Complex Performance States")?,
+            gpu_stats: CfObject::string(c"GPU Stats")?,
+            gpu_states: CfObject::string(c"GPU Performance States")?,
+            gpuph: CfObject::string(c"GPUPH")?,
             efficiency: CfObject::string(c"ECPU")?,
             performance: CfObject::string(c"PCPU")?,
             idle: CfObject::string(c"IDLE")?,
+            off: CfObject::string(c"OFF")?,
             nanojoules: CfObject::string(c"nJ")?,
             microjoules: CfObject::string(c"uJ")?,
             microjoules_unicode: CfObject::string(c"µJ")?,
@@ -95,6 +103,7 @@ enum SlotKind {
     PmpAne,
     Efficiency,
     Performance,
+    GpuFreq,
 }
 
 #[derive(Clone, Copy)]
@@ -158,6 +167,13 @@ fn classify(
                 return SlotKind::Performance;
             }
         }
+        if has_freq
+            && labels.gpu_stats.equals(group)
+            && subgroup_fn.is_some_and(|sg| labels.gpu_states.equals(sg(channel)))
+            && labels.gpuph.equals(name)
+        {
+            return SlotKind::GpuFreq;
+        }
     }
     SlotKind::Unknown
 }
@@ -203,7 +219,7 @@ impl FreqTable {
         }
     }
 
-    fn load(pmgr: Option<&IoService>, key: &CStr) -> Self {
+    fn load(pmgr: Option<&IoService>, key: &CStr, skip_zero: bool) -> Self {
         let mut out = Self::empty();
         let Some(pmgr) = pmgr else { return out };
         let Some(key_obj) = CfObject::string(key) else {
@@ -221,22 +237,30 @@ impl FreqTable {
                 return out;
             }
             let count = (byte_len / 8) as usize;
-            if count > MAX_PSTATES {
-                return out;
-            }
             let bytes = CFDataGetBytePtr(data.as_ref());
             if bytes.is_null() {
                 return out;
             }
+            if !skip_zero && count > MAX_PSTATES {
+                return out;
+            }
+            let mut len = 0usize;
             for i in 0..count {
                 let hz = u32::from_le(bytes.add(i * 8).cast::<u32>().read_unaligned());
                 let mhz = (hz as f64 / 1e6) as f32;
                 if mhz < 1.0 {
+                    if skip_zero {
+                        continue;
+                    }
                     return Self::empty();
                 }
-                out.mhz[i] = mhz;
+                if len >= MAX_PSTATES {
+                    break;
+                }
+                out.mhz[len] = mhz;
+                len += 1;
             }
-            out.len = count as u8;
+            out.len = len as u8;
         }
         out
     }
@@ -246,24 +270,41 @@ impl FreqTable {
 struct Frequency {
     weighted_mhz: f64,
     ticks: f64,
+    seen_off: bool,
 }
 
 impl Frequency {
-    fn add(&mut self, api: &FrequencyApi, idle: &CfObject, channel: CfRef, table: &FreqTable) {
+    fn add(
+        &mut self,
+        api: &FrequencyApi,
+        idle: &CfObject,
+        gpu_off: Option<&CfObject>,
+        channel: CfRef,
+        table: &FreqTable,
+    ) {
         if table.len == 0 {
             return;
         }
         unsafe {
             let count = (api.count)(channel);
-            if count <= 1
-                || (count - 1) as usize != usize::from(table.len)
-                || !idle.equals((api.state)(channel, 0))
-            {
+            if count <= 1 {
                 return;
             }
+            let table_end = 1 + c_int::from(table.len);
+            if gpu_off.is_none() && count != table_end {
+                return;
+            }
+            let state = (api.state)(channel, 0);
+            if !gpu_off.is_some_and(|off| off.equals(state)) && !idle.equals(state) {
+                return;
+            }
+            if gpu_off.is_some() && (api.residency)(channel, 0) > 0 {
+                self.seen_off = true;
+            }
+            let limit = count.min(table_end);
             let mut sum_ticks = 0.0;
             let mut sum_weighted = 0.0;
-            for index in 1..count {
+            for index in 1..limit {
                 let ticks = (api.residency)(channel, index);
                 if ticks < 0 {
                     return;
@@ -280,6 +321,17 @@ impl Frequency {
     #[inline]
     fn mhz(&self) -> f64 {
         self.weighted_mhz / self.ticks
+    }
+
+    #[inline]
+    fn gpu_mhz(&self) -> f64 {
+        if self.ticks > 0.0 {
+            self.weighted_mhz / self.ticks
+        } else if self.seen_off {
+            0.0
+        } else {
+            f64::NAN
+        }
     }
 }
 
@@ -325,9 +377,11 @@ struct Report {
     channels: CfObject,
     channels_key: CfObject,
     idle_key: CfObject,
+    off_key: CfObject,
     slots: RawBuf<Slot>,
     e_table: FreqTable,
     p_table: FreqTable,
+    gpu_table: FreqTable,
     api: RuntimeApi,
     // Drop all objects obtained through IOReport before closing its library.
     _library: Library,
@@ -440,20 +494,23 @@ impl Report {
             };
 
             let pmgr = IoService::name_matching(c"pmgr");
-            let e_table = FreqTable::load(pmgr.as_ref(), c"voltage-states1-sram");
-            let p_table = FreqTable::load(pmgr.as_ref(), c"voltage-states5-sram");
+            let e_table = FreqTable::load(pmgr.as_ref(), c"voltage-states1-sram", false);
+            let p_table = FreqTable::load(pmgr.as_ref(), c"voltage-states5-sram", false);
+            let gpu_table = FreqTable::load(pmgr.as_ref(), c"voltage-states9", true);
             drop(pmgr);
 
-            let InitLabels { channels: channels_key, idle: idle_key, .. } = labels;
+            let InitLabels { channels: channels_key, idle: idle_key, off: off_key, .. } = labels;
             Some(Self {
                 previous: None,
                 subscription,
                 channels,
                 channels_key,
                 idle_key,
+                off_key,
                 slots,
                 e_table,
                 p_table,
+                gpu_table,
                 api: RuntimeApi {
                     sample,
                     delta,
@@ -486,7 +543,7 @@ impl Report {
             .find(|s| s.driver_id == drv && s.channel_id == cid)
     }
 
-    fn read(&mut self, out: &mut [f64; 6]) {
+    fn read(&mut self, out: &mut [f64; 7]) {
         let current = unsafe {
             CfObject::from_owned((self.api.sample)(
                 self.subscription.as_ref(),
@@ -519,6 +576,7 @@ impl Report {
         };
         let mut efficiency = Frequency::default();
         let mut performance = Frequency::default();
+        let mut gpu_freq = Frequency::default();
         let mut pmp_ane = f64::NAN;
         let count = unsafe { CFArrayGetCount(channels) } as usize;
         for index in 0..count {
@@ -548,12 +606,23 @@ impl Report {
                 }
                 SlotKind::Efficiency => {
                     if let Some(api) = &self.api.frequency {
-                        efficiency.add(api, &self.idle_key, channel, &self.e_table);
+                        efficiency.add(api, &self.idle_key, None, channel, &self.e_table);
                     }
                 }
                 SlotKind::Performance => {
                     if let Some(api) = &self.api.frequency {
-                        performance.add(api, &self.idle_key, channel, &self.p_table);
+                        performance.add(api, &self.idle_key, None, channel, &self.p_table);
+                    }
+                }
+                SlotKind::GpuFreq => {
+                    if let Some(api) = &self.api.frequency {
+                        gpu_freq.add(
+                            api,
+                            &self.idle_key,
+                            Some(&self.off_key),
+                            channel,
+                            &self.gpu_table,
+                        );
                     }
                 }
                 SlotKind::Unknown => {}
@@ -564,6 +633,7 @@ impl Report {
         }
         out[3] = efficiency.mhz();
         out[4] = performance.mhz();
+        out[6] = gpu_freq.gpu_mhz();
     }
 }
 
@@ -580,13 +650,13 @@ pub extern "C" fn ticker_report_create() -> *mut TickerReport {
     })
 }
 
-/// Writes `[cpu_mw, gpu_mw, ane_mw, e_mhz, p_mhz, gpu_percent]` to `out[0..6]`.
+/// Writes `[cpu_mw, gpu_mw, ane_mw, e_mhz, p_mhz, gpu_percent, gpu_mhz]` to `out[0..7]`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ticker_report_read(handle: *mut TickerReport, out: *mut f64) {
     if out.is_null() {
         return;
     }
-    let mut values = [f64::NAN; 6];
+    let mut values = [f64::NAN; 7];
     if let Some(handle) = unsafe { handle.as_mut() } {
         if let Some(gpu) = &handle.gpu {
             values[5] = gpu.usage();
@@ -595,7 +665,7 @@ pub unsafe extern "C" fn ticker_report_read(handle: *mut TickerReport, out: *mut
             report.read(&mut values);
         }
     }
-    unsafe { slice::from_raw_parts_mut(out, 6).copy_from_slice(&values) };
+    unsafe { slice::from_raw_parts_mut(out, 7).copy_from_slice(&values) };
 }
 
 #[unsafe(no_mangle)]

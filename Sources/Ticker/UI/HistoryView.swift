@@ -113,11 +113,8 @@ struct HistoryView: View {
                         } label: {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24, height: 22)
-                                .background(SegmentSurface(radius: 6))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TickerButtonStyle())
                         .help(L("导出当前历史数据为 CSV"))
                     }
                     if barLayout == .inline {
@@ -167,8 +164,18 @@ struct HistoryView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     windowButtons(expand: false)
-                        .padding(2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
                 }
+                .mask(
+                    HStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 10)
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 14)
+                    }
+                )
                 .onChange(of: model.window) { _, next in
                     withAnimation(PanelMotion.quick(reduced: reduced)) {
                         proxy.scrollTo(next, anchor: .center)
@@ -251,9 +258,21 @@ private struct AxisScale {
     let max: Double
     let ticks: [(value: Double, label: String)]
 
+    static func isDiscreteMetric(_ key: String) -> Bool {
+        key == "mem.pressure" || key == "battery.state"
+    }
+
     static func make(key: String, low: Double, high: Double) -> AxisScale {
         if key == "mem.pressure" {
             return AxisScale(min: 1, max: 4, ticks: L10n.pressureAxisTicks())
+        }
+        if key == "battery.state" {
+            return AxisScale(min: 0, max: 2, ticks: L10n.batteryStateAxisTicks())
+        }
+
+        // Load average (dimensionless)
+        if key == "cpu.load1" || key == "cpu.load5" || key == "cpu.load15" {
+            return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "", minTop: 2, hardMax: nil)
         }
 
         // Signed battery wattage: anchor to 0 when single-sided, keep 0 on an exact gridline when crossing.
@@ -273,7 +292,7 @@ private struct AxisScale {
         }
 
         // Percentage metrics (0% .. 100%)
-        if key == "cpu.usage" || key == "gpu.usage" || key == "mem.pct" || key == "battery.pct" || key == "battery.health" || key.hasPrefix("cpu.core.") {
+        if key == "cpu.usage" || key == "cpu.user" || key == "cpu.system" || key == "gpu.usage" || key == "mem.pct" || key == "battery.pct" || key == "battery.health" || key.hasPrefix("cpu.core.") {
             if key == "battery.health" {
                 return banded(low: low, high: high, unitScale: 1, unit: "%", minSpan: 4, hardMin: 0, hardMax: 105)
             }
@@ -289,6 +308,12 @@ private struct AxisScale {
         }
         if key == "battery.time" {
             return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "m", minTop: 60, hardMax: nil)
+        }
+        if key == "battery.adapter" {
+            return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "W", minTop: 20, hardMax: nil)
+        }
+        if key == "battery.maxCap" || key == "battery.designCap" {
+            return banded(low: low, high: high, unitScale: 1, unit: "mAh", minSpan: 100, hardMin: 0, hardMax: nil)
         }
 
         // Non-negative compute power metrics
@@ -321,8 +346,8 @@ private struct AxisScale {
             return banded(low: low, high: high, unitScale: 1, unit: "°C", minSpan: 4, hardMin: 0, hardMax: nil)
         }
 
-        // CPU frequency (MHz)
-        if key.hasPrefix("cpu.freq") {
+        // CPU / GPU frequency (MHz)
+        if key.hasPrefix("cpu.freq") || key == "gpu.freq" {
             if low <= high * 0.25 {
                 return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "MHz", minTop: 500, hardMax: nil)
             }
@@ -670,7 +695,7 @@ private struct HistoryPlot: View {
             let maxLabelWidth = axis.ticks.reduce(CGFloat(28)) { acc, tick in
                 max(acc, HistoryTextMetrics.axisLabelWidth(tick.label))
             }
-            let geom = ChartGeometry(axisWidth: min(max(maxLabelWidth, 30), 68))
+            let geom = ChartGeometry(axisWidth: min(max(maxLabelWidth, 30), 76))
 
             let spanSeconds = max(0, Int((last.timestamp - first.timestamp).rounded()))
             let isSparse = seconds > 60 && samples.count >= 2 && Double(spanSeconds) < Double(seconds) * 0.6
@@ -748,9 +773,10 @@ private struct HistoryPlot: View {
         let plotBottom = geom.padTop + plotHeight
         let areaBaselineY = axis.min < 0 ? geom.y(0, height: size.height, axis: axis) : plotBottom
         let renderSamples = prepareRenderSeries(samples: samples, plotWidth: plotWidth, span: effectiveSpan)
+        let renderSecondary = snapshot.secondaryPoints.isEmpty ? [] : prepareRenderSeries(samples: snapshot.secondaryPoints, plotWidth: plotWidth, span: effectiveSpan)
         let xTicks = TimeAxisFormat.ticks(end: snapshot.timestamp, wallEnd: snapshot.wallTimestamp,
                                           span: effectiveSpan, plotWidth: plotWidth)
-        let isDiscrete = key == "mem.pressure"
+        let isDiscrete = AxisScale.isDiscreteMetric(key)
 
         return Canvas { context, _ in
             // 1. Vertical time gridlines + X-axis labels
@@ -898,35 +924,75 @@ private struct HistoryPlot: View {
             }
             flushSegment()
 
-            let gradient = Gradient(colors: [tint.opacity(0.20), tint.opacity(0.01)])
+            let hasSecondary = !renderSecondary.isEmpty
+            let gradient = Gradient(colors: [tint.opacity(hasSecondary ? 0.16 : 0.20), tint.opacity(0.01)])
             context.fill(areaPath, with: .linearGradient(gradient, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
             if !envelopeFill.isEmpty {
-                context.fill(envelopeFill, with: .color(tint.opacity(0.16)))
-                context.stroke(envelopeEdges, with: .color(tint.opacity(0.24)), lineWidth: 0.5)
+                context.fill(envelopeFill, with: .color(tint.opacity(hasSecondary ? 0.09 : 0.15)))
+                context.stroke(envelopeEdges, with: .color(tint.opacity(hasSecondary ? 0.17 : 0.24)), lineWidth: 0.5)
             }
             if !isolatedBars.isEmpty {
                 context.stroke(isolatedBars, with: .color(tint.opacity(0.45)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
             }
 
-            // 5. Subtle average reference line (helps visually gauge above/below-trend intervals)
+            // 5. Subtle average reference line (pill label drawn on top after curves so it never collides)
+            var avgLineY: CGFloat? = nil
             if !isDiscrete && axis.max > axis.min && averageValue.isFinite {
                 let avgY = geom.y(averageValue, height: size.height, axis: axis)
                 if avgY > geom.padTop + 6 && avgY < plotBottom - 6 {
                     var avgLine = Path()
                     avgLine.move(to: CGPoint(x: plotLeft, y: avgY))
                     avgLine.addLine(to: CGPoint(x: plotRight, y: avgY))
-                    context.stroke(avgLine, with: .color(tint.opacity(0.36)), style: StrokeStyle(lineWidth: 0.9, dash: [4, 3]))
-                    let tagY = avgY > geom.padTop + 14 ? avgY - 7 : avgY + 7
-                    let avgTag = Text(L("均值"))
-                        .font(.system(size: 8.5, weight: .medium))
-                        .foregroundStyle(tint.opacity(0.8))
-                    context.draw(avgTag, at: CGPoint(x: plotRight - 2, y: tagY), anchor: .trailing)
+                    context.stroke(avgLine, with: .color(tint.opacity(0.34)), style: StrokeStyle(lineWidth: 0.9, dash: [4, 3]))
+                    avgLineY = avgY
                 }
             }
 
             context.stroke(strokePath, with: .color(tint), style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
             if !isolatedDots.isEmpty {
                 context.fill(isolatedDots, with: .color(tint))
+            }
+
+            // 5b. Combined secondary series (e.g. cpu.system overlaid on cpu.usage)
+            if hasSecondary {
+                var secStroke = Path()
+                var secArea = Path()
+                var secDots = Path()
+                var secRun: [CGPoint] = []
+                var secSeg: Int?
+                func flushSecondary() {
+                    guard let first = secRun.first else { return }
+                    if secRun.count == 1 {
+                        secDots.addEllipse(in: CGRect(x: first.x - 2, y: first.y - 2, width: 4, height: 4))
+                    } else {
+                        ChartCurve.append(secRun, baseline: areaBaselineY, stroke: &secStroke, area: &secArea)
+                    }
+                    secRun.removeAll(keepingCapacity: true)
+                }
+                for rp in renderSecondary {
+                    let pt = CGPoint(
+                        x: geom.x(rp.timestamp, width: size.width, end: snapshot.timestamp, span: effectiveSpan),
+                        y: geom.y(rp.value, height: size.height, axis: axis)
+                    )
+                    if secSeg != nil && secSeg != rp.segment { flushSecondary() }
+                    secRun.append(pt)
+                    secSeg = rp.segment
+                }
+                flushSecondary()
+
+                let secColor = Color.red
+                let secGrad = Gradient(colors: [secColor.opacity(0.20), secColor.opacity(0.02)])
+                context.fill(secArea, with: .linearGradient(secGrad, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
+                context.stroke(secStroke, with: .color(secColor), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                if !secDots.isEmpty { context.fill(secDots, with: .color(secColor)) }
+                if let tail = renderSecondary.last {
+                    let endPt = CGPoint(
+                        x: geom.x(tail.timestamp, width: size.width, end: snapshot.timestamp, span: effectiveSpan),
+                        y: geom.y(tail.value, height: size.height, axis: axis)
+                    )
+                    context.fill(Path(ellipseIn: CGRect(x: endPt.x - 3.5, y: endPt.y - 3.5, width: 7, height: 7)), with: .color(secColor.opacity(0.20)))
+                    context.fill(Path(ellipseIn: CGRect(x: endPt.x - 2, y: endPt.y - 2, width: 4, height: 4)), with: .color(secColor))
+                }
             }
 
             // 6. Crisp latest-point indicator
@@ -937,6 +1003,24 @@ private struct HistoryPlot: View {
                 )
                 context.fill(Path(ellipseIn: CGRect(x: endPt.x - 4.5, y: endPt.y - 4.5, width: 9, height: 9)), with: .color(tint.opacity(0.20)))
                 context.fill(Path(ellipseIn: CGRect(x: endPt.x - 2.4, y: endPt.y - 2.4, width: 4.8, height: 4.8)), with: .color(tint))
+            }
+
+            // 7. Frosted pill tag for the average reference line (anchored left, clear of the live tail)
+            if let avgY = avgLineY {
+                let avgText = context.resolve(
+                    Text(L("均值"))
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(tint.opacity(0.92))
+                )
+                let textSize = avgText.measure(in: CGSize(width: 80, height: 16))
+                let pillW = textSize.width + 8
+                let pillH = textSize.height + 3
+                let pillY = avgY > geom.padTop + pillH + 3 ? avgY - pillH - 2 : avgY + 2
+                let pillRect = CGRect(x: plotLeft + 3, y: pillY, width: pillW, height: pillH)
+                let pillPath = Path(roundedRect: pillRect, cornerRadius: pillH / 2)
+                context.fill(pillPath, with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.9)))
+                context.stroke(pillPath, with: .color(tint.opacity(0.28)), lineWidth: 0.6)
+                context.draw(avgText, at: CGPoint(x: pillRect.midX, y: pillRect.midY), anchor: .center)
             }
         }
     }
@@ -1034,6 +1118,7 @@ private struct HistoryPlot: View {
         var body: some View {
             let samples = snapshot.points
             let hoverPoint = hoverFraction.flatMap { nearestSample(at: $0, samples: samples) }
+            let hoverSecondary = hoverFraction.flatMap { nearestSample(at: $0, samples: snapshot.secondaryPoints) }
             let activeSample = hoverPoint ?? last
             let ageSeconds = max(0, Int((snapshot.timestamp - activeSample.timestamp).rounded()))
 
@@ -1084,7 +1169,7 @@ private struct HistoryPlot: View {
                                                 context.stroke(hGuide, with: .color(tint.opacity(0.24)), style: StrokeStyle(lineWidth: 0.85, dash: [2.5, 2.5]))
 
                                                 // Bucket min–max vertical range highlight
-                                                if hoverPoint.hasSpread && key != "mem.pressure" {
+                                                if hoverPoint.hasSpread && !AxisScale.isDiscreteMetric(key) {
                                                     let hiY = geom.y(hoverPoint.max, height: size.height, axis: axis)
                                                     let loY = geom.y(hoverPoint.min, height: size.height, axis: axis)
                                                     var rangeBar = Path()
@@ -1096,14 +1181,22 @@ private struct HistoryPlot: View {
                                                 // Point ring + core
                                                 context.fill(Path(ellipseIn: CGRect(x: pos.x - 6, y: pos.y - 6, width: 12, height: 12)), with: .color(tint.opacity(0.22)))
                                                 context.fill(Path(ellipseIn: CGRect(x: pos.x - 3.2, y: pos.y - 3.2, width: 6.4, height: 6.4)), with: .color(tint))
+
+                                                if let secPt = hoverSecondary {
+                                                    let secPos = geom.position(secPt, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan)
+                                                    context.fill(Path(ellipseIn: CGRect(x: secPos.x - 4.5, y: secPos.y - 4.5, width: 9, height: 9)), with: .color(Color.red.opacity(0.22)))
+                                                    context.fill(Path(ellipseIn: CGRect(x: secPos.x - 2.4, y: secPos.y - 2.4, width: 4.8, height: 4.8)), with: .color(Color.red))
+                                                }
                                             }
                                             .allowsHitTesting(false)
 
-                                            hoverCallout(for: hoverPoint)
+                                            let showSpread = hoverPoint.hasSpread && !AxisScale.isDiscreteMetric(key)
+                                            let showSecondary = key == "cpu.usage" && hoverSecondary != nil
+                                            hoverCallout(for: hoverPoint, secondary: hoverSecondary)
                                                 .fixedSize()
                                                 .position(calloutPosition(for: pos, plotLeft: geom.plotLeft, plotWidth: plotWidth,
                                                                           plotTop: geom.padTop, plotBottom: plotBottom,
-                                                                          hasSpread: hoverPoint.hasSpread && key != "mem.pressure"))
+                                                                          hasSpread: showSpread, hasSecondary: showSecondary))
                                                 .allowsHitTesting(false)
                                         }
                                     }
@@ -1134,7 +1227,27 @@ private struct HistoryPlot: View {
                         )
 
                         HStack(spacing: 8) {
-                            if hasAnySpread && key != "mem.pressure" {
+                            if key == "cpu.usage" && !snapshot.secondaryPoints.isEmpty {
+                                HStack(spacing: 7) {
+                                    HStack(spacing: 3) {
+                                        Circle().fill(Color.red).frame(width: 5.5, height: 5.5)
+                                        Text(L("系统"))
+                                    }
+                                    HStack(spacing: 3) {
+                                        Circle().fill(tint).frame(width: 5.5, height: 5.5)
+                                        Text(L("用户"))
+                                    }
+                                    if hasAnySpread {
+                                        HStack(spacing: 3) {
+                                            RoundedRectangle(cornerRadius: 1.5)
+                                                .fill(tint.opacity(0.24))
+                                                .frame(width: 9, height: 5.5)
+                                            Text(L("峰谷"))
+                                        }
+                                    }
+                                }
+                                .foregroundStyle(.secondary)
+                            } else if hasAnySpread && !AxisScale.isDiscreteMetric(key) {
                                 HStack(spacing: 4) {
                                     RoundedRectangle(cornerRadius: 1.5)
                                         .fill(tint.opacity(0.28))
@@ -1157,15 +1270,16 @@ private struct HistoryPlot: View {
             .monospacedDigit()
         }
 
-        private func hoverCallout(for point: MetricPoint) -> some View {
-            let showSpread = point.hasSpread && key != "mem.pressure"
+        private func hoverCallout(for point: MetricPoint, secondary: MetricPoint?) -> some View {
+            let discrete = AxisScale.isDiscreteMetric(key)
+            let showSpread = point.hasSpread && !discrete
             let timeText = TimeAxisFormat.hoverTime(pointTimestamp: point.timestamp, snapshot: snapshot, effectiveSpan: effectiveSpan)
             return VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(MetricFormat.display(key, point.value))
                         .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(.primary)
-                    if key != "mem.pressure" && averageValue.isFinite {
+                    if !discrete && averageValue.isFinite {
                         let diff = point.value - averageValue
                         if abs(diff) > max(1e-6, abs(averageValue) * 0.015) {
                             Text(diff > 0 ? L("高于均值") : L("低于均值"))
@@ -1173,6 +1287,22 @@ private struct HistoryPlot: View {
                                 .foregroundStyle(diff > 0 ? tint : .secondary)
                         }
                     }
+                }
+                if key == "cpu.usage", let secondary {
+                    let sys = min(point.value, max(0, secondary.value))
+                    let usr = max(0, point.value - sys)
+                    HStack(spacing: 6) {
+                        HStack(spacing: 3) {
+                            Circle().fill(Color.red).frame(width: 5, height: 5)
+                            Text("\(L("系统")) \(Int(sys.rounded()))%")
+                        }
+                        HStack(spacing: 3) {
+                            Circle().fill(tint).frame(width: 5, height: 5)
+                            Text("\(L("用户")) \(Int(usr.rounded()))%")
+                        }
+                    }
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
                 }
                 if showSpread {
                     Text(L("范围 %@ – %@", MetricFormat.display(key, point.min), MetricFormat.display(key, point.max)))
@@ -1197,14 +1327,16 @@ private struct HistoryPlot: View {
         }
 
         private func calloutPosition(for pos: CGPoint, plotLeft: CGFloat, plotWidth: CGFloat,
-                                     plotTop: CGFloat, plotBottom: CGFloat, hasSpread: Bool) -> CGPoint {
-            let estWidth: CGFloat = hasSpread ? 148 : 114
-            let estHeight: CGFloat = hasSpread ? 48 : 35
-            let onLeft = pos.x > plotLeft + plotWidth * 0.56
-            let rawX = onLeft ? pos.x - estWidth * 0.5 - 10 : pos.x + estWidth * 0.5 + 10
-            let clampedX = min(max(rawX, plotLeft + estWidth * 0.5 + 2), plotLeft + plotWidth - estWidth * 0.5 - 2)
-            let rawY = pos.y < plotTop + estHeight + 10 ? pos.y + estHeight * 0.5 + 10 : pos.y - estHeight * 0.5 - 8
-            let clampedY = min(max(rawY, plotTop + estHeight * 0.5 + 2), plotBottom - estHeight * 0.5 - 2)
+                                     plotTop: CGFloat, plotBottom: CGFloat,
+                                     hasSpread: Bool, hasSecondary: Bool) -> CGPoint {
+            let extraLines = (hasSpread ? 1 : 0) + (hasSecondary ? 1 : 0)
+            let estWidth: CGFloat = (hasSpread || hasSecondary) ? 148 : 114
+            let estHeight: CGFloat = 36 + CGFloat(extraLines) * 14
+            let onLeft = pos.x > plotLeft + plotWidth * 0.54
+            let rawX = onLeft ? pos.x - estWidth * 0.5 - 12 : pos.x + estWidth * 0.5 + 12
+            let clampedX = min(max(rawX, plotLeft + estWidth * 0.5 + 3), plotLeft + plotWidth - estWidth * 0.5 - 3)
+            let rawY = pos.y < plotTop + estHeight + 12 ? pos.y + estHeight * 0.5 + 12 : pos.y - estHeight * 0.5 - 10
+            let clampedY = min(max(rawY, plotTop + estHeight * 0.5 + 3), plotBottom - estHeight * 0.5 - 3)
             return CGPoint(x: clampedX, y: clampedY)
         }
 
@@ -1248,6 +1380,7 @@ private struct HistoryStatTile: View {
     var accent: Color = .primary
     var highlighted = false
     var dotColor: Color?
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2.5) {
@@ -1277,6 +1410,7 @@ private struct HistoryStatTile: View {
             RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                 .strokeBorder(highlighted ? accent.opacity(0.4) : Color.primary.opacity(0.09), lineWidth: 0.75)
         )
+        .animation(PanelMotion.quick(reduced: reduced), value: highlighted)
     }
 }
 

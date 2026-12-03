@@ -38,6 +38,24 @@ enum MenuBarFontWeight: String, CaseIterable, Identifiable {
     }
 }
 
+enum MenuBarGraph: String, CaseIterable, Identifiable {
+    case none
+    case sparkline
+    case bar
+    case ring
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .none: return L("无")
+        case .sparkline: return L("折线")
+        case .bar: return L("柱条")
+        case .ring: return L("圆环")
+        }
+    }
+}
+
 struct Config: Codable {
     struct Sampling: Codable {
         static let minimumInterval = 0.25
@@ -63,7 +81,23 @@ struct Config: Codable {
             var metric: String
             var template: String? = nil
             var sparkline: Bool?, sparkWidth: Double?
+            var graph: String? = nil
+            var layout: String? = nil
             var label: String?, fontName: String?, fontSize: Double?, fontWeight: String?, unit: String?
+
+            var resolvedGraph: MenuBarGraph {
+                if let graph, let parsed = MenuBarGraph(rawValue: graph.lowercased()) { return parsed }
+                return sparkline == true ? .sparkline : .none
+            }
+
+            func resolvedStacked(defaultLayout: String) -> Bool {
+                if let layout {
+                    let low = layout.lowercased()
+                    if low == "stacked" { return true }
+                    if low == "single" { return false }
+                }
+                return defaultLayout == "stacked"
+            }
 
             var displayTemplate: String {
                 guard let template else { return MetricFormat.menuTemplate(for: metric) }
@@ -94,7 +128,7 @@ struct Config: Codable {
         var runner = Runner()
     }
     struct Panel: Codable {
-        var width = 320.0, cards = ["cpu", "gpu", "memory", "network", "thermal", "disk", "battery", "fan"], hiddenCards: [String] = [], curveWindow = [60, 300, 3600]
+        var width = 320.0, cards = ["cpu", "gpu", "memory", "network", "thermal", "disk", "battery", "bluetooth", "fan"], hiddenCards: [String] = [], curveWindow = [60, 300, 3600]
         var persistHistory = false
         var closeOnClickOutside = true
         var autoCloseIdleSeconds = 60.0
@@ -265,6 +299,8 @@ final class ConfigFile {
             try check(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), "菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。")
             try check(item.fontSize.map { (6...16).contains($0) } ?? true, "项目字号须为 6 至 16 点。")
             try check(item.fontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "项目字重须为 light、regular、medium、semibold、bold 或 heavy。")
+            try check(item.graph.map { MenuBarGraph(rawValue: $0.lowercased()) != nil } ?? true, "微图表类型须为 none、sparkline、bar 或 ring。")
+            try check(item.layout.map { ["single", "stacked"].contains($0.lowercased()) } ?? true, "项目布局须为 single 或 stacked。")
             if let u = item.unit, !MetricFormat.unitChoices(for: item.metric).contains(u) {
                 throw Problem(message: L("%@ 的显示单位无效。", MetricFormat.label(item.metric).name))
             }
@@ -303,7 +339,7 @@ final class ConfigFile {
         check(menu, "menubar.", "layout font separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle runner")
         check(menu?["font"], "menubar.font.", "name size weight")
         check(menu?["runner"], "menubar.runner.", "enabled style metric position minValue maxValue pauseBelowMin customPath template color")
-        for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth label fontName fontSize fontWeight unit") }
+        for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth graph layout label fontName fontSize fontWeight unit") }
         for (key, value) in menu?["thresholds"] as? [String: Any] ?? [:] { check(value, "menubar.thresholds." + key + ".", "warn crit colors") }
         for rule in object["alerts"] as? [Any] ?? [] { check(rule, "alerts.", "metric op value for action cooldown notifyRecovery sound") }
     }

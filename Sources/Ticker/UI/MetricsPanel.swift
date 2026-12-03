@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 
+private let overviewExtrasQueue = DispatchQueue(label: "com.ticker.overview-extras", qos: .utility)
+
 final class PanelModel: ObservableObject {
     private static let collapsedKey = "ticker.panel.collapsedCards"
     @Published var snapshot: PanelSnapshot? {
@@ -38,7 +40,9 @@ struct MetricsPanel: View {
     let onOpenSettings: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var bluetoothDevices: [BluetoothDeviceBattery] = []
     private var snapshot: PanelSnapshot? { model.snapshot }
+    private var extrasTick: Int { Int((snapshot?.timestamp ?? 0) / 5) }
 
     var body: some View {
         ScrollView {
@@ -49,6 +53,27 @@ struct MetricsPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.system(size: 12))
+        .onAppear { refreshBluetoothIfNeeded() }
+        .onChange(of: extrasTick) { _, _ in refreshBluetoothIfNeeded() }
+        .onChange(of: cards) { _, _ in refreshBluetoothIfNeeded() }
+    }
+
+    private func refreshBluetoothIfNeeded() {
+        guard cards.contains("bluetooth") else {
+            if !bluetoothDevices.isEmpty {
+                withAnimation(PanelMotion.snappy(reduced: reduced)) { bluetoothDevices = [] }
+            }
+            return
+        }
+        overviewExtrasQueue.async {
+            let list = OverviewExtras.scanBluetoothBatteries()
+            DispatchQueue.main.async {
+                guard bluetoothDevices != list else { return }
+                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                    bluetoothDevices = list
+                }
+            }
+        }
     }
 
     private var contentView: AnyView {
@@ -75,8 +100,36 @@ struct MetricsPanel: View {
 
     @ViewBuilder
     private func cardSection(_ card: String) -> some View {
-        if let reading = headline(for: card) {
+        if card == "bluetooth" {
+            if !bluetoothDevices.isEmpty {
+                bluetoothCard(devices: bluetoothDevices)
+            }
+        } else if let reading = headline(for: card) {
             metricCard(card, value: reading.value, hero: reading.text, heroColor: reading.tint)
+        }
+    }
+
+    private func bluetoothCard(devices: [BluetoothDeviceBattery]) -> some View {
+        let meta = TickerMeta.card("bluetooth")
+        let collapsed = model.collapsedCards.contains("bluetooth")
+        let minPct = devices.map(\.minPercent).min() ?? 100
+        let heroColor: Color = minPct <= 20 ? .red : (minPct <= 40 ? .orange : .green)
+        return SurfaceCard(padding: 8, cornerRadius: 10) {
+            VStack(alignment: .leading, spacing: collapsed ? 0 : 6) {
+                MetricCardHeader(meta: meta, hero: "\(minPct)%", heroColor: heroColor, collapsed: collapsed) {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed("bluetooth") }
+                }
+                StagedDisclosure(isExpanded: !collapsed) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(devices) { device in
+                            BluetoothDeviceRow(device: device)
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 2)
+                }
+            }
+            .animation(PanelMotion.snappy(reduced: reduced), value: collapsed)
         }
     }
 
@@ -118,13 +171,9 @@ struct MetricsPanel: View {
     private func metricCard(_ id: String, value: Double?, hero: String?, heroColor: Color) -> some View {
         let meta = TickerMeta.card(id)
         let collapsed = model.collapsedCards.contains(id)
-        let processAction: (() -> Void)? = id == "cpu"
-            ? { onInspectProcesses(.cpu) }
-            : (id == "memory" ? { onInspectProcesses(.memory) } : nil)
         return SurfaceCard(padding: 8, cornerRadius: 10) {
             VStack(alignment: .leading, spacing: collapsed ? 0 : 6) {
-                MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed,
-                                 quickAction: processAction) {
+                MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed) {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed(id) }
                 }
 
@@ -132,7 +181,8 @@ struct MetricsPanel: View {
                     VStack(alignment: .leading, spacing: 2) {
                         MetricCardRows(card: id, value: value, heroColor: heroColor, snapshot: snapshot,
                                        coreKeys: model.coreKeys, cards: cards, matchedMetric: matchedMetric,
-                                       metricNamespace: metricNamespace, onInspectMetric: onInspectMetric)
+                                       metricNamespace: metricNamespace, onInspectMetric: onInspectMetric,
+                                       onInspectProcesses: onInspectProcesses)
                     }
                 }
             }
@@ -152,17 +202,39 @@ private struct MetricCardRows: View {
     let matchedMetric: String?
     let metricNamespace: Namespace.ID
     let onInspectMetric: (String) -> Void
+    let onInspectProcesses: (ProcessSort) -> Void
 
     var body: AnyView {
         switch card {
         case "cpu":
             return AnyView(Group {
-                if let usage = value {
+                if let user = snapshot?.values["cpu.user"], let sys = snapshot?.values["cpu.system"] {
+                    SegmentedProgressBar(
+                        segments: [
+                            ProgressBarSegment(fraction: sys / 100, color: .red),
+                            ProgressBarSegment(fraction: user / 100, color: .blue)
+                        ],
+                        height: 4.5
+                    )
+                    .padding(.horizontal, 6)
+                    CPUSummaryStrip(system: sys, user: user, uptimeSeconds: OverviewExtras.systemUptimeSeconds())
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 2)
+                } else if let usage = value {
                     MiniProgressBar(fraction: usage / 100, tint: heroColor, height: 4.5)
                         .padding(.horizontal, 6)
                         .padding(.bottom, 3)
                 }
-                metricRow("cpu.usage", label: L("总占用率"), percent: true, tint: heroColor)
+                metricRow("cpu.usage", label: L("总占用率"), percent: true,
+                          tint: snapshot?.recent["cpu.system"]?.isEmpty == false ? .blue : heroColor,
+                          overlayKey: "cpu.system", overlayTint: .red)
+                if let l1 = snapshot?.values["cpu.load1"],
+                   let l5 = snapshot?.values["cpu.load5"],
+                   let l15 = snapshot?.values["cpu.load15"] {
+                    LoadAverageRow(l1: l1, l5: l5, l15: l15) {
+                        onInspectMetric("cpu.load1")
+                    }
+                }
                 detailRows([
                     ("cpu.freq.p", "性能核频率"),
                     ("cpu.freq.e", "能效核频率"),
@@ -175,6 +247,11 @@ private struct MetricCardRows: View {
                         .padding(.horizontal, 6)
                         .padding(.top, 4)
                 }
+                OverviewDivider()
+                    .padding(.top, 4)
+                CardFooterActionRow(title: L("查看 CPU 占用排行"), icon: "list.bullet.indent") {
+                    onInspectProcesses(.cpu)
+                }
             })
         case "gpu":
             return AnyView(Group {
@@ -184,18 +261,37 @@ private struct MetricCardRows: View {
                         .padding(.bottom, 3)
                 }
                 metricRow("gpu.usage", label: L("图形占用"), percent: true, tint: heroColor)
+                detailRow("gpu.freq", label: L("GPU 频率"))
                 metricRow("gpu.power", label: L("GPU 功耗"), tint: .purple)
                 detailRow("ane.power", label: L("神经引擎功耗"))
             })
         case "memory":
             return AnyView(Group {
-                if let pct = value {
+                if let total = snapshot?.values["mem.total"], total > 0,
+                   snapshot?.values["mem.app"] != nil || snapshot?.values["mem.wired"] != nil || snapshot?.values["mem.compressed"] != nil {
+                    let app = snapshot?.values["mem.app"] ?? 0
+                    let wired = snapshot?.values["mem.wired"] ?? 0
+                    let comp = snapshot?.values["mem.compressed"] ?? 0
+                    SegmentedProgressBar(
+                        segments: [
+                            ProgressBarSegment(fraction: app / total, color: .teal),
+                            ProgressBarSegment(fraction: wired / total, color: .orange),
+                            ProgressBarSegment(fraction: comp / total, color: .purple)
+                        ],
+                        height: 4.5
+                    )
+                    .padding(.horizontal, 6)
+                    MemoryLegendStrip()
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 2)
+                } else if let pct = value {
                     MiniProgressBar(fraction: pct / 100, tint: heroColor, height: 4.5)
                         .padding(.horizontal, 6)
                         .padding(.bottom, 3)
                 }
                 metricRow("mem.used", label: L("已用内存"), tint: .teal)
                 detailRows([
+                    ("mem.app", "应用内存"),
                     ("mem.wired", "固定内存"),
                     ("mem.compressed", "压缩内存")
                 ])
@@ -207,6 +303,11 @@ private struct MetricCardRows: View {
                 }
                 if !cards.contains("swap") {
                     metricRow("swap.used", label: L("交换空间"), tint: .indigo)
+                }
+                OverviewDivider()
+                    .padding(.top, 2)
+                CardFooterActionRow(title: L("查看内存占用排行"), icon: "list.bullet.indent") {
+                    onInspectProcesses(.memory)
                 }
             })
         case "swap":
@@ -223,7 +324,6 @@ private struct MetricCardRows: View {
                     ("net.sessionUp", "本次累计上行")
                 ])
                 ActiveNetworkRow(tick: Int((snapshot?.timestamp ?? 0) / 5))
-                    .padding(.horizontal, 6)
             })
         case "thermal":
             return AnyView(Group {
@@ -234,6 +334,9 @@ private struct MetricCardRows: View {
                     ("temp.ane", "神经引擎"),
                     ("power.total", "总计算功耗")
                 ])
+                OverviewDivider()
+                    .padding(.top, 2)
+                AllSensorsDisclosure(tick: Int((snapshot?.timestamp ?? 0) / 5))
             })
         case "fan":
             return AnyView(Group {
@@ -262,6 +365,7 @@ private struct MetricCardRows: View {
                     ("disk.read", "读取速率"),
                     ("disk.write", "写入速率")
                 ])
+                MountedVolumesStrip(tick: Int((snapshot?.timestamp ?? 0) / 5))
             })
         case "battery":
             return AnyView(Group {
@@ -271,8 +375,12 @@ private struct MetricCardRows: View {
                         .padding(.bottom, 3)
                 }
                 if let state = snapshot?.values["battery.state"] {
-                    BatteryStatusStrip(state: Int(state.rounded()), minutes: snapshot?.values["battery.time"])
-                        .padding(.horizontal, 6)
+                    BatteryStatusStrip(
+                        state: Int(state.rounded()),
+                        minutes: snapshot?.values["battery.time"],
+                        adapterWatts: snapshot?.values["battery.adapter"]
+                    )
+                    .padding(.horizontal, 6)
                 }
                 metricRow("battery.pct", label: L("剩余电量"), percent: true, tint: heroColor)
                 detailRows([
@@ -281,17 +389,35 @@ private struct MetricCardRows: View {
                     ("battery.cycles", "循环次数"),
                     ("battery.temp", "电池温度")
                 ])
+                if let maxCap = snapshot?.values["battery.maxCap"],
+                   let designCap = snapshot?.values["battery.designCap"],
+                   maxCap > 0, designCap > 0 {
+                    HStack(spacing: 6) {
+                        Text(L("最大容量"))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        Text("\(Int(maxCap.rounded())) / \(Int(designCap.rounded())) mAh")
+                            .font(.system(size: 11.5))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3.5)
+                }
             })
         default: return AnyView(EmptyView())
         }
     }
 
-    private func metricRow(_ key: String, label: String, percent: Bool = false, tint: Color) -> some View {
+    private func metricRow(_ key: String, label: String, percent: Bool = false, tint: Color,
+                           overlayKey: String? = nil, overlayTint: Color = .red) -> some View {
         InteractiveMetricRow(
             metricKey: key,
             label: label,
             value: snapshot?.values[key].map { MetricFormat.display(key, $0) },
             points: snapshot?.recent[key],
+            overlayPoints: overlayKey.flatMap { snapshot?.recent[$0] },
+            overlayTint: overlayTint,
             end: snapshot?.timestamp ?? 0,
             percent: percent,
             tint: tint,
@@ -382,6 +508,7 @@ private struct CoreGridCanvas: View, Equatable {
 private struct BatteryStatusStrip: View {
     let state: Int
     let minutes: Double?
+    var adapterWatts: Double? = nil
 
     var body: some View {
         let info: (text: String, color: Color) = {
@@ -400,9 +527,334 @@ private struct BatteryStatusStrip: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            if let w = adapterWatts, w > 0 {
+                StatusPill(text: "\(Int(w.rounded()))W", color: .blue)
+            }
         }
         .padding(.vertical, 1)
+    }
+}
+
+private struct LegendDot: View {
+    let color: Color
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 3.5) {
+            Circle()
+                .fill(color)
+                .frame(width: 5.5, height: 5.5)
+            Text(text)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+    }
+}
+
+private struct CPUSummaryStrip: View {
+    let system: Double
+    let user: Double
+    let uptimeSeconds: Int
+
+    var body: some View {
+        HStack(spacing: 8) {
+            LegendDot(color: .red, text: "\(L("系统")) \(Int(system.rounded()))%")
+            LegendDot(color: .blue, text: "\(L("用户")) \(Int(user.rounded()))%")
+            Spacer(minLength: 4)
+            Text(L("运行 %@", L10n.duration(uptimeSeconds)))
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .padding(.top, 1.5)
+    }
+}
+
+private struct MemoryLegendStrip: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            LegendDot(color: .teal, text: L("应用"))
+            LegendDot(color: .orange, text: L("固定"))
+            LegendDot(color: .purple, text: L("压缩"))
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 1.5)
+    }
+}
+
+private struct LoadAverageRow: View {
+    let l1: Double
+    let l5: Double
+    let l15: Double
+    let onTap: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 6) {
+                Text(L("平均负载"))
+                    .foregroundStyle(.secondary)
+                if hovered {
+                    Image(systemName: "chart.xyaxis.line")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                        .transition(.opacity)
+                }
+                Spacer(minLength: 4)
+                Text(String(format: "%.2f · %.2f · %.2f", l1, l5, l15))
+                    .font(.system(size: 11.5))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
+            )
+            .animation(.easeOut(duration: 0.12), value: hovered)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(L("点击查看「%@」历史曲线", L("1 分钟负载")))
+    }
+}
+
+private struct MountedVolumesStrip: View {
+    let tick: Int
+    @State private var volumes: [MountedVolumeInfo] = []
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            StagedDisclosure(isExpanded: !volumes.isEmpty) {
+                VStack(alignment: .leading, spacing: 4) {
+                    OverviewDivider()
+                        .padding(.top, 2)
+                    Text(L("外接卷"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 6)
+                        .padding(.top, 2)
+                    ForEach(volumes) { vol in
+                        MountedVolumeRow(volume: vol)
+                            .padding(.horizontal, 6)
+                    }
+                }
+            }
+        }
+        .onAppear { reload() }
+        .onChange(of: tick) { _, _ in reload() }
+    }
+
+    private func reload() {
+        overviewExtrasQueue.async {
+            let list = OverviewExtras.mountedSecondaryVolumes()
+            DispatchQueue.main.async {
+                guard volumes != list else { return }
+                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                    volumes = list
+                }
+            }
+        }
+    }
+}
+
+private struct MountedVolumeRow: View {
+    let volume: MountedVolumeInfo
+    @State private var hovered = false
+
+    var body: some View {
+        let tint: Color = volume.usedFraction >= 0.90 ? .red : (volume.usedFraction >= 0.80 ? .orange : .secondary)
+        Button {
+            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: volume.path)
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Image(systemName: volume.isInternal ? "internaldrive" : "externaldrive")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Text(volume.name)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("\(L("可用 %@", MetricFormat.display("disk.free", volume.available))) / \(MetricFormat.display("disk.total", volume.total))")
+                        .font(.system(size: 10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                MiniProgressBar(fraction: volume.usedFraction, tint: tint, height: 3)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .cardSurface(
+                radius: 7,
+                fill: hovered ? Color.primary.opacity(0.06) : Color.primary.opacity(0.03),
+                stroke: Color.primary.opacity(hovered ? 0.11 : 0.06),
+                lineWidth: 0.5
+            )
+            .animation(.easeOut(duration: 0.12), value: hovered)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(L("在访达中显示"))
+    }
+}
+
+private struct AllSensorsDisclosure: View {
+    let tick: Int
+    @State private var expanded = false
+    @State private var sensors: [ThermalSensorReading] = []
+    @State private var loaded = false
+    @State private var hovered = false
+    @State private var scanner: OverviewThermalScanner?
+    @State private var pendingScan: DispatchWorkItem?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Text(L("全部传感器"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(hovered ? .primary : .secondary)
+                    if loaded && !sensors.isEmpty {
+                        Text("\(sensors.count)")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
+                    Spacer(minLength: 4)
+                }
+                .padding(.vertical, 4)
+                .padding(.horizontal, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
+                )
+                .animation(.easeOut(duration: 0.12), value: hovered)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
+
+            StagedDisclosure(isExpanded: expanded) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !loaded {
+                        Text(L("正在读取传感器…"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
+                            .padding(.vertical, 4)
+                    } else if sensors.isEmpty {
+                        Text(L("暂无额外传感器"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
+                            .padding(.vertical, 4)
+                    } else {
+                        let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
+                            ForEach(sensors) { reading in
+                                HStack(spacing: 4) {
+                                    Text(reading.name)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 2)
+                                    Text(String(format: "%.0f°", reading.celsius))
+                                        .font(.system(size: 10, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(TickerMeta.temperatureColor(reading.celsius))
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .cardSurface(radius: 7, fill: Color.primary.opacity(0.03), stroke: Color.primary.opacity(0.06), lineWidth: 0.5)
+                .padding(.horizontal, 6)
+                .padding(.top, 4)
+            }
+        }
+        .onAppear { if expanded { startReading() } }
+        .onDisappear { stopReading() }
+        .onChange(of: expanded) { _, isNowOpen in
+            if isNowOpen { startReading() } else { stopReading() }
+        }
+        .onChange(of: tick) { _, _ in reload() }
+    }
+
+    private func startReading() {
+        if scanner == nil { scanner = OverviewThermalScanner() }
+        reload()
+    }
+
+    private func stopReading() {
+        pendingScan?.cancel()
+        pendingScan = nil
+        scanner = nil
+    }
+
+    private func reload() {
+        guard let scanner, pendingScan == nil else { return }
+        let work = DispatchWorkItem {
+            let list = scanner.scan()
+            DispatchQueue.main.async {
+                guard self.scanner === scanner else { return }
+                pendingScan = nil
+                if sensors != list { sensors = list }
+                if !loaded { loaded = true }
+            }
+        }
+        pendingScan = work
+        overviewExtrasQueue.async(execute: work)
+    }
+}
+
+private struct BluetoothDeviceRow: View {
+    let device: BluetoothDeviceBattery
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: device.icon)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 15)
+            Text(device.name)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            HStack(spacing: 4) {
+                ForEach(Array(device.parts.enumerated()), id: \.offset) { _, part in
+                    let color: Color = part.percent <= 20 ? .red : (part.percent <= 40 ? .orange : .green)
+                    let text = part.label.map { "\($0) \(part.percent)%" } ?? "\(part.percent)%"
+                    StatusPill(text: text, color: color)
+                }
+            }
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -410,47 +862,132 @@ private struct ActiveNetworkRow: View {
     let tick: Int
     @State private var info: ActiveNetworkInfo?
     @State private var copied = false
+    @State private var ipHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        Group {
-            if let info {
-                HStack(spacing: 6) {
-                    Text(info.interface)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    if info.vpnActive {
-                        StatusPill(text: "VPN", color: .indigo)
-                    }
-                    Spacer(minLength: 4)
-                    Button {
-                        let pb = NSPasteboard.general
-                        pb.clearContents()
-                        pb.setString(info.ip, forType: .string)
-                        copied = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(info.ip)
-                                .font(.system(size: 11, design: .monospaced))
+        VStack(alignment: .leading, spacing: 0) {
+            StagedDisclosure(isExpanded: info != nil) {
+                if let info {
+                    VStack(alignment: .leading, spacing: 0) {
+                        OverviewDivider()
+                            .padding(.top, 2)
+                        HStack(spacing: 6) {
+                            Text(info.interface)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(.secondary)
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(copied ? Color.green : Color.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            if info.vpnActive {
+                                StatusPill(text: "VPN", color: .indigo)
+                                    .transition(reduced ? .opacity : .opacity.combined(with: .scale(scale: 0.9)))
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                let pb = NSPasteboard.general
+                                pb.clearContents()
+                                pb.setString(info.ip, forType: .string)
+                                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                    copied = true
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(info.ip)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(ipHovered ? .primary : .secondary)
+                                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(copied ? Color.green : (ipHovered ? Color.primary : Color.secondary))
+                                        .contentTransition(.symbolEffect(.replace))
+                                }
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(ipHovered ? Color.primary.opacity(0.06) : Color.clear)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.trailing, -5)
+                            .onHover { hovering in
+                                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                    ipHovered = hovering
+                                }
+                            }
+                            .help(copied ? L("已复制") : L("复制本机 IP"))
                         }
+                        .padding(.horizontal, 6)
+                        .padding(.top, 4)
+                        .animation(PanelMotion.snappy(reduced: reduced), value: info.vpnActive)
                     }
-                    .buttonStyle(.plain)
-                    .help(copied ? L("已复制") : L("复制本机 IP"))
                 }
-                .padding(.top, 1)
             }
         }
-        .onAppear { info = NetworkProvider.activeInterfaceInfo() }
+        .onAppear { reload() }
         .onChange(of: tick) { _, _ in
-            copied = false
-            info = NetworkProvider.activeInterfaceInfo()
+            if copied {
+                withAnimation(PanelMotion.quick(reduced: reduced)) { copied = false }
+            }
+            reload()
         }
+    }
+
+    private func reload() {
+        overviewExtrasQueue.async {
+            let next = NetworkProvider.activeInterfaceInfo()
+            DispatchQueue.main.async {
+                guard info != next else { return }
+                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                    info = next
+                }
+            }
+        }
+    }
+}
+
+private struct OverviewDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.06))
+            .frame(height: 0.5)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+    }
+}
+
+private struct CardFooterActionRow: View {
+    let title: String
+    let icon: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(hovered ? Color.accentColor : .secondary)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(hovered ? Color.accentColor : .secondary)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(hovered ? Color.accentColor.opacity(0.9) : Color.secondary.opacity(0.55))
+                    .offset(x: hovered ? 1.5 : 0)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(hovered ? Color.accentColor.opacity(0.09) : Color.clear)
+            )
+            .animation(.easeOut(duration: 0.12), value: hovered)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
     }
 }
 
@@ -480,6 +1017,7 @@ private struct PressureMetricRow: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
             )
+            .animation(.easeOut(duration: 0.12), value: hovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -493,62 +1031,39 @@ private struct MetricCardHeader: View {
     let hero: String?
     let heroColor: Color
     let collapsed: Bool
-    var quickAction: (() -> Void)? = nil
     let toggle: () -> Void
     @State private var hovered = false
-    @State private var quickHovered = false
 
     var body: some View {
-        HStack(spacing: 6) {
-            Button(action: toggle) {
-                HStack(spacing: 7) {
-                    SectionIconBadge(icon: meta.icon, tint: meta.tint)
-                    Text(meta.title)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Spacer(minLength: 4)
-                    if let hero {
-                        Text(hero)
-                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(heroColor)
-                    }
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(hovered ? .secondary : .tertiary)
-                        .rotationEffect(.degrees(collapsed ? -90 : 0))
+        Button(action: toggle) {
+            HStack(spacing: 7) {
+                SectionIconBadge(icon: meta.icon, tint: meta.tint)
+                Text(meta.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                if let hero {
+                    Text(hero)
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(heroColor)
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
-                )
-                .contentShape(Rectangle())
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(hovered ? .secondary : .tertiary)
+                    .rotationEffect(.degrees(collapsed ? -90 : 0))
             }
-            .buttonStyle(.plain)
-            .onHover { hovered = $0 }
-
-            if let quickAction {
-                Button(action: quickAction) {
-                    Image(systemName: "list.bullet.indent")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(quickHovered ? Color.accentColor : .secondary)
-                        .frame(width: 24, height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(quickHovered ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.045))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(quickHovered ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.07), lineWidth: 0.5)
-                        )
-                }
-                .buttonStyle(.plain)
-                .onHover { quickHovered = $0 }
-                .help(L("查看占用最高的进程"))
-            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
+            )
+            .animation(.easeOut(duration: 0.12), value: hovered)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
     }
 }
 
@@ -557,6 +1072,8 @@ private struct InteractiveMetricRow: View {
     let label: String
     let value: String?
     let points: [MetricPoint]?
+    var overlayPoints: [MetricPoint]? = nil
+    var overlayTint: Color = .red
     let end: Double
     let percent: Bool
     let tint: Color
@@ -591,13 +1108,15 @@ private struct InteractiveMetricRow: View {
                 if let points, !points.isEmpty {
                     let banded = metricKey.hasPrefix("temp.") || metricKey == "mem.used" || metricKey == "disk.free"
                     if isMatched && !reduced {
-                        AreaSparkline(points: points, end: end, percentage: percent, banded: banded, tint: tint)
+                        AreaSparkline(points: points, overlayPoints: overlayPoints, overlayTint: overlayTint,
+                                      end: end, percentage: percent, banded: banded, tint: tint)
                             .equatable()
                             .frame(width: 60, height: 17)
                             .matchedGeometryEffect(id: "metric-plot-\(metricKey)", in: metricNamespace)
                             .accessibilityHidden(true)
                     } else {
-                        AreaSparkline(points: points, end: end, percentage: percent, banded: banded, tint: tint)
+                        AreaSparkline(points: points, overlayPoints: overlayPoints, overlayTint: overlayTint,
+                                      end: end, percentage: percent, banded: banded, tint: tint)
                             .equatable()
                             .frame(width: 60, height: 17)
                             .accessibilityHidden(true)
@@ -622,6 +1141,7 @@ private struct InteractiveMetricRow: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
             )
+            .animation(.easeOut(duration: 0.12), value: hovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -632,6 +1152,8 @@ private struct InteractiveMetricRow: View {
 
 private struct AreaSparkline: View, Equatable {
     let points: [MetricPoint]
+    var overlayPoints: [MetricPoint]? = nil
+    var overlayTint: Color = .red
     let end: Double
     let percentage: Bool
     let banded: Bool
@@ -642,9 +1164,13 @@ private struct AreaSparkline: View, Equatable {
             && lhs.percentage == rhs.percentage
             && lhs.banded == rhs.banded
             && lhs.tint == rhs.tint
+            && lhs.overlayTint == rhs.overlayTint
             && lhs.points.count == rhs.points.count
             && lhs.points.last?.timestamp == rhs.points.last?.timestamp
             && lhs.points.last?.value == rhs.points.last?.value
+            && lhs.overlayPoints?.count == rhs.overlayPoints?.count
+            && lhs.overlayPoints?.last?.timestamp == rhs.overlayPoints?.last?.timestamp
+            && lhs.overlayPoints?.last?.value == rhs.overlayPoints?.last?.value
     }
 
     var body: some View {
@@ -681,37 +1207,47 @@ private struct AreaSparkline: View, Equatable {
             let usableH = max(1, size.height - pad * 2)
             let usableW = max(1, size.width - pad * 2)
 
-            var strokePath = Path()
-            var area = Path()
-            var run: [CGPoint] = []
-            run.reserveCapacity(points.count)
-            var previousSegment: Int?
-            var latestPoint: CGPoint?
+            func drawSeries(_ series: [MetricPoint], color: Color, lineWidth: CGFloat, fillAlpha: Double, showHalo: Bool) {
+                var strokePath = Path()
+                var area = Path()
+                var run: [CGPoint] = []
+                run.reserveCapacity(series.count)
+                var previousSegment: Int?
+                var latestPoint: CGPoint?
 
-            func flushRun() {
-                ChartCurve.append(run, baseline: size.height, stroke: &strokePath, area: &area)
-                run.removeAll(keepingCapacity: true)
-            }
-
-            for sample in points {
-                let xFrac = min(max(1 - (end - sample.timestamp) / 60, 0), 1)
-                let yFrac = min(max((sample.value - loBound) / span, 0), 1)
-                let point = CGPoint(x: xFrac * usableW + pad, y: pad + (1 - yFrac) * usableH)
-                if previousSegment != nil && previousSegment != sample.segment {
-                    flushRun()
+                func flushRun() {
+                    ChartCurve.append(run, baseline: size.height, stroke: &strokePath, area: &area)
+                    run.removeAll(keepingCapacity: true)
                 }
-                run.append(point)
-                previousSegment = sample.segment
-                latestPoint = point
-            }
-            flushRun()
 
-            let gradient = Gradient(colors: [tint.opacity(0.24), tint.opacity(0.01)])
-            context.fill(area, with: .linearGradient(gradient, startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-            context.stroke(strokePath, with: .color(tint), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
-            if let last = latestPoint {
-                context.fill(Path(ellipseIn: CGRect(x: last.x - 3, y: last.y - 3, width: 6, height: 6)), with: .color(tint.opacity(0.22)))
-                context.fill(Path(ellipseIn: CGRect(x: last.x - 1.75, y: last.y - 1.75, width: 3.5, height: 3.5)), with: .color(tint))
+                for sample in series {
+                    let xFrac = min(max(1 - (end - sample.timestamp) / 60, 0), 1)
+                    let yFrac = min(max((sample.value - loBound) / span, 0), 1)
+                    let point = CGPoint(x: xFrac * usableW + pad, y: pad + (1 - yFrac) * usableH)
+                    if previousSegment != nil && previousSegment != sample.segment {
+                        flushRun()
+                    }
+                    run.append(point)
+                    previousSegment = sample.segment
+                    latestPoint = point
+                }
+                flushRun()
+
+                let gradient = Gradient(colors: [color.opacity(fillAlpha), color.opacity(0.01)])
+                context.fill(area, with: .linearGradient(gradient, startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+                context.stroke(strokePath, with: .color(color), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+                if let last = latestPoint {
+                    if showHalo {
+                        context.fill(Path(ellipseIn: CGRect(x: last.x - 3, y: last.y - 3, width: 6, height: 6)), with: .color(color.opacity(0.22)))
+                    }
+                    let r: CGFloat = showHalo ? 1.75 : 1.35
+                    context.fill(Path(ellipseIn: CGRect(x: last.x - r, y: last.y - r, width: r * 2, height: r * 2)), with: .color(color))
+                }
+            }
+
+            drawSeries(points, color: tint, lineWidth: 1.4, fillAlpha: 0.24, showHalo: true)
+            if let overlayPoints, !overlayPoints.isEmpty {
+                drawSeries(overlayPoints, color: overlayTint, lineWidth: 1.15, fillAlpha: 0.26, showHalo: false)
             }
         }
     }

@@ -22,7 +22,6 @@ struct PanelSnapshot {
     let timestamp: Double
     let values: [String: Double]
     let recent: [String: [MetricPoint]]
-    let history: [String: [MetricPoint]]
 }
 
 struct HistorySnapshot {
@@ -35,6 +34,7 @@ struct HistorySnapshot {
     let bucketSeconds: Double
     let keys: [String]
     let points: [MetricPoint]
+    let secondaryPoints: [MetricPoint]
 }
 
 /// Aggregates observations in occupied time buckets. Gaps stay empty; `capacity == 0` allocates nothing.
@@ -66,7 +66,8 @@ private struct MetricRing {
         self.seconds = seconds
         self.aggregation = aggregation
         if self.capacity > 0 {
-            slots.reserveCapacity(seconds < 300 ? self.capacity : min(self.capacity, 60))
+            // Keep the first minute of recent data reserved and grow longer tiers as they fill.
+            slots.reserveCapacity(min(self.capacity, 60))
         }
     }
 
@@ -142,13 +143,16 @@ private struct MetricRing {
         var low = 0, high = slots.count
         while low < high {
             let mid = (low + high) / 2
-            if slots[(first + mid) % capacity].timestamp < earliest { low = mid + 1 }
+            let position = first + mid
+            let index = position < capacity ? position : position - capacity
+            if slots[index].timestamp < earliest { low = mid + 1 }
             else { high = mid }
         }
         var result: [MetricPoint] = []
         result.reserveCapacity(slots.count - low)
-        for offset in low..<slots.count {
-            let index = (first + offset) % capacity
+        var index = first + low
+        if index >= capacity { index -= capacity }
+        for _ in low..<slots.count {
             let reading = slots[index]
             let seg = segments.isEmpty ? uniformSegment : segments[index]
             if bounds.isEmpty {
@@ -157,6 +161,8 @@ private struct MetricRing {
                 let b = bounds[index]
                 result.append(MetricPoint(timestamp: reading.timestamp, value: reading.value, min: b.low, max: b.high, segment: seg))
             }
+            index += 1
+            if index == capacity { index = 0 }
         }
         return result
     }
@@ -211,7 +217,7 @@ final class MetricsStore {
         var lineSegment = 0
 
         init(key: String, historyCapacity: Int, longTermCapacity: Int, extendedCapacity: Int) {
-            let agg: MetricRing.Aggregation = key == "mem.pressure" ? .maximum : .mean
+            let agg: MetricRing.Aggregation = key == "mem.pressure" ? .maximum : (key == "battery.state" ? .latest : .mean)
             history = MetricRing(capacity: historyCapacity, seconds: 10, aggregation: agg)
             longTerm = MetricRing(capacity: longTermCapacity, seconds: Double(HistoryWindows.longTermBucketSeconds), aggregation: agg)
             extended = MetricRing(capacity: extendedCapacity, seconds: Double(HistoryWindows.extendedBucketSeconds), aggregation: agg)
@@ -339,13 +345,44 @@ final class MetricsStore {
     }
 
     // Only these overview rows draw sparklines. Other rows use the current reading.
-    private static let overviewTrends = ["cpu.usage", "mem.used", "swap.used", "net.down", "net.up", "gpu.usage", "gpu.power", "temp.cpu", "temp.gpu", "fan.rpm", "disk.free", "battery.pct"]
+    private static let overviewTrends = ["cpu.usage", "cpu.system", "mem.used", "swap.used", "net.down", "net.up", "gpu.usage", "gpu.power", "temp.cpu", "temp.gpu", "fan.rpm", "disk.free", "battery.pct"]
     func snapshot() -> PanelSnapshot {
         lock.lock()
         defer { lock.unlock() }
         var recent = [String: [MetricPoint]]()
         for key in Self.overviewTrends { recent[key] = series[key]?.recent.points(at: timestamp) }
-        return PanelSnapshot(timestamp: timestamp.isFinite ? timestamp : 0, values: current, recent: recent, history: [:])
+        return PanelSnapshot(timestamp: timestamp.isFinite ? timestamp : 0, values: current, recent: recent)
+    }
+
+    private func extractSeries(for key: String, window: Int, now: Double) -> (points: [MetricPoint], bucketSeconds: Double) {
+        if let samples = series[key], timestamp.isFinite {
+            let start = now - Double(max(1, window))
+            if window <= 60 {
+                return (samples.recent.points(at: now, since: start), 1)
+            }
+            // Use a coarser tier on its own once it can draw a meaningful curve.
+            // While it fills, keep its older points and use finer samples for the tail.
+            let extended = window > HistoryWindows.longMaximum || (window > HistoryWindows.mediumMaximum && samples.longTerm.capacity == 0)
+                ? samples.extended.points(at: now, since: start) : []
+            if extended.count >= 24 && window > HistoryWindows.longMaximum {
+                return (extended, samples.extended.seconds)
+            }
+            let long = window > HistoryWindows.mediumMaximum ? samples.longTerm.points(at: now, since: start) : []
+            if long.count >= 24 {
+                return (Self.merging(extended, with: long), samples.longTerm.seconds)
+            }
+            let medium = samples.history.points(at: now, since: start)
+            if medium.count >= 8 {
+                return (Self.merging(extended, with: Self.merging(long, with: medium)), samples.history.seconds)
+            }
+            let recent = samples.recent.points(at: now, since: start)
+            let detail = Self.merging(medium, with: recent)
+            let merged = Self.merging(extended, with: Self.merging(long, with: detail))
+            let bucket = extended.count >= 24 ? samples.extended.seconds : (medium.isEmpty ? 1 : samples.history.seconds)
+            return (merged, bucket)
+        }
+        let fallbackBucket = window <= 60 ? 1 : window <= HistoryWindows.mediumMaximum ? 10 : window <= HistoryWindows.longMaximum ? Double(HistoryWindows.longTermBucketSeconds) : Double(HistoryWindows.extendedBucketSeconds)
+        return ([], fallbackBucket)
     }
 
     func historySnapshot(for requested: String, window: Int) -> HistorySnapshot {
@@ -358,42 +395,11 @@ final class MetricsStore {
             return (s.recent.containsPoints(at: now) || s.history.containsPoints(at: now) || s.longTerm.containsPoints(at: now) || s.extended.containsPoints(at: now)) ? entry.key : nil
         }.sorted()
         let key = keys.contains(requested) ? requested : keys.first ?? requested
-        let points: [MetricPoint]
-        let bucketSeconds: Double
-        if let samples = series[key], timestamp.isFinite {
-            let start = now - Double(max(1, window))
-            if window <= 60 {
-                points = samples.recent.points(at: now, since: start)
-                bucketSeconds = 1
-            } else {
-                // Use a coarser tier on its own once it can draw a meaningful curve.
-                // While it fills, keep its older points and use finer samples for the tail.
-                let extended = window > HistoryWindows.longMaximum || (window > HistoryWindows.mediumMaximum && samples.longTerm.capacity == 0)
-                    ? samples.extended.points(at: now, since: start) : []
-                if extended.count >= 24 && window > HistoryWindows.longMaximum {
-                    points = extended
-                    bucketSeconds = samples.extended.seconds
-                } else {
-                    let long = window > HistoryWindows.mediumMaximum ? samples.longTerm.points(at: now, since: start) : []
-                    if long.count >= 24 {
-                        points = Self.merging(extended, with: long)
-                        bucketSeconds = samples.longTerm.seconds
-                    } else {
-                        let medium = samples.history.points(at: now, since: start)
-                        let recent = samples.recent.points(at: now, since: start)
-                        let detail = Self.merging(medium, with: recent)
-                        points = Self.merging(extended, with: Self.merging(long, with: detail))
-                        bucketSeconds = extended.count >= 24 ? samples.extended.seconds : samples.history.seconds
-                    }
-                }
-            }
-        } else {
-            points = []
-            bucketSeconds = window <= 60 ? 1 : window <= HistoryWindows.mediumMaximum ? 10 : window <= HistoryWindows.longMaximum ? Double(HistoryWindows.longTermBucketSeconds) : Double(HistoryWindows.extendedBucketSeconds)
-        }
+        let primary = extractSeries(for: key, window: window, now: now)
+        let secondary: [MetricPoint] = key == "cpu.usage" ? extractSeries(for: "cpu.system", window: window, now: now).points : []
         return HistorySnapshot(currentValue: current[key], requested: requested, metric: key, window: window,
-                               timestamp: now, wallTimestamp: wallNow, bucketSeconds: bucketSeconds,
-                               keys: keys, points: points)
+                               timestamp: now, wallTimestamp: wallNow, bucketSeconds: primary.bucketSeconds,
+                               keys: keys, points: primary.points, secondaryPoints: secondary)
     }
 
     private static func merging(_ coarse: [MetricPoint], with finer: [MetricPoint]) -> [MetricPoint] {

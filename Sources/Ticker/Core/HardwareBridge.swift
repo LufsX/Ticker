@@ -32,8 +32,25 @@ func ticker_thermal_create() -> UnsafeMutableRawPointer?
 @_extern(c, "ticker_thermal_read")
 func ticker_thermal_read(_ handle: UnsafeMutableRawPointer?, _ out: UnsafeMutablePointer<Double>) -> Int32
 
+typealias TickerSensorCallback = @convention(c) (
+    UnsafePointer<UInt8>?,
+    Int,
+    Double,
+    UnsafeMutableRawPointer?
+) -> Void
+
 @_extern(c, "ticker_thermal_destroy")
 func ticker_thermal_destroy(_ handle: UnsafeMutableRawPointer?)
+
+@_extern(c, "ticker_thermal_scan_open")
+func ticker_thermal_scan_open() -> UnsafeMutableRawPointer?
+
+@_extern(c, "ticker_thermal_scan_all")
+func ticker_thermal_scan_all(_ handle: UnsafeMutableRawPointer?, _ callback: TickerSensorCallback?,
+                             _ context: UnsafeMutableRawPointer?) -> Int32
+
+@_extern(c, "ticker_thermal_scan_close")
+func ticker_thermal_scan_close(_ handle: UnsafeMutableRawPointer?)
 
 @_extern(c, "ticker_ports_scan")
 func ticker_ports_scan(_ pid: Int32, _ callback: TickerPortCallback?, _ context: UnsafeMutableRawPointer?) -> Int32

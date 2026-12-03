@@ -59,6 +59,7 @@ enum TickerMeta {
         CardMeta(id: "fan", title: "风扇", subtitle: "转速与目标值（无风扇机型自动隐藏）", icon: "fan", tint: .mint),
         CardMeta(id: "disk", title: "磁盘", subtitle: "可用容量（含可释放）与读写速率", icon: "internaldrive", tint: .gray),
         CardMeta(id: "battery", title: "电池", subtitle: "电量百分比与充放电功率", icon: "battery.75percent", tint: .green),
+        CardMeta(id: "bluetooth", title: "蓝牙外设", subtitle: "已连接蓝牙设备的电量（无设备时自动隐藏）", icon: "dot.radiowaves.left.and.right", tint: .blue),
     ]
 
     static let cardByID: [String: CardMeta] = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
@@ -71,16 +72,16 @@ enum TickerMeta {
     }
 
     static func metricGroups(includeCores: Bool = true) -> [MetricGroup] {
-        var cpuKeys = ["cpu.usage", "cpu.freq", "cpu.freq.e", "cpu.freq.p", "cpu.power"]
+        var cpuKeys = ["cpu.usage", "cpu.user", "cpu.system", "cpu.load1", "cpu.load5", "cpu.load15", "cpu.freq", "cpu.freq.e", "cpu.freq.p", "cpu.power"]
         if includeCores {
             cpuKeys += (0..<ProcessInfo.processInfo.processorCount).map { "cpu.core.\($0)" }
         }
         return [
             MetricGroup(id: "cpu", title: L("CPU"), icon: "cpu", keys: cpuKeys),
             MetricGroup(id: "gpu", title: L("GPU 与神经引擎"), icon: "square.grid.3x3.topleft.filled",
-                        keys: ["gpu.usage", "gpu.power", "ane.power"]),
+                        keys: ["gpu.usage", "gpu.freq", "gpu.power", "ane.power"]),
             MetricGroup(id: "memory", title: L("内存与交换"), icon: "memorychip",
-                        keys: ["mem.pct", "mem.used", "mem.physicalUsed", "mem.wired", "mem.compressed", "mem.pressure", "swap.used", "swap.total"]),
+                        keys: ["mem.pct", "mem.used", "mem.app", "mem.physicalUsed", "mem.wired", "mem.compressed", "mem.total", "mem.pressure", "swap.used", "swap.total"]),
             MetricGroup(id: "network", title: L("网络"), icon: "network",
                         keys: ["net.down", "net.up", "net.sessionDown", "net.sessionUp"]),
             MetricGroup(id: "thermal", title: L("温度与功耗"), icon: "thermometer.medium",
@@ -88,13 +89,14 @@ enum TickerMeta {
             MetricGroup(id: "disk", title: L("磁盘"), icon: "internaldrive",
                         keys: ["disk.free", "disk.physicalFree", "disk.purgeable", "disk.total", "disk.io", "disk.read", "disk.write"]),
             MetricGroup(id: "battery", title: L("电池"), icon: "battery.75percent",
-                        keys: ["battery.pct", "battery.watt", "battery.health", "battery.cycles", "battery.temp", "battery.time"]),
+                        keys: ["battery.pct", "battery.watt", "battery.adapter", "battery.state", "battery.health", "battery.cycles", "battery.temp", "battery.time", "battery.maxCap", "battery.designCap"]),
             MetricGroup(id: "fan", title: L("风扇"), icon: "fan",
                         keys: ["fan.rpm", "fan.target", "fan.min", "fan.max"]),
         ]
     }
 
     static func metricColor(for key: String) -> Color {
+        if key == "cpu.system" { return .red }
         if key.hasPrefix("cpu.") { return .blue }
         if key.hasPrefix("gpu.") || key.hasPrefix("ane.") { return .purple }
         if key.hasPrefix("mem.") { return .teal }
@@ -131,16 +133,16 @@ enum TickerMeta {
 
     /// Representative fallback values for live menu bar preview when a metric has no live reading yet.
     static let previewSamples: [String: Double] = [
-        "cpu.usage": 24, "cpu.freq": 2420, "cpu.freq.e": 1380, "cpu.freq.p": 2840, "cpu.power": 3850,
-        "gpu.usage": 18, "gpu.power": 1420, "ane.power": 180, "power.total": 6.45,
+        "cpu.usage": 24, "cpu.user": 18, "cpu.system": 6, "cpu.load1": 2.35, "cpu.load5": 2.15, "cpu.load15": 1.98, "cpu.freq": 2420, "cpu.freq.e": 1380, "cpu.freq.p": 2840, "cpu.power": 3850,
+        "gpu.usage": 18, "gpu.freq": 528, "gpu.power": 1420, "ane.power": 180, "power.total": 6.45,
         "temp.cpu": 48.2, "temp.gpu": 45.6, "temp.soc": 44.0, "temp.ane": 41.5,
-        "mem.pct": 62, "mem.used": 10.6e9, "mem.physicalUsed": 11.2e9, "mem.wired": 2.4e9,
-        "mem.compressed": 1.8e9, "mem.pressure": 1, "swap.used": 420e6, "swap.total": 2.0e9,
+        "mem.pct": 62, "mem.used": 10.6e9, "mem.app": 6.4e9, "mem.physicalUsed": 11.2e9, "mem.wired": 2.4e9,
+        "mem.compressed": 1.8e9, "mem.total": 16e9, "mem.pressure": 1, "swap.used": 420e6, "swap.total": 2.0e9,
         "net.up": 148_000, "net.down": 2_450_000, "net.sessionDown": 1.42e9, "net.sessionUp": 268e6,
         "fan.rpm": 1850, "fan.min": 1200, "fan.max": 5800, "fan.target": 2000,
         "disk.free": 186.4e9, "disk.physicalFree": 142.0e9, "disk.purgeable": 44.4e9, "disk.total": 494.4e9,
         "disk.io": 12.5e6, "disk.read": 8.2e6, "disk.write": 4.3e6,
-        "battery.pct": 84, "battery.watt": -7.2, "battery.health": 91.5, "battery.cycles": 142, "battery.temp": 30.2, "battery.time": 245, "battery.state": 0,
+        "battery.pct": 84, "battery.watt": -7.2, "battery.adapter": 65, "battery.health": 91.5, "battery.cycles": 142, "battery.temp": 30.2, "battery.time": 245, "battery.maxCap": 4010, "battery.designCap": 4382, "battery.state": 0,
     ]
 }
 
@@ -270,6 +272,7 @@ struct SurfaceCard: View {
                 lineWidth: highlighted ? 1 : 0.75
             )
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .shadow(color: .black.opacity(0.035), radius: 2, y: 1)
     }
 }
 
@@ -533,6 +536,143 @@ struct MiniProgressBar: View {
                       tint: tint, reduced: reduced)
             .frame(height: height)
             .accessibilityHidden(true)
+    }
+}
+
+struct ProgressBarSegment {
+    let fraction: Double
+    let color: Color
+}
+
+struct SegmentedProgressBar: View {
+    let segments: [ProgressBarSegment]
+    var height: CGFloat = 4.5
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        SegmentedProgressTrack(
+            segments: segments.map {
+                ((min(max($0.fraction, 0), 1) * 200).rounded() / 200, $0.color)
+            },
+            reduced: reduced
+        )
+        .frame(height: height)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Core Animation multi-segment track matching `ProgressTrack`'s render-server interpolation.
+private struct SegmentedProgressTrack: NSViewRepresentable {
+    let segments: [(CGFloat, Color)]
+    let reduced: Bool
+
+    final class Track: NSView {
+        private var layers: [CALayer] = []
+        private var fractions: [CGFloat]?
+        private var colors: [NSColor] = []
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.masksToBounds = true
+        }
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.cornerRadius = bounds.height / 2
+            applyLayout(fractions ?? [])
+            CATransaction.commit()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateColors()
+        }
+
+        private func updateColors() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+                for (idx, segLayer) in layers.enumerated() where idx < colors.count {
+                    segLayer.backgroundColor = colors[idx].cgColor
+                }
+                CATransaction.commit()
+            }
+        }
+
+        private func applyLayout(_ values: [CGFloat]) {
+            let width = bounds.width
+            let height = bounds.height
+            guard width > 0, height > 0 else { return }
+            let gap: CGFloat = 1
+            let activeIndices = values.indices.filter { values[$0] > 0.002 }
+            let total = activeIndices.reduce(CGFloat(0)) { $0 + max(0, values[$1]) }
+            let scale: CGFloat = total > 1 ? 1 / total : 1
+            let lastActive = activeIndices.last
+            var x: CGFloat = 0
+
+            for (idx, segLayer) in layers.enumerated() {
+                let frac = idx < values.count ? values[idx] : 0
+                if frac > 0.002, x < width {
+                    let isLast = idx == lastActive
+                    let remaining = max(0, width - x)
+                    let rawW = width * frac * scale
+                    let drawW = min(remaining, max(1.5, rawW - (isLast ? 0 : gap)))
+                    segLayer.frame = CGRect(x: x, y: 0, width: drawW, height: height)
+                    segLayer.opacity = 1
+                    x += drawW + (isLast ? 0 : gap)
+                } else {
+                    segLayer.frame = CGRect(x: x, y: 0, width: 0, height: height)
+                    segLayer.opacity = 0
+                }
+            }
+        }
+
+        func update(_ next: [(CGFloat, NSColor)], reduced: Bool) {
+            let nextFractions = next.map(\.0)
+            let nextColors = next.map(\.1)
+
+            if layers.count != next.count {
+                while layers.count < next.count {
+                    let seg = CALayer()
+                    layer?.addSublayer(seg)
+                    layers.append(seg)
+                }
+                while layers.count > next.count {
+                    layers.removeLast().removeFromSuperlayer()
+                }
+            }
+
+            let colorsChanged = colors.count != nextColors.count || zip(colors, nextColors).contains { $0 != $1 }
+            if colorsChanged {
+                colors = nextColors
+                updateColors()
+            }
+
+            if reduced {
+                for seg in layers { seg.removeAllAnimations() }
+            }
+
+            guard fractions != nextFractions else { return }
+            let animate = fractions != nil && window != nil && bounds.width > 0 && !reduced
+            CATransaction.begin()
+            CATransaction.setDisableActions(!animate)
+            CATransaction.setAnimationDuration(PanelMotion.barDuration)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            applyLayout(nextFractions)
+            fractions = nextFractions
+            CATransaction.commit()
+        }
+    }
+
+    func makeNSView(context: Context) -> Track { Track(frame: .zero) }
+    func updateNSView(_ view: Track, context: Context) {
+        view.update(segments.map { ($0.0, NSColor($0.1)) }, reduced: reduced)
     }
 }
 

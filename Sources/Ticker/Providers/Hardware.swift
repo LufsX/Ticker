@@ -19,9 +19,9 @@ final class HardwareProvider {
         storage = StoragePowerProvider()
     }
     func sample(into values: inout [String: Double], at now: Double, cadence: Double = 1) {
-        var r = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
+        var r = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
         withUnsafeMutablePointer(to: &r) {
-            $0.withMemoryRebound(to: Double.self, capacity: 6) { ticker_report_read(report, $0) }
+            $0.withMemoryRebound(to: Double.self, capacity: 7) { ticker_report_read(report, $0) }
         }
         if r.0.isFinite { values["cpu.power"] = r.0 }
         if r.1.isFinite { values["gpu.power"] = r.1 }
@@ -29,6 +29,7 @@ final class HardwareProvider {
         if r.3.isFinite { values["cpu.freq.e"] = r.3 }
         if r.4.isFinite { values["cpu.freq.p"] = r.4 }
         if r.5.isFinite { values["gpu.usage"] = r.5 }
+        if r.6.isFinite { values["gpu.freq"] = r.6 }
         // The short menu metric selects the performance cluster, falling back to efficiency.
         values["cpu.freq"] = values["cpu.freq.p"] ?? values["cpu.freq.e"]
         if r.0.isFinite, r.1.isFinite { values["power.total"] = (r.0 + r.1 + (r.2.isFinite ? r.2 : 0)) / 1000 }

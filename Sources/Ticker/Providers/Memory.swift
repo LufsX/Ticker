@@ -14,11 +14,18 @@ struct MemoryProvider {
         }
         let page = Double(vm_page_size)
         if result == KERN_SUCCESS {
-            values["mem.wired"] = Double(vm.wire_count) * page
-            values["mem.compressed"] = Double(vm.compressor_page_count) * page
-            let used = (Double(vm.internal_page_count) + Double(vm.wire_count) + Double(vm.compressor_page_count) - Double(vm.purgeable_count)) * page
+            let app = max(0, Double(vm.internal_page_count) - Double(vm.purgeable_count)) * page
+            let wired = Double(vm.wire_count) * page
+            let compressed = Double(vm.compressor_page_count) * page
+            let used = app + wired + compressed
+            values["mem.app"] = app
+            values["mem.wired"] = wired
+            values["mem.compressed"] = compressed
             values["mem.used"] = used
-            if Self.total > 0 { values["mem.pct"] = 100 * used / Self.total }
+            if Self.total > 0 {
+                values["mem.total"] = Self.total
+                values["mem.pct"] = 100 * used / Self.total
+            }
             values["mem.physicalUsed"] = (Double(vm.active_count) + Double(vm.inactive_count) + Double(vm.wire_count) + Double(vm.compressor_page_count)) * page
         }
         var swap = xsw_usage()

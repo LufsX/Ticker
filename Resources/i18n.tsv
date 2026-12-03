@@ -535,3 +535,46 @@ PID %d · %d 线程	PID %d · %d 執行緒	PID %d · %d threads
 保留开发服务与自定义端口，过滤系统及临时回环端口	保留開發服務與自訂連接埠，過濾系統與暫時回環連接埠	Keeps dev services & custom ports; hides system and ephemeral loopback RPC
 端口与进程页共用；刷新频率在「采样」中设置	連接埠與行程頁共用；重新整理頻率請在「取樣」中設定	Shared by Ports and Processes; configure refresh in Sampling
 越过阈值并持续达标时发送通知，支持冷却与恢复提醒	越過閾值並持續達標時傳送通知，支援冷卻與恢復提醒	Send notifications when thresholds persist, with cooldown & recovery
+CPU 用户态	CPU 使用者態	CPU User
+CPU 系统态	CPU 系統態	CPU System
+1 分钟负载	1 分鐘負載	1m Load Average
+5 分钟负载	5 分鐘負載	5m Load Average
+15 分钟负载	15 分鐘負載	15m Load Average
+应用内存	應用程式記憶體	App Memory
+充电器功率	充電器功率	Adapter Power
+折线	折線	Line
+柱条	柱條	Bar
+圆环	圓環	Ring
+微图表	微圖表	Mini Graph
+曲线宽度	曲線寬度	Spark Width
+微图表类型须为 none、sparkline、bar 或 ring。	微圖表類型須為 none、sparkline、bar 或 ring。	Mini graph must be none, sparkline, bar, or ring.
+蓝牙外设	藍牙周邊	Bluetooth Devices
+已连接蓝牙设备的电量（无设备时自动隐藏）	已連線藍牙裝置的電量（無裝置時自動隱藏）	Battery levels of connected Bluetooth accessories (auto-hidden when empty)
+左		L
+右		R
+盒		C
+用户	使用者	User
+系统	系統	System
+应用	應用	App
+固定		Wired
+压缩	壓縮	Comp.
+平均负载	平均負載	Load Avg
+运行 %@	已執行 %@	Up %@
+最大容量		Max Capacity
+外接卷	外接磁碟區	External Volumes
+全部传感器	全部感測器	All Sensors
+正在读取传感器…	正在讀取感測器…	Reading sensors…
+暂无额外传感器	暫無額外感測器	No additional sensors
+峰谷		Range
+查看 CPU 占用排行	查看 CPU 佔用排行	Top CPU Processes
+查看内存占用排行	查看記憶體佔用排行	Top Memory Processes
+总内存	總記憶體	Total Memory
+当前最大容量	目前最大容量	Max Charge Capacity
+设计容量	設計容量	Design Capacity
+可用 %@	可用 %@	%@ free
+GPU 频率	GPU 頻率	GPU Frequency
+跟随全局	跟隨全域	Inherit Global
+单行	單行	Single
+双行	雙行	Stacked
+布局样式	版面樣式	Layout
+项目布局须为 single 或 stacked。	項目版面須為 single 或 stacked。	Item layout must be single or stacked.

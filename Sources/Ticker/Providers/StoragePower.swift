@@ -95,6 +95,8 @@ struct StoragePowerProvider {
             if let design = number("DesignCapacity")?.doubleValue, design > 0,
                let nominal = (number("NominalChargeCapacity") ?? number("AppleRawMaxCapacity"))?.doubleValue, nominal > 0 {
                 values["battery.health"] = min(120, 100 * nominal / design)
+                values["battery.designCap"] = design
+                values["battery.maxCap"] = nominal
             }
             if let cycles = number("CycleCount")?.doubleValue, cycles >= 0 {
                 values["battery.cycles"] = cycles
@@ -106,6 +108,11 @@ struct StoragePowerProvider {
             let isCharging = number("IsCharging")?.boolValue ?? false
             let external = number("ExternalConnected")?.boolValue ?? false
             values["battery.state"] = isCharging ? 1 : (external ? 2 : 0)
+            if external,
+               let adapter = IORegistryEntryCreateCFProperty(services.battery, "AdapterDetails" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary,
+               let watts = (adapter["Watts"] as? NSNumber)?.doubleValue, watts > 0 {
+                values["battery.adapter"] = watts
+            }
             let rawTime: Double?
             if isCharging {
                 rawTime = (number("AvgTimeToFull") ?? number("TimeRemaining"))?.doubleValue

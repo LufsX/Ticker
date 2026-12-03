@@ -65,12 +65,13 @@ type CopyProperty = unsafe extern "C" fn(CfRef, CfRef) -> CfRef;
 type CopyEvent = unsafe extern "C" fn(CfRef, i64, i32, i64) -> CfRef;
 type EventValue = unsafe extern "C" fn(CfRef, i64) -> f64;
 
-struct Sensors {
-    sensors: RawBuf<Sensor>,
+struct TemperatureClient {
+    client: CfObject,
+    product_key: CfObject,
+    copy_services: CopyServices,
+    copy_property: CopyProperty,
     copy_event: CopyEvent,
     event_value: EventValue,
-    // Keep the HID client alive until its retained services have been released.
-    _client: CfObject,
 }
 
 fn temperature_matching() -> Option<CfObject> {
@@ -102,7 +103,7 @@ fn temperature_matching() -> Option<CfObject> {
     }
 }
 
-impl Sensors {
+impl TemperatureClient {
     fn open() -> Option<Self> {
         // IOKit is already linked; resolve private HID symbols via RTLD_DEFAULT without dlopen.
         let create = default_symbol!(c"IOHIDEventSystemClientCreate", CreateClient)?;
@@ -114,54 +115,75 @@ impl Sensors {
         let client = unsafe { CfObject::from_owned(create(null())) }?;
         let matching = temperature_matching()?;
         unsafe { set_matching(client.as_ref(), matching.as_ref()) };
-        drop(matching);
-        let services = unsafe { CfObject::from_owned(copy_services(client.as_ref())) }?;
-        let count = unsafe { CFArrayGetCount(services.as_ref()) };
         let product_key = CfObject::string(c"Product")?;
-        let mut sensors = RawBuf::new();
+        Some(Self {
+            client,
+            product_key,
+            copy_services,
+            copy_property,
+            copy_event,
+            event_value,
+        })
+    }
+
+    fn visit(&self, mut visit: impl FnMut(CfRef, &[u8]) -> Option<()>) -> Option<()> {
+        let services = unsafe { CfObject::from_owned((self.copy_services)(self.client.as_ref())) }?;
+        let count = unsafe { CFArrayGetCount(services.as_ref()) };
         let mut name = [0u8; 128];
         for index in 0..count {
             let service = unsafe { CFArrayGetValueAtIndex(services.as_ref(), index) };
-            let Some(product) =
-                (unsafe { CfObject::from_owned(copy_property(service, product_key.as_ref())) })
-            else {
+            let property = unsafe { (self.copy_property)(service, self.product_key.as_ref()) };
+            let Some(product) = (unsafe { CfObject::from_owned(property) }) else {
                 continue;
             };
-            if product.copy_string(&mut name)
-                && let Some(group) = sensor_group(&name)
+            if product.copy_string(&mut name) {
+                let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+                if len > 0 {
+                    visit(service, &name[..len])?;
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn temperature(&self, service: CfRef) -> Option<f64> {
+        let event =
+            unsafe { CfObject::from_owned((self.copy_event)(service, TEMPERATURE_EVENT, 0, 0)) }?;
+        let value = unsafe { (self.event_value)(event.as_ref(), TEMPERATURE_EVENT << 16) };
+        (value > 0.0 && value <= 150.0).then_some(value)
+    }
+}
+
+struct Sensors {
+    // Drop retained services before their client.
+    sensors: RawBuf<Sensor>,
+    client: TemperatureClient,
+}
+
+impl Sensors {
+    fn open() -> Option<Self> {
+        let client = TemperatureClient::open()?;
+        let mut sensors = RawBuf::new();
+        client.visit(|service, name| {
+            if let Some(group) = sensor_group(name)
                 && let Some(service) = unsafe { CfObject::retain(service) }
                 && !sensors.push(Sensor { service, group })
             {
                 return None;
             }
-        }
-        Some(Self {
-            sensors,
-            copy_event,
-            event_value,
-            _client: client,
-        })
+            Some(())
+        })?;
+        Some(Self { sensors, client })
     }
 
     fn temperatures(&self, out: &mut [f64; 8]) {
         let mut sums = [0.0; 4];
         let mut counts = [0u32; 4];
         for sensor in self.sensors.as_slice() {
-            let event = unsafe {
-                CfObject::from_owned((self.copy_event)(
-                    sensor.service.as_ref(),
-                    TEMPERATURE_EVENT,
-                    0,
-                    0,
-                ))
-            };
-            if let Some(event) = event {
-                let value = unsafe { (self.event_value)(event.as_ref(), TEMPERATURE_EVENT << 16) };
-                if value > 0.0 && value <= 150.0 {
-                    let idx = sensor.group as usize;
-                    sums[idx] += value;
-                    counts[idx] += 1;
-                }
+            if let Some(value) = self.client.temperature(sensor.service.as_ref()) {
+                let idx = sensor.group as usize;
+                sums[idx] += value;
+                counts[idx] += 1;
             }
         }
         for i in 0..4 {
@@ -351,4 +373,71 @@ pub unsafe extern "C" fn ticker_thermal_read(handle: *mut TickerThermal, out: *m
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ticker_thermal_destroy(handle: *mut TickerThermal) {
     unsafe { drop_handle(handle) };
+}
+
+pub type SensorCallback = unsafe extern "C" fn(*const u8, usize, f64, *mut core::ffi::c_void);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ticker_thermal_scan_open() -> *mut core::ffi::c_void {
+    TemperatureClient::open().map_or(core::ptr::null_mut(), |client| into_handle(client).cast())
+}
+
+/// Reads the current service list for an expanded temperature panel.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_thermal_scan_all(
+    handle: *mut core::ffi::c_void,
+    callback: Option<SensorCallback>,
+    context: *mut core::ffi::c_void,
+) -> c_int {
+    let Some(callback) = callback else {
+        return 0;
+    };
+    let Some(client) = (unsafe { handle.cast::<TemperatureClient>().as_ref() }) else {
+        return -1;
+    };
+    let mut emitted: c_int = 0;
+    let _ = client.visit(|service, name| {
+        if let Some(value) = client.temperature(service) {
+            unsafe { callback(name.as_ptr(), name.len(), value, context) };
+            emitted += 1;
+        }
+        Some(())
+    });
+    emitted
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_thermal_scan_close(handle: *mut core::ffi::c_void) {
+    unsafe { drop_handle(handle.cast::<TemperatureClient>()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" fn count_sensor(
+        name: *const u8,
+        len: usize,
+        value: f64,
+        ctx: *mut core::ffi::c_void,
+    ) {
+        if !name.is_null() && len > 0 && value > 0.0 && value <= 150.0 {
+            let count = unsafe { &mut *(ctx.cast::<i32>()) };
+            *count += 1;
+        }
+    }
+
+    #[test]
+    fn thermal_scan_all_succeeds_on_host() {
+        let handle = ticker_thermal_scan_open();
+        let mut seen = 0i32;
+        let rc = unsafe {
+            let count =
+                ticker_thermal_scan_all(handle, Some(count_sensor), from_mut(&mut seen).cast());
+            ticker_thermal_scan_close(handle);
+            count
+        };
+        assert!(rc >= 0);
+        assert_eq!(rc, seen);
+    }
 }
