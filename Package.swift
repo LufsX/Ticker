@@ -14,7 +14,8 @@ let package = Package(
             swiftSettings: [
                 .swiftLanguageMode(.v5),
                 .enableExperimentalFeature("Extern"),
-                .unsafeFlags(["-wmo", "-Osize"], .when(configuration: .release))
+                // Direct metadata accessors take less space than SwiftUI's nested mangled type names here.
+                .unsafeFlags(["-wmo", "-Osize", "-Xfrontend", "-disable-concrete-type-metadata-mangled-name-accessors"], .when(configuration: .release))
             ],
             linkerSettings: [
                 .linkedFramework("IOKit"),
