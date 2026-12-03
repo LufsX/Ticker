@@ -98,7 +98,12 @@ struct Config: Codable {
     }
     struct Alert: Codable {
         var metric: String, op: String, value: RuleValue, duration: Double?, action: String
-        enum CodingKeys: String, CodingKey { case metric, op, value, duration = "for", action }
+        var cooldown: Double? = nil
+        var notifyRecovery: Bool? = nil
+        var sound: Bool? = nil
+        enum CodingKeys: String, CodingKey {
+            case metric, op, value, duration = "for", action, cooldown, notifyRecovery, sound
+        }
     }
     var version = 1, sampling = Sampling(), menubar = Menu(), panel = Panel(), ports = Ports()
     var alerts = [Alert(metric: "cpu.usage", op: ">", value: .number(90), duration: 30, action: "notify"), Alert(metric: "mem.pressure", op: "==", value: .text("critical"), duration: nil, action: "notify")]
@@ -127,6 +132,13 @@ final class ConfigFile {
         (try? JSONSerialization.jsonObject(with: defaults()) as? [String: Any]) ?? [:]
     }()
 
+    static func rawDocument(_ data: Data) throws -> [String: Any] {
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CocoaError(.propertyListReadCorrupt)
+        }
+        return object
+    }
+
     static func document(_ data: Data) throws -> [String: Any] {
         func merged(_ base: [String: Any], _ overrides: [String: Any], path: String = "") -> [String: Any] {
             var result = base
@@ -138,8 +150,7 @@ final class ConfigFile {
             }
             return result
         }
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CocoaError(.propertyListReadCorrupt) }
-        return merged(cachedDefaultDocument, object)
+        return try merged(cachedDefaultDocument, rawDocument(data))
     }
 
     struct Problem: LocalizedError {
@@ -182,45 +193,52 @@ final class ConfigFile {
             }
             throw Problem(message: context.codingPath.map { $0.stringValue }.joined(separator: ".") + " — " + context.debugDescription)
         }
-        func require(_ condition: Bool, _ message: @autoclosure () -> String) throws {
-            if !condition { throw Problem(message: message()) }
+        @inline(never)
+        func check(_ condition: Bool, _ key: String) throws {
+            if !condition { throw Problem(message: L(key)) }
         }
-        try require(c.version == 1, L("配置版本必须为 1。"))
-        try require(["system", "light", "dark"].contains(c.theme), L("主题必须为 system、light 或 dark。"))
-        try require(["system", "zh-Hans", "zh-Hant", "en"].contains(c.language), L("语言必须为 system、zh-Hans、zh-Hant 或 en。"))
-        try require([c.sampling.active, c.sampling.onBattery, c.sampling.panelOpen, c.sampling.idle].allSatisfy { (0.25...60).contains($0) }, L("采样间隔须在 0.25 至 60 秒之间。"))
-        try require(c.ports.refresh >= 0.25, L("端口刷新间隔须至少为 0.25 秒。"))
-        try require(["all", "tcp", "udp"].contains(c.ports.transport), L("端口协议筛选须为 all、tcp 或 udp。"))
-        try require(c.hotkey.isEmpty || HotKeys.parse(c.hotkey) != nil, L("快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。"))
-        try require(c.panel.width >= 240, L("面板宽度须至少为 240 点。"))
-        try require((0...3600).contains(c.panel.autoCloseIdleSeconds), L("闲置自动关闭时间须在 0 至 3600 秒之间（0 为关闭）。"))
-        try require(!c.panel.curveWindow.isEmpty && c.panel.curveWindow.allSatisfy { (1...HistoryWindows.maximum).contains($0) }, L("曲线窗口需要至少一个 1 至 %d 之间的整数秒数（最长 %d 天）。", HistoryWindows.maximum, HistoryWindows.maximum / 86400))
-        try require(c.ports.excludePorts.allSatisfy { (0...65535).contains($0) }, L("排除端口须在 0 到 65535 之间。"))
-        try require(["stacked", "single"].contains(c.menubar.layout), L("请选择双行或单行布局。"))
-        try require(!c.menubar.font.name.isEmpty && (6...16).contains(c.menubar.font.size), L("菜单栏需要字体名称和 6 至 16 点的字号。"))
-        try require(c.menubar.font.weight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, L("菜单栏字重须为 light、regular、medium、semibold、bold 或 heavy。"))
-        try require([c.menubar.leftPadding, c.menubar.rightPadding, c.menubar.itemSpacing].allSatisfy { (0...24).contains($0) }, L("菜单栏间距须为 0 至 24 之间的整数点。"))
-        try require(RunnerStyle(rawValue: c.menubar.runner.style) != nil, L("动态图标样式须为 cat、dog、bird、turbine 或 custom。"))
-        try require(RunnerPosition(rawValue: c.menubar.runner.position) != nil, L("动态图标位置须为 leading 或 trailing。"))
-        try require(isKnownMetric(c.menubar.runner.metric), L("动态图标驱动指标无效。"))
+        try check(c.version == 1, "配置版本必须为 1。")
+        try check(["system", "light", "dark"].contains(c.theme), "主题必须为 system、light 或 dark。")
+        try check(["system", "zh-Hans", "zh-Hant", "en"].contains(c.language), "语言必须为 system、zh-Hans、zh-Hant 或 en。")
+        try check([c.sampling.active, c.sampling.onBattery, c.sampling.panelOpen, c.sampling.idle].allSatisfy { (0.25...60).contains($0) }, "采样间隔须在 0.25 至 60 秒之间。")
+        try check(c.ports.refresh >= 0.25, "端口刷新间隔须至少为 0.25 秒。")
+        try check(["all", "tcp", "udp"].contains(c.ports.transport), "端口协议筛选须为 all、tcp 或 udp。")
+        try check(c.hotkey.isEmpty || HotKeys.parse(c.hotkey) != nil, "快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。")
+        try check(c.panel.width >= 240, "面板宽度须至少为 240 点。")
+        try check((0...3600).contains(c.panel.autoCloseIdleSeconds), "闲置自动关闭时间须在 0 至 3600 秒之间（0 为关闭）。")
+        if c.panel.curveWindow.isEmpty || !c.panel.curveWindow.allSatisfy({ (1...HistoryWindows.maximum).contains($0) }) {
+            throw Problem(message: L("曲线窗口需要至少一个 1 至 %d 之间的整数秒数（最长 %d 天）。", HistoryWindows.maximum, HistoryWindows.maximum / 86400))
+        }
+        try check(c.ports.excludePorts.allSatisfy { (0...65535).contains($0) }, "排除端口须在 0 到 65535 之间。")
+        try check(["stacked", "single"].contains(c.menubar.layout), "请选择双行或单行布局。")
+        try check(!c.menubar.font.name.isEmpty && (6...16).contains(c.menubar.font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
+        try check(c.menubar.font.weight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "菜单栏字重须为 light、regular、medium、semibold、bold 或 heavy。")
+        try check([c.menubar.leftPadding, c.menubar.rightPadding, c.menubar.itemSpacing].allSatisfy { (0...24).contains($0) }, "菜单栏间距须为 0 至 24 之间的整数点。")
+        try check(RunnerStyle(rawValue: c.menubar.runner.style) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
+        try check(RunnerPosition(rawValue: c.menubar.runner.position) != nil, "动态图标位置须为 leading 或 trailing。")
+        try check(isKnownMetric(c.menubar.runner.metric), "动态图标驱动指标无效。")
         let runnerScale = MenuBarRunner.metricScale(for: c.menubar.runner.metric)
         let rMin = c.menubar.runner.minValue ?? runnerScale.defaultMin
         let rMax = c.menubar.runner.maxValue ?? runnerScale.defaultMax
-        try require(rMin.isFinite && rMax.isFinite && rMin != rMax, L("动态图标的起步与满速阈值须为不相等的有效数字。"))
+        try check(rMin.isFinite && rMax.isFinite && rMin != rMax, "动态图标的起步与满速阈值须为不相等的有效数字。")
         for item in c.menubar.items {
-            try require(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), L("菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。"))
-            try require(item.fontSize.map { (6...16).contains($0) } ?? true, L("项目字号须为 6 至 16 点。"))
-            try require(item.fontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, L("项目字重须为 light、regular、medium、semibold、bold 或 heavy。"))
-            try require(item.unit.map { MetricFormat.unitChoices(for: item.metric).contains($0) } ?? true, L("%@ 的显示单位无效。", MetricFormat.label(item.metric).name))
+            try check(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), "菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。")
+            try check(item.fontSize.map { (6...16).contains($0) } ?? true, "项目字号须为 6 至 16 点。")
+            try check(item.fontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "项目字重须为 light、regular、medium、semibold、bold 或 heavy。")
+            if let u = item.unit, !MetricFormat.unitChoices(for: item.metric).contains(u) {
+                throw Problem(message: L("%@ 的显示单位无效。", MetricFormat.label(item.metric).name))
+            }
         }
         for (metric, threshold) in c.menubar.thresholds {
-            try require(threshold.warn <= threshold.crit && threshold.colors.count == 3 && threshold.colors.compactMap { $0 }.allSatisfy { $0.range(of: "^#[0-9A-Fa-f]{6}$", options: .regularExpression) != nil }, L("阈值 %@ 需要 warn ≤ crit 及三个颜色（null 或 #RRGGBB）。", metric))
+            if !(threshold.warn <= threshold.crit && threshold.colors.count == 3 && threshold.colors.compactMap { $0 }.allSatisfy { $0.range(of: "^#[0-9A-Fa-f]{6}$", options: .regularExpression) != nil }) {
+                throw Problem(message: L("阈值 %@ 需要 warn ≤ crit 及三个颜色（null 或 #RRGGBB）。", metric))
+            }
         }
         for rule in c.alerts {
-            if case .text(let value) = rule.value {
-                try require(rule.metric == "mem.pressure" && ["normal", "warning", "critical"].contains(value.lowercased()), L("告警 %@ 需要数值。mem.pressure 也可使用 normal、warning 或 critical。", rule.metric))
+            if case .text(let value) = rule.value, !(rule.metric == "mem.pressure" && ["normal", "warning", "critical"].contains(value.lowercased())) {
+                throw Problem(message: L("告警 %@ 需要数值。mem.pressure 也可使用 normal、warning 或 critical。", rule.metric))
             }
-            try require(!rule.metric.isEmpty && [">", "<", ">=", "<=", "==", "!="].contains(rule.op) && rule.action == "notify" && (rule.duration ?? 0) >= 0, L("告警需要指标、比较符、非负持续时间及 notify 动作。"))
+            try check(!rule.metric.isEmpty && [">", "<", ">=", "<=", "==", "!="].contains(rule.op) && rule.action == "notify" && (rule.duration ?? 0) >= 0 && (rule.cooldown.map { (0...86400).contains($0) } ?? true), "告警需要指标、比较符、非负持续时间及 notify 动作。")
         }
         return c
     }
@@ -247,7 +265,7 @@ final class ConfigFile {
         check(menu?["runner"], "menubar.runner.", "enabled style metric position minValue maxValue pauseBelowMin customPath template")
         for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth label fontName fontSize fontWeight unit") }
         for (key, value) in menu?["thresholds"] as? [String: Any] ?? [:] { check(value, "menubar.thresholds." + key + ".", "warn crit colors") }
-        for rule in object["alerts"] as? [Any] ?? [] { check(rule, "alerts.", "metric op value for action") }
+        for rule in object["alerts"] as? [Any] ?? [] { check(rule, "alerts.", "metric op value for action cooldown notifyRecovery sound") }
     }
 
     static func contents() throws -> Data? {

@@ -1,6 +1,12 @@
+struct AlertEvent {
+    let title: String
+    let body: String
+    let sound: Bool
+}
+
 struct Rules {
     private enum State {
-        case idle, pending(since: Double), fired
+        case idle, pending(since: Double), fired(lastNotified: Double)
     }
 
     private struct Identity: Hashable {
@@ -10,12 +16,18 @@ struct Rules {
         let text: String?
         let duration: Double
         let action: String
+        let cooldown: Double
+        let notifyRecovery: Bool
+        let sound: Bool
 
         init(_ rule: Config.Alert) {
             metric = rule.metric
             op = rule.op
             duration = rule.duration ?? 0
             action = rule.action
+            cooldown = rule.cooldown ?? 0
+            notifyRecovery = rule.notifyRecovery ?? false
+            sound = rule.sound ?? false
             switch rule.value {
             case .number(let value): number = value; text = nil
             case .text(let value): number = nil; text = value.lowercased()
@@ -31,38 +43,89 @@ struct Rules {
         states.removeAll(keepingCapacity: true)
     }
 
-    mutating func evaluate(_ rules: [Config.Alert], values: [String: Double], at now: Double) -> [String] {
+    mutating func evaluate(_ rules: [Config.Alert], values: [String: Double], at now: Double) -> [AlertEvent] {
         guard now.isFinite else { reset(); return [] }
         reconcile(rules)
-        var messages: [String] = []
+        var events: [AlertEvent] = []
         for (index, rule) in rules.enumerated() {
-            guard rule.action == "notify", let value = values[rule.metric], value.isFinite,
-                  Self.matches(rule, sample: value) else {
+            guard rule.action == "notify", let value = values[rule.metric], value.isFinite else {
                 states[index] = .idle
                 continue
             }
-            let start: Double
-            switch states[index] {
-            case .idle: start = now
-            case .pending(let since): start = min(since, now)
-            case .fired: continue
+            if !Self.matches(rule, sample: value) {
+                if case .fired = states[index], rule.notifyRecovery == true {
+                    let name = MetricFormat.label(rule.metric).name
+                    let current = Self.formattedValue(metric: rule.metric, value: value)
+                    events.append(AlertEvent(
+                        title: L("告警恢复 · %@", name),
+                        body: L("%@已恢复正常（当前 %@）", name, current),
+                        sound: false
+                    ))
+                }
+                states[index] = .idle
+                continue
             }
             let duration = rule.duration ?? 0
-            if now - start >= duration {
-                states[index] = .fired
-                let threshold: String
-                switch rule.value {
-                case .number(let number): threshold = String(number)
-                case .text(let text): threshold = text
+            let cooldown = rule.cooldown ?? 0
+            let start: Double
+            switch states[index] {
+            case .idle:
+                start = now
+            case .pending(let since):
+                start = min(since, now)
+            case .fired(let lastNotified):
+                if cooldown > 0, now - lastNotified >= cooldown {
+                    states[index] = .fired(lastNotified: now)
+                    events.append(Self.triggeredEvent(rule: rule, value: value, duration: duration))
                 }
-                var message = "\(rule.metric) \(rule.op) \(threshold)"
-                if duration > 0 { message += " (\(duration)s)" }
-                messages.append(message)
+                continue
+            }
+            if now - start >= duration {
+                states[index] = .fired(lastNotified: now)
+                events.append(Self.triggeredEvent(rule: rule, value: value, duration: duration))
             } else {
                 states[index] = .pending(since: start)
             }
         }
-        return messages
+        return events
+    }
+
+    private static func formattedValue(metric: String, value: Double) -> String {
+        if metric == "mem.pressure" {
+            return TickerMeta.pressureInfo(value).label
+        }
+        return MetricFormat.display(metric, value)
+    }
+
+    private static func formattedThreshold(rule: Config.Alert) -> String {
+        switch rule.value {
+        case .number(let number):
+            return MetricFormat.display(rule.metric, number)
+        case .text(let text):
+            switch text.lowercased() {
+            case "normal": return L("正常")
+            case "warning": return L("警告")
+            case "critical": return L("严重")
+            default: return text
+            }
+        }
+    }
+
+    private static func triggeredEvent(rule: Config.Alert, value: Double, duration: Double) -> AlertEvent {
+        let name = MetricFormat.label(rule.metric).name
+        let current = formattedValue(metric: rule.metric, value: value)
+        let threshold = formattedThreshold(rule: rule)
+        let body: String
+        if duration > 0, let seconds = Int(exactly: duration.rounded()) {
+            body = L("%@当前 %@（条件 %@ %@，持续 %@）", name, current, rule.op, threshold, L10n.duration(seconds))
+        } else {
+            body = L("%@当前 %@（条件 %@ %@）", name, current, rule.op, threshold)
+        }
+        return AlertEvent(
+            title: "Ticker · " + name,
+            body: body,
+            sound: rule.sound ?? false
+        )
     }
 
     private mutating func reconcile(_ rules: [Config.Alert]) {

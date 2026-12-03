@@ -82,6 +82,55 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
         case .sparklineCompact: return "waveform.path.ecg"
         }
     }
+
+    func makeMenu() -> Config.Menu {
+        var menu = Config.Menu()
+        switch self {
+        case .stackedClassic:
+            break
+        case .minimalSingle:
+            menu.layout = "single"
+            menu.font = Config.Menu.Font(name: "System-Regular", size: 11)
+            menu.separator = " · "
+            menu.leftPadding = 2
+            menu.rightPadding = 2
+            menu.itemSpacing = 3
+            menu.items = [
+                Config.Menu.Item(metric: "cpu.usage", template: "CPU {v}%"),
+                Config.Menu.Item(metric: "mem.pct", template: "MEM {v}%"),
+                Config.Menu.Item(metric: "net.down", template: "↓ {v} {u}"),
+            ]
+        case .developerFull:
+            menu.layout = "stacked"
+            menu.font = Config.Menu.Font(name: "System-Regular", size: 11)
+            menu.separator = " | "
+            menu.leftPadding = 1
+            menu.rightPadding = 1
+            menu.itemSpacing = 2
+            menu.items = [
+                Config.Menu.Item(metric: "cpu.usage"),
+                Config.Menu.Item(metric: "gpu.usage"),
+                Config.Menu.Item(metric: "mem.pct"),
+                Config.Menu.Item(metric: "temp.cpu"),
+                Config.Menu.Item(metric: "power.total"),
+                Config.Menu.Item(metric: "net.up"),
+                Config.Menu.Item(metric: "net.down"),
+            ]
+        case .sparklineCompact:
+            menu.layout = "single"
+            menu.font = Config.Menu.Font(name: "System-Regular", size: 11)
+            menu.separator = " | "
+            menu.leftPadding = 2
+            menu.rightPadding = 2
+            menu.itemSpacing = 3
+            menu.items = [
+                Config.Menu.Item(metric: "cpu.usage", template: "CPU {v}%", sparkline: true, sparkWidth: 26),
+                Config.Menu.Item(metric: "mem.pct", template: "MEM {v}%", sparkline: true, sparkWidth: 22),
+                Config.Menu.Item(metric: "net.down", template: "↓ {v} {u}", sparkline: true, sparkWidth: 24),
+            ]
+        }
+        return menu
+    }
 }
 
 enum SamplingPreset: String, CaseIterable, Identifiable {
@@ -156,13 +205,17 @@ final class SettingsDraft: ObservableObject {
     private var pendingRunner: String?
 
     func useImportedRunner(_ name: String, template: Bool) {
+        selectRunnerAsset(name, template: template)
+        pendingRunner = name
+    }
+
+    func selectRunnerAsset(_ name: String, template: Bool) {
         var next = values
         next["menubar.runner.enabled"] = "true"
         next["menubar.runner.style"] = RunnerStyle.custom.rawValue
         next["menubar.runner.customPath"] = name
         next["menubar.runner.template"] = template ? "true" : "false"
         values = next
-        pendingRunner = name
     }
 
     @Published var values = [String: Any]() {
@@ -251,51 +304,7 @@ final class SettingsDraft: ObservableObject {
     }
 
     func applyMenuPreset(_ preset: MenuBarPreset) {
-        var menu = Config.Menu()
-        switch preset {
-        case .stackedClassic:
-            break // Config.Menu() default is stacked classic
-        case .minimalSingle:
-            menu.layout = "single"
-            menu.font = Config.Menu.Font(name: "System-Regular", size: 11)
-            menu.separator = " · "
-            menu.leftPadding = 2
-            menu.rightPadding = 2
-            menu.itemSpacing = 3
-            menu.items = [
-                Config.Menu.Item(metric: "cpu.usage", template: "CPU {v}%"),
-                Config.Menu.Item(metric: "mem.pct", template: "MEM {v}%"),
-                Config.Menu.Item(metric: "net.down", template: "↓ {v} {u}"),
-            ]
-        case .developerFull:
-            menu.layout = "stacked"
-            menu.font = Config.Menu.Font(name: "System-Regular", size: 11)
-            menu.separator = " | "
-            menu.leftPadding = 1
-            menu.rightPadding = 1
-            menu.itemSpacing = 2
-            menu.items = [
-                Config.Menu.Item(metric: "cpu.usage"),
-                Config.Menu.Item(metric: "gpu.usage"),
-                Config.Menu.Item(metric: "mem.pct"),
-                Config.Menu.Item(metric: "temp.cpu"),
-                Config.Menu.Item(metric: "power.total"),
-                Config.Menu.Item(metric: "net.up"),
-                Config.Menu.Item(metric: "net.down"),
-            ]
-        case .sparklineCompact:
-            menu.layout = "single"
-            menu.font = Config.Menu.Font(name: "System-Regular", size: 11)
-            menu.separator = " | "
-            menu.leftPadding = 2
-            menu.rightPadding = 2
-            menu.itemSpacing = 3
-            menu.items = [
-                Config.Menu.Item(metric: "cpu.usage", template: "CPU {v}%", sparkline: true, sparkWidth: 26),
-                Config.Menu.Item(metric: "mem.pct", template: "MEM {v}%", sparkline: true, sparkWidth: 22),
-                Config.Menu.Item(metric: "net.down", template: "↓ {v} {u}", sparkline: true, sparkWidth: 24),
-            ]
-        }
+        let menu = preset.makeMenu()
         guard let encoded = try? JSONEncoder().encode(menu.items),
               let items = try? JSONSerialization.jsonObject(with: encoded) else { return }
         var next = values
@@ -506,6 +515,7 @@ struct SettingsView: View {
     @State private var categoryDirection: Int = 1
     @State private var hoveredCategory: SettingsCategory?
     @State private var confirmReload = false
+    @State private var confirmImport = false
     @Namespace private var categoryNamespace
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -549,28 +559,7 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if draft.repair {
-                repairView
-            } else {
-                categoryBar
-                Divider().opacity(0.5)
-                ScrollView {
-                    let slide: AnyTransition = reduced
-                        ? .opacity
-                        : .asymmetric(
-                            insertion: .opacity.combined(with: .offset(x: CGFloat(categoryDirection) * 12)),
-                            removal: .opacity
-                        )
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        categoryContent
-                    }
-                    .id(category)
-                    .transition(slide)
-                    .padding(12)
-                    .animation(PanelMotion.snappy(reduced: reduced), value: category)
-                }
-                .disabled(!draft.loaded)
-            }
+            mainStage
             Divider().opacity(0.6)
             footerBar
         }
@@ -580,6 +569,32 @@ struct SettingsView: View {
         } message: {
             Text(L("当前编辑中的改动将被丢弃，并恢复为磁盘上的配置。"))
         }
+    }
+
+    private var mainStage: AnyView {
+        if draft.repair {
+            return AnyView(repairView)
+        }
+        return AnyView(VStack(spacing: 0) {
+            categoryBar
+            Divider().opacity(0.5)
+            ScrollView {
+                let slide: AnyTransition = reduced
+                    ? .opacity
+                    : .asymmetric(
+                        insertion: .opacity.combined(with: .offset(x: CGFloat(categoryDirection) * 12)),
+                        removal: .opacity
+                    )
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    categoryContent
+                }
+                .id(category)
+                .transition(slide)
+                .padding(12)
+                .animation(PanelMotion.snappy(reduced: reduced), value: category)
+            }
+            .disabled(!draft.loaded)
+        })
     }
 
     private var categoryBar: some View {
@@ -629,15 +644,14 @@ struct SettingsView: View {
         .padding(.vertical, 7)
     }
 
-    @ViewBuilder
-    private var categoryContent: some View {
+    private var categoryContent: AnyView {
         switch category {
-        case .general: generalSection
-        case .menu: menuSection
-        case .panel: panelSection
-        case .sampling: samplingSection
-        case .ports: portsSection
-        case .alerts: alertsSection
+        case .general: return AnyView(generalSection)
+        case .menu: return AnyView(menuSection)
+        case .panel: return AnyView(panelSection)
+        case .sampling: return AnyView(samplingSection)
+        case .ports: return AnyView(portsSection)
+        case .alerts: return AnyView(alertsSection)
         }
     }
 
@@ -673,8 +687,8 @@ struct SettingsView: View {
             }
 
             sectionCard(title: L("配置文件"), icon: "doc.text", subtitle: ConfigFile.url.path) {
-                HStack(spacing: 8) {
-                    Button {
+                HStack(spacing: 6) {
+                    ActionButton(title: L("打开 JSON"), icon: "square.and.pencil") {
                         do {
                             let url = try ConfigFile.ensureExists()
                             draft.checkDisk()
@@ -684,13 +698,9 @@ struct SettingsView: View {
                         } catch {
                             draft.message = error.localizedDescription
                         }
-                    } label: {
-                        Label(L("打开 JSON"), systemImage: "square.and.pencil")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
 
-                    Button {
+                    ActionButton(title: L("在访达中显示"), icon: "folder") {
                         do {
                             let url = try ConfigFile.ensureExists()
                             draft.checkDisk()
@@ -698,13 +708,70 @@ struct SettingsView: View {
                         } catch {
                             draft.message = error.localizedDescription
                         }
-                    } label: {
-                        Label(L("在访达中显示"), systemImage: "folder")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+
+                    Spacer(minLength: 4)
+
+                    ActionButton(title: L("导出…"), icon: "square.and.arrow.up", action: exportConfigFile)
+                    ActionButton(title: L("导入…"), icon: "square.and.arrow.down") {
+                        if draft.dirty { confirmImport = true } else { importConfigFile() }
+                    }
+                    .alert(L("放弃未保存的更改并导入配置？"), isPresented: $confirmImport) {
+                        Button(L("取消"), role: .cancel) {}
+                        Button(L("导入…"), role: .destructive, action: importConfigFile)
+                    }
                 }
             }
+        }
+    }
+
+    private func exportConfigFile() {
+        let panel = NSSavePanel()
+        panel.title = L("导出配置")
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "ticker-config.json"
+        panel.canCreateDirectories = true
+        let saveTo: (URL) -> Void = { url in
+            do {
+                let data = try ConfigFile.contents() ?? ConfigFile.defaults()
+                try data.write(to: url, options: .atomic)
+                draft.message = L("配置已导出至 %@", url.lastPathComponent)
+            } catch {
+                draft.message = error.localizedDescription
+            }
+        }
+        if let win = NSApp.keyWindow {
+            panel.beginSheetModal(for: win) { if $0 == .OK, let url = panel.url { saveTo(url) } }
+        } else if panel.runModal() == .OK, let url = panel.url {
+            saveTo(url)
+        }
+    }
+
+    private func importConfigFile() {
+        let panel = NSOpenPanel()
+        panel.title = L("导入配置")
+        panel.allowedContentTypes = [.json]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        let loadFrom: (URL) -> Void = { url in
+            do {
+                let data = try Data(contentsOf: url)
+                let current = try ConfigFile.contents()
+                var message = L("已导入配置并生效")
+                do { try ConfigFile.save(data, replacing: current) }
+                catch let displaced as ConfigFile.Displaced { message = displaced.localizedDescription }
+                draft.load()
+                onSaved()
+                draft.message = message
+            } catch {
+                draft.message = L("导入失败：%@", error.localizedDescription)
+            }
+        }
+        if let win = NSApp.keyWindow {
+            panel.beginSheetModal(for: win) { if $0 == .OK, let url = panel.url { loadFrom(url) } }
+        } else if panel.runModal() == .OK, let url = panel.url {
+            loadFrom(url)
         }
     }
 
@@ -726,13 +793,11 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(active ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: active ? 1.25 : 0.75)
+            .cardSurface(
+                radius: 8,
+                fill: active ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04),
+                stroke: active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
+                lineWidth: active ? 1.25 : 0.75
             )
         }
         .buttonStyle(.plain)
@@ -764,8 +829,7 @@ struct SettingsView: View {
 
             sectionCard(title: L("排版"), icon: "textformat.size") {
                 VStack(alignment: .leading, spacing: 9) {
-                    HStack {
-                        Text(L("排列方式")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
+                    FormRow(L("排列方式"), width: labelWidth, primary: true) {
                         let layout = stringBinding("menubar.layout", default: "stacked")
                         HStack(spacing: 5) {
                             FilterChipButton(title: L("双行标签"), active: layout.wrappedValue == "stacked") {
@@ -778,8 +842,7 @@ struct SettingsView: View {
                         Spacer()
                     }
 
-                    HStack {
-                        Text(L("分隔符")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
+                    FormRow(L("分隔符"), width: labelWidth, primary: true) {
                         let sep = stringBinding("menubar.separator", default: " | ")
                         HStack(spacing: 5) {
                             ForEach([(" | ", L("竖线 │")), (" · ", L("圆点 ·")), (" ", L("空格")), ("", L("无"))], id: \.0) { val, title in
@@ -794,8 +857,7 @@ struct SettingsView: View {
                         Spacer()
                     }
 
-                    HStack(spacing: 8) {
-                        Text(L("默认字体")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
+                    FormRow(L("默认字体"), width: labelWidth, primary: true) {
                         FontFamilyPicker(selection: Binding(
                             get: {
                                 let name = draft.values["menubar.font.name"] as? String ?? "System-Regular"
@@ -806,8 +868,7 @@ struct SettingsView: View {
                         Spacer(minLength: 0)
                     }
 
-                    HStack(spacing: 8) {
-                        Text(L("默认字重")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
+                    FormRow(L("默认字重"), width: labelWidth, primary: true) {
                         FontWeightSelector(currentWeight: menuConfig.font.resolvedWeight) { weight in
                             var next = draft.values
                             next["menubar.font.weight"] = weight.rawValue
@@ -818,8 +879,7 @@ struct SettingsView: View {
                         }
                     }
 
-                    HStack(spacing: 8) {
-                        Text(L("默认字号")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
+                    FormRow(L("默认字号"), width: labelWidth, primary: true) {
                         let sizeBinding = doubleBinding("menubar.font.size", default: 11)
                         SmoothSlider(value: sizeBinding, range: 6...16, step: 0.5)
                         Text("\(sizeBinding.wrappedValue.formatted()) pt")
@@ -837,7 +897,7 @@ struct SettingsView: View {
 
                     Divider().opacity(0.45)
 
-                    switchRow(L("空闲时隐藏"), detail: L("60 秒无操作后收起为圆点"), isOn: boolBinding("menubar.hideWhenIdle"))
+                    SwitchRow(title: L("空闲时隐藏"), detail: L("60 秒无操作后收起为圆点"), isOn: boolBinding("menubar.hideWhenIdle"))
                 }
             }
 
@@ -1013,7 +1073,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 9) {
                     toggleRow(L("监听与绑定"), key: "ports.showListening")
                     toggleRow(L("已建立连接"), key: "ports.showEstablished")
-                    toggleRow(L("仅开发服务"), detail: L("Node、Python、Go 及本地数据库等"), key: "ports.devOnly")
+                    toggleRow(L("仅开发服务"), detail: L("不限端口范围，匹配命令行服务、开发运行时与容器数据库"), key: "ports.devOnly")
                     Divider().opacity(0.45)
                     HStack {
                         Text(L("协议类型")).font(.system(size: 12))
@@ -1058,32 +1118,25 @@ struct SettingsView: View {
         }
     }
 
-    private func toggleRow(_ title: String, detail: String? = nil, key: String) -> some View {
-        switchRow(title, detail: detail, isOn: boolBinding(key))
+    private func toggleRow(_ title: String, detail: String? = nil, key: String) -> SwitchRow {
+        SwitchRow(title: title, detail: detail, isOn: boolBinding(key))
     }
 
-    private func switchRow(_ title: String, detail: String? = nil, isOn: Binding<Bool>) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 12))
-                if let detail, !detail.isEmpty {
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 8)
-            Toggle("", isOn: isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .accessibilityLabel(title)
-        }
+    private func switchRow(_ title: String, detail: String? = nil, isOn: Binding<Bool>) -> SwitchRow {
+        SwitchRow(title: title, detail: detail, isOn: isOn)
     }
 
     // MARK: Alerts Tab
 
     private var alertsSection: some View {
-        sectionCard(title: L("告警规则"), icon: "bell.badge", subtitle: L("越过阈值且持续达标时通知一次")) {
-            AlertsEditor(value: anyBinding("alerts", fallback: []))
+        VStack(alignment: .leading, spacing: 10) {
+            sectionCard(title: L("告警规则"), icon: "bell.badge", subtitle: L("越过阈值且持续达标时发出系统通知，支持冷却与恢复提醒")) {
+                AlertsEditor(value: anyBinding("alerts", fallback: []))
+            }
+
+            sectionCard(title: L("通知测试"), icon: "bell.and.waves.left.and.right", subtitle: L("验证系统通知权限与横幅展示")) {
+                TestNotificationControl()
+            }
         }
     }
 
@@ -1123,11 +1176,10 @@ struct SettingsView: View {
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
     }
 
-    @ViewBuilder
-    private var statusIndicator: some View {
+    private var statusIndicator: AnyView {
         let errorText = [draft.runtimeIssue, draft.message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         if !errorText.isEmpty {
-            HStack(spacing: 5) {
+            return AnyView(HStack(spacing: 5) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.orange)
@@ -1136,16 +1188,16 @@ struct SettingsView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .textSelection(.enabled)
-            }
+            })
         } else if draft.dirty {
-            HStack(spacing: 5) {
+            return AnyView(HStack(spacing: 5) {
                 Circle().fill(Color.orange).frame(width: 6, height: 6)
                 Text(L("未保存（⌘S）"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            }
+            })
         } else if draft.savedBanner {
-            HStack(spacing: 5) {
+            return AnyView(HStack(spacing: 5) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.green)
@@ -1153,22 +1205,41 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.green)
             }
-            .transition(.opacity)
+            .transition(.opacity))
         } else {
-            EmptyView()
+            return AnyView(EmptyView())
         }
     }
 
+    @inline(__always)
     private func sectionCard<Content: View>(
         title: String,
         icon: String,
         subtitle: String? = nil,
         @ViewBuilder content: () -> Content
-    ) -> some View {
+    ) -> SettingsCard {
+        SettingsCard(title: title, icon: icon, subtitle: subtitle, body: AnyView(content()))
+    }
+}
+
+private struct SettingsCard: View {
+    let title: String
+    let icon: String
+    let subtitle: String?
+    let bodyContent: AnyView
+
+    init(title: String, icon: String, subtitle: String?, body: AnyView) {
+        self.title = title
+        self.icon = icon
+        self.subtitle = subtitle
+        self.bodyContent = body
+    }
+
+    var body: some View {
         SurfaceCard(padding: 11, cornerRadius: 10) {
             VStack(alignment: .leading, spacing: 9) {
                 SettingsSectionHeader(title: title, icon: icon, subtitle: subtitle)
-                content()
+                bodyContent
             }
         }
     }
@@ -1251,13 +1322,10 @@ private struct PresetTileButton: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 8)
             .padding(.vertical, 6.5)
-            .background(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .fill(hovered ? Color.accentColor.opacity(0.1) : Color.primary.opacity(0.045))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .strokeBorder(hovered ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08), lineWidth: 0.75)
+            .cardSurface(
+                radius: 7.5,
+                fill: hovered ? Color.accentColor.opacity(0.1) : Color.primary.opacity(0.045),
+                stroke: hovered ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08)
             )
             .contentShape(Rectangle())
         }
@@ -1349,25 +1417,18 @@ private struct RunnerSettingsSection: View {
     var body: some View {
         let isCustomStyle = style == RunnerStyle.custom.rawValue
         VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(L("启用奔跑动画")).font(.system(size: 12))
-                    Text(L("空闲或锁屏时自动降频暂停")).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                Toggle("", isOn: Binding(
+            SwitchRow(
+                title: L("启用奔跑动画"),
+                detail: L("空闲或锁屏时自动降频暂停"),
+                isOn: Binding(
                     get: { enabled },
                     set: { on in
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
                             draft.values["menubar.runner.enabled"] = on ? "true" : "false"
                         }
                     }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .accessibilityLabel(L("启用奔跑动画"))
-            }
+                )
+            )
 
             StagedDisclosure(isExpanded: enabled) {
                 VStack(alignment: .leading, spacing: 9) {
@@ -1393,8 +1454,7 @@ private struct RunnerSettingsSection: View {
                         CustomRunnerEditor(draft: draft)
                     }
 
-                    HStack(spacing: 8) {
-                        Text(L("绑定指标")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
+                    FormRow(L("绑定指标"), width: labelWidth, primary: true) {
                         CategorizedMetricPicker(
                             label: L("绑定指标"),
                             selection: Binding(
@@ -1415,23 +1475,17 @@ private struct RunnerSettingsSection: View {
 
                     RunnerSpeedThresholds(draft: draft, metric: metric, labelWidth: labelWidth)
 
-                    HStack(alignment: .center, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(L("低于起步时暂停")).font(.system(size: 11.5))
-                            Text(L("低于起步阈值时静止待命，减少空闲唤醒")).font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 4)
-                        Toggle("", isOn: Binding(
+                    SwitchRow(
+                        title: L("低于起步时暂停"),
+                        detail: L("低于起步阈值时静止待命，减少空闲唤醒"),
+                        isOn: Binding(
                             get: { pauseBelowMin },
                             set: { on in draft.values["menubar.runner.pauseBelowMin"] = on ? "true" : "false" }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                    }
+                        ),
+                        mini: true
+                    )
 
-                    HStack(spacing: 8) {
-                        Text(L("显示位置")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
+                    FormRow(L("显示位置"), width: labelWidth, primary: true) {
                         HStack(spacing: 5) {
                             ForEach(RunnerPosition.allCases) { pos in
                                 FilterChipButton(title: pos.title, active: position == pos.rawValue) {
@@ -1491,8 +1545,7 @@ private struct RunnerSpeedThresholds: View {
 
     var body: some View {
         let scale = MenuBarRunner.metricScale(for: metric)
-        HStack(spacing: 8) {
-            Text(L("速度阈值")).font(.system(size: 12)).frame(width: labelWidth, alignment: .leading)
+        FormRow(L("速度阈值"), width: labelWidth, primary: true) {
             HStack(spacing: 5) {
                 Text(L("起步")).font(.system(size: 11)).foregroundStyle(.secondary)
                 TextField(formattedScaled(scale.defaultMin, scale: scale),
@@ -1527,11 +1580,48 @@ private struct RunnerSpeedThresholds: View {
     }
 }
 
+private struct TestNotificationControl: View {
+    @State private var sending = false
+    @State private var feedback: (ok: Bool, text: String)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    guard !sending else { return }
+                    sending = true
+                    Task {
+                        let res = await AlertNotifications.sendTestNotification()
+                        sending = false
+                        feedback = (res.ok, res.message)
+                    }
+                } label: {
+                    Label(sending ? L("发送中…") : L("发送测试通知"), systemImage: "paperplane")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(sending)
+
+                if let feedback {
+                    Text(feedback.text)
+                        .font(.caption)
+                        .foregroundStyle(feedback.ok ? .green : .orange)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+}
+
 private struct CustomRunnerEditor: View {
     @ObservedObject var draft: SettingsDraft
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var importID: UUID?
     @State private var importError: String?
+    @State private var dropTargeted = false
+    @State private var library: [MenuBarRunner.LibraryEntry] = []
+    @State private var libraryRevision = 0
 
     private var customPath: String? {
         let raw = draft.values["menubar.runner.customPath"] as? String
@@ -1546,77 +1636,24 @@ private struct CustomRunnerEditor: View {
         }()
 
         VStack(alignment: .leading, spacing: 8) {
-            if let asset = loadedCustom {
-                HStack(spacing: 8) {
-                    RunnerAssetThumb(image: asset.frames[0], template: effectiveTemplate)
-                        .frame(width: max(24, min(40, asset.width)), height: 22)
-                        .padding(.horizontal, 4)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    VStack(alignment: .leading, spacing: 1.5) {
-                        HStack(spacing: 5) {
-                            Text(asset.displayName)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .lineLimit(1)
-                            StatusPill(text: L("%d 帧", asset.frames.count), color: .accentColor)
-                        }
-                        if let author = asset.author, !author.isEmpty {
-                            Text(author)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
+            runnerHeader(loadedCustom: loadedCustom, effectiveTemplate: effectiveTemplate)
+            if !library.isEmpty {
+                libraryStrip
+            }
+            HStack(spacing: 6) {
+                Button {
+                    if let url = URL(string: "https://runcat-dev.github.io/RunnerGallery/") {
+                        NSWorkspace.shared.open(url)
                     }
-                    Spacer(minLength: 4)
-                    Button(L("更换…"), action: openImportPanel)
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                    Button {
-                        withAnimation(PanelMotion.quick(reduced: reduced)) {
-                            var next = draft.values
-                            next.removeValue(forKey: "menubar.runner.customPath")
-                            next.removeValue(forKey: "menubar.runner.template")
-                            draft.values = next
-                            importError = nil
-                        }
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.red.opacity(0.8))
-                    }
-                    .buttonStyle(.plain)
-                    .help(L("移除自定义动画"))
+                } label: {
+                    Label(L("浏览 RunnerGallery 动画库"), systemImage: "arrow.up.right.square")
+                        .font(.system(size: 10.5))
                 }
-
-                Divider().opacity(0.4)
-
-                HStack(alignment: .center, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(L("自适应单色模板")).font(.system(size: 11.5))
-                        Text(L("单色剪影随深浅色与告警色自动着色")).font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 4)
-                    Toggle("", isOn: Binding(
-                        get: { effectiveTemplate },
-                        set: { on in draft.values["menubar.runner.template"] = on ? "true" : "false" }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                }
-            } else {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("导入自定义动画"))
-                            .font(.system(size: 11.5, weight: .medium))
-                        Text(L("支持 GIF、APNG、WebP、图片文件夹或 RunCat 动画包 (.zip)"))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 4)
-                    Button(L("导入…"), action: openImportPanel)
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                }
+                .buttonStyle(.link)
+                Spacer(minLength: 0)
+                Text(L("支持拖放文件到此区域"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
             }
 
             if let importError {
@@ -1626,14 +1663,202 @@ private struct CustomRunnerEditor: View {
             }
         }
         .padding(9)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(dropTargeted ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    dropTargeted ? Color.accentColor : Color.primary.opacity(0.07),
+                    style: dropTargeted ? StrokeStyle(lineWidth: 1.5, dash: [4, 3]) : StrokeStyle(lineWidth: 0.5)
+                )
+        )
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            handleDrop(providers)
+        }
         .disabled(importID != nil)
+        .task(id: LibraryRequest(path: customPath, revision: libraryRevision)) {
+            let work = Task.detached(priority: .utility) { MenuBarRunner.listLibrary() }
+            let entries = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
+            if !Task.isCancelled { library = entries }
+        }
         .onDisappear { importID = nil }
     }
 
-    private func startImport(_ urls: [URL]) {
+    private func runnerHeader(loadedCustom: MenuBarRunner.CustomAsset?, effectiveTemplate: Bool) -> AnyView {
+        guard let asset = loadedCustom else {
+            return AnyView(HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("导入自定义动画"))
+                        .font(.system(size: 11.5, weight: .medium))
+                    Text(L("拖入或选择 GIF、APNG、WebP、图片文件夹或 RunCat (.zip)"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                ActionButton(title: L("导入…"), prominent: true, action: openImportPanel)
+            })
+        }
+        return AnyView(VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                RunnerAssetThumb(image: asset.frames[0], template: effectiveTemplate)
+                    .frame(width: max(24, min(40, asset.width)), height: 22)
+                    .padding(.horizontal, 4)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(spacing: 5) {
+                        Text(asset.displayName)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                        StatusPill(text: L("%d 帧", asset.frames.count), color: .accentColor)
+                    }
+                    if let author = asset.author, !author.isEmpty {
+                        Text(author)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                ActionButton(title: L("更换…"), mini: true, action: openImportPanel)
+                Button {
+                    withAnimation(PanelMotion.quick(reduced: reduced)) {
+                        var next = draft.values
+                        next.removeValue(forKey: "menubar.runner.customPath")
+                        next.removeValue(forKey: "menubar.runner.template")
+                        draft.values = next
+                        importError = nil
+                    }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.red.opacity(0.8))
+                }
+                .buttonStyle(.plain)
+                .help(L("移除自定义动画"))
+            }
+
+            Divider().opacity(0.4)
+
+            SwitchRow(
+                title: L("自适应单色模板"),
+                detail: L("单色剪影随深浅色与告警色自动着色"),
+                isOn: Binding(
+                    get: { effectiveTemplate },
+                    set: { on in draft.values["menubar.runner.template"] = on ? "true" : "false" }
+                ),
+                mini: true
+            )
+        })
+    }
+
+    private var libraryStrip: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Divider().opacity(0.35)
+            Text(L("已导入素材"))
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(library) { item in
+                        let active = customPath == item.storedPath
+                        HStack(spacing: 5) {
+                            Button {
+                                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                    draft.selectRunnerAsset(item.storedPath, template: item.isMonochrome)
+                                    importError = nil
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    RunnerAssetThumb(image: item.thumb, template: item.isMonochrome)
+                                        .frame(width: 18, height: 16)
+                                    Text(item.displayName)
+                                        .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                                        .lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            if !active {
+                                Button {
+                                    do {
+                                        try MenuBarRunner.deleteFromLibrary(item.storedPath)
+                                        libraryRevision &+= 1
+                                        importError = nil
+                                    } catch {
+                                        importError = error.localizedDescription
+                                    }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(L("从素材库删除"))
+                            }
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .cardSurface(
+                            radius: 6,
+                            fill: active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05),
+                            stroke: active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
+                            lineWidth: active ? 1 : 0.5
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private struct LibraryRequest: Equatable {
+        let path: String?
+        let revision: Int
+    }
+
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard importID == nil, !matching.isEmpty else { return false }
         let id = UUID()
+        importID = id
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var urls: [URL] = []
+        for provider in matching {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                defer { group.leave() }
+                let resolved: URL?
+                if let data = item as? Data {
+                    resolved = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let url = item as? URL {
+                    resolved = url
+                } else {
+                    resolved = nil
+                }
+                if let resolved {
+                    lock.lock(); urls.append(resolved); lock.unlock()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            guard importID == id else { return }
+            if urls.isEmpty {
+                importID = nil
+                importError = L("未选择可导入的动画或图片文件。")
+            } else {
+                startImport(urls, id: id)
+            }
+        }
+        return true
+    }
+
+    private func startImport(_ urls: [URL], id: UUID = UUID()) {
         importID = id
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try MenuBarRunner.importSources(urls) }
@@ -1967,8 +2192,7 @@ private struct HotkeyRecorderControl: View {
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2.5)
-                                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+                                    .cardSurface(radius: 5, fill: Color.primary.opacity(0.08), stroke: Color.primary.opacity(0.14), lineWidth: 0.5)
                             }
                         }
                         Spacer(minLength: 4)
@@ -1978,16 +2202,11 @@ private struct HotkeyRecorderControl: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(recording ? Color.accentColor.opacity(0.08) : Color(nsColor: .textBackgroundColor).opacity(0.7))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(
-                                recording ? Color.accentColor : (!isValid ? Color.red.opacity(0.6) : Color.primary.opacity(0.12)),
-                                lineWidth: recording ? 1.25 : 0.75
-                            )
+                    .cardSurface(
+                        radius: 8,
+                        fill: recording ? Color.accentColor.opacity(0.08) : Color(nsColor: .textBackgroundColor).opacity(0.7),
+                        stroke: recording ? Color.accentColor : (!isValid ? Color.red.opacity(0.6) : Color.primary.opacity(0.12)),
+                        lineWidth: recording ? 1.25 : 0.75
                     )
                 }
                 .buttonStyle(.plain)

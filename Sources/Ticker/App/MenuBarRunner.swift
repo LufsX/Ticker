@@ -220,6 +220,60 @@ enum MenuBarRunner {
         return loaded
     }
 
+    struct LibraryEntry: Identifiable {
+        var id: String { storedPath }
+        let storedPath: String
+        let displayName: String
+        let isMonochrome: Bool
+        let thumb: CGImage
+    }
+
+    private static func sortURLsByName(_ urls: [URL]) -> [URL] {
+        urls.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
+    }
+
+    static func listLibrary() -> [LibraryEntry] {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: runnersDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        let dated: [(Date, URL)] = items.map { url in
+            let d = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return (d, url)
+        }
+        return dated.sorted { $0.0 > $1.0 }.compactMap { _, url in
+            guard !Task.isCancelled else { return nil }
+            let name = url.lastPathComponent
+            guard let asset = decodeAsset(at: url, thumbnailOnly: true), let first = asset.frames.first else { return nil }
+            return LibraryEntry(
+                storedPath: name,
+                displayName: asset.displayName,
+                isMonochrome: asset.isMonochrome,
+                thumb: first
+            )
+        }
+    }
+
+    static func deleteFromLibrary(_ storedPath: String) throws {
+        let target = runnersDirectory.appendingPathComponent(storedPath).standardizedFileURL
+        guard target.deletingLastPathComponent().path == runnersDirectory.standardizedFileURL.path else { return }
+        let data = try ConfigFile.contents()
+        if let data,
+           let menu = try ConfigFile.rawDocument(data)["menubar"] as? [String: Any],
+           let runner = menu["runner"] as? [String: Any],
+           resolveCustomURL(runner["customPath"] as? String)?.resolvingSymlinksInPath().path == target.resolvingSymlinksInPath().path {
+            throw ImportProblem(message: L("请先保存新的动态图标，再删除当前素材。"))
+        }
+        try FileManager.default.removeItem(at: target)
+        cacheLock.lock()
+        cache.removeAll { $0.key.path == target.path }
+        cacheLock.unlock()
+    }
+
     static func importSources(_ urls: [URL]) throws -> (storedPath: String, asset: CustomAsset) {
         guard let source = urls.first else { throw ImportProblem(message: L("未选择可导入的动画或图片文件。")) }
         let fm = FileManager.default
@@ -239,8 +293,7 @@ enum MenuBarRunner {
             let files: [URL]
             let metadataDirectory: URL?
             if urls.count > 1 {
-                files = urls.filter { imageExtensions.contains($0.pathExtension.lowercased()) }
-                    .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                files = sortURLsByName(urls.filter { imageExtensions.contains($0.pathExtension.lowercased()) })
                 metadataDirectory = nil
             } else {
                 if !directory.boolValue {
@@ -320,7 +373,7 @@ enum MenuBarRunner {
                 found.append(item)
             }
         }
-        return found.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        return sortURLsByName(found)
     }
 
     private static func copyMetadataIfPresent(from sourceDir: URL, to destDir: URL) {
@@ -346,7 +399,7 @@ enum MenuBarRunner {
         return try? JSONDecoder().decode(RunnerMetadata.self, from: data)
     }
 
-    private static func decodeAsset(at url: URL) -> CustomAsset? {
+    private static func decodeAsset(at url: URL, thumbnailOnly: Bool = false) -> CustomAsset? {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return nil }
@@ -358,13 +411,14 @@ enum MenuBarRunner {
             guard !files.isEmpty else { return nil }
             let indices = stridedIndices(count: files.count, limit: maxCustomFrames)
             var frames: [CGImage] = []
-            frames.reserveCapacity(indices.count)
+            frames.reserveCapacity(thumbnailOnly ? 1 : indices.count)
             var aspectSum: CGFloat = 0
             for i in indices {
                 guard let src = CGImageSourceCreateWithURL(files[i] as CFURL, nil),
                       let scaled = thumbnail(from: src, index: 0) else { continue }
                 aspectSum += CGFloat(scaled.width) / max(1, CGFloat(scaled.height))
                 frames.append(scaled)
+                if thumbnailOnly { break }
             }
             guard let first = frames.first else { return nil }
             let avgAspect = aspectSum / CGFloat(frames.count)
@@ -385,7 +439,7 @@ enum MenuBarRunner {
             try? fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
             defer { try? fm.removeItem(at: tempDir) }
             guard extractZip(url, to: tempDir) else { return nil }
-            return decodeAsset(at: tempDir).map {
+            return decodeAsset(at: tempDir, thumbnailOnly: thumbnailOnly).map {
                 CustomAsset(frames: $0.frames, width: $0.width,
                             displayNames: $0.displayNames, fallbackName: fallbackName,
                             author: $0.author, isMonochrome: $0.isMonochrome)
@@ -397,10 +451,11 @@ enum MenuBarRunner {
         guard count > 0 else { return nil }
         let indices = stridedIndices(count: count, limit: maxCustomFrames)
         var frames: [CGImage] = []
-        frames.reserveCapacity(indices.count)
+        frames.reserveCapacity(thumbnailOnly ? 1 : indices.count)
         for i in indices {
             guard let scaled = thumbnail(from: src, index: i) else { continue }
             frames.append(scaled)
+            if thumbnailOnly { break }
         }
         guard let first = frames.first else { return nil }
         let aspect = CGFloat(first.width) / max(1, CGFloat(first.height))

@@ -71,6 +71,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.onHistory = { [weak self] in self?.open(.history) }
         item.onSettings = { [weak self] in self?.open(.settings) }
         item.onOpen = { [weak self] button, byKeyboard in self?.showPanel(button, byKeyboard: byKeyboard) }
+        item.onToggleRunner = { [weak self] in
+            self?.quickMutateConfig { document in
+                var menu = document["menubar"] as? [String: Any] ?? [:]
+                var runner = menu["runner"] as? [String: Any] ?? [:]
+                runner["enabled"] = !(runner["enabled"] as? Bool ?? false)
+                menu["runner"] = runner
+                document["menubar"] = menu
+            }
+        }
+        item.onSelectTheme = { [weak self] theme in
+            self?.quickMutateConfig { $0["theme"] = theme }
+        }
+        item.onSelectPreset = { [weak self] preset in
+            self?.quickMutateConfig { document in
+                var menu = document["menubar"] as? [String: Any] ?? [:]
+                let layout = preset.makeMenu()
+                var font = menu["font"] as? [String: Any] ?? [:]
+                font["name"] = layout.font.name
+                font["size"] = layout.font.size
+                font["weight"] = layout.font.weight
+                menu["font"] = font
+                menu["layout"] = layout.layout
+                menu["separator"] = layout.separator
+                menu["leftPadding"] = layout.leftPadding
+                menu["rightPadding"] = layout.rightPadding
+                menu["itemSpacing"] = layout.itemSpacing
+                menu["items"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(layout.items))
+                document["menubar"] = menu
+            }
+        }
         sampler.onPorts = { [weak self] rows in
             guard let panel = self?.panel, panel.showing(.ports) else { return }
             if let rows { panel.ports.update(rows) }
@@ -86,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.configureHotkey()
             NSApp.appearance = config.theme == "dark" ? NSAppearance(named: .darkAqua) : config.theme == "light" ? NSAppearance(named: .aqua) : nil
-            item.configure(config.menubar)
+            item.configure(config.menubar, theme: config.theme)
             self.panel?.configure(config, issue: self.issue)
         }
         sampler.onRunnerFrame = { [weak self] frame in
@@ -119,6 +149,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { item.openPanel() }
         }
     }
+    @MainActor private func quickMutateConfig(_ mutate: (inout [String: Any]) throws -> Void) {
+        do {
+            let baseline = try ConfigFile.contents()
+            var next = try ConfigFile.rawDocument(try baseline ?? ConfigFile.defaults())
+            try mutate(&next)
+            let data = try JSONSerialization.data(withJSONObject: next, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            do { try ConfigFile.save(data, replacing: baseline) }
+            catch let displaced as ConfigFile.Displaced {
+                NSLog("Ticker: %@", displaced.localizedDescription)
+            }
+            sampler.reloadConfig()
+        } catch {
+            NSLog("Ticker quick config update failed: %@", error.localizedDescription)
+        }
+    }
+
     @MainActor private func configureHotkey() {
         let spec = panel?.isRecordingHotkey == true ? "" : config.hotkey
         hotkeyIssue = hotkeys.configure(spec) { [weak self] in self?.statusItem?.openPanel(byKeyboard: true) }

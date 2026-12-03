@@ -11,7 +11,7 @@ final class MetricProviders {
 
     func reset() {
         cpu = CPUProvider()
-        network = NetworkProvider()
+        network.resetDelta()
         hardware.reset()
     }
 
@@ -122,7 +122,7 @@ final class Sampler {
     }
     var onConfig: ((Config, String?) -> Void)?
     var onSample: (([String:Double], [String:[MetricPoint]], Bool, PanelSnapshot?, HistorySnapshot?) -> Void)?
-    var onAlert: ((String) -> Void)?
+    var onAlert: ((AlertEvent) -> Void)?
 
     func start() {
         queue.async {

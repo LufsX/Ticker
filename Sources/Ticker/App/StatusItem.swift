@@ -46,12 +46,17 @@ final class StatusItem: NSObject {
     var onPorts: (() -> Void)?
     var onHistory: (() -> Void)?
     var onSettings: (() -> Void)?
+    var onToggleRunner: (() -> Void)?
+    var onSelectTheme: ((String) -> Void)?
+    var onSelectPreset: ((MenuBarPreset) -> Void)?
 
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let drawing = StatusDrawingView()
     private var dsl = MenuDSL(Config.Menu())
     private var hideWhenIdle = false, idle = false, revealed = false
+    private var runnerEnabled = false
+    private var activeTheme = "system"
     private var values: [String: Double] = [:], trends: [String: [MetricPoint]] = [:]
     private var horizontalPadding: CGFloat = 0
     var button: NSStatusBarButton? { item.button }
@@ -92,6 +97,33 @@ final class StatusItem: NSObject {
         add(L("历史曲线…"), #selector(openHistory))
         add(L("设置…"), #selector(openSettings), key: ",")
         menu.addItem(.separator())
+
+        let runnerItem = menu.addItem(withTitle: L("动态图标"), action: #selector(toggleRunner), keyEquivalent: "")
+        runnerItem.target = self
+        runnerItem.state = runnerEnabled ? .on : .off
+
+        let presetParent = NSMenuItem(title: L("菜单栏预设"), action: nil, keyEquivalent: "")
+        let presetSub = NSMenu()
+        for preset in MenuBarPreset.allCases {
+            let entry = presetSub.addItem(withTitle: preset.title, action: #selector(selectPreset(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = preset.rawValue
+        }
+        presetParent.submenu = presetSub
+        menu.addItem(presetParent)
+
+        let themeParent = NSMenuItem(title: L("外观"), action: nil, keyEquivalent: "")
+        let themeSub = NSMenu()
+        for (tag, title) in [("system", L("跟随系统")), ("light", L("浅色")), ("dark", L("深色"))] {
+            let entry = themeSub.addItem(withTitle: title, action: #selector(selectTheme(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = tag
+            entry.state = activeTheme == tag ? .on : .off
+        }
+        themeParent.submenu = themeSub
+        menu.addItem(themeParent)
+
+        menu.addItem(.separator())
         add(L("打开配置文件…"), #selector(openConfigFile))
         menu.addItem(.separator())
         add(L("退出 Ticker"), #selector(quit), key: "q")
@@ -101,12 +133,16 @@ final class StatusItem: NSObject {
         menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
     }
 
-    func configure(_ config: Config.Menu) {
+    func configure(_ config: Config.Menu, theme: String = "system") {
         dsl = MenuDSL(config)
         hideWhenIdle = config.hideWhenIdle
+        let menuChanged = runnerEnabled != config.runner.enabled || activeTheme != theme
+        runnerEnabled = config.runner.enabled
+        activeTheme = theme
         drawing.renderer = MenuBarRenderer(config)
         applySpacing(config)
         environment = nil
+        if menuChanged { rebuildMenu() }
         refresh()
     }
 
@@ -178,6 +214,15 @@ final class StatusItem: NSObject {
     @objc private func openPorts() { onPorts?() }
     @objc private func openHistory() { onHistory?() }
     @objc private func openSettings() { onSettings?() }
+    @objc private func toggleRunner() { onToggleRunner?() }
+    @objc private func selectTheme(_ sender: NSMenuItem) {
+        if let tag = sender.representedObject as? String { onSelectTheme?(tag) }
+    }
+    @objc private func selectPreset(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let preset = MenuBarPreset(rawValue: raw) {
+            onSelectPreset?(preset)
+        }
+    }
     @objc private func openConfigFile() {
         guard let url = try? ConfigFile.ensureExists() else { return }
         if !NSWorkspace.shared.open(url) {
