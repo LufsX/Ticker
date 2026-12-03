@@ -55,7 +55,8 @@ bundle: build
 	@mkdir -p $(APP)/Contents/MacOS
 	@cp $(PLIST) $(APP)/Contents/Info.plist
 	@cp $(BIN) $(APP)/Contents/MacOS/Ticker
-	@strip -x $(APP)/Contents/MacOS/Ticker
+	@# dyld binds imports from chained fixups. Keep debug symbols in the release dSYM.
+	@strip -N $(APP)/Contents/MacOS/Ticker
 	@codesign --force --sign - $(APP)
 	@printf 'bundled %s (%s)\n' "$(APP)" "$$(du -sh $(APP) | cut -f1)"
 
