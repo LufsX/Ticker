@@ -140,7 +140,7 @@ struct HistoryView: View {
                 EmptyStateView(
                     icon: "chart.xyaxis.line",
                     title: L("正在加载历史采样…"),
-                    detail: L("请稍候片刻以收集足够的数据点")
+                    detail: L("正在收集数据点，请稍候")
                 )
             }
         }
@@ -707,7 +707,7 @@ private struct HistoryPlot: View {
             EmptyStateView(
                 icon: "clock.arrow.circlepath",
                 title: L("当前窗口暂无采样数据"),
-                detail: L("切换更短的时间窗口或等待新数据写入")
+                detail: L("可切换更短窗口或等待新数据写入")
             )
         }
     }

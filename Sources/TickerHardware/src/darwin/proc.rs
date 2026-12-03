@@ -15,11 +15,13 @@ pub const PROC_PIDLISTFDS: c_int = 1;
 pub const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
 pub const PROX_FDTYPE_SOCKET: u32 = 2;
 const PROC_UID_ONLY: u32 = 4;
+const PROC_PIDTASKALLINFO: c_int = 2;
 const PROC_PIDTBSDINFO: c_int = 3;
 const PROC_PIDTASKINFO: c_int = 4;
 const PROC_PIDVNODEPATHINFO: c_int = 9;
 const PROC_PIDT_SHORTBSDINFO: c_int = 13;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
+const RUSAGE_INFO_V2: c_int = 2;
 
 pub type Pid = i32;
 pub type Uid = u32;
@@ -104,7 +106,35 @@ pub struct SocketFdInfo {
 pub struct TaskInfo {
     pub virtual_size: u64,
     pub resident_size: u64,
-    _rest: [u8; 80],
+    pub total_user: u64,
+    pub total_system: u64,
+    _mid: [u8; 52],
+    pub threadnum: i32,
+    _tail: [u8; 8],
+}
+
+#[repr(C)]
+pub struct TaskAllInfo {
+    pub bsd: BsdInfo,
+    pub task: TaskInfo,
+}
+
+#[repr(C)]
+pub struct RUsageInfoV2 {
+    _head: [u8; 16],
+    pub user_time: u64,
+    pub system_time: u64,
+    _mid: [u8; 32],
+    pub resident_size: u64,
+    pub phys_footprint: u64,
+    _tail: [u8; 80],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MachTimebaseInfo {
+    pub numer: u32,
+    pub denom: u32,
 }
 
 #[repr(C)]
@@ -142,10 +172,21 @@ const _: () = {
     assert!(offset_of!(SocketFdInfo, tcp_state) == 344);
     assert!(size_of::<TaskInfo>() == 96);
     assert!(offset_of!(TaskInfo, resident_size) == 8);
+    assert!(offset_of!(TaskInfo, total_user) == 16);
+    assert!(offset_of!(TaskInfo, total_system) == 24);
+    assert!(offset_of!(TaskInfo, threadnum) == 84);
+    assert!(size_of::<TaskAllInfo>() == 232);
+    assert!(offset_of!(TaskAllInfo, bsd) == 0);
+    assert!(offset_of!(TaskAllInfo, task) == 136);
+    assert!(size_of::<RUsageInfoV2>() == 160);
+    assert!(offset_of!(RUsageInfoV2, user_time) == 16);
+    assert!(offset_of!(RUsageInfoV2, system_time) == 24);
+    assert!(offset_of!(RUsageInfoV2, resident_size) == 64);
+    assert!(offset_of!(RUsageInfoV2, phys_footprint) == 72);
     assert!(size_of::<AuditToken>() == 32);
 };
 
-// Public <libproc.h> symbols in libSystem.B.dylib.
+// Public <libproc.h> and <mach/mach_time.h> symbols in libSystem.B.dylib.
 unsafe extern "C" {
     fn proc_listpids(kind: u32, kind_info: u32, buffer: *mut c_void, buffersize: c_int) -> c_int;
     fn proc_pidinfo(
@@ -163,6 +204,8 @@ unsafe extern "C" {
         buffersize: c_int,
     ) -> c_int;
     fn proc_pidpath(pid: Pid, buffer: *mut c_void, buffersize: u32) -> c_int;
+    fn proc_pid_rusage(pid: Pid, flavor: c_int, buffer: *mut c_void) -> c_int;
+    fn mach_timebase_info(info: *mut MachTimebaseInfo) -> c_int;
 }
 
 pub type SignalFn = unsafe extern "C" fn(*mut AuditToken, c_int) -> c_int;
@@ -206,6 +249,29 @@ pub fn short_bsd_info(pid: Pid) -> Result<ShortBsdInfo, c_int> {
 #[inline]
 pub fn task_info(pid: Pid) -> Result<TaskInfo, c_int> {
     unsafe { info(pid, PROC_PIDTASKINFO) }
+}
+
+#[inline]
+pub fn task_all_info(pid: Pid) -> Result<TaskAllInfo, c_int> {
+    unsafe { info(pid, PROC_PIDTASKALLINFO) }
+}
+
+#[inline]
+pub fn pid_rusage(pid: Pid) -> Option<RUsageInfoV2> {
+    let mut output = MaybeUninit::<RUsageInfoV2>::uninit();
+    let status = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V2, output.as_mut_ptr().cast()) };
+    (status == 0).then(|| unsafe { output.assume_init() })
+}
+
+#[inline]
+pub fn timebase_info() -> MachTimebaseInfo {
+    let mut tb = MachTimebaseInfo { numer: 1, denom: 1 };
+    unsafe { mach_timebase_info(&mut tb) };
+    if tb.denom == 0 {
+        MachTimebaseInfo { numer: 1, denom: 1 }
+    } else {
+        tb
+    }
 }
 
 #[inline]

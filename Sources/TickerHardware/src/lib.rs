@@ -3,6 +3,7 @@
 mod darwin;
 mod ports;
 mod process_guard;
+mod processes;
 mod report;
 mod thermal;
 

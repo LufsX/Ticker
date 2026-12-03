@@ -13,14 +13,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor private func open(_ page: PanelPage, byKeyboard: Bool = false) {
         if let button = statusItem?.button { showPanel(button, page: page, byKeyboard: byKeyboard) }
     }
-    @MainActor private func showPanel(_ button: NSStatusBarButton, page: PanelPage? = nil, byKeyboard: Bool = false) {
+    @MainActor private func openActivity(_ subPage: ActivitySubPage) {
+        guard let button = statusItem?.button else { return }
+        showPanel(button, page: .ports, byKeyboard: false, activity: subPage)
+    }
+    @MainActor private func showPanel(_ button: NSStatusBarButton, page: PanelPage? = nil, byKeyboard: Bool = false, activity: ActivitySubPage? = nil) {
         if panel == nil {
             let controller = PanelController { [sampler] in
                 try await sampler.clearPersistedHistory()
             }
             controller.onPage = { [weak self] page in
                 guard let self, let panel = self.panel else { return }
-                self.sampler.setPage(page)
+                self.sampler.setPage(page, activity: panel.shell.activitySubPage)
                 switch page {
                 case .metrics: panel.metrics.snapshot = self.sampler.store.snapshot()
                 case .history:
@@ -31,11 +35,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 default: break
                 }
             }
+            controller.onActivitySubPage = { [weak self] subPage in
+                self?.sampler.setPage(.ports, activity: subPage)
+            }
             controller.history.onSelection = { [weak self] _, _ in
                 guard let self, let panel = self.panel, panel.showing(.history) else { return }
                 self.refreshHistory(in: panel)
             }
             controller.ports.onRescan = { [weak self] in self?.sampler.rescanPorts() }
+            controller.ports.onPausedChange = { [weak self] in self?.sampler.setPortsPaused($0) }
+            controller.processes.onRescan = { [weak self] in self?.sampler.rescanProcesses() }
+            controller.processes.onPausedChange = { [weak self] in self?.sampler.setProcessesPaused($0) }
             controller.onSaved = { [weak self] in self?.sampler.reloadConfig() }
             controller.onRecordingHotkey = { [weak self] in
                 guard let self else { return }
@@ -52,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.configure(config, issue: issue)
             panel = controller
         }
-        panel?.show(relativeTo: button, page: page, byKeyboard: byKeyboard)
+        panel?.show(relativeTo: button, page: page, byKeyboard: byKeyboard, activity: activity)
     }
     @MainActor private func refreshHistory(in panel: PanelController) {
         let metric = panel.history.metric, window = panel.history.window
@@ -67,7 +77,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installMainMenu()
         let item = StatusItem()
         statusItem = item
-        item.onPorts = { [weak self] in self?.open(.ports) }
+        item.onPorts = { [weak self] in self?.openActivity(.ports) }
+        item.onProcesses = { [weak self] in self?.openActivity(.processes) }
         item.onHistory = { [weak self] in self?.open(.history) }
         item.onSettings = { [weak self] in self?.open(.settings) }
         item.onOpen = { [weak self] button, byKeyboard in self?.showPanel(button, byKeyboard: byKeyboard) }
@@ -101,10 +112,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 document["menubar"] = menu
             }
         }
-        sampler.onPorts = { [weak self] rows in
-            guard let panel = self?.panel, panel.showing(.ports) else { return }
-            if let rows { panel.ports.update(rows) }
+        sampler.onPorts = { [weak self] rows, forced in
+            guard let panel = self?.panel, panel.showing(.ports), panel.shell.activitySubPage == .ports else { return }
+            if let rows, forced || !panel.ports.isPaused { panel.ports.update(rows) }
             panel.ports.tick()
+        }
+        sampler.onProcesses = { [weak self] rows, forced in
+            guard let panel = self?.panel, panel.showing(.ports), panel.shell.activitySubPage == .processes else { return }
+            if let rows, forced || !panel.processes.isPaused { panel.processes.update(rows) }
+            panel.processes.tick()
         }
         sampler.onConfig = { [weak self] config, issue in
             guard let self else { return }
@@ -130,6 +146,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.update(values: values, trends: trends, idle: idle)
             if let history, self?.panel?.showing(.history) == true { self?.panel?.history.update(history) }
             if let snapshot, self?.panel?.showing(.metrics) == true { self?.panel?.metrics.snapshot = snapshot }
+            if let panel = self?.panel, panel.showing(.ports) {
+                if panel.shell.activitySubPage == .ports { panel.ports.tick() }
+                else { panel.processes.tick() }
+            }
             if self?.panel?.showing(.settings) == true { self?.panel?.updateLivePreview(values: values, trends: trends) }
             self?.panel?.checkIdleAutoClose()
         }
@@ -144,7 +164,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sampler.start()
         if CommandLine.arguments.contains("--settings") { open(.settings) }
         if CommandLine.arguments.contains("--history") { open(.history) }
-        if CommandLine.arguments.contains("--ports") { open(.ports) }
+        if CommandLine.arguments.contains("--ports") { openActivity(.ports) }
+        if CommandLine.arguments.contains("--processes") { openActivity(.processes) }
         if CommandLine.arguments.contains("--open-panel") {
             DispatchQueue.main.async { item.openPanel() }
         }
@@ -202,7 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let viewMenu = NSMenu(title: L("视图"))
         for (title, action, key) in [
             (L("概览"), #selector(menuOpenMetrics), "1"),
-            (L("端口"), #selector(menuOpenPorts), "2"),
+            (L("活动"), #selector(menuOpenPorts), "2"),
             (L("历史"), #selector(menuOpenHistory), "3"),
             (L("设置"), #selector(menuOpenSettings), "4"),
         ] {

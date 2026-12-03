@@ -323,6 +323,73 @@ struct SwitchRow: View {
     }
 }
 
+struct TickerButtonStyle: ButtonStyle {
+    var prominent: Bool = false
+    var tint: Color = .accentColor
+    var destructive: Bool = false
+    var mini: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        BodyView(
+            configuration: configuration,
+            prominent: prominent,
+            tint: destructive ? .red : tint,
+            destructive: destructive,
+            mini: mini
+        )
+    }
+
+    private struct BodyView: View {
+        let configuration: Configuration
+        let prominent: Bool
+        let tint: Color
+        let destructive: Bool
+        let mini: Bool
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var hovered = false
+
+        var body: some View {
+            let pressed = configuration.isPressed
+            let fg: Color = {
+                if prominent { return isEnabled ? .white : Color.secondary.opacity(0.6) }
+                if !isEnabled { return Color.secondary.opacity(0.5) }
+                return destructive ? .red : .primary
+            }()
+            let bg: Color = {
+                if prominent {
+                    return isEnabled
+                        ? tint.opacity(pressed ? 0.8 : (hovered ? 0.92 : 1.0))
+                        : Color.primary.opacity(0.065)
+                }
+                if !isEnabled { return Color.primary.opacity(0.04) }
+                if destructive { return Color.red.opacity(pressed ? 0.16 : (hovered ? 0.11 : 0.05)) }
+                return Color(nsColor: .controlBackgroundColor).opacity(pressed ? 0.72 : (hovered ? 0.96 : 0.82))
+            }()
+            let stroke: Color = {
+                if prominent { return isEnabled ? Color.white.opacity(0.18) : Color.primary.opacity(0.08) }
+                if !isEnabled { return Color.primary.opacity(0.06) }
+                if destructive { return Color.red.opacity(hovered ? 0.35 : 0.2) }
+                return Color.primary.opacity(hovered ? 0.2 : 0.12)
+            }()
+
+            configuration.label
+                .font(.system(size: mini ? 10.5 : 11, weight: prominent ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(fg)
+                .padding(.horizontal, mini ? 7 : 8.5)
+                .frame(height: mini ? 19 : 22)
+                .background(RoundedRectangle(cornerRadius: mini ? 5 : 5.5, style: .continuous).fill(bg))
+                .overlay(RoundedRectangle(cornerRadius: mini ? 5 : 5.5, style: .continuous).strokeBorder(stroke, lineWidth: 0.75))
+                .shadow(color: prominent && isEnabled ? tint.opacity(pressed ? 0.12 : 0.22) : .clear, radius: 1.5, y: 0.5)
+                .scaleEffect(pressed && isEnabled ? 0.97 : 1.0)
+                .animation(.easeOut(duration: 0.12), value: hovered)
+                .animation(.easeOut(duration: 0.08), value: pressed)
+                .onHover { hovered = $0 }
+        }
+    }
+}
+
 struct ActionButton: View {
     let title: String
     var icon: String? = nil
@@ -333,15 +400,8 @@ struct ActionButton: View {
 
     var body: some View {
         let role: ButtonRole? = destructive ? .destructive : nil
-        if prominent {
-            Button(role: role, action: action) { labelView }
-                .buttonStyle(.borderedProminent)
-                .controlSize(mini ? .mini : .small)
-        } else {
-            Button(role: role, action: action) { labelView }
-                .buttonStyle(.bordered)
-                .controlSize(mini ? .mini : .small)
-        }
+        Button(role: role, action: action) { labelView }
+            .buttonStyle(TickerButtonStyle(prominent: prominent, destructive: destructive, mini: mini))
     }
 
     @ViewBuilder
@@ -363,6 +423,8 @@ struct StatusPill: View {
         Text(text)
             .font(.system(size: 10, weight: .medium))
             .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(filled ? .white : color)
             .padding(.horizontal, 6.5)
             .padding(.vertical, 2)
@@ -381,23 +443,26 @@ struct FilterChipButton: View {
     let title: String
     var icon: String? = nil
     let active: Bool
+    var compact: Bool = false
     let action: () -> Void
     @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: compact ? 3 : 4) {
                 if let icon {
                     Image(systemName: icon)
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: compact ? 9.5 : 10, weight: .semibold))
                 }
                 Text(title)
-                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                    .font(.system(size: compact ? 11 : 11.5, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(active ? Color.accentColor : (hovered ? Color.primary : Color.secondary))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, compact ? 6.5 : 8)
+            .padding(.vertical, compact ? 3.5 : 4)
             .background(
                 Capsule(style: .continuous)
                     .fill(
@@ -447,8 +512,7 @@ struct EmptyStateView: View {
             }
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .buttonStyle(TickerButtonStyle(prominent: true))
                     .padding(.top, 2)
             }
         }
@@ -592,6 +656,7 @@ struct SmoothSlider: View {
                 Capsule(style: .continuous)
                     .fill(Color.accentColor)
                     .frame(width: max(4, fraction * travel + knob / 2), height: 4)
+                    .animation(dragging || reduced ? nil : PanelMotion.snappy(reduced: false), value: fraction)
                 Circle()
                     .fill(Color.white)
                     .shadow(color: .black.opacity(active ? 0.28 : 0.2), radius: active ? 2 : 1.5, y: 0.5)
@@ -600,6 +665,7 @@ struct SmoothSlider: View {
                     .scaleEffect(active && !reduced ? 1.12 : 1.0)
                     .offset(x: fraction * travel)
                     .animation(PanelMotion.quick(reduced: reduced), value: active)
+                    .animation(dragging || reduced ? nil : PanelMotion.snappy(reduced: false), value: fraction)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -636,8 +702,7 @@ struct IssueBanner: View {
             Spacer(minLength: 4)
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .buttonStyle(TickerButtonStyle(mini: true))
             }
         }
         .padding(.horizontal, 10)

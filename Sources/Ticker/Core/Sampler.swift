@@ -93,32 +93,105 @@ final class Sampler {
         }
     }
     private var portsOpen = false
+    private var activitySubPage: ActivitySubPage = .ports
+    private var portsRefreshPaused = false
+    private var processesRefreshPaused = false
     private var lastScan = -Double.infinity
     private var rescanUntil = 0.0
-    var onPorts: (([PortRow]?) -> Void)?
+    private let processScanner = ProcessScanner()
+    private var lastProcessScan = -Double.infinity
+    private var needsProcessDelta = false
+    private static let processCoalescingWindow = 0.1
+    var onPorts: (([PortRow]?, Bool) -> Void)?
+    var onProcesses: (([ProcessRow]?, Bool) -> Void)?
 
-    func setPage(_ page: PanelPage?) {
+    private var portsScanActive: Bool { portsOpen && activitySubPage == .ports && !portsRefreshPaused }
+    private var processesScanActive: Bool { portsOpen && activitySubPage == .processes && !processesRefreshPaused }
+    private var nextProcessScan: Double {
+        let refresh = min(Config.Sampling.maximumInterval, max(Config.Sampling.minimumInterval, file.config.sampling.processes))
+        return lastProcessScan + (needsProcessDelta ? min(1, refresh) : refresh)
+    }
+
+    func setPage(_ page: PanelPage?, activity subPage: ActivitySubPage) {
         queue.async {
+            let previous = self.portsOpen ? self.activitySubPage : nil
+            let next = page == .ports ? subPage : nil
             self.panelOpen = page == .metrics
             self.historyOpen = page == .history
             self.portsOpen = page == .ports
-            if self.portsOpen, self.paused.isEmpty { self.scanPorts(now: ProcessInfo.processInfo.systemUptime) }
+            self.activitySubPage = subPage
+            if previous != next {
+                self.portsRefreshPaused = false
+                self.processesRefreshPaused = false
+                self.rescanUntil = 0
+                self.lastProcessScan = -.infinity
+                if previous == .processes { self.processScanner.reset() }
+                if self.paused.isEmpty {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if next == .ports { self.scanPorts(now: now) }
+                    if next == .processes { self.scanProcesses(now: now) }
+                }
+            }
             if self.interval > 0, self.paused.isEmpty { self.scheduleNextTick() }
         }
     }
+
+    func setPortsPaused(_ value: Bool) {
+        queue.async {
+            guard self.portsRefreshPaused != value else { return }
+            self.portsRefreshPaused = value
+            if !value, self.portsScanActive, self.paused.isEmpty {
+                self.scanPorts(now: ProcessInfo.processInfo.systemUptime)
+            }
+            if self.interval > 0, self.paused.isEmpty { self.scheduleNextTick() }
+        }
+    }
+
+    func setProcessesPaused(_ value: Bool) {
+        queue.async {
+            guard self.processesRefreshPaused != value else { return }
+            self.processesRefreshPaused = value
+            if !value, self.processesScanActive, self.paused.isEmpty {
+                let now = ProcessInfo.processInfo.systemUptime
+                self.processScanner.reset()
+                self.scanProcesses(now: now)
+            }
+            if self.interval > 0, self.paused.isEmpty { self.scheduleNextTick() }
+        }
+    }
+
     func rescanPorts() {
         queue.async {
-            guard self.portsOpen, self.paused.isEmpty else { return }
+            guard self.portsOpen, self.activitySubPage == .ports, self.paused.isEmpty else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            self.rescanUntil = now + 4
-            self.scanPorts(now: now)
+            if !self.portsRefreshPaused { self.rescanUntil = now + 4 }
+            self.scanPorts(now: now, forced: true)
             self.scheduleNextTick()
         }
     }
-    private func scanPorts(now: Double) {
+
+    func rescanProcesses() {
+        queue.async {
+            guard self.portsOpen, self.activitySubPage == .processes, self.paused.isEmpty else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            self.scanProcesses(now: now, forced: true)
+            self.scheduleNextTick()
+        }
+    }
+
+    private func scanPorts(now: Double, forced: Bool = false) {
         let rows = PortScanner.scan()
         lastScan = now
-        DispatchQueue.main.async { self.onPorts?(rows) }
+        DispatchQueue.main.async { self.onPorts?(rows, forced) }
+    }
+
+    private func scanProcesses(now: Double, forced: Bool = false) {
+        let needsDelta = !processScanner.hasBaseline
+        let rows = processScanner.scan(now: now)
+        // One earlier follow-up supplies the first CPU delta. Explicit refreshes run once.
+        needsProcessDelta = needsDelta && !forced && rows != nil
+        lastProcessScan = now
+        DispatchQueue.main.async { self.onProcesses?(rows, forced) }
     }
     var onConfig: ((Config, String?) -> Void)?
     var onSample: (([String:Double], [String:[MetricPoint]], Bool, PanelSnapshot?, HistorySnapshot?) -> Void)?
@@ -162,6 +235,8 @@ final class Sampler {
             if !self.paused.isEmpty { self.timer.schedule(deadline: .distantFuture) }
             else if wasPaused {
                 self.providers.reset()
+                self.processScanner.reset()
+                self.lastProcessScan = -.infinity
                 self.interval = 0
                 self.lastTick = -.infinity
                 self.segment += 1
@@ -202,8 +277,11 @@ final class Sampler {
             lastTick = uptime
             sample()
         }
-        if portsOpen, uptime >= lastScan + scanInterval(at: uptime) - 0.005 {
+        if portsScanActive, uptime >= lastScan + scanInterval(at: uptime) - 0.005 {
             scanPorts(now: uptime)
+        }
+        if processesScanActive, uptime >= nextProcessScan - 0.005 {
+            scanProcesses(now: uptime)
         }
         if runnerActive {
             let step = MenuBarRunner.frameInterval(load: runnerLoad, onBattery: onBattery, idle: idle)
@@ -217,7 +295,7 @@ final class Sampler {
         scheduleNextTick(refreshCadence: sampleDue)
     }
     private func scanInterval(at now: Double) -> Double {
-        let refresh = max(0.25, file.config.ports.refresh)
+        let refresh = file.config.ports.refresh
         return now < rescanUntil ? min(0.8, refresh) : refresh
     }
     private func saveHistory(at now: Double) {
@@ -266,8 +344,13 @@ final class Sampler {
     private func scheduleNextTick(refreshCadence: Bool = true) {
         if refreshCadence { updateCadence() }
         let now = ProcessInfo.processInfo.systemUptime
-        var earliest = lastTick + interval
-        if portsOpen { earliest = min(earliest, lastScan + scanInterval(at: now)) }
+        let sampleDeadline = lastTick + interval
+        var earliest = sampleDeadline
+        if portsScanActive { earliest = min(earliest, lastScan + scanInterval(at: now)) }
+        // Let a nearby hardware tick service a due process scan on the same wakeup.
+        if processesScanActive, nextProcessScan + Self.processCoalescingWindow < sampleDeadline {
+            earliest = min(earliest, nextProcessScan)
+        }
         var leewayMs = 100
         if runnerActive && !idle {
             let step = MenuBarRunner.frameInterval(load: runnerLoad, onBattery: onBattery, idle: idle)

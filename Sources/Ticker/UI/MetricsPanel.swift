@@ -34,6 +34,7 @@ struct MetricsPanel: View {
     let matchedMetric: String?
     let metricNamespace: Namespace.ID
     let onInspectMetric: (String) -> Void
+    let onInspectProcesses: (ProcessSort) -> Void
     let onOpenSettings: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -55,7 +56,7 @@ struct MetricsPanel: View {
             return AnyView(EmptyStateView(
                 icon: "square.grid.2x2",
                 title: L("尚未选择概览卡片"),
-                detail: L("在设置中勾选想要监控的硬件卡片"),
+                detail: L("前往「设置 → 面板」勾选需要监控的卡片"),
                 actionTitle: L("前往设置"),
                 action: onOpenSettings
             ))
@@ -64,7 +65,7 @@ struct MetricsPanel: View {
             return AnyView(EmptyStateView(
                 icon: "waveform.path.ecg",
                 title: L("正在采集硬件数据…"),
-                detail: L("首次采样通常在 1 秒内完成")
+                detail: L("首次数据通常在 1 秒内就绪")
             ))
         }
         return AnyView(ForEach(cards, id: \.self) { card in
@@ -117,14 +118,18 @@ struct MetricsPanel: View {
     private func metricCard(_ id: String, value: Double?, hero: String?, heroColor: Color) -> some View {
         let meta = TickerMeta.card(id)
         let collapsed = model.collapsedCards.contains(id)
-        return SurfaceCard(padding: 10, cornerRadius: 10) {
-            VStack(alignment: .leading, spacing: collapsed ? 0 : 7) {
-                MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed) {
+        let processAction: (() -> Void)? = id == "cpu"
+            ? { onInspectProcesses(.cpu) }
+            : (id == "memory" ? { onInspectProcesses(.memory) } : nil)
+        return SurfaceCard(padding: 8, cornerRadius: 10) {
+            VStack(alignment: .leading, spacing: collapsed ? 0 : 6) {
+                MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed,
+                                 quickAction: processAction) {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed(id) }
                 }
 
                 StagedDisclosure(isExpanded: !collapsed) {
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 2) {
                         MetricCardRows(card: id, value: value, heroColor: heroColor, snapshot: snapshot,
                                        coreKeys: model.coreKeys, cards: cards, matchedMetric: matchedMetric,
                                        metricNamespace: metricNamespace, onInspectMetric: onInspectMetric)
@@ -154,6 +159,8 @@ private struct MetricCardRows: View {
             return AnyView(Group {
                 if let usage = value {
                     MiniProgressBar(fraction: usage / 100, tint: heroColor, height: 4.5)
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 3)
                 }
                 metricRow("cpu.usage", label: L("总占用率"), percent: true, tint: heroColor)
                 detailRows([
@@ -165,13 +172,16 @@ private struct MetricCardRows: View {
                     let percents = coreKeys.map { Int((snapshot?.values[$0] ?? 0).rounded()) }
                     CoreGridCanvas(percents: percents)
                         .equatable()
-                        .padding(.top, 2)
+                        .padding(.horizontal, 6)
+                        .padding(.top, 4)
                 }
             })
         case "gpu":
             return AnyView(Group {
                 if let usage = value {
                     MiniProgressBar(fraction: usage / 100, tint: heroColor, height: 4.5)
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 3)
                 }
                 metricRow("gpu.usage", label: L("图形占用"), percent: true, tint: heroColor)
                 metricRow("gpu.power", label: L("GPU 功耗"), tint: .purple)
@@ -181,6 +191,8 @@ private struct MetricCardRows: View {
             return AnyView(Group {
                 if let pct = value {
                     MiniProgressBar(fraction: pct / 100, tint: heroColor, height: 4.5)
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 3)
                 }
                 metricRow("mem.used", label: L("已用内存"), tint: .teal)
                 detailRows([
@@ -211,6 +223,7 @@ private struct MetricCardRows: View {
                     ("net.sessionUp", "本次累计上行")
                 ])
                 ActiveNetworkRow(tick: Int((snapshot?.timestamp ?? 0) / 5))
+                    .padding(.horizontal, 6)
             })
         case "thermal":
             return AnyView(Group {
@@ -235,6 +248,8 @@ private struct MetricCardRows: View {
             return AnyView(Group {
                 if let total = snapshot?.values["disk.total"], total > 0, let free = value {
                     MiniProgressBar(fraction: (total - free) / total, tint: heroColor, height: 4.5)
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 3)
                 }
                 metricRow("disk.free", label: L("可用空间"), tint: heroColor)
                 if let purgeable = snapshot?.values["disk.purgeable"], purgeable >= 1_000_000 {
@@ -250,9 +265,14 @@ private struct MetricCardRows: View {
             })
         case "battery":
             return AnyView(Group {
-                if let pct = value { MiniProgressBar(fraction: pct / 100, tint: heroColor, height: 4.5) }
+                if let pct = value {
+                    MiniProgressBar(fraction: pct / 100, tint: heroColor, height: 4.5)
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 3)
+                }
                 if let state = snapshot?.values["battery.state"] {
                     BatteryStatusStrip(state: Int(state.rounded()), minutes: snapshot?.values["battery.time"])
+                        .padding(.horizontal, 6)
                 }
                 metricRow("battery.pct", label: L("剩余电量"), percent: true, tint: heroColor)
                 detailRows([
@@ -455,12 +475,11 @@ private struct PressureMetricRow: View {
                 StatusPill(text: label, color: color)
             }
             .padding(.horizontal, 6)
-            .padding(.vertical, 2.5)
+            .padding(.vertical, 3.5)
             .background(
-                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
             )
-            .padding(.horizontal, -6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -474,40 +493,62 @@ private struct MetricCardHeader: View {
     let hero: String?
     let heroColor: Color
     let collapsed: Bool
+    var quickAction: (() -> Void)? = nil
     let toggle: () -> Void
     @State private var hovered = false
+    @State private var quickHovered = false
 
     var body: some View {
-        Button(action: toggle) {
-            HStack(spacing: 7) {
-                SectionIconBadge(icon: meta.icon, tint: meta.tint)
-                Text(meta.title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Spacer(minLength: 4)
-                if let hero {
-                    Text(hero)
-                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(heroColor)
+        HStack(spacing: 6) {
+            Button(action: toggle) {
+                HStack(spacing: 7) {
+                    SectionIconBadge(icon: meta.icon, tint: meta.tint)
+                    Text(meta.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 4)
+                    if let hero {
+                        Text(hero)
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(heroColor)
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(hovered ? .secondary : .tertiary)
+                        .rotationEffect(.degrees(collapsed ? -90 : 0))
                 }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(hovered ? .secondary : .tertiary)
-                    .rotationEffect(.degrees(collapsed ? -90 : 0))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
+                )
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hovered ? Color.primary.opacity(0.04) : Color.clear)
-            )
-            .padding(.horizontal, -5)
-            .padding(.vertical, -2)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
+
+            if let quickAction {
+                Button(action: quickAction) {
+                    Image(systemName: "list.bullet.indent")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(quickHovered ? Color.accentColor : .secondary)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(quickHovered ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.045))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(quickHovered ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.07), lineWidth: 0.5)
+                        )
+                }
+                .buttonStyle(.plain)
+                .onHover { quickHovered = $0 }
+                .help(L("查看占用最高的进程"))
+            }
         }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
     }
 }
 
@@ -576,12 +617,11 @@ private struct InteractiveMetricRow: View {
                 }
             }
             .padding(.horizontal, 6)
-            .padding(.vertical, 2.5)
+            .padding(.vertical, 3.5)
             .background(
-                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
             )
-            .padding(.horizontal, -6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

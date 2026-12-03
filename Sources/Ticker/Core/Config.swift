@@ -40,7 +40,13 @@ enum MenuBarFontWeight: String, CaseIterable, Identifiable {
 
 struct Config: Codable {
     struct Sampling: Codable {
+        static let minimumInterval = 0.25
+        static let maximumInterval = 60.0
+        static let intervals = minimumInterval...maximumInterval
+        static let defaultProcessInterval = 3.0
+
         var active = 1.0, onBattery = 2.0, panelOpen = 1.0, idle = 5.0
+        var processes = Sampling.defaultProcessInterval
     }
     struct Menu: Codable, Equatable {
         struct Font: Codable, Equatable {
@@ -78,6 +84,7 @@ struct Config: Codable {
             var pauseBelowMin: Bool? = nil
             var customPath: String? = nil
             var template: Bool? = nil
+            var color: String? = nil
         }
         var layout = "stacked"
         var font = Font(), separator = " | ", hideWhenIdle = false
@@ -93,6 +100,12 @@ struct Config: Codable {
         var autoCloseIdleSeconds = 60.0
     }
     struct Ports: Codable {
+        static let minimumRefreshInterval = 0.25
+
+        var defaultSubPage = "ports"
+        var processSort = "cpu"
+        var groupProcesses = false
+        var processLimit = 40
         var refresh = 2.0, showEstablished = false, showListening = true, devOnly = false, transport = "all"
         var excludePorts = [22], confirmBeforeKill = true, gracefulFirst = true
     }
@@ -139,7 +152,7 @@ final class ConfigFile {
         return object
     }
 
-    static func document(_ data: Data) throws -> [String: Any] {
+    static func document(_ data: Data, migratingLegacyValues: Bool = true) throws -> [String: Any] {
         func merged(_ base: [String: Any], _ overrides: [String: Any], path: String = "") -> [String: Any] {
             var result = base
             for (key, value) in overrides {
@@ -150,7 +163,25 @@ final class ConfigFile {
             }
             return result
         }
-        return try merged(cachedDefaultDocument, rawDocument(data))
+        let overrides = try rawDocument(data)
+        var result = merged(cachedDefaultDocument, overrides)
+        if var sampling = result["sampling"] as? [String: Any] {
+            let savedInterval = (overrides["sampling"] as? [String: Any])?["processes"]
+            // Older files used the port interval for both Activity pages; adopt 3s unless longer.
+            if savedInterval == nil,
+               let refresh = (overrides["ports"] as? [String: Any])?["refresh"] as? NSNumber {
+                sampling["processes"] = max(Config.Sampling.defaultProcessInterval,
+                                            min(Config.Sampling.maximumInterval, refresh.doubleValue))
+            }
+            result["sampling"] = sampling
+        }
+        if migratingLegacyValues, var menu = result["menubar"] as? [String: Any],
+           var runner = menu["runner"] as? [String: Any], runner["color"] as? String == "" {
+            runner.removeValue(forKey: "color")
+            menu["runner"] = runner
+            result["menubar"] = menu
+        }
+        return result
     }
 
     struct Problem: LocalizedError {
@@ -158,8 +189,8 @@ final class ConfigFile {
         var errorDescription: String? { message }
     }
 
-    static func decode(_ data: Data) throws -> Config {
-        var object = try document(data)
+    static func decode(_ data: Data, migratingLegacyValues: Bool = true) throws -> Config {
+        var object = try document(data, migratingLegacyValues: migratingLegacyValues)
         logUnknownFields(object)
         func supported(_ metric: String) -> Bool {
             if metric.isEmpty || isKnownMetric(metric) { return true }
@@ -200,8 +231,12 @@ final class ConfigFile {
         try check(c.version == 1, "配置版本必须为 1。")
         try check(["system", "light", "dark"].contains(c.theme), "主题必须为 system、light 或 dark。")
         try check(["system", "zh-Hans", "zh-Hant", "en"].contains(c.language), "语言必须为 system、zh-Hans、zh-Hant 或 en。")
-        try check([c.sampling.active, c.sampling.onBattery, c.sampling.panelOpen, c.sampling.idle].allSatisfy { (0.25...60).contains($0) }, "采样间隔须在 0.25 至 60 秒之间。")
-        try check(c.ports.refresh >= 0.25, "端口刷新间隔须至少为 0.25 秒。")
+        try check([c.sampling.active, c.sampling.onBattery, c.sampling.panelOpen, c.sampling.idle].allSatisfy { Config.Sampling.intervals.contains($0) }, "采样间隔须在 0.25 至 60 秒之间。")
+        try check(Config.Sampling.intervals.contains(c.sampling.processes), "进程列表刷新间隔须在 0.25 至 60 秒之间。")
+        try check(["ports", "processes"].contains(c.ports.defaultSubPage), "活动默认子页须为 ports 或 processes。")
+        try check(["cpu", "memory", "name"].contains(c.ports.processSort), "进程默认排序须为 cpu、memory 或 name。")
+        try check((10...200).contains(c.ports.processLimit), "进程显示数量须在 10 至 200 之间。")
+        try check(c.ports.refresh >= Config.Ports.minimumRefreshInterval, "端口列表刷新间隔须至少为 0.25 秒。")
         try check(["all", "tcp", "udp"].contains(c.ports.transport), "端口协议筛选须为 all、tcp 或 udp。")
         try check(c.hotkey.isEmpty || HotKeys.parse(c.hotkey) != nil, "快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。")
         try check(c.panel.width >= 240, "面板宽度须至少为 240 点。")
@@ -221,6 +256,11 @@ final class ConfigFile {
         let rMin = c.menubar.runner.minValue ?? runnerScale.defaultMin
         let rMax = c.menubar.runner.maxValue ?? runnerScale.defaultMax
         try check(rMin.isFinite && rMax.isFinite && rMin != rMax, "动态图标的起步与满速阈值须为不相等的有效数字。")
+        if let runnerColor = c.menubar.runner.color {
+            let valid = runnerColor.lowercased() == "system"
+                || runnerColor.range(of: "^#[0-9A-Fa-f]{6}$", options: .regularExpression) != nil
+            try check(valid, "动态图标颜色须为 system 或 #RRGGBB 十六进制色值。")
+        }
         for item in c.menubar.items {
             try check(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), "菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。")
             try check(item.fontSize.map { (6...16).contains($0) } ?? true, "项目字号须为 6 至 16 点。")
@@ -256,13 +296,13 @@ final class ConfigFile {
             for key in fields.keys where !allowed.contains(key) { NSLog("Ticker: ignoring unknown field %@%@", path, key) }
         }
         check(object, "", "version sampling menubar panel ports alerts hotkey theme language")
-        check(object["sampling"], "sampling.", "active onBattery panelOpen idle")
+        check(object["sampling"], "sampling.", "active onBattery panelOpen idle processes")
         check(object["panel"], "panel.", "width cards hiddenCards curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
-        check(object["ports"], "ports.", "refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
+        check(object["ports"], "ports.", "defaultSubPage processSort groupProcesses processLimit refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
         let menu = object["menubar"] as? [String: Any]
         check(menu, "menubar.", "layout font separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle runner")
         check(menu?["font"], "menubar.font.", "name size weight")
-        check(menu?["runner"], "menubar.runner.", "enabled style metric position minValue maxValue pauseBelowMin customPath template")
+        check(menu?["runner"], "menubar.runner.", "enabled style metric position minValue maxValue pauseBelowMin customPath template color")
         for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth label fontName fontSize fontWeight unit") }
         for (key, value) in menu?["thresholds"] as? [String: Any] ?? [:] { check(value, "menubar.thresholds." + key + ".", "warn crit colors") }
         for rule in object["alerts"] as? [Any] ?? [] { check(rule, "alerts.", "metric op value for action cooldown notifyRecovery sound") }
@@ -294,13 +334,13 @@ final class ConfigFile {
         try data.write(to: backup, options: .atomic)
     }
 
-    static func save(_ data: Data, replacing baseline: Data?) throws {
-        _ = try decode(data)
+    static func save(_ data: Data, replacing baseline: Data?, migratingLegacyValues: Bool = true) throws {
+        _ = try decode(data, migratingLegacyValues: migratingLegacyValues)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         var coordinationError: NSError?, writeError: Error?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { target in
             do {
-                guard try contents() == baseline else { throw Problem(message: L("磁盘配置已修改。请保留所需编辑，再重新载入。")) }
+                guard try contents() == baseline else { throw Problem(message: L("磁盘配置已在外部修改，当前编辑已保留，请重新载入。")) }
                 try install(data, at: target, replacing: baseline)
             } catch { writeError = error }
         }
@@ -320,7 +360,7 @@ final class ConfigFile {
         guard renameatx_np(AT_FDCWD, displaced.path, AT_FDCWD, target.path, UInt32(flags)) == 0 else {
             let code = errno
             try? FileManager.default.removeItem(at: displaced)
-            if code == EEXIST || code == ENOENT { throw Problem(message: L("磁盘配置已修改。当前编辑已保留，请重新载入。")) }
+            if code == EEXIST || code == ENOENT { throw Problem(message: L("磁盘配置已在外部修改，当前编辑已保留，请重新载入。")) }
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
         }
         guard let baseline else { return }

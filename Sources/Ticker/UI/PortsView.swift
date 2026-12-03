@@ -7,132 +7,13 @@ enum ProcessIcon {
     case badge(String, Color, Bool) // text, tint, hexagon
 }
 
-enum TransportFilter: String {
-    case all, tcp, udp
-
-    init(config: String) {
-        self = TransportFilter(rawValue: config.lowercased()) ?? .all
-    }
-}
-
 @MainActor
-final class PortsModel: ObservableObject {
-    struct Filters: Equatable {
-        static let all = Filters(established: true)
+final class ProcessIconCache {
+    private var cache: [String: ProcessIcon] = [:]
 
-        var query = ""
-        var listening = true
-        var established = false
-        var devOnly = false
-        var transport: TransportFilter = .all
-    }
+    func clear() { cache.removeAll() }
 
-    @Published var filters = Filters() {
-        didSet { if filters != oldValue { filter() } }
-    }
-    @Published var selection: PortRow.ID?
-    @Published var waitingFor: PortRow?
-    @Published private(set) var visibleRows: [PortRow] = []
-    enum EmptyStateKind: Equatable {
-        case scanning, noPorts, noDev, noMatch
-        var message: String {
-            switch self {
-            case .scanning: return L("正在扫描端口…")
-            case .noPorts: return L("当前用户没有可见端口")
-            case .noDev: return L("未发现运行中的开发服务")
-            case .noMatch: return L("没有符合筛选条件的端口")
-            }
-        }
-    }
-    @Published private(set) var emptyKind: EmptyStateKind = .scanning
-    var emptyMessage: String { emptyKind.message }
-    @Published var confirmation: PortRow?
-    @Published var force = false
-    @Published var error: String?
-    @Published var directory = ""
-    @Published var commandLine = ""
-    @Published var processRSS: UInt64 = 0
-    @Published var copiedField: String?
-
-    private var snapshot: [PortRow]?
-    private var excluded = Set<Int>()
-    private var configured = false
-    private(set) var defaults = Config.Ports()
-    private let username = NSUserName().lowercased()
-    private let uid = getuid()
-    private var deadline: TimeInterval = 0
-    private var iconCache: [String: ProcessIcon] = [:]
-    var onRescan: (() -> Void)?
-
-    private static let systemPathPrefixes = [
-        "/System/", "/usr/libexec/", "/Library/Apple/", "/sbin/", "/usr/sbin/"
-    ]
-
-    private static let devAppNames: Set<String> = [
-        "docker", "orbstack", "postgres", "ollama", "mamp", "herd", "local", "devkinsta", "lm studio"
-    ]
-
-    private static let devProcessNames: Set<String> = [
-        "node", "bun", "deno", "npm", "pnpm", "yarn", "vite", "next", "nuxt", "astro", "svelte",
-        "esbuild", "webpack", "rspack", "rsbuild", "turbopack", "parcel", "tsx", "ts-node", "storybook",
-        "python", "python3", "uvicorn", "gunicorn", "flask", "django", "fastapi", "streamlit", "gradio", "jupyter",
-        "ruby", "rails", "puma", "sidekiq", "php", "php-fpm", "java", "gradle", "mvn",
-        "go", "air", "cargo", "rustc", "dotnet", "beam.smp", "elixir", "mix",
-        "swift", "hugo", "zola", "jekyll", "mkdocs",
-        "caddy", "nginx", "traefik", "haproxy", "envoy", "mitmproxy", "mitmweb", "whistle",
-        "postgres", "postmaster", "mysqld", "mariadbd", "redis-server", "valkey-server", "mongod",
-        "memcached", "minio", "nats-server", "clickhouse", "etcd", "consul", "vault",
-        "qdrant", "meilisearch", "milvus", "surreal", "pocketbase", "ollama", "llama-server", "vllm",
-        "docker", "com.docker.backend", "orbstack", "colima", "limactl", "kubectl", "k3s", "kind",
-        "cloudflared", "ngrok", "frpc", "frps", "vite-node", "wrangler", "workerd"
-    ]
-
-    private static let devPathHints = [
-        "/nvm/", "/.nvm/", "/fnm/", "/.fnm/", "/volta/", "/.volta/", "/.bun/", "/.deno/",
-        "/pyenv/", "/.pyenv/", "/.venv/", "/venv/", "/node_modules/", "/pnpm/",
-        "/.cargo/", "/go/bin/", "/target/debug/", "/target/release/", "/.build/", "/var/folders/"
-    ]
-
-    /// Match dev services by process identity, dev-infrastructure app bundle, or standalone CLI listener
-    /// without restricting to hardcoded port ranges (custom and high ports are all supported).
-    private static func matchesDevService(_ row: PortRow, isListener: Bool) -> Bool {
-        if systemPathPrefixes.contains(where: row.path.hasPrefix) {
-            return false
-        }
-        let lowerName = row.name.lowercased()
-        if devProcessNames.contains(lowerName)
-            || lowerName.hasPrefix("python3.")
-            || lowerName.hasPrefix("node-")
-            || (lowerName.hasPrefix("php") && lowerName.count <= 6)
-            || lowerName.contains("next-server") {
-            return true
-        }
-        if let appPath = enclosingAppPath(for: row.path) {
-            let appStem = URL(fileURLWithPath: appPath).deletingPathExtension().lastPathComponent.lowercased()
-            return devAppNames.contains(appStem)
-        }
-        let lowerPath = row.path.lowercased()
-        if devPathHints.contains(where: { lowerPath.contains($0) }) { return true }
-        // Any non-system, non-.app standalone CLI binary listening on a TCP port (any port number),
-        // or binding a non-ephemeral non-mDNS UDP service port, is treated as a local dev/CLI service.
-        if row.state == "LISTEN" && row.localPort > 0 {
-            return true
-        }
-        if isListener && row.localPort > 0 && row.localPort != 5353 && row.localPort < 49152 && !row.path.isEmpty {
-            return true
-        }
-        return false
-    }
-
-    static func bindScope(for address: String) -> String {
-        switch address {
-        case "127.0.0.1", "::1": return "localhost"
-        case "", "*", "0.0.0.0", "::": return "*"
-        default: return address
-        }
-    }
-
-    private static func enclosingAppPath(for path: String) -> String? {
+    static func enclosingAppPath(for path: String) -> String? {
         if let range = path.range(of: ".app/") { return String(path[..<range.lowerBound]) + ".app" }
         return path.hasSuffix(".app") ? path : nil
     }
@@ -230,12 +111,12 @@ final class PortsModel: ObservableObject {
         }
     }
 
-    func icon(for row: PortRow) -> ProcessIcon {
-        let lowerName = row.name.lowercased()
-        let appBundle = Self.enclosingAppPath(for: row.path)
+    func icon(name: String, path: String) -> ProcessIcon {
+        let lowerName = name.lowercased()
+        let appBundle = Self.enclosingAppPath(for: path)
         let cacheKey = appBundle ?? "cli:\(lowerName)"
-        if let cached = iconCache[cacheKey] { return cached }
-        if iconCache.count >= 64 { iconCache.removeAll(keepingCapacity: true) }
+        if let cached = cache[cacheKey] { return cached }
+        if cache.count >= 80 { cache.removeAll(keepingCapacity: true) }
 
         let resolved: ProcessIcon
         if let appBundle = appBundle ?? Self.companionAppPath(for: lowerName) {
@@ -243,8 +124,418 @@ final class PortsModel: ObservableObject {
         } else {
             resolved = Self.cliBadge(for: lowerName)
         }
-        iconCache[cacheKey] = resolved
+        cache[cacheKey] = resolved
         return resolved
+    }
+}
+
+struct ProcessIconView: View {
+    let icon: ProcessIcon
+
+    var body: some View {
+        switch icon {
+        case .image(let image):
+            Image(nsImage: image)
+                .resizable()
+                .frame(width: 18, height: 18)
+        case .symbol(let name, let tint):
+            Image(systemName: name)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 18, height: 18)
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+        case .badge(let label, let tint, let hexagon):
+            ZStack {
+                if hexagon {
+                    HexagonShape()
+                        .fill(tint.opacity(0.18))
+                        .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9))
+                } else {
+                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                        .fill(tint.opacity(0.16))
+                        .overlay(RoundedRectangle(cornerRadius: 4.5, style: .continuous).strokeBorder(tint.opacity(0.45), lineWidth: 0.75))
+                }
+                Text(label)
+                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 18, height: 18)
+        }
+    }
+}
+
+struct ProcessDetailLine: View {
+    let title: String
+    let value: String
+    let copyKey: String?
+    let copiedField: String?
+    let onCopy: (String, String) -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(title)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .frame(width: L10n.resolved == .en ? 68 : 58, alignment: .leading)
+            Text(value)
+                .font(.system(size: 11).monospaced())
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .lineLimit(2)
+                .truncationMode(.middle)
+            Spacer(minLength: 4)
+            if let copyKey {
+                Button {
+                    onCopy(value, copyKey)
+                } label: {
+                    Image(systemName: copiedField == copyKey ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10))
+                        .foregroundStyle(copiedField == copyKey ? .green : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help(copiedField == copyKey ? L("已复制") : L("复制%@", title))
+            }
+        }
+    }
+}
+
+struct SearchFieldBar: View {
+    let placeholder: String
+    @Binding var text: String
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+            if !text.isEmpty {
+                Button {
+                    withAnimation(PanelMotion.quick(reduced: reduced)) { text = "" }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(L("清空搜索"))
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6.5)
+        .cardSurface(radius: 8.5, fill: Color(nsColor: .textBackgroundColor).opacity(0.85), stroke: Color.primary.opacity(0.11))
+    }
+}
+
+struct ActivityToolbarTrailing: View {
+    let countText: String?
+    @Binding var isPaused: Bool
+    let onRefresh: () -> Void
+
+    @State private var spin = 0.0
+    @State private var pauseHovered = false
+    @State private var refreshHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let countText {
+                Text(countText)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            HStack(spacing: 0) {
+                Button {
+                    withAnimation(PanelMotion.quick(reduced: reduced)) { isPaused.toggle() }
+                } label: {
+                    Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(isPaused ? Color.orange : (pauseHovered ? .primary : .secondary))
+                        .frame(width: 24, height: 22)
+                        .background(
+                            isPaused
+                                ? Color.orange.opacity(pauseHovered ? 0.22 : 0.14)
+                                : (pauseHovered ? Color.primary.opacity(0.06) : Color.clear),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { pauseHovered = $0 }
+                .help(isPaused ? L("恢复自动刷新") : L("暂停自动刷新"))
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.1))
+                    .frame(width: 0.75, height: 11)
+
+                Button {
+                    if !reduced {
+                        withAnimation(.easeInOut(duration: 0.45)) { spin += 360 }
+                    }
+                    onRefresh()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(refreshHovered ? .primary : .secondary)
+                        .rotationEffect(.degrees(reduced ? 0 : spin))
+                        .frame(width: 24, height: 22)
+                        .background(
+                            refreshHovered ? Color.primary.opacity(0.06) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { refreshHovered = $0 }
+                .help(L("刷新"))
+            }
+            .padding(1.5)
+            .background(SegmentSurface(radius: 7.5))
+        }
+    }
+}
+
+struct UserScopeFooter: View {
+    let text: String
+    var paused: Bool = false
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Divider().opacity(0.45)
+            HStack(spacing: 5) {
+                Image(systemName: "person.crop.circle")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                Text(text)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if paused {
+                    StatusPill(text: L("已暂停"), color: .orange)
+                }
+            }
+        }
+    }
+}
+
+struct ProcessActionBanners: View {
+    @Binding var state: ProcessActionState
+    let detail: String
+    let onRescan: (() -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        if state.isBusy || state.error != nil {
+            banners
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private var banners: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let row = state.confirmation {
+                let color: Color = state.force ? .red : .orange
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: state.force ? "bolt.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(color)
+                        Text("\(state.force ? L("强制结束 (SIGKILL)") : L("请求退出 (SIGTERM)")) \(row.name)")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    Text("PID \(row.pid) · " + detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Spacer()
+                        Button(L("取消")) { state.confirmation = nil }
+                            .buttonStyle(TickerButtonStyle())
+                        Button(state.force ? L("强制结束") : L("确认结束"), role: .destructive) {
+                            if state.confirm() { onRescan?() }
+                        }
+                        .buttonStyle(TickerButtonStyle(prominent: true, tint: color))
+                    }
+                }
+                .padding(10)
+                .cardSurface(radius: 9, fill: color.opacity(0.10), stroke: color.opacity(0.32))
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            if let row = state.waitingFor {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(L("正在等待 %@（PID %d）退出…", row.name, Int(row.pid)))
+                        .font(.caption)
+                    Spacer()
+                    Button(L("立即强制")) { state.requestForce() }
+                        .buttonStyle(TickerButtonStyle(destructive: true, mini: true))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .transition(.opacity)
+            }
+
+            if let error = state.error {
+                HStack(spacing: 6) {
+                    Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                    Text(error).font(.caption).foregroundStyle(.red)
+                    Spacer()
+                    Button(action: { state.error = nil }) {
+                        Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+        .animation(PanelMotion.snappy(reduced: reduced), value: state)
+    }
+}
+
+enum TransportFilter: String {
+    case all, tcp, udp
+
+    init(config: String) {
+        self = TransportFilter(rawValue: config.lowercased()) ?? .all
+    }
+}
+
+@MainActor
+final class PortsModel: ObservableObject {
+    struct Filters: Equatable {
+        static let all = Filters(established: true)
+
+        var query = ""
+        var listening = true
+        var established = false
+        var devOnly = false
+        var transport: TransportFilter = .all
+    }
+
+    @Published var filters = Filters() {
+        didSet { if filters != oldValue { filter() } }
+    }
+    @Published var selection: PortRow.ID?
+    @Published private(set) var visibleRows: [PortRow] = []
+    enum EmptyStateKind: Equatable {
+        case scanning, noPorts, noDev, noMatch
+        var message: String {
+            switch self {
+            case .scanning: return L("正在扫描端口…")
+            case .noPorts: return L("当前用户暂无可见端口")
+            case .noDev: return L("未发现开发服务")
+            case .noMatch: return L("没有符合筛选条件的端口")
+            }
+        }
+    }
+    @Published private(set) var emptyKind: EmptyStateKind = .scanning
+    var emptyMessage: String { emptyKind.message }
+    @Published var directory = ""
+    @Published var commandLine = ""
+    @Published var processRSS: UInt64 = 0
+    @Published var copiedField: String?
+    @Published var processAction = ProcessActionState()
+    @Published var isPaused = false { didSet { if isPaused != oldValue { onPausedChange?(isPaused) } } }
+
+    private var snapshot: [PortRow]?
+    private var excluded = Set<Int>()
+    private var configured = false
+    private(set) var defaults = Config.Ports()
+    private let username = NSUserName().lowercased()
+    private let uid = getuid()
+    private let iconCache = ProcessIconCache()
+    var onRescan: (() -> Void)?
+    var onPausedChange: ((Bool) -> Void)?
+
+    private static let systemPathPrefixes = [
+        "/System/", "/usr/libexec/", "/Library/Apple/", "/sbin/", "/usr/sbin/"
+    ]
+
+    private static let devAppNames: Set<String> = [
+        "docker", "orbstack", "postgres", "ollama", "mamp", "herd", "local", "devkinsta", "lm studio"
+    ]
+
+    private static let devProcessNames: Set<String> = [
+        "node", "bun", "deno", "npm", "pnpm", "yarn", "vite", "next", "nuxt", "astro", "svelte",
+        "esbuild", "webpack", "rspack", "rsbuild", "turbopack", "parcel", "tsx", "ts-node", "storybook",
+        "python", "python3", "uvicorn", "gunicorn", "flask", "django", "fastapi", "streamlit", "gradio", "jupyter",
+        "ruby", "rails", "puma", "sidekiq", "php", "php-fpm", "java", "gradle", "mvn",
+        "go", "air", "cargo", "rustc", "dotnet", "beam.smp", "elixir", "mix",
+        "swift", "hugo", "zola", "jekyll", "mkdocs",
+        "caddy", "nginx", "traefik", "haproxy", "envoy", "mitmproxy", "mitmweb", "whistle",
+        "postgres", "postmaster", "mysqld", "mariadbd", "redis-server", "valkey-server", "mongod",
+        "memcached", "minio", "nats-server", "clickhouse", "etcd", "consul", "vault",
+        "qdrant", "meilisearch", "milvus", "surreal", "pocketbase", "ollama", "llama-server", "vllm",
+        "docker", "com.docker.backend", "orbstack", "colima", "limactl", "kubectl", "k3s", "kind",
+        "cloudflared", "ngrok", "frpc", "frps", "vite-node", "wrangler", "workerd"
+    ]
+
+    private static let devPathHints = [
+        "/nvm/", "/.nvm/", "/fnm/", "/.fnm/", "/volta/", "/.volta/", "/.bun/", "/.deno/",
+        "/pyenv/", "/.pyenv/", "/.venv/", "/venv/", "/node_modules/", "/pnpm/",
+        "/.cargo/", "/go/bin/", "/target/debug/", "/target/release/", "/.build/", "/var/folders/"
+    ]
+
+    private static let ephemeralPortStart = 49152
+
+    /// Match dev services by process identity, dev-infrastructure app bundle, or standalone CLI listener.
+    /// Excludes macOS ephemeral loopback RPC ports (49152..65535) for generic CLI/helper processes so
+    /// internal IPC sockets do not spam the list while keeping all custom 1..49151 ports, wildcard (*)
+    /// servers, gRPC 50051, and known dev runtimes on any port.
+    private static func matchesDevService(_ row: PortRow, isListener: Bool) -> Bool {
+        if systemPathPrefixes.contains(where: row.path.hasPrefix) {
+            return false
+        }
+        let lowerName = row.name.lowercased()
+        let scope = bindScope(for: row.localAddress)
+        let isIntentionalPort = row.localPort > 0
+            && (row.localPort < ephemeralPortStart || scope == "*" || row.localPort == 50051)
+        if devProcessNames.contains(lowerName)
+            || lowerName.hasPrefix("python3.")
+            || lowerName.hasPrefix("node-")
+            || (lowerName.hasPrefix("php") && lowerName.count <= 6)
+            || lowerName.contains("next-server") {
+            return row.localPort > 0
+        }
+        if let appPath = ProcessIconCache.enclosingAppPath(for: row.path) {
+            let appStem = URL(fileURLWithPath: appPath).deletingPathExtension().lastPathComponent.lowercased()
+            return devAppNames.contains(appStem) && isIntentionalPort
+        }
+        let lowerPath = row.path.lowercased()
+        if devPathHints.contains(where: { lowerPath.contains($0) }) {
+            return isIntentionalPort
+        }
+        if row.state == "LISTEN" && isIntentionalPort {
+            return true
+        }
+        if isListener && row.localPort > 0 && row.localPort != 5353 && row.localPort < ephemeralPortStart && !row.path.isEmpty {
+            return true
+        }
+        return false
+    }
+
+    static func bindScope(for address: String) -> String {
+        switch address {
+        case "127.0.0.1", "::1": return "localhost"
+        case "", "*", "0.0.0.0", "::": return "*"
+        default: return address
+        }
+    }
+
+    func icon(for row: PortRow) -> ProcessIcon {
+        iconCache.icon(name: row.name, path: row.path)
     }
 
     func select(_ row: PortRow) {
@@ -420,133 +711,130 @@ final class PortsModel: ObservableObject {
     }
 
     func close() {
-        waitingFor = nil
-        confirmation = nil
-        error = nil
+        isPaused = false
+        processAction = ProcessActionState()
         selection = nil
         copiedField = nil
-        iconCache.removeAll()
+        iconCache.clear()
         update(nil)
     }
 
     func tick() {
-        guard let row = waitingFor else { return }
-        if !Killer.isAlive(pid: row.pid, start: row.start) {
-            waitingFor = nil
-            onRescan?()
-        } else if ProcessInfo.processInfo.systemUptime >= deadline {
-            waitingFor = nil
-            force = true
-            confirmation = row
-        }
+        guard processAction.waitingFor != nil else { return }
+        var next = processAction
+        let refresh = next.tick()
+        if next != processAction { processAction = next }
+        if refresh { onRescan?() }
     }
 
-    func requestEnd(_ row: PortRow, force immediateForce: Bool = false) {
-        error = nil
-        force = immediateForce || !defaults.gracefulFirst
-        if force || defaults.confirmBeforeKill { confirmation = row }
-        else { send(row) }
+    func requestEnd(_ row: PortRow) {
+        if processAction.request(.init(pid: row.pid, start: row.start, name: row.name), config: defaults) { onRescan?() }
     }
 
-    func send(_ row: PortRow) {
-        confirmation = nil
-        do {
-            try Killer.signal(pid: row.pid, start: row.start, force: force)
-            if !force {
-                deadline = ProcessInfo.processInfo.systemUptime + 3
-                waitingFor = row
-            } else {
-                waitingFor = nil
-            }
-        } catch { self.error = error.localizedDescription }
-        onRescan?()
-    }
 }
 
 struct PortsView: View {
-    @ObservedObject var model: PortsModel
-    @State private var refreshSpin = 0.0
-    @State private var refreshHovered = false
+    let model: PortsModel
+    let processes: ProcessesModel
+    let subPage: ActivitySubPage
+    let onSelectSubPage: (ActivitySubPage) -> Void
+    @Namespace private var subPageNamespace
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            searchBar
-            filterToolbar
-            portList
-            actionBanners
-            footerBar
-        }
-        .padding(10)
-    }
-
-    private var searchBar: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-            TextField(L("搜索进程、PID 或 port:3000"), text: $model.filters.query)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-            if !model.filters.query.isEmpty {
-                Button {
-                    withAnimation(PanelMotion.quick(reduced: reduced)) {
-                        model.filters.query = ""
-                    }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help(L("清空搜索"))
-                .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.85)))
+            subPageSwitcher
+                .padding(.horizontal, 10)
+            if subPage == .processes {
+                ProcessesSubView(model: processes)
+            } else {
+                PortSubView(model: model)
             }
         }
-        .animation(PanelMotion.quick(reduced: reduced), value: model.filters.query.isEmpty)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6.5)
-        .cardSurface(radius: 8.5, fill: Color(nsColor: .textBackgroundColor).opacity(0.85), stroke: Color.primary.opacity(0.11))
+        .padding(.vertical, 10)
+    }
+
+    private var subPageSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach(ActivitySubPage.allCases) { item in
+                let active = subPage == item
+                Button {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                        onSelectSubPage(item)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: item == .ports ? "network" : "cpu")
+                            .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                        Text(item.title)
+                            .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                    }
+                    .foregroundStyle(active ? .primary : .secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4.5)
+                    .background {
+                        if active {
+                            SegmentSurface(radius: 6.5, selected: true)
+                                .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
+                                .matchedGeometryEffect(id: "activity-subpage-pill", in: subPageNamespace)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(SegmentSurface(radius: 8.5))
+    }
+
+}
+
+private struct PortSubView: View {
+    @ObservedObject var model: PortsModel
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                SearchFieldBar(placeholder: L("搜索进程、PID 或 port:3000"), text: $model.filters.query)
+                filterToolbar
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 6)
+            portList
+            ProcessActionBanners(state: $model.processAction, detail: L("该进程的全部网络连接将被关闭。"), onRescan: model.onRescan)
+            UserScopeFooter(text: L("仅显示当前用户 %@ 的端口", NSUserName()), paused: model.isPaused)
+                .padding(.horizontal, 10)
+        }
+        .animation(PanelMotion.snappy(reduced: reduced), value: model.processAction)
     }
 
     private var filterToolbar: some View {
-        HStack(spacing: 4) {
-            FilterChipButton(title: L("监听"), icon: "antenna.radiowaves.left.and.right", active: model.filters.listening) {
+        HStack(spacing: 3) {
+            FilterChipButton(title: L("监听"), icon: "antenna.radiowaves.left.and.right", active: model.filters.listening, compact: true) {
                 model.filters.listening.toggle()
             }
-            FilterChipButton(title: L("连接"), icon: "link", active: model.filters.established) {
+            FilterChipButton(title: L("连接"), icon: "link", active: model.filters.established, compact: true) {
                 model.filters.established.toggle()
             }
-            FilterChipButton(title: L("开发"), icon: "hammer", active: model.filters.devOnly) {
+            FilterChipButton(title: L("开发"), icon: "hammer", active: model.filters.devOnly, compact: true) {
                 model.filters.devOnly.toggle()
             }
             Capsule()
                 .fill(Color.primary.opacity(0.12))
                 .frame(width: 1, height: 12)
-                .padding(.horizontal, 2)
-            FilterChipButton(title: "TCP", active: model.filters.transport == .tcp) {
+                .padding(.horizontal, 1)
+            FilterChipButton(title: "TCP", active: model.filters.transport == .tcp, compact: true) {
                 model.filters.transport = model.filters.transport == .tcp ? .all : .tcp
             }
-            FilterChipButton(title: "UDP", active: model.filters.transport == .udp) {
+            FilterChipButton(title: "UDP", active: model.filters.transport == .udp, compact: true) {
                 model.filters.transport = model.filters.transport == .udp ? .all : .udp
             }
             Spacer(minLength: 2)
-            StatusPill(text: "\(model.visibleRows.count)", color: .secondary)
-            Button {
-                withAnimation(PanelMotion.smooth(reduced: reduced)) { refreshSpin += 360 }
+            ActivityToolbarTrailing(countText: "\(model.visibleRows.count)", isPaused: $model.isPaused) {
                 model.onRescan?()
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(refreshHovered ? .primary : .secondary)
-                    .rotationEffect(.degrees(reduced ? 0 : refreshSpin))
-                    .frame(width: 22, height: 22)
-                    .background(Color.primary.opacity(refreshHovered ? 0.1 : 0.05), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
             }
-            .buttonStyle(.plain)
-            .onHover { refreshHovered = $0 }
-            .help(L("刷新"))
         }
     }
 
@@ -555,7 +843,9 @@ struct PortsView: View {
             LazyVStack(alignment: .leading, spacing: 5) {
                 portListBody
             }
-            .padding(.vertical, 2)
+            .padding(.horizontal, 10)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
             .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
         }
     }
@@ -566,7 +856,7 @@ struct PortsView: View {
             return AnyView(EmptyStateView(
                 icon: model.filters.devOnly ? "hammer" : (model.filters.query.isEmpty ? "network.slash" : "magnifyingglass"),
                 title: model.emptyMessage,
-                detail: model.filters.devOnly ? L("匹配全部端口的命令行服务、开发运行时与容器数据库") : (model.filters.query.isEmpty ? L("可切换筛选或检查排除端口") : L("支持进程名、路径、PID 或 port:3000 / port:10000-20000")),
+                detail: model.filters.devOnly ? L("自动识别开发服务与自定义监听，过滤系统及临时回环端口") : (model.filters.query.isEmpty ? L("可切换筛选或检查排除端口") : L("支持进程名、路径、PID 或 port:3000 / port:10000-20000")),
                 actionTitle: hasFilter ? L("显示全部") : nil,
                 action: hasFilter ? { model.filters = .all } : nil
             ))
@@ -580,7 +870,7 @@ struct PortsView: View {
                 commandLine: model.commandLine,
                 processRSS: model.processRSS,
                 copiedField: model.copiedField,
-                busy: model.waitingFor != nil || model.confirmation != nil,
+                busy: model.processAction.isBusy,
                 onToggle: {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) {
                         model.select(row)
@@ -589,7 +879,9 @@ struct PortsView: View {
                 onCopy: { text, field in model.copy(text, field: field) },
                 onOpenBrowser: { model.openInBrowser(row.localPort) },
                 onReveal: { model.revealInFinder(row.path) },
-                onEnd: { model.requestEnd(row) }
+                onEnd: {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) { model.requestEnd(row) }
+                }
             )
             .zIndex(model.selection == row.id ? 2 : 0)
             .transition(
@@ -601,87 +893,6 @@ struct PortsView: View {
                     )
             )
         })
-    }
-
-    @ViewBuilder
-    private var actionBanners: some View {
-        if let row = model.confirmation {
-            let color: Color = model.force ? .red : .orange
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: model.force ? "bolt.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(color)
-                    Text("\(model.force ? L("强制结束 (SIGKILL)") : L("请求退出 (SIGTERM)")) \(row.name)")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                Text(L("PID %d · 该进程的全部网络连接将被关闭。", Int(row.pid)))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                HStack {
-                    Spacer()
-                    Button(L("取消")) {
-                        withAnimation(PanelMotion.quick(reduced: reduced)) { model.confirmation = nil }
-                    }
-                    .controlSize(.small)
-                    Button(model.force ? L("强制结束") : L("确认结束"), role: .destructive) {
-                        model.send(row)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(color)
-                    .controlSize(.small)
-                }
-            }
-            .padding(10)
-            .cardSurface(radius: 9, fill: color.opacity(0.10), stroke: color.opacity(0.32))
-            .transition(.opacity.combined(with: .move(edge: .bottom)))
-        }
-
-        if let row = model.waitingFor {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text(L("正在等待 %@（PID %d）退出…", row.name, Int(row.pid)))
-                    .font(.caption)
-                Spacer()
-                Button(L("立即强制")) { model.requestEnd(row, force: true) }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .tint(.red)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .transition(.opacity)
-        }
-
-        if let error = model.error {
-            HStack(spacing: 6) {
-                Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
-                Text(error).font(.caption).foregroundStyle(.red)
-                Spacer()
-                Button { model.error = nil } label: {
-                    Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-    }
-
-    private var footerBar: some View {
-        VStack(spacing: 6) {
-            Divider().opacity(0.45)
-            HStack(spacing: 5) {
-                Image(systemName: "person.crop.circle")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
-                Text(L("仅显示当前用户 %@ 的端口", NSUserName()))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
-        }
     }
 }
 
@@ -714,34 +925,7 @@ private struct PortRowCard: View {
         VStack(alignment: .leading, spacing: 0) {
             Button(action: onToggle) {
                 HStack(spacing: 8) {
-                    switch icon {
-                    case .image(let image):
-                        Image(nsImage: image)
-                            .resizable()
-                            .frame(width: 18, height: 18)
-                    case .symbol(let name, let tint):
-                        Image(systemName: name)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(tint)
-                            .frame(width: 18, height: 18)
-                            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                    case .badge(let label, let tint, let hexagon):
-                        ZStack {
-                            if hexagon {
-                                HexagonShape()
-                                    .fill(tint.opacity(0.18))
-                                    .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9))
-                            } else {
-                                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                    .fill(tint.opacity(0.16))
-                                    .overlay(RoundedRectangle(cornerRadius: 4.5, style: .continuous).strokeBorder(tint.opacity(0.45), lineWidth: 0.75))
-                            }
-                            Text(label)
-                                .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                                .foregroundStyle(tint)
-                        }
-                        .frame(width: 18, height: 18)
-                    }
+                    ProcessIconView(icon: icon)
 
                     let isListener = row.state == "LISTEN" || row.state == "BOUND"
                     VStack(alignment: .leading, spacing: 1.5) {
@@ -839,30 +1023,7 @@ private struct PortRowCard: View {
     }
 
     private func detailLine(_ title: String, value: String, copyKey: String?) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            Text(title)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .frame(width: L10n.resolved == .en ? 68 : 58, alignment: .leading)
-            Text(value)
-                .font(.system(size: 11).monospaced())
-                .foregroundStyle(.primary)
-                .textSelection(.enabled)
-                .lineLimit(2)
-                .truncationMode(.middle)
-            Spacer(minLength: 4)
-            if let copyKey {
-                Button {
-                    onCopy(value, copyKey)
-                } label: {
-                    Image(systemName: copiedField == copyKey ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10))
-                        .foregroundStyle(copiedField == copyKey ? .green : .secondary)
-                }
-                .buttonStyle(.plain)
-                .help(copiedField == copyKey ? L("已复制") : L("复制%@", title))
-            }
-        }
+        ProcessDetailLine(title: title, value: value, copyKey: copyKey, copiedField: copiedField, onCopy: onCopy)
     }
 }
 

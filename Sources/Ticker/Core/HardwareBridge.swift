@@ -7,6 +7,13 @@ typealias TickerPortCallback = @convention(c) (
     UnsafeMutableRawPointer?
 ) -> Void
 
+typealias TickerProcessCallback = @convention(c) (
+    UnsafePointer<UInt64>?,
+    UnsafePointer<UInt8>?,
+    Int,
+    UnsafeMutableRawPointer?
+) -> Void
+
 @_extern(c, "ticker_report_create")
 func ticker_report_create() -> UnsafeMutableRawPointer?
 
@@ -30,6 +37,12 @@ func ticker_thermal_destroy(_ handle: UnsafeMutableRawPointer?)
 
 @_extern(c, "ticker_ports_scan")
 func ticker_ports_scan(_ pid: Int32, _ callback: TickerPortCallback?, _ context: UnsafeMutableRawPointer?) -> Int32
+
+@_extern(c, "ticker_processes_scan")
+func ticker_processes_scan(_ callback: TickerProcessCallback?, _ context: UnsafeMutableRawPointer?) -> Int32
+
+@_extern(c, "ticker_process_path")
+func ticker_process_path(_ pid: Int32, _ start: UInt64, _ buffer: UnsafeMutablePointer<CChar>?, _ size: Int) -> Int32
 
 @_extern(c, "ticker_process_cwd")
 func ticker_process_cwd(_ pid: Int32, _ start: UInt64, _ buffer: UnsafeMutablePointer<CChar>?, _ size: Int) -> Int32

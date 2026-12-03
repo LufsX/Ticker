@@ -13,7 +13,7 @@ enum PanelPage: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .metrics: return L("概览")
-        case .ports: return L("端口")
+        case .ports: return L("活动")
         case .history: return L("历史")
         case .settings: return L("设置")
         }
@@ -22,7 +22,7 @@ enum PanelPage: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .metrics: return "gauge.with.dots.needle.33percent"
-        case .ports: return "network"
+        case .ports: return "waveform.path.ecg"
         case .history: return "chart.xyaxis.line"
         case .settings: return "slider.horizontal.3"
         }
@@ -56,6 +56,7 @@ final class PreviewSampleModel: ObservableObject {
 @MainActor
 final class PanelShellModel: ObservableObject {
     @Published var page: PanelPage = .metrics
+    @Published var activitySubPage: ActivitySubPage = .ports
     @Published var direction: Int = 1
     @Published var keyboardTriggered = false
     @Published var historyOriginMetric: String?
@@ -78,10 +79,13 @@ private struct PanelShellView: View {
     @ObservedObject var shell: PanelShellModel
     let metrics: PanelModel
     let ports: PortsModel
+    let processes: ProcessesModel
     let history: HistoryModel
     @ObservedObject var settings: SettingsDraft
     let previewSamples: PreviewSampleModel
     let onSelectPage: (PanelPage, Bool) -> Void
+    let onSelectActivitySubPage: (ActivitySubPage) -> Void
+    let onOpenProcesses: (ProcessSort) -> Void
     let onOpenHistoryMetric: (String) -> Void
     let onReturnFromHistory: () -> Void
     let onReleasePage: (PanelPage) -> Void
@@ -169,8 +173,10 @@ private struct PanelShellView: View {
                     Circle()
                         .fill(Color.orange)
                         .frame(width: 5.5, height: 5.5)
+                        .transition(reduced ? .opacity : .scale.combined(with: .opacity))
                 }
             }
+            .animation(PanelMotion.snappy(reduced: reduced), value: settings.dirty)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
             .padding(.horizontal, 6)
@@ -194,11 +200,14 @@ private struct PanelShellView: View {
                 removal: .opacity.combined(with: .offset(x: CGFloat(-shell.direction) * 8))
             )
 
+        let page = shell.page
         ZStack(alignment: .topLeading) {
-            pageView(for: shell.page)
-                .id(shell.page)
+            pageView(for: page)
+                .id(page)
                 .transition(transition)
-                .onDisappear { onReleasePage(shell.page) }
+                .onDisappear {
+                    if shell.page != page { onReleasePage(page) }
+                }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(PanelMotion.snappy(reduced: reduced, keyboard: shell.keyboardTriggered), value: shell.page)
@@ -213,10 +222,16 @@ private struct PanelShellView: View {
                 matchedMetric: shell.historyOriginMetric,
                 metricNamespace: tabNamespace,
                 onInspectMetric: onOpenHistoryMetric,
+                onInspectProcesses: onOpenProcesses,
                 onOpenSettings: { onSelectPage(.settings, false) }
             ))
         case .ports:
-            return AnyView(PortsView(model: ports))
+            return AnyView(PortsView(
+                model: ports,
+                processes: processes,
+                subPage: shell.activitySubPage,
+                onSelectSubPage: onSelectActivitySubPage
+            ))
         case .history:
             return AnyView(HistoryView(
                 model: history,
@@ -246,11 +261,13 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     var onPage: ((PanelPage?) -> Void)?
+    var onActivitySubPage: ((ActivitySubPage) -> Void)?
     var onSaved: (() -> Void)?
     var onRecordingHotkey: (() -> Void)?
     var onDidClose: ((_ hasUnsavedDraft: Bool) -> Void)?
 
     let ports = PortsModel()
+    let processes = ProcessesModel()
     let history = HistoryModel()
     let settings = SettingsDraft()
     let metrics = PanelModel()
@@ -278,9 +295,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
     private var host: NSHostingController<PanelShellView>?
 
     private var runnerEnabled = false
+    private var defaultActivitySubPage: ActivitySubPage = .ports
 
     func configure(_ config: Config, issue: String?) {
         runnerEnabled = config.menubar.runner.enabled
+        defaultActivitySubPage = ActivitySubPage(rawValue: config.ports.defaultSubPage) ?? .ports
         let supported = Set(Config.Panel().cards + ["swap"])
         var seen = Set<String>()
         let selection = config.panel.cards.filter {
@@ -296,6 +315,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         popover.appearance = NSApp.appearance
         history.configure(HistoryWindows.bounded(config.panel.curveWindow))
         ports.configure(config.ports)
+        processes.configure(config.ports)
         setIssue(issue)
         if showing(.settings) { settings.checkDisk() }
         if popover.isShown {
@@ -316,7 +336,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     func checkIdleAutoClose() {
         guard popover.isShown, autoCloseIdleSeconds > 0 else { return }
-        if isRecordingHotkey || hasActiveModalOrFilePanel || settings.dirty || ports.confirmation != nil || ports.waitingFor != nil
+        if isRecordingHotkey || hasActiveModalOrFilePanel || settings.dirty
+            || ports.processAction.isBusy || processes.processAction.isBusy
             || !(host?.view.window?.childWindows?.isEmpty ?? true) {
             lastInteractionAt = ProcessInfo.processInfo.systemUptime
             return
@@ -408,9 +429,10 @@ final class PanelController: NSObject, NSPopoverDelegate {
         if popover.isShown { popover.performClose(nil) }
     }
 
-    func show(relativeTo button: NSStatusBarButton, page target: PanelPage? = nil, byKeyboard: Bool = false) {
+    func show(relativeTo button: NSStatusBarButton, page target: PanelPage? = nil, byKeyboard: Bool = false,
+              activity: ActivitySubPage? = nil) {
         if popover.isShown {
-            if let target { selectPage(target, viaKeyboard: byKeyboard) } else { popover.performClose(nil) }
+            if let target { selectPage(target, viaKeyboard: byKeyboard, activity: activity) } else { popover.performClose(nil) }
             return
         }
         anchorButton = button
@@ -418,7 +440,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         shell.page = target ?? .metrics
         shell.historyOriginMetric = nil
         if let screen = button.window?.screen { shell.screenSize = screen.visibleFrame.size }
-        activatePage(shell.page)
+        activatePage(shell.page, activity: activity)
         ensureHost()
         popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
         popover.contentSize = shell.preferredSize
@@ -444,11 +466,18 @@ final class PanelController: NSObject, NSPopoverDelegate {
             shell: shell,
             metrics: metrics,
             ports: ports,
+            processes: processes,
             history: history,
             settings: settings,
             previewSamples: previewSamples,
             onSelectPage: { [weak self] page, keyboard in
                 self?.selectPage(page, viaKeyboard: keyboard)
+            },
+            onSelectActivitySubPage: { [weak self] subPage in
+                self?.selectActivitySubPage(subPage)
+            },
+            onOpenProcesses: { [weak self] sort in
+                self?.openProcesses(sort: sort)
             },
             onOpenHistoryMetric: { [weak self] metric in
                 guard let self else { return }
@@ -495,30 +524,48 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
     }
 
-    private func activatePage(_ target: PanelPage) {
+    private func activatePage(_ target: PanelPage, activity: ActivitySubPage?) {
+        if target == .ports { selectActivitySubPage(activity ?? defaultActivitySubPage) }
         if target == .settings { settings.checkDisk() }
         onPage?(target)
     }
 
-    private func selectPage(_ page: PanelPage, viaKeyboard: Bool) {
+    private func selectPage(_ page: PanelPage, viaKeyboard: Bool, activity: ActivitySubPage? = nil) {
         if shell.historyOriginMetric != nil { shell.historyOriginMetric = nil }
-        navigate(page, viaKeyboard: viaKeyboard)
+        navigate(page, viaKeyboard: viaKeyboard, activity: activity)
     }
 
-    private func navigate(_ target: PanelPage, viaKeyboard: Bool = false) {
-        guard target != shell.page else { return }
+    private func navigate(_ target: PanelPage, viaKeyboard: Bool = false, activity: ActivitySubPage? = nil) {
+        guard target != shell.page else {
+            if target == .ports, let activity { selectActivitySubPage(activity) }
+            return
+        }
         lastInteractionAt = ProcessInfo.processInfo.systemUptime
         let dir = target.order >= shell.page.order ? 1 : -1
-        activatePage(target)
+        activatePage(target, activity: activity)
         shell.keyboardTriggered = viaKeyboard
         shell.direction = dir
         shell.page = target
     }
 
+    func selectActivitySubPage(_ subPage: ActivitySubPage) {
+        guard shell.activitySubPage != subPage else { return }
+        shell.activitySubPage = subPage
+        if showing(.ports) { onActivitySubPage?(subPage) }
+        if subPage == .ports { processes.close() } else { ports.close() }
+    }
+
+    func openProcesses(sort: ProcessSort) {
+        processes.sort = sort
+        navigate(.ports, activity: .processes)
+    }
+
     private func releasePage(_ target: PanelPage) {
         switch target {
         case .metrics: metrics.snapshot = nil
-        case .ports: ports.close()
+        case .ports:
+            ports.close()
+            processes.close()
         case .history: history.snapshot = nil
         case .settings:
             settings.releaseSavedValues()

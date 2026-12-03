@@ -44,6 +44,7 @@ private final class StatusDrawingView: NSView {
 final class StatusItem: NSObject {
     var onOpen: ((NSStatusBarButton, Bool) -> Void)?
     var onPorts: (() -> Void)?
+    var onProcesses: (() -> Void)?
     var onHistory: (() -> Void)?
     var onSettings: (() -> Void)?
     var onToggleRunner: (() -> Void)?
@@ -94,6 +95,7 @@ final class StatusItem: NSObject {
         menu.removeAllItems()
         add(L("概览…"), #selector(openOverview))
         add(L("端口占用…"), #selector(openPorts))
+        add(L("进程占用…"), #selector(openProcesses))
         add(L("历史曲线…"), #selector(openHistory))
         add(L("设置…"), #selector(openSettings), key: ",")
         menu.addItem(.separator())
@@ -212,6 +214,7 @@ final class StatusItem: NSObject {
 
     @objc private func openOverview() { openPanel() }
     @objc private func openPorts() { onPorts?() }
+    @objc private func openProcesses() { onProcesses?() }
     @objc private func openHistory() { onHistory?() }
     @objc private func openSettings() { onSettings?() }
     @objc private func toggleRunner() { onToggleRunner?() }
