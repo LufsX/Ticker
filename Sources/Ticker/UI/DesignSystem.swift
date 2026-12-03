@@ -82,13 +82,13 @@ enum TickerMeta {
             MetricGroup(id: "memory", title: L("内存与交换"), icon: "memorychip",
                         keys: ["mem.pct", "mem.used", "mem.physicalUsed", "mem.wired", "mem.compressed", "mem.pressure", "swap.used", "swap.total"]),
             MetricGroup(id: "network", title: L("网络"), icon: "network",
-                        keys: ["net.down", "net.up"]),
+                        keys: ["net.down", "net.up", "net.sessionDown", "net.sessionUp"]),
             MetricGroup(id: "thermal", title: L("温度与功耗"), icon: "thermometer.medium",
                         keys: ["temp.cpu", "temp.gpu", "temp.soc", "temp.ane", "power.total"]),
             MetricGroup(id: "disk", title: L("磁盘"), icon: "internaldrive",
                         keys: ["disk.free", "disk.physicalFree", "disk.purgeable", "disk.total", "disk.io", "disk.read", "disk.write"]),
             MetricGroup(id: "battery", title: L("电池"), icon: "battery.75percent",
-                        keys: ["battery.pct", "battery.watt"]),
+                        keys: ["battery.pct", "battery.watt", "battery.health", "battery.cycles", "battery.temp", "battery.time"]),
             MetricGroup(id: "fan", title: L("风扇"), icon: "fan",
                         keys: ["fan.rpm", "fan.target", "fan.min", "fan.max"]),
         ]
@@ -121,7 +121,7 @@ enum TickerMeta {
     }
 
     static func pressureInfo(_ value: Double) -> (label: String, color: Color) {
-        switch Int(value) {
+        switch value {
         case 1: return (L("正常"), .green)
         case 2: return (L("警告"), .orange)
         case 4: return (L("严重"), .red)
@@ -136,11 +136,11 @@ enum TickerMeta {
         "temp.cpu": 48.2, "temp.gpu": 45.6, "temp.soc": 44.0, "temp.ane": 41.5,
         "mem.pct": 62, "mem.used": 10.6e9, "mem.physicalUsed": 11.2e9, "mem.wired": 2.4e9,
         "mem.compressed": 1.8e9, "mem.pressure": 1, "swap.used": 420e6, "swap.total": 2.0e9,
-        "net.up": 148_000, "net.down": 2_450_000,
+        "net.up": 148_000, "net.down": 2_450_000, "net.sessionDown": 1.42e9, "net.sessionUp": 268e6,
         "fan.rpm": 1850, "fan.min": 1200, "fan.max": 5800, "fan.target": 2000,
         "disk.free": 186.4e9, "disk.physicalFree": 142.0e9, "disk.purgeable": 44.4e9, "disk.total": 494.4e9,
         "disk.io": 12.5e6, "disk.read": 8.2e6, "disk.write": 4.3e6,
-        "battery.pct": 84, "battery.watt": -7.2,
+        "battery.pct": 84, "battery.watt": -7.2, "battery.health": 91.5, "battery.cycles": 142, "battery.temp": 30.2, "battery.time": 245, "battery.state": 0,
     ]
 }
 

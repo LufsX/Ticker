@@ -37,6 +37,7 @@ struct StoragePowerProvider {
     private var services: Services?
     private var refreshedAt = 0.0
     private var previous: [UInt64: Counters] = [:]
+    private var current: [UInt64: Counters] = [:]
     private var lastSample: Double?
     private var cachedPurgeable = 0.0
     private var lastPurgeableCheck = -Double.infinity
@@ -44,14 +45,14 @@ struct StoragePowerProvider {
 
     init() {}
 
-    mutating func sample() -> [String: Double] {
+    mutating func sample(into values: inout [String: Double]) {
+        values.removeAll(keepingCapacity: true)
         let now = ProcessInfo.processInfo.systemUptime
         // Pick up hot-plugged devices even if the sampler runs continuously.
         if services == nil || now - refreshedAt >= 60 {
             services = Services()
             refreshedAt = now
         }
-        var values: [String: Double] = [:]
         var fs = statfs()
         if statfs("/", &fs) == 0 {
             let blockSize = Double(fs.f_bsize)
@@ -77,7 +78,7 @@ struct StoragePowerProvider {
             values["disk.purgeable"] = max(0, available - physicalFree)
             if total > 0 { values["disk.total"] = total }
         }
-        guard let services else { return values }
+        guard let services else { return }
         if services.battery != 0 {
             func number(_ key: String) -> NSNumber? {
                 IORegistryEntryCreateCFProperty(services.battery, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber
@@ -91,9 +92,34 @@ struct StoragePowerProvider {
                 // Signed mA, including drivers that expose a negative value as unsigned bits.
                 values["battery.watt"] = millivolts * Double(milliamps) / 1_000_000
             }
+            if let design = number("DesignCapacity")?.doubleValue, design > 0,
+               let nominal = (number("NominalChargeCapacity") ?? number("AppleRawMaxCapacity"))?.doubleValue, nominal > 0 {
+                values["battery.health"] = min(120, 100 * nominal / design)
+            }
+            if let cycles = number("CycleCount")?.doubleValue, cycles >= 0 {
+                values["battery.cycles"] = cycles
+            }
+            if let rawTemp = number("Temperature")?.doubleValue {
+                let celsius = rawTemp / 100.0
+                if (0...100).contains(celsius) { values["battery.temp"] = celsius }
+            }
+            let isCharging = number("IsCharging")?.boolValue ?? false
+            let external = number("ExternalConnected")?.boolValue ?? false
+            values["battery.state"] = isCharging ? 1 : (external ? 2 : 0)
+            let rawTime: Double?
+            if isCharging {
+                rawTime = (number("AvgTimeToFull") ?? number("TimeRemaining"))?.doubleValue
+            } else if !external {
+                rawTime = (number("AvgTimeToEmpty") ?? number("TimeRemaining"))?.doubleValue
+            } else {
+                rawTime = nil
+            }
+            if let mins = rawTime, (1...14400).contains(mins) {
+                values["battery.time"] = mins
+            }
         }
 
-        var current: [UInt64: Counters] = [:]
+        current.removeAll(keepingCapacity: true)
         var readBytes = 0.0, writtenBytes = 0.0
         var hasDelta = false
         for (id, disk) in services.disks {
@@ -114,8 +140,7 @@ struct StoragePowerProvider {
             values["disk.write"] = write
             values["disk.io"] = read + write
         }
-        previous = current
+        swap(&previous, &current)
         lastSample = now
-        return values
     }
 }

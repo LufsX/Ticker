@@ -12,10 +12,14 @@ enum MetricFormat {
         "mem.wired": ("WIRED", "固定内存"), "mem.compressed": ("COMP", "压缩内存"), "mem.pressure": ("PRESS", "内存压力"),
         "swap.used": ("SWAP", "已用交换空间"), "swap.total": ("SWAP MAX", "交换空间总量"),
         "net.up": ("UP", "↑ 上行网速"), "net.down": ("DOWN", "↓ 下行网速"),
+        "net.sessionDown": ("Σ↓", "本次累计下行"), "net.sessionUp": ("Σ↑", "本次累计上行"),
         "fan.rpm": ("FAN", "风扇转速"), "fan.min": ("FAN MIN", "最低风扇转速"), "fan.max": ("FAN MAX", "最高风扇转速"), "fan.target": ("FAN SET", "目标风扇转速"),
         "disk.free": ("FREE", "可用磁盘空间"), "disk.physicalFree": ("RAW", "直接剩余空间"), "disk.purgeable": ("PURGE", "可释放空间"), "disk.total": ("DISK", "磁盘总容量"),
         "disk.io": ("I/O", "磁盘读写速率"), "disk.read": ("READ", "磁盘读取速率"), "disk.write": ("WRITE", "磁盘写入速率"),
-        "battery.pct": ("BAT", "电池电量"), "battery.watt": ("BAT PWR", "电池功率")
+        "battery.pct": ("BAT", "电池电量"), "battery.watt": ("BAT PWR", "电池功率"),
+        "battery.health": ("HEALTH", "电池健康度"), "battery.cycles": ("CYCLES", "循环次数"),
+        "battery.temp": ("BAT °C", "电池温度"), "battery.time": ("BAT TM", "预计时间"),
+        "battery.state": ("BAT ST", "供电状态")
     ]
     static func label(_ key: String) -> (caption: String, name: String) {
         if let label = labels[key] { return (label.caption, L(label.name)) }
@@ -49,7 +53,30 @@ enum MetricFormat {
                       displayUnit: String? = nil, rateScaleValue: Double? = nil) -> (String, String) {
         var number = value, unit = "", digits = 0
         switch key {
-        case "mem.pressure": return ([1: "normal", 2: "warning", 4: "critical"][Int(value)] ?? "unknown", "")
+        case "mem.pressure":
+            switch value {
+            case 1: return ("normal", "")
+            case 2: return ("warning", "")
+            case 4: return ("critical", "")
+            default: return ("unknown", "")
+            }
+        case "battery.state":
+            switch value.rounded() {
+            case 0: return (L("使用电池"), "")
+            case 1: return (L("充电中"), "")
+            case 2: return (L("电源供电"), "")
+            default: return (String(value), "")
+            }
+        case "battery.time":
+            if let seconds = Int(exactly: (value * 60).rounded()) {
+                return (L10n.duration(seconds), "")
+            }
+            return (String(value), L("分钟"))
+        case "battery.cycles": unit = L("次")
+        case "battery.health":
+            unit = "%"; digits = 1
+        case "battery.temp":
+            unit = "°C"; digits = wholeDegrees ? 0 : 1
         case "net.up", "net.down":
             let units = ["K/s", "M/s", "G/s", "T/s", "P/s", "E/s"]
             var divisor = 1000.0

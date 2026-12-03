@@ -45,9 +45,9 @@ final class HardwareProvider {
         }
         if now - lastStorage >= 5 * max(1, cadence) - 0.1 {
             lastStorage = now
-            disks = storage.sample()
+            storage.sample(into: &disks)
         }
-        values.merge(sensors) { _, new in new }
-        values.merge(disks) { _, new in new }
+        for (k, v) in sensors { values[k] = v }
+        for (k, v) in disks { values[k] = v }
     }
 }

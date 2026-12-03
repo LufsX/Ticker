@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 final class HistoryModel: ObservableObject {
     var onSelection: ((String, Int) -> Void)?
@@ -106,6 +107,19 @@ struct HistoryView: View {
                         .frame(maxWidth: barLayout == .inline ? (onReturnToMetrics != nil ? 142 : 172) : 210)
                     }
                     Spacer(minLength: 4)
+                    if let snapshot = model.snapshot, !snapshot.points.isEmpty {
+                        Button {
+                            exportCSV(snapshot)
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 22)
+                                .background(SegmentSurface(radius: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("导出当前历史数据为 CSV"))
+                    }
                     if barLayout == .inline {
                         windowBar(layout: .inline)
                     }
@@ -163,6 +177,37 @@ struct HistoryView: View {
             }
             .background(SegmentSurface(radius: 8))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+    }
+
+    private func exportCSV(_ snapshot: HistorySnapshot) {
+        let panel = NSSavePanel()
+        panel.title = L("导出历史数据")
+        panel.allowedContentTypes = [.commaSeparatedText]
+        let safeMetric = snapshot.metric.replacingOccurrences(of: ".", with: "-")
+        panel.nameFieldStringValue = "ticker-\(safeMetric)-\(snapshot.window)s.csv"
+        panel.canCreateDirectories = true
+
+        let writeFile: (URL) -> Void = { url in
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime]
+            var csv = "timestamp,metric,value,min,max\n"
+            csv.reserveCapacity(snapshot.points.count * 52)
+            for p in snapshot.points {
+                let wall = snapshot.wallTimestamp - (snapshot.timestamp - p.timestamp)
+                let ts = iso.string(from: Date(timeIntervalSince1970: wall))
+                csv += "\(ts),\(snapshot.metric),\(p.value),\(p.min),\(p.max)\n"
+            }
+            try? csv.write(to: url, atomically: true, encoding: .utf8)
+        }
+
+        if let hostWindow = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.level != .statusBar }) {
+            panel.beginSheetModal(for: hostWindow) { response in
+                if response == .OK, let url = panel.url { writeFile(url) }
+            }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            if panel.runModal() == .OK, let url = panel.url { writeFile(url) }
         }
     }
 
@@ -228,12 +273,22 @@ private struct AxisScale {
         }
 
         // Percentage metrics (0% .. 100%)
-        if key == "cpu.usage" || key == "gpu.usage" || key == "mem.pct" || key == "battery.pct" || key.hasPrefix("cpu.core.") {
+        if key == "cpu.usage" || key == "gpu.usage" || key == "mem.pct" || key == "battery.pct" || key == "battery.health" || key.hasPrefix("cpu.core.") {
+            if key == "battery.health" {
+                return banded(low: low, high: high, unitScale: 1, unit: "%", minSpan: 4, hardMin: 0, hardMax: 105)
+            }
             if high > 75 {
                 let values = [0.0, 25.0, 50.0, 75.0, 100.0]
                 return AxisScale(min: 0, max: 100, ticks: values.map { ($0, "\(Int($0))%") })
             }
             return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "%", minTop: 20, hardMax: 100)
+        }
+
+        if key == "battery.cycles" {
+            return banded(low: low, high: high, unitScale: 1, unit: "", minSpan: 4, hardMin: 0, hardMax: nil)
+        }
+        if key == "battery.time" {
+            return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "m", minTop: 60, hardMax: nil)
         }
 
         // Non-negative compute power metrics
@@ -262,7 +317,7 @@ private struct AxisScale {
         }
 
         // Temperature (°C): narrow band around observed readings
-        if key.hasPrefix("temp.") {
+        if key.hasPrefix("temp.") || key == "battery.temp" {
             return banded(low: low, high: high, unitScale: 1, unit: "°C", minSpan: 4, hardMin: 0, hardMax: nil)
         }
 

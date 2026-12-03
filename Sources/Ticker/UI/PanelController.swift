@@ -195,49 +195,44 @@ private struct PanelShellView: View {
             )
 
         ZStack(alignment: .topLeading) {
-            switch shell.page {
-            case .metrics:
-                MetricsPanel(
-                    model: metrics,
-                    cards: shell.cards,
-                    matchedMetric: shell.historyOriginMetric,
-                    metricNamespace: tabNamespace,
-                    onInspectMetric: onOpenHistoryMetric,
-                    onOpenSettings: { onSelectPage(.settings, false) }
-                )
-                .id(PanelPage.metrics)
+            pageView(for: shell.page)
+                .id(shell.page)
                 .transition(transition)
-                .onDisappear { onReleasePage(.metrics) }
-            case .ports:
-                PortsView(model: ports)
-                    .id(PanelPage.ports)
-                    .transition(transition)
-                    .onDisappear { onReleasePage(.ports) }
-            case .history:
-                HistoryView(
-                    model: history,
-                    originMetric: shell.historyOriginMetric,
-                    metricNamespace: tabNamespace,
-                    onReturnToMetrics: shell.historyOriginMetric == nil ? nil : onReturnFromHistory
-                )
-                .id(PanelPage.history)
-                .transition(transition)
-                .onDisappear { onReleasePage(.history) }
-            case .settings:
-                SettingsView(
-                    draft: settings,
-                    previewSamples: previewSamples,
-                    onRecordingHotkey: onRecordingHotkey,
-                    onClearHistoryCache: onClearHistoryCache,
-                    onSaved: onSaved
-                )
-                .id(PanelPage.settings)
-                .transition(transition)
-                .onDisappear { onReleasePage(.settings) }
-            }
+                .onDisappear { onReleasePage(shell.page) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(PanelMotion.snappy(reduced: reduced, keyboard: shell.keyboardTriggered), value: shell.page)
+    }
+
+    private func pageView(for page: PanelPage) -> AnyView {
+        switch page {
+        case .metrics:
+            return AnyView(MetricsPanel(
+                model: metrics,
+                cards: shell.cards,
+                matchedMetric: shell.historyOriginMetric,
+                metricNamespace: tabNamespace,
+                onInspectMetric: onOpenHistoryMetric,
+                onOpenSettings: { onSelectPage(.settings, false) }
+            ))
+        case .ports:
+            return AnyView(PortsView(model: ports))
+        case .history:
+            return AnyView(HistoryView(
+                model: history,
+                originMetric: shell.historyOriginMetric,
+                metricNamespace: tabNamespace,
+                onReturnToMetrics: shell.historyOriginMetric == nil ? nil : onReturnFromHistory
+            ))
+        case .settings:
+            return AnyView(SettingsView(
+                draft: settings,
+                previewSamples: previewSamples,
+                onRecordingHotkey: onRecordingHotkey,
+                onClearHistoryCache: onClearHistoryCache,
+                onSaved: onSaved
+            ))
+        }
     }
 }
 
@@ -316,7 +311,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     private var hasActiveModalOrFilePanel: Bool {
-        NSApp.modalWindow != nil || NSApp.windows.contains { $0 is NSOpenPanel && $0.isVisible }
+        NSApp.modalWindow != nil || NSApp.windows.contains { $0 is NSSavePanel && $0.isVisible }
     }
 
     func checkIdleAutoClose() {

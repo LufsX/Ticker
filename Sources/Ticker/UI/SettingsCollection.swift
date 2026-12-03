@@ -128,8 +128,10 @@ struct MenuBarItemsEditor: View {
                     detail: L("点击下方添加指标")
                 )
             } else {
-                ForEach(Array(zip(ids, currentRows.indices)), id: \.0) { rowID, i in
+                ForEach(currentRows.indices, id: \.self) { i in
+                    let rowID = ids[i]
                     itemCard(i, id: rowID, row: currentRows[i], total: currentRows.count)
+                        .id(rowID)
                         .zIndex(expandedID == rowID || dropTargetID == rowID ? 2 : 0)
                         .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.96)))
                         .draggable(rowID.uuidString) {
@@ -267,16 +269,11 @@ struct MenuBarItemsEditor: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.92) : Color(nsColor: .controlBackgroundColor).opacity(0.6))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(
-                    dropTargetID == rowID ? Color.accentColor : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.085)),
-                    lineWidth: dropTargetID == rowID ? 1.5 : 0.75
-                )
+        .cardSurface(
+            radius: 9,
+            fill: expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.92) : Color(nsColor: .controlBackgroundColor).opacity(0.6),
+            stroke: dropTargetID == rowID ? Color.accentColor : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.085)),
+            lineWidth: dropTargetID == rowID ? 1.5 : 0.75
         )
     }
 
@@ -289,11 +286,7 @@ struct MenuBarItemsEditor: View {
 
         let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 68
         VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(L("监控指标"))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .frame(width: labelWidth, alignment: .leading)
+            FormRow(L("监控指标"), width: labelWidth) {
                 CategorizedMetricPicker(label: L("监控指标"), selection: metricBinding(at: i))
                     .labelsHidden()
                 Spacer()
@@ -323,11 +316,7 @@ struct MenuBarItemsEditor: View {
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Text(L("显示格式"))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .frame(width: labelWidth, alignment: .leading)
+                FormRow(L("显示格式"), width: labelWidth, spacing: 6) {
                     TextField(L("例如 {v}{u}"), text: Binding(
                         get: { currentTemplate },
                         set: { newText in mutate(at: i) { $0["template"] = newText } }
@@ -363,11 +352,7 @@ struct MenuBarItemsEditor: View {
             }
 
             if isStacked {
-                HStack(spacing: 8) {
-                    Text(L("底部标签"))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .frame(width: labelWidth, alignment: .leading)
+                FormRow(L("底部标签"), width: labelWidth) {
                     if row["label"] != nil {
                         TextField(L("留空隐藏"), text: Binding(
                             get: { row["label"] as? String ?? "" },
@@ -396,11 +381,7 @@ struct MenuBarItemsEditor: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                Text(L("字体覆写"))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .frame(width: labelWidth, alignment: .leading)
+            FormRow(L("字体覆写"), width: labelWidth) {
                 let rawFontName = row["fontName"] as? String ?? ""
                 FontFamilyPicker(
                     selection: Binding(
@@ -412,11 +393,7 @@ struct MenuBarItemsEditor: View {
                 Spacer(minLength: 0)
             }
 
-            HStack(spacing: 8) {
-                Text(L("字重字号"))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .frame(width: labelWidth, alignment: .leading)
+            FormRow(L("字重字号"), width: labelWidth) {
                 let explicitWeight = (row["fontWeight"] as? String)?.lowercased() ?? ""
                 let displayWeight = explicitWeight.isEmpty && (row["fontName"] as? String) == "System-Bold" ? MenuBarFontWeight.bold.rawValue : explicitWeight
                 Picker(L("字重"), selection: Binding(
@@ -456,11 +433,7 @@ struct MenuBarItemsEditor: View {
                 Spacer(minLength: 0)
             }
 
-            HStack(spacing: 8) {
-                Text(L("迷你曲线"))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .frame(width: labelWidth, alignment: .leading)
+            FormRow(L("迷你曲线"), width: labelWidth) {
                 let sparkOn = row["sparkline"] as? Bool == true
                 if sparkOn {
                     let widthVal = row["sparkWidth"] as? Double ?? 24.0
@@ -636,10 +609,10 @@ struct ThresholdsEditor: View {
             }
         }
         .padding(9)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(invalidOrder ? Color.red.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: 0.75)
+        .cardSurface(
+            radius: 9,
+            fill: Color(nsColor: .controlBackgroundColor).opacity(0.55),
+            stroke: invalidOrder ? Color.red.opacity(0.45) : Color.primary.opacity(0.08)
         )
     }
 
@@ -793,16 +766,11 @@ struct PanelCardsEditor: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color(nsColor: .controlBackgroundColor).opacity(visible ? 0.65 : 0.30))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(
-                            dropTargetID == id ? Color.accentColor : Color.primary.opacity(visible ? 0.08 : 0.04),
-                            lineWidth: dropTargetID == id ? 1.5 : 0.75
-                        )
+                .cardSurface(
+                    radius: 8,
+                    fill: Color(nsColor: .controlBackgroundColor).opacity(visible ? 0.65 : 0.30),
+                    stroke: dropTargetID == id ? Color.accentColor : Color.primary.opacity(visible ? 0.08 : 0.04),
+                    lineWidth: dropTargetID == id ? 1.5 : 0.75
                 )
                 .zIndex(dropTargetID == id ? 2 : 0)
                 .draggable(id) {
@@ -1114,7 +1082,7 @@ struct AlertsEditor: View {
                     detail: L("当 CPU、温度或内存压力超过阈值时自动发出系统通知")
                 )
             } else {
-                ForEach(Array(zip(ids, list.indices)), id: \.0) { _, i in
+                ForEach(list.indices, id: \.self) { i in
                     let row = list[i]
                     let metric = row["metric"] as? String ?? "cpu.usage"
                     let isPressure = metric == "mem.pressure"
@@ -1216,10 +1184,50 @@ struct AlertsEditor: View {
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                         }
+
+                        HStack(spacing: 10) {
+                            HStack(spacing: 4) {
+                                Text(L("冷却"))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                let cooldown = row["cooldown"] as? Double ?? 0
+                                TextField("0", value: Binding(
+                                    get: { cooldown },
+                                    set: { next in
+                                        mutate(at: i) { entry in
+                                            let v = min(86400, max(0, next))
+                                            if v > 0 { entry["cooldown"] = v } else { entry.removeValue(forKey: "cooldown") }
+                                        }
+                                    }
+                                ), format: .number)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 50)
+                                .monospacedDigit()
+                                Text(L("秒"))
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .help(L("持续满足条件时重复提醒的冷却秒数（0 表示仅提醒一次）"))
+
+                            Toggle(L("恢复通知"), isOn: Binding(
+                                get: { row["notifyRecovery"] as? Bool ?? false },
+                                set: { on in mutate(at: i) { if on { $0["notifyRecovery"] = true } else { $0.removeValue(forKey: "notifyRecovery") } } }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
+
+                            Toggle(L("提示音"), isOn: Binding(
+                                get: { row["sound"] as? Bool ?? false },
+                                set: { on in mutate(at: i) { if on { $0["sound"] = true } else { $0.removeValue(forKey: "sound") } } }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
+                            Spacer(minLength: 0)
+                        }
                     }
                     .padding(9)
-                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+                    .cardSurface(radius: 9, fill: Color(nsColor: .controlBackgroundColor).opacity(0.55), stroke: Color.primary.opacity(0.08))
+                    .id(ids[i])
                 }
             }
 
