@@ -80,6 +80,7 @@ final class SettingsDraft: ObservableObject {
         ManagedField(id: "sampling.panelOpen", label: "面板打开", kind: .number),
         ManagedField(id: "sampling.idle", label: "空闲间隔", kind: .number),
         ManagedField(id: "menubar.font.name", label: "默认字体", kind: .text),
+        ManagedField(id: "menubar.font.weight", label: "默认字重", kind: .text),
         ManagedField(id: "menubar.font.size", label: "默认字号", kind: .number),
         ManagedField(id: "menubar.layout", label: "排列方式", kind: .text),
         ManagedField(id: "menubar.separator", label: "分隔符", kind: .text),
@@ -238,34 +239,39 @@ final class SettingsDraft: ObservableObject {
         }
         guard let encoded = try? JSONEncoder().encode(menu.items),
               let items = try? JSONSerialization.jsonObject(with: encoded) else { return }
-        values["menubar.items"] = items
-        values["menubar.font.name"] = menu.font.name
-        values["menubar.font.size"] = String(menu.font.size)
-        values["menubar.separator"] = menu.separator
-        values["menubar.leftPadding"] = String(menu.leftPadding)
-        values["menubar.rightPadding"] = String(menu.rightPadding)
-        values["menubar.itemSpacing"] = String(menu.itemSpacing)
-        values["menubar.layout"] = menu.layout
+        var next = values
+        next["menubar.items"] = items
+        next["menubar.font.name"] = menu.font.name
+        next["menubar.font.weight"] = menu.font.resolvedWeight.rawValue
+        next["menubar.font.size"] = String(menu.font.size)
+        next["menubar.separator"] = menu.separator
+        next["menubar.leftPadding"] = String(menu.leftPadding)
+        next["menubar.rightPadding"] = String(menu.rightPadding)
+        next["menubar.itemSpacing"] = String(menu.itemSpacing)
+        next["menubar.layout"] = menu.layout
+        values = next
     }
 
     func applySamplingPreset(_ preset: SamplingPreset) {
+        var next = values
         switch preset {
         case .balanced:
-            values["sampling.active"] = "1"
-            values["sampling.onBattery"] = "2"
-            values["sampling.panelOpen"] = "1"
-            values["sampling.idle"] = "5"
+            next["sampling.active"] = "1"
+            next["sampling.onBattery"] = "2"
+            next["sampling.panelOpen"] = "1"
+            next["sampling.idle"] = "5"
         case .powerSaver:
-            values["sampling.active"] = "2"
-            values["sampling.onBattery"] = "4"
-            values["sampling.panelOpen"] = "1.5"
-            values["sampling.idle"] = "10"
+            next["sampling.active"] = "2"
+            next["sampling.onBattery"] = "4"
+            next["sampling.panelOpen"] = "1.5"
+            next["sampling.idle"] = "10"
         case .responsive:
-            values["sampling.active"] = "0.5"
-            values["sampling.onBattery"] = "1"
-            values["sampling.panelOpen"] = "0.5"
-            values["sampling.idle"] = "3"
+            next["sampling.active"] = "0.5"
+            next["sampling.onBattery"] = "1"
+            next["sampling.panelOpen"] = "0.5"
+            next["sampling.idle"] = "3"
         }
+        values = next
     }
 
     /// Builds a resilient `Config.Menu` from in-progress edits for real-time preview.
@@ -275,6 +281,10 @@ final class SettingsDraft: ObservableObject {
         menu.layout = ["stacked", "single"].contains(layout) ? layout : "stacked"
         let fontName = values["menubar.font.name"] as? String ?? "System-Regular"
         menu.font.name = fontName.isEmpty ? "System-Regular" : fontName
+        if let rawWeight = (values["menubar.font.weight"] as? String)?.lowercased(),
+           MenuBarFontWeight(rawValue: rawWeight) != nil {
+            menu.font.weight = rawWeight
+        }
         if let rawSize = Double(values["menubar.font.size"] as? String ?? ""), rawSize.isFinite {
             menu.font.size = min(16, max(6, rawSize))
         }
@@ -295,6 +305,7 @@ final class SettingsDraft: ObservableObject {
                     label: entry["label"] as? String,
                     fontName: entry["fontName"] as? String,
                     fontSize: (entry["fontSize"] as? NSNumber)?.doubleValue,
+                    fontWeight: entry["fontWeight"] as? String,
                     unit: entry["unit"] as? String
                 )
             }
@@ -381,6 +392,7 @@ struct SettingsView: View {
 
     @State private var category: SettingsCategory = .menu
     @State private var categoryDirection: Int = 1
+    @State private var hoveredCategory: SettingsCategory?
     @State private var confirmReload = false
     @Namespace private var categoryNamespace
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -459,9 +471,10 @@ struct SettingsView: View {
     }
 
     private var categoryBar: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 3) {
             ForEach(SettingsCategory.allCases) { item in
                 let selected = category == item
+                let isHovered = hoveredCategory == item && !selected
                 Button {
                     let all = SettingsCategory.allCases
                     let oldIdx = all.firstIndex(of: category) ?? 0
@@ -475,24 +488,29 @@ struct SettingsView: View {
                         Image(systemName: item.icon)
                             .font(.system(size: 10, weight: selected ? .semibold : .regular))
                         Text(item.rawValue)
-                            .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                            .lineLimit(1)
                     }
-                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
+                    .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 5.5)
                     .background {
                         if selected {
                             Capsule(style: .continuous)
                                 .fill(Color.accentColor.opacity(0.14))
-                                .overlay(Capsule(style: .continuous).strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 0.75))
+                                .overlay(Capsule(style: .continuous).strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.75))
                                 .matchedGeometryEffect(id: "settings-cat-pill", in: categoryNamespace)
+                        } else if isHovered {
+                            Capsule(style: .continuous)
+                                .fill(Color.primary.opacity(0.055))
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { over in hoveredCategory = over ? item : (hoveredCategory == item ? nil : hoveredCategory) }
             }
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -606,20 +624,11 @@ struct SettingsView: View {
         sectionCard(title: "预设", icon: "sparkles") {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                     ForEach(MenuBarPreset.allCases) { preset in
-                        Button {
+                        PresetTileButton(title: preset.rawValue, icon: preset.icon) {
                             withAnimation(PanelMotion.snappy(reduced: reduced)) {
                                 draft.applyMenuPreset(preset)
                             }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: preset.icon).font(.system(size: 11))
-                                Text(preset.rawValue).font(.system(size: 11.5, weight: .medium))
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
                 }
             }
@@ -658,8 +667,26 @@ struct SettingsView: View {
 
                     HStack(spacing: 8) {
                         Text("默认字体").font(.system(size: 12)).frame(width: 64, alignment: .leading)
-                        FontFamilyPicker(selection: stringBinding("menubar.font.name", default: "System-Regular"))
+                        FontFamilyPicker(selection: Binding(
+                            get: {
+                                let name = draft.values["menubar.font.name"] as? String ?? "System-Regular"
+                                return name == "System-Bold" ? "System-Regular" : name
+                            },
+                            set: { draft.values["menubar.font.name"] = $0 }
+                        ))
                         Spacer(minLength: 0)
+                    }
+
+                    HStack(spacing: 8) {
+                        Text("默认字重").font(.system(size: 12)).frame(width: 64, alignment: .leading)
+                        FontWeightSelector(currentWeight: menuConfig.font.resolvedWeight) { weight in
+                            var next = draft.values
+                            next["menubar.font.weight"] = weight.rawValue
+                            if next["menubar.font.name"] as? String == "System-Bold" {
+                                next["menubar.font.name"] = "System-Regular"
+                            }
+                            draft.values = next
+                        }
                     }
 
                     HStack(spacing: 8) {
@@ -798,15 +825,13 @@ struct SettingsView: View {
             sectionCard(title: "预设", icon: "leaf") {
                 HStack(spacing: 6) {
                     ForEach(SamplingPreset.allCases) { preset in
-                        Button(preset.rawValue) {
+                        let icon: String = preset == .powerSaver ? "battery.100percent" : (preset == .responsive ? "bolt.fill" : "dial.medium")
+                        PresetTileButton(title: preset.rawValue, icon: icon) {
                             withAnimation(PanelMotion.quick(reduced: reduced)) {
                                 draft.applySamplingPreset(preset)
                             }
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
-                    Spacer()
                 }
             }
 
@@ -958,6 +983,7 @@ struct SettingsView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
     }
 
     @ViewBuilder
@@ -1004,25 +1030,102 @@ struct SettingsView: View {
     ) -> some View {
         SurfaceCard(padding: 11, cornerRadius: 10) {
             VStack(alignment: .leading, spacing: 9) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Image(systemName: icon)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                        Text(title)
-                            .font(.system(size: 12.5, weight: .semibold))
-                    }
-                    if let subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .truncationMode(.middle)
-                    }
-                }
+                SettingsSectionHeader(title: title, icon: icon, subtitle: subtitle)
                 content()
             }
         }
+    }
+}
+
+private struct SettingsSectionHeader: View {
+    let title: String
+    let icon: String
+    let subtitle: String?
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 7) {
+            SectionIconBadge(icon: icon, tint: .accentColor)
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+            }
+        }
+    }
+}
+
+private struct FontWeightSelector: View {
+    let currentWeight: MenuBarFontWeight
+    let select: (MenuBarFontWeight) -> Void
+    @Namespace private var weightNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(MenuBarFontWeight.allCases) { weight in
+                let active = currentWeight == weight
+                Button {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) { select(weight) }
+                } label: {
+                    Text(weight.title)
+                        .font(.system(size: 10.5, weight: weight.swiftUIWeight))
+                        .foregroundStyle(active ? .primary : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .background {
+                            if active {
+                                SegmentSurface(radius: 5.5, selected: true)
+                                    .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
+                                    .matchedGeometryEffect(id: "menubar-weight-pill", in: weightNamespace)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(SegmentSurface(radius: 7.5))
+    }
+}
+
+private struct PresetTileButton: View {
+    let title: String
+    let icon: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5.5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(hovered ? Color.accentColor : Color.secondary)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color.primary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6.5)
+            .background(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .fill(hovered ? Color.accentColor.opacity(0.1) : Color.primary.opacity(0.045))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .strokeBorder(hovered ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08), lineWidth: 0.75)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
     }
 }
 
@@ -1036,10 +1139,8 @@ private struct LoginItemSetting: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "power")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+            HStack(alignment: .center, spacing: 8) {
+                SectionIconBadge(icon: "power", tint: .accentColor)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("登录时启动").font(.system(size: 12.5, weight: .semibold))
                     Text("开机自动运行，切换即生效")
@@ -1100,6 +1201,7 @@ private struct LoginItemSetting: View {
 private final class MenuBarPreviewCache: ObservableObject {
     private var lastConfig: Config.Menu?
     private var dsl = MenuDSL(Config.Menu())
+    private var buffer: [MenuBarSegment] = []
     private var renderer = MenuBarRenderer(Config.Menu())
     func segments(
         config: Config.Menu,
@@ -1112,7 +1214,10 @@ private final class MenuBarPreviewCache: ObservableObject {
             dsl = MenuDSL(config)
             renderer = MenuBarRenderer(config)
         }
-        var mergedValues = TickerMeta.previewSamples.merging(values) { _, live in live }
+        var mergedValues = values
+        for item in config.items where mergedValues[item.metric] == nil {
+            mergedValues[item.metric] = TickerMeta.previewSamples[item.metric]
+        }
         if previewStress {
             for (metric, rule) in config.thresholds {
                 mergedValues[metric] = rule.crit + max(1, (rule.crit - rule.warn) * 0.25)
@@ -1128,7 +1233,8 @@ private final class MenuBarPreviewCache: ObservableObject {
                 }
             }
         }
-        return (renderer, dsl.segments(values: mergedValues, trends: activeTrends))
+        dsl.updateSegments(&buffer, values: mergedValues, trends: activeTrends)
+        return (renderer, buffer)
     }
 }
 
@@ -1174,20 +1280,18 @@ private struct MenuBarPreviewCard: View {
     var body: some View {
         let preview = cache.segments(
             config: config,
-            values: samples.values,
-            trends: samples.trends,
+            values: samples.frame.values,
+            trends: samples.frame.trends,
             previewStress: previewStress
         )
         let width = preview.renderer.width
         let totalWidth = width + CGFloat(config.leftPadding + config.rightPadding)
         SurfaceCard(padding: 10, cornerRadius: 10, highlighted: true) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 5) {
-                    Image(systemName: "eye.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.accentColor)
+                HStack(spacing: 6) {
+                    SectionIconBadge(icon: "eye.fill", tint: .accentColor)
                     Text("菜单栏预览")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                     StatusPill(text: "\(Int(totalWidth.rounded())) pt", color: .secondary)
                     Spacer(minLength: 4)
                     if !config.thresholds.isEmpty {
@@ -1195,10 +1299,27 @@ private struct MenuBarPreviewCard: View {
                             previewStress.toggle()
                         }
                     }
-                    HStack(spacing: 3) {
-                        FilterChipButton(title: "深", active: darkBackdrop) { darkBackdrop = true }
-                        FilterChipButton(title: "浅", active: !darkBackdrop) { darkBackdrop = false }
+                    HStack(spacing: 2) {
+                        ForEach([(true, "moon.fill", "深色背景"), (false, "sun.max.fill", "浅色背景")], id: \.0) { isDark, icon, helpText in
+                            let active = darkBackdrop == isDark
+                            Button { darkBackdrop = isDark } label: {
+                                Image(systemName: icon)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(active ? .primary : .secondary)
+                                    .frame(width: 22, height: 20)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            .fill(active ? Color(nsColor: .controlBackgroundColor) : Color.clear)
+                                            .shadow(color: active ? .black.opacity(0.08) : .clear, radius: 1, y: 0.5)
+                                    )
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(helpText)
+                        }
                     }
+                    .padding(2)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {

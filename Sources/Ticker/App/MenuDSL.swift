@@ -100,19 +100,35 @@ struct MenuDSL {
         }
     }
 
-    mutating func segments(values: [String: Double], trends: [String: [MetricPoint]]) -> [MenuBarSegment] {
-        var result: [MenuBarSegment] = []
-        result.reserveCapacity(items.count)
+    /// Update the drawing buffer in place. A stable frame neither replaces it nor requests a redraw.
+    @discardableResult
+    mutating func updateSegments(_ result: inout [MenuBarSegment], values: [String: Double],
+                                 trends: [String: [MetricPoint]]) -> Bool {
+        if items.isEmpty {
+            let empty = MenuBarSegment(text: "--")
+            guard result.count != 1 || result.first != empty else { return false }
+            result = [empty]
+            return true
+        }
+        var changed = false
+        if result.count != items.count {
+            result = Array(repeating: MenuBarSegment(text: ""), count: items.count)
+            changed = true
+        }
         for i in items.indices {
             let key = items[i].key
-            guard let value = values[key], value.isFinite else {
-                result.append(MenuBarSegment(text: "—", sparkWidth: items[i].width))
-                continue
+            let segment: MenuBarSegment
+            if let value = values[key], value.isFinite {
+                segment = items[i].segment(value, points: trends[key] ?? [], wholeDegrees: stacked)
+            } else {
+                segment = MenuBarSegment(text: "—", sparkWidth: items[i].width)
             }
-            let s = items[i].segment(value, points: trends[key] ?? [], wholeDegrees: stacked)
-            result.append(s)
+            if result[i] != segment {
+                result[i] = segment
+                changed = true
+            }
         }
-        return result.isEmpty ? [.init(text: "--")] : result
+        return changed
     }
 
     /// Do not connect across a sleep/resume. Quantize to drawing coordinates before comparing frames.

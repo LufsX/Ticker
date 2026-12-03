@@ -196,6 +196,7 @@ struct MenuBarItemsEditor: View {
         let template = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate
         let customLabel = row["label"] as? String
         let customUnit = row["unit"] as? String
+        let customWeight = ((row["fontWeight"] as? String)?.lowercased()).flatMap(MenuBarFontWeight.init(rawValue:))
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
@@ -220,6 +221,7 @@ struct MenuBarItemsEditor: View {
                             .lineLimit(1)
                         StatusPill(text: template, color: .secondary)
                         if let customUnit { StatusPill(text: customUnit, color: .blue) }
+                        if let customWeight { StatusPill(text: customWeight.title, color: .indigo) }
                         if let customLabel {
                             StatusPill(text: customLabel.isEmpty ? "无标签" : customLabel, color: .teal)
                         }
@@ -260,17 +262,19 @@ struct MenuBarItemsEditor: View {
                     Divider().opacity(0.5).padding(.horizontal, 9)
                     itemInspector(i, row: row)
                         .padding(10)
+                        .background(Color.primary.opacity(0.025))
                 }
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.9) : Color(nsColor: .controlBackgroundColor).opacity(0.5))
+                .fill(expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.92) : Color(nsColor: .controlBackgroundColor).opacity(0.6))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .strokeBorder(
-                    dropTargetID == rowID ? Color.accentColor : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.08)),
+                    dropTargetID == rowID ? Color.accentColor : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.085)),
                     lineWidth: dropTargetID == rowID ? 1.5 : 0.75
                 )
         )
@@ -392,14 +396,43 @@ struct MenuBarItemsEditor: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .frame(width: 68, alignment: .leading)
-                let fontName = row["fontName"] as? String ?? ""
+                let rawFontName = row["fontName"] as? String ?? ""
                 FontFamilyPicker(
                     selection: Binding(
-                        get: { fontName },
+                        get: { rawFontName == "System-Bold" ? "System-Regular" : rawFontName },
                         set: { picked in mutate(at: i) { $0["fontName"] = picked.isEmpty ? nil : picked } }
                     ),
                     allowInherit: true
                 )
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
+                Text("字重字号")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 68, alignment: .leading)
+                let explicitWeight = (row["fontWeight"] as? String)?.lowercased() ?? ""
+                let displayWeight = explicitWeight.isEmpty && (row["fontName"] as? String) == "System-Bold" ? MenuBarFontWeight.bold.rawValue : explicitWeight
+                Picker("字重", selection: Binding(
+                    get: { displayWeight },
+                    set: { picked in
+                        mutate(at: i) { entry in
+                            entry["fontWeight"] = picked.isEmpty ? nil : picked
+                            if (entry["fontName"] as? String) == "System-Bold" {
+                                entry["fontName"] = "System-Regular"
+                            }
+                        }
+                    }
+                )) {
+                    Text("跟随默认").tag("")
+                    Divider()
+                    ForEach(MenuBarFontWeight.allCases) { w in
+                        Text(w.title).tag(w.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 100)
 
                 let fontSize = row["fontSize"] as? Double ?? 0.0
                 Picker("字号", selection: Binding(
@@ -415,6 +448,7 @@ struct MenuBarItemsEditor: View {
                 .labelsHidden()
                 .frame(width: 96)
                 .help("双行布局中，带底部标签最高 12 pt，合并网速最高 10 pt")
+                Spacer(minLength: 0)
             }
 
             HStack(spacing: 8) {
@@ -718,11 +752,7 @@ struct PanelCardsEditor: View {
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
 
-                    Image(systemName: meta.icon)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(visible ? meta.tint : .secondary)
-                        .frame(width: 22, height: 22)
-                        .background((visible ? meta.tint : Color.secondary).opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    SectionIconBadge(icon: meta.icon, tint: visible ? meta.tint : .secondary, size: 22)
 
                     VStack(alignment: .leading, spacing: 1) {
                         Text(meta.title)
@@ -1224,31 +1254,21 @@ struct FontFamilyPicker: View {
     ]
 
     private var presetValues: [String] {
-        var list = ["System-Regular", "System-Bold"] + Self.curated
+        var list = ["System-Regular"] + Self.curated
         if allowInherit { list.insert("", at: 0) }
         return list
-    }
-
-    private func displayName(_ value: String) -> String {
-        switch value {
-        case "": return "跟随默认字体"
-        case "System-Regular": return "系统常规"
-        case "System-Bold": return "系统粗体"
-        default: return value
-        }
     }
 
     var body: some View {
         HStack(spacing: 4) {
             Picker("字体", selection: $selection) {
                 if allowInherit { Text("跟随默认字体").tag("") }
-                Text("系统常规").tag("System-Regular")
-                Text("系统粗体").tag("System-Bold")
+                Text("系统字体").tag("System-Regular")
                 Divider()
                 ForEach(Self.curated, id: \.self) { Text($0).tag($0) }
                 if !presetValues.contains(selection), !selection.isEmpty {
                     Divider()
-                    Text(selection).tag(selection)
+                    Text(selection == "System-Bold" ? "系统字体（粗体）" : selection).tag(selection)
                 }
             }
             .labelsHidden()

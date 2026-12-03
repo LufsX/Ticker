@@ -166,7 +166,52 @@ extension Color {
     }
 }
 
+// MARK: - Font Weight SwiftUI Bridge
+
+extension MenuBarFontWeight {
+    var swiftUIWeight: Font.Weight {
+        switch self {
+        case .light: return .light
+        case .regular: return .regular
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .bold: return .bold
+        case .heavy: return .heavy
+        }
+    }
+}
+
 // MARK: - Reusable Surface & Pill Components
+
+/// The tab bars and their selection indicators share the same fill and hairline.
+struct SegmentSurface: View {
+    let radius: CGFloat
+    var selected = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        shape.fill(selected ? Color(nsColor: .controlBackgroundColor) : Color.primary.opacity(0.055))
+            .overlay(shape.strokeBorder(Color.primary.opacity(selected ? 0.09 : 0.06), lineWidth: 0.5))
+    }
+}
+
+struct SectionIconBadge: View {
+    let icon: String
+    var tint: Color = .accentColor
+    var size: CGFloat = 20
+
+    var body: some View {
+        Image(systemName: icon)
+            .font(.system(size: size * 0.54, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: size * 0.29, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
+                    .strokeBorder(tint.opacity(0.22), lineWidth: 0.5)
+            )
+    }
+}
 
 struct SurfaceCard<Content: View>: View {
     let padding: CGFloat
@@ -192,12 +237,12 @@ struct SurfaceCard<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.62))
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.72))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
-                        highlighted ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
+                        highlighted ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.09),
                         lineWidth: highlighted ? 1 : 0.75
                     )
             )
@@ -211,18 +256,18 @@ struct StatusPill: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .medium))
+            .font(.system(size: 10, weight: .medium))
             .monospacedDigit()
             .foregroundStyle(filled ? .white : color)
             .padding(.horizontal, 6.5)
             .padding(.vertical, 2)
             .background(
                 Capsule(style: .continuous)
-                    .fill(filled ? color : color.opacity(0.14))
+                    .fill(filled ? color : color.opacity(0.13))
             )
             .overlay(
                 Capsule(style: .continuous)
-                    .strokeBorder(color.opacity(filled ? 0 : 0.25), lineWidth: 0.5)
+                    .strokeBorder(color.opacity(filled ? 0 : 0.24), lineWidth: 0.5)
             )
     }
 }
@@ -232,6 +277,7 @@ struct FilterChipButton: View {
     var icon: String? = nil
     let active: Bool
     let action: () -> Void
+    @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
@@ -239,25 +285,34 @@ struct FilterChipButton: View {
             HStack(spacing: 4) {
                 if let icon {
                     Image(systemName: icon)
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                 }
                 Text(title)
-                    .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
             }
-            .foregroundStyle(active ? Color.accentColor : Color.secondary)
+            .foregroundStyle(active ? Color.accentColor : (hovered ? Color.primary : Color.secondary))
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(
                 Capsule(style: .continuous)
-                    .fill(active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
+                    .fill(
+                        active
+                            ? Color.accentColor.opacity(hovered ? 0.19 : 0.14)
+                            : Color.primary.opacity(hovered ? 0.085 : 0.045)
+                    )
             )
             .overlay(
                 Capsule(style: .continuous)
-                    .strokeBorder(active ? Color.accentColor.opacity(0.38) : Color.primary.opacity(0.08), lineWidth: 0.75)
+                    .strokeBorder(
+                        active ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.14 : 0.08),
+                        lineWidth: 0.75
+                    )
             )
         }
         .buttonStyle(.plain)
+        .onHover { hovered = $0 }
         .animation(PanelMotion.quick(reduced: reduced), value: active)
+        .animation(PanelMotion.quick(reduced: reduced), value: hovered)
     }
 }
 
@@ -271,15 +326,18 @@ struct EmptyStateView: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 24, weight: .light))
-                .foregroundStyle(.tertiary)
+                .font(.system(size: 20, weight: .regular))
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+                .background(Color.primary.opacity(0.05), in: Circle())
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75))
             Text(title)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.primary.opacity(0.82))
             if let detail, !detail.isEmpty {
                 Text(detail)
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
             if let actionTitle, let action {
@@ -404,6 +462,9 @@ struct SmoothSlider: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
     var step: Double = 1
+    @State private var hovered = false
+    @State private var dragging = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         GeometryReader { geo in
@@ -411,29 +472,35 @@ struct SmoothSlider: View {
             let fraction = min(max((value - range.lowerBound) / span, 0), 1)
             let knob: CGFloat = 12
             let travel = max(1, geo.size.width - knob)
+            let active = hovered || dragging
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(0.12))
+                    .fill(Color.primary.opacity(0.11))
                     .frame(height: 4)
                 Capsule(style: .continuous)
                     .fill(Color.accentColor)
                     .frame(width: max(4, fraction * travel + knob / 2), height: 4)
                 Circle()
                     .fill(Color.white)
-                    .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
-                    .overlay(Circle().strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(active ? 0.28 : 0.2), radius: active ? 2 : 1.5, y: 0.5)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5))
                     .frame(width: knob, height: knob)
+                    .scaleEffect(active && !reduced ? 1.12 : 1.0)
                     .offset(x: fraction * travel)
+                    .animation(PanelMotion.quick(reduced: reduced), value: active)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
+            .onHover { hovered = $0 }
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
+                        if !dragging { dragging = true }
                         let raw = range.lowerBound + min(max(Double((drag.location.x - knob / 2) / travel), 0), 1) * span
                         let snapped = (raw / step).rounded() * step
                         value = min(range.upperBound, max(range.lowerBound, snapped))
                     }
+                    .onEnded { _ in dragging = false }
             )
         }
         .frame(height: 18)

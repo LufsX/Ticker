@@ -16,17 +16,48 @@ enum RuleValue: Codable {
     }
 }
 
+enum MenuBarFontWeight: String, CaseIterable, Identifiable {
+    case light
+    case regular
+    case medium
+    case semibold
+    case bold
+    case heavy
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .light: return "细体"
+        case .regular: return "常规"
+        case .medium: return "中等"
+        case .semibold: return "半粗"
+        case .bold: return "粗体"
+        case .heavy: return "特粗"
+        }
+    }
+}
+
 struct Config: Codable {
     struct Sampling: Codable {
         var active = 1.0, onBattery = 2.0, panelOpen = 1.0, idle = 5.0
     }
     struct Menu: Codable, Equatable {
-        struct Font: Codable, Equatable { var name = "System-Regular", size = 11.0 }
+        struct Font: Codable, Equatable {
+            var name = "System-Regular", size = 11.0, weight: String? = nil
+
+            var resolvedWeight: MenuBarFontWeight {
+                if let weight, let parsed = MenuBarFontWeight(rawValue: weight.lowercased()) {
+                    return parsed
+                }
+                return name == "System-Bold" ? .bold : .regular
+            }
+        }
         struct Item: Codable, Equatable {
             var metric: String
             var template: String? = nil
             var sparkline: Bool?, sparkWidth: Double?
-            var label: String?, fontName: String?, fontSize: Double?, unit: String?
+            var label: String?, fontName: String?, fontSize: Double?, fontWeight: String?, unit: String?
 
             var displayTemplate: String {
                 guard let template else { return MetricFormat.menuTemplate(for: metric) }
@@ -148,10 +179,12 @@ final class ConfigFile {
         try require(c.ports.excludePorts.allSatisfy { (0...65535).contains($0) }, "排除端口须在 0 到 65535 之间。")
         try require(["stacked", "single"].contains(c.menubar.layout), "请选择双行或单行布局。")
         try require(!c.menubar.font.name.isEmpty && (6...16).contains(c.menubar.font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
+        try require(c.menubar.font.weight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "菜单栏字重须为 light、regular、medium、semibold、bold 或 heavy。")
         try require([c.menubar.leftPadding, c.menubar.rightPadding, c.menubar.itemSpacing].allSatisfy { (0...24).contains($0) }, "菜单栏间距须为 0 至 24 之间的整数点。")
         for item in c.menubar.items {
             try require(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), "菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。")
             try require(item.fontSize.map { (6...16).contains($0) } ?? true, "项目字号须为 6 至 16 点。")
+            try require(item.fontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "项目字重须为 light、regular、medium、semibold、bold 或 heavy。")
             try require(item.unit.map { MetricFormat.unitChoices(for: item.metric).contains($0) } ?? true, MetricFormat.label(item.metric).name + " 的显示单位无效。")
         }
         for (metric, threshold) in c.menubar.thresholds {
@@ -184,8 +217,8 @@ final class ConfigFile {
         check(object["ports"], "ports.", "refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
         let menu = object["menubar"] as? [String: Any]
         check(menu, "menubar.", "layout font separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle")
-        check(menu?["font"], "menubar.font.", "name size")
-        for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth label fontName fontSize unit") }
+        check(menu?["font"], "menubar.font.", "name size weight")
+        for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth label fontName fontSize fontWeight unit") }
         for (key, value) in menu?["thresholds"] as? [String: Any] ?? [:] { check(value, "menubar.thresholds." + key + ".", "warn crit colors") }
         for rule in object["alerts"] as? [Any] ?? [] { check(rule, "alerts.", "metric op value for action") }
     }

@@ -1,6 +1,41 @@
 import AppKit
 import CoreText
 
+extension MenuBarFontWeight {
+    var nsWeight: NSFont.Weight {
+        switch self {
+        case .light: return .light
+        case .regular: return .regular
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .bold: return .bold
+        case .heavy: return .heavy
+        }
+    }
+
+    fileprivate var appKitWeight: Int {
+        switch self {
+        case .light: return 3
+        case .regular: return 5
+        case .medium: return 6
+        case .semibold: return 8
+        case .bold: return 9
+        case .heavy: return 10
+        }
+    }
+
+    fileprivate var styleHints: [String] {
+        switch self {
+        case .light: return ["light"]
+        case .regular: return ["regular", "book", "roman"]
+        case .medium: return ["medium"]
+        case .semibold: return ["semibold", "demibold", "demi bold", "demi"]
+        case .bold: return ["bold"]
+        case .heavy: return ["heavy", "extrabold", "black"]
+        }
+    }
+}
+
 /// Column geometry depends only on the configuration. Live samples draw inside those bounds.
 final class MenuBarRenderer {
     private struct Row {
@@ -28,19 +63,83 @@ final class MenuBarRenderer {
     private let columns: [Column]
     private let stacked: Bool, separator: String, gap: CGFloat, labelFont: NSFont
     let width: CGFloat
+    private struct Face: Hashable {
+        let name: String
+        let weight: MenuBarFontWeight
+    }
+
+    private static func faceName(_ name: String, weight: MenuBarFontWeight, size: CGFloat) -> String {
+        let fm = NSFontManager.shared
+        let family = NSFont(name: name, size: size)?.familyName ?? name
+        if let members = fm.availableMembers(ofFontFamily: family), !members.isEmpty {
+            let upright = members.filter { member in
+                guard let traits = member[3] as? UInt else { return true }
+                let mask = NSFontTraitMask(rawValue: traits)
+                return !mask.contains(.italicFontMask) && !mask.contains(.condensedFontMask)
+            }
+            let pool = upright.isEmpty ? members : upright
+            let target = weight.appKitWeight
+            let hints = weight.styleHints
+            func score(_ member: [Any]) -> (Int, Int, Int) {
+                let w = (member[2] as? Int) ?? 5
+                let style = ((member[1] as? String) ?? "").lowercased()
+                let hintRank = hints.contains { style == $0 } ? 0 : (hints.contains { style.contains($0) } ? 1 : 2)
+                return (abs(w - target), hintRank, abs(w - 5))
+            }
+            if let best = pool.min(by: { score($0) < score($1) }),
+               let psName = best[0] as? String {
+                return psName
+            }
+        }
+        return name
+    }
+
     init(_ config: Config.Menu) {
         let double = config.layout == "stacked"
         stacked = double
-        func font(_ name: String, _ size: CGFloat) -> NSFont {
+        let defaultWeight = config.font.resolvedWeight
+        let hasGlobalWeight = config.font.weight != nil
+        var faces: [Face: String] = [:]
+        func font(_ name: String, _ size: CGFloat, weight: MenuBarFontWeight, explicitWeight: Bool) -> NSFont {
             switch name {
-            case "System-Regular": return .monospacedDigitSystemFont(ofSize: size, weight: .regular)
-            case "System-Bold": return .monospacedDigitSystemFont(ofSize: size, weight: .bold)
-            default: return NSFont(name: name, size: size)
-                    ?? NSFontManager.shared.font(withFamily: name, traits: [], weight: 5, size: size)
-                    ?? .monospacedDigitSystemFont(ofSize: size, weight: .regular)
+            case "System-Regular", "System-Bold", "System":
+                return .monospacedDigitSystemFont(ofSize: size, weight: weight.nsWeight)
+            case "SF Mono":
+                return .monospacedSystemFont(ofSize: size, weight: weight.nsWeight)
+            default:
+                if !explicitWeight, let exact = NSFont(name: name, size: size) {
+                    return exact
+                }
+                let key = Face(name: name, weight: weight)
+                let face: String
+                if let cached = faces[key] {
+                    face = cached
+                } else {
+                    face = Self.faceName(name, weight: weight, size: size)
+                    faces[key] = face
+                }
+                return NSFont(name: face, size: size)
+                    ?? NSFontManager.shared.font(withFamily: name, traits: [], weight: weight.appKitWeight, size: size)
+                    ?? .monospacedDigitSystemFont(ofSize: size, weight: weight.nsWeight)
             }
         }
-        labelFont = font(config.font.name, 7)
+        func resolvedItemFont(_ item: Config.Menu.Item, size: CGFloat) -> NSFont {
+            let name = item.fontName ?? config.font.name
+            let weight: MenuBarFontWeight
+            let explicitWeight: Bool
+            if let raw = item.fontWeight, let parsed = MenuBarFontWeight(rawValue: raw.lowercased()) {
+                weight = parsed
+                explicitWeight = true
+            } else if item.fontName == "System-Bold" {
+                weight = .bold
+                explicitWeight = true
+            } else {
+                weight = defaultWeight
+                explicitWeight = hasGlobalWeight
+            }
+            return font(name, size, weight: weight, explicitWeight: explicitWeight)
+        }
+        labelFont = font(config.font.name, 7, weight: defaultWeight, explicitWeight: hasGlobalWeight)
         separator = config.separator.trimmingCharacters(in: .whitespaces)
         let separatorWidth = (separator as NSString).size(withAttributes: [.font: labelFont]).width
         let dividerWidth = separator == "|" ? 1 : ceil(separatorWidth)
@@ -50,7 +149,7 @@ final class MenuBarRenderer {
             let item = items[i], key = item.metric
             let size = item.fontSize ?? config.font.size
             let limit: CGFloat = paired ? (item.fontSize == nil ? 9 : 10) : captioned ? 12 : 16
-            let font = font(item.fontName ?? config.font.name, min(size, limit))
+            let font = resolvedItemFont(item, size: min(size, limit))
             let unit = MetricFormat.parts(key, 1e6, displayUnit: item.unit).1
             let example: String
             if MetricFormat.isNetworkRate(key) { example = "88.8" }
@@ -79,7 +178,7 @@ final class MenuBarRenderer {
             let caption = double && !pair ? (items[i].label ?? MetricFormat.label(metric).caption) : ""
             let rows = pair ? [row(i, paired: true, captioned: false), row(i+1, paired: true, captioned: false)]
                             : [row(i, paired: false, captioned: !caption.isEmpty)]
-            let captionFont = font(items[i].fontName ?? config.font.name, 7)
+            let captionFont = caption.isEmpty ? labelFont : resolvedItemFont(items[i], size: 7)
             let labelWidth = (caption as NSString).size(withAttributes: [.font: captionFont]).width
             // Paired rows are leading-aligned, unlike centered columns which have natural side breathing room.
             // Reserve a small leading inset after a separator so ↑/↓ arrows never crowd the divider.

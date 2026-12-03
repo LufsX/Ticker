@@ -120,17 +120,16 @@ final class StatusItem: NSObject {
         let scale = button.window?.backingScaleFactor ?? 2
         let env = Environment(appearance: appearance.name, scale: scale)
         let hidden = hideWhenIdle && idle && !revealed
-        let segments = hidden ? [MenuBarSegment(text: "·")] : dsl.segments(values: values, trends: trends)
-        guard environment != env || wasHidden != hidden || segments != drawing.segments else { return }
+        let changed = !hidden && dsl.updateSegments(&drawing.segments, values: values, trends: trends)
+        guard changed || environment != env || wasHidden != hidden else { return }
         environment = env
         drawing.scale = scale
-        drawing.segments = segments
         drawing.placeholder = hidden ? "·" : drawing.renderer.width * scale > 16384 ? "—" : nil
         let length = (drawing.placeholder == nil ? drawing.renderer.width : 12) + horizontalPadding
         if item.length != length { item.length = length }
         wasHidden = hidden
         drawing.needsDisplay = true
-        button.setAccessibilityValue(hidden ? "Idle" : segments.map { $0.text }.joined(separator: " "))
+        button.setAccessibilityValue(hidden ? "Idle" : drawing.segments.map { $0.text }.joined(separator: " "))
     }
 
     /// Both the primary click and global hotkey reveal the metrics before anchoring the popover.
