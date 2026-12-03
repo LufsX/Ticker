@@ -43,7 +43,7 @@ hardware-check: hardware scripts
 	@$(CARGO) test --offline --locked --manifest-path "$(HARDWARE)/Cargo.toml" --target-dir "$(RUST_OUT)"
 	@$(CARGO) test --offline --locked --manifest-path "$(SCRIPTS)/Cargo.toml" --target-dir "$(SCRIPT_OUT)"
 	@for name in ports report thermal killer; do \
-		$(RUSTC) --edition 2024 -O -D warnings "docs/spikes/$$name-smoke.rs" \
+		$(RUSTC) --edition 2024 -O -D warnings "docs/hardware/probes/$$name-smoke.rs" \
 			-L "$(RUST_OUT)/release" -lticker_hardware -lframework=IOKit -lframework=CoreFoundation \
 			-C link-arg=-Wl,-dead_strip -o "$(RUST_OUT)/checks/$$name" && "$(RUST_OUT)/checks/$$name" || exit; \
 	done
