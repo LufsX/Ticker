@@ -213,11 +213,12 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!("bench: proc_pid_rusage failed at end");
         return ExitCode::from(1);
     }
-    let elapsed = unsafe { mach_absolute_time() }.saturating_sub(start);
-    let duration = elapsed as f64 * f64::from(tb.numer) / f64::from(tb.denom) / 1e9;
+    let elapsed_ticks = unsafe { mach_absolute_time() }.saturating_sub(start);
+    let duration = elapsed_ticks as f64 * f64::from(tb.numer) / f64::from(tb.denom) / 1e9;
+    // proc_pid_rusage returns CPU time in the same Mach ticks as mach_absolute_time.
     let cpu_pct = 100.0
         * ((b.ri_user_time - a.ri_user_time) + (b.ri_system_time - a.ri_system_time)) as f64
-        / elapsed as f64;
+        / elapsed_ticks as f64;
     let wakeups = (b.ri_pkg_idle_wkups - a.ri_pkg_idle_wkups) as f64 / duration;
     println!(
         "{duration:.2}s RSS {:.2} MB (footprint {:.2} MB) CPU {cpu_pct:.3}% package idle wakeups {wakeups:.3}/s",
