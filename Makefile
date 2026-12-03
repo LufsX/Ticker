@@ -59,7 +59,7 @@ bundle: build
 	@cp $(BIN) $(APP)/Contents/MacOS/Ticker
 	@# dyld binds imports from chained fixups. Keep debug symbols in the release dSYM.
 	@strip -N $(APP)/Contents/MacOS/Ticker
-	@codesign --force --sign - $(APP)
+	@codesign --force --sign - --pagesize "$$(getconf PAGESIZE)" $(APP)
 	@printf 'bundled %s (%s)\n' "$(APP)" "$$(du -sh $(APP) | cut -f1)"
 
 run: bundle
