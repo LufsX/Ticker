@@ -881,6 +881,7 @@ struct CurveWindowsEditor: View {
     private static let presets: [(Int, String)] = [
         (30, "30 秒"), (60, "1 分钟"), (300, "5 分钟"), (900, "15 分钟"),
         (3600, "1 小时"), (21600, "6 小时"), (86400, "1 天"), (604800, "7 天"),
+        (1209600, "14 天"), (2592000, "30 天"),
     ]
 
     private var windows: [Int] { value as? [Int] ?? [60, 300, 3600] }
@@ -961,7 +962,7 @@ struct CurveWindowsEditor: View {
             }
 
             HStack(spacing: 6) {
-                TextField("自定义（如 12h、3d 或秒数）", text: $customInput)
+                TextField("自定义（如 12h、14d、30d）", text: $customInput)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 195)
                     .onSubmit(commitCustom)

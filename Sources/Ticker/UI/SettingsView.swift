@@ -812,7 +812,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 CurveWindowsEditor(value: anyBinding("panel.curveWindow", fallback: [60, 300, 3600]))
                 Divider().opacity(0.45)
-                switchRow("重启后保留历史", detail: "本地定期缓存，最长 7 天", isOn: boolBinding("panel.persistHistory"))
+                switchRow("重启后保留历史", detail: "本地定期缓存，最长 \(HistoryWindows.maximum / 86400) 天", isOn: boolBinding("panel.persistHistory"))
                 HistoryCacheRow(clear: onClearHistoryCache)
             }
         }

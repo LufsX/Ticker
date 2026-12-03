@@ -21,13 +21,6 @@ struct MetricsPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     private var snapshot: PanelSnapshot? { model.snapshot }
 
-    private var coreIDs: [Int] {
-        guard let snapshot else { return [] }
-        return snapshot.values.keys.compactMap { key in
-            key.hasPrefix("cpu.core.") ? Int(key.dropFirst("cpu.core.".count)) : nil
-        }.sorted()
-    }
-
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 8) {
@@ -86,15 +79,59 @@ struct MetricsPanel: View {
             tint = value.map { TickerMeta.loadColor(percent: $0, base: TickerMeta.card(card).tint) } ?? .secondary
         case "thermal": tint = value.map(TickerMeta.temperatureColor) ?? .orange
         case "battery": tint = (value ?? 0) <= 20 ? .red : (value ?? 0) <= 40 ? .orange : .green
-        case "disk": tint = .secondary
+        case "disk":
+            if let total = snapshot?.values["disk.total"], total > 0, let free = value {
+                let usedFraction = min(max((total - free) / total, 0), 1)
+                tint = usedFraction >= 0.90 ? .red : usedFraction >= 0.80 ? .orange : .secondary
+            } else {
+                tint = .secondary
+            }
         default: tint = TickerMeta.card(card).tint
         }
         let text = value.map { (card == "network" ? "↓ " : "") + MetricFormat.display(key, $0) }
         return (value, text, tint)
     }
 
-    @ViewBuilder
-    private func rows(for card: String, value: Double?, heroColor: Color) -> some View {
+    private func metricCard(_ id: String, value: Double?, hero: String?, heroColor: Color) -> some View {
+        let meta = TickerMeta.card(id)
+        let collapsed = model.collapsedCards.contains(id)
+        return SurfaceCard(padding: 10, cornerRadius: 10) {
+            VStack(alignment: .leading, spacing: collapsed ? 0 : 7) {
+                MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed) {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed(id) }
+                }
+
+                StagedDisclosure(isExpanded: !collapsed) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        MetricCardRows(card: id, value: value, heroColor: heroColor, snapshot: snapshot,
+                                       cards: cards, matchedMetric: matchedMetric, metricNamespace: metricNamespace,
+                                       onInspectMetric: onInspectMetric)
+                    }
+                }
+            }
+        }
+    }
+
+}
+
+private struct MetricCardRows: View {
+    let card: String
+    let value: Double?
+    let heroColor: Color
+    let snapshot: PanelSnapshot?
+    let cards: [String]
+    let matchedMetric: String?
+    let metricNamespace: Namespace.ID
+    let onInspectMetric: (String) -> Void
+
+    private var coreIDs: [Int] {
+        guard let snapshot else { return [] }
+        return snapshot.values.keys.compactMap { key in
+            key.hasPrefix("cpu.core.") ? Int(key.dropFirst("cpu.core.".count)) : nil
+        }.sorted()
+    }
+
+    var body: some View {
         switch card {
         case "cpu":
             if let usage = value {
@@ -150,7 +187,14 @@ struct MetricsPanel: View {
             detailRow("fan.min", label: "最低转速")
             detailRow("fan.max", label: "最高转速")
         case "disk":
-            metricRow("disk.free", label: "可用空间", tint: .secondary)
+            if let total = snapshot?.values["disk.total"], total > 0, let free = value {
+                MiniProgressBar(fraction: (total - free) / total, tint: heroColor, height: 4.5)
+            }
+            metricRow("disk.free", label: "可用空间", tint: heroColor)
+            if let purgeable = snapshot?.values["disk.purgeable"], purgeable >= 1_000_000 {
+                detailRow("disk.physicalFree", label: "直接剩余")
+                detailRow("disk.purgeable", label: "可释放空间")
+            }
             detailRow("disk.read", label: "读取速率")
             detailRow("disk.write", label: "写入速率")
         case "battery":
@@ -158,24 +202,6 @@ struct MetricsPanel: View {
             metricRow("battery.pct", label: "剩余电量", percent: true, tint: heroColor)
             detailRow("battery.watt", label: "电池功率")
         default: EmptyView()
-        }
-    }
-
-    private func metricCard(_ id: String, value: Double?, hero: String?, heroColor: Color) -> some View {
-        let meta = TickerMeta.card(id)
-        let collapsed = model.collapsedCards.contains(id)
-        return SurfaceCard(padding: 10, cornerRadius: 10) {
-            VStack(alignment: .leading, spacing: collapsed ? 0 : 7) {
-                MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed) {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed(id) }
-                }
-
-                StagedDisclosure(isExpanded: !collapsed) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        rows(for: id, value: value, heroColor: heroColor)
-                    }
-                }
-            }
         }
     }
 
@@ -373,14 +399,15 @@ private struct InteractiveMetricRow: View {
                 }
                 Spacer(minLength: 4)
                 if let points, !points.isEmpty {
+                    let banded = metricKey.hasPrefix("temp.") || metricKey == "mem.used" || metricKey == "disk.free"
                     if isMatched && !reduced {
-                        AreaSparkline(points: points, end: end, percentage: percent, tint: tint)
+                        AreaSparkline(points: points, end: end, percentage: percent, banded: banded, tint: tint)
                             .equatable()
                             .frame(width: 60, height: 17)
                             .matchedGeometryEffect(id: "metric-plot-\(metricKey)", in: metricNamespace)
                             .accessibilityHidden(true)
                     } else {
-                        AreaSparkline(points: points, end: end, percentage: percent, tint: tint)
+                        AreaSparkline(points: points, end: end, percentage: percent, banded: banded, tint: tint)
                             .equatable()
                             .frame(width: 60, height: 17)
                             .accessibilityHidden(true)
@@ -418,11 +445,13 @@ private struct AreaSparkline: View, Equatable {
     let points: [MetricPoint]
     let end: Double
     let percentage: Bool
+    let banded: Bool
     let tint: Color
 
     static func == (lhs: AreaSparkline, rhs: AreaSparkline) -> Bool {
         lhs.end == rhs.end
             && lhs.percentage == rhs.percentage
+            && lhs.banded == rhs.banded
             && lhs.tint == rhs.tint
             && lhs.points.count == rhs.points.count
             && lhs.points.last?.timestamp == rhs.points.last?.timestamp
@@ -431,38 +460,68 @@ private struct AreaSparkline: View, Equatable {
 
     var body: some View {
         Canvas { context, size in
-            let peak = percentage ? 100 : max(1, points.lazy.map(\.value).max() ?? 0)
+            let loBound: Double
+            let hiBound: Double
+            if percentage {
+                loBound = 0
+                hiBound = 100
+            } else if banded, let first = points.first {
+                var lo = first.value
+                var hi = first.value
+                for p in points {
+                    if p.value < lo { lo = p.value }
+                    if p.value > hi { hi = p.value }
+                }
+                let ref = max(abs(lo), abs(hi))
+                let minSpan = ref >= 1e6 ? max(50e6, ref * 0.015) : 3.0
+                let span = hi - lo
+                if span < minSpan {
+                    let mid = (lo + hi) * 0.5
+                    loBound = max(0, mid - minSpan * 0.5)
+                    hiBound = loBound + minSpan
+                } else {
+                    loBound = max(0, lo - span * 0.15)
+                    hiBound = hi + span * 0.15
+                }
+            } else {
+                loBound = 0
+                hiBound = max(1, points.lazy.map(\.value).max() ?? 0)
+            }
+            let span = max(1e-9, hiBound - loBound)
+            let pad: CGFloat = 1.5
+            let usableH = max(1, size.height - pad * 2)
+            let usableW = max(1, size.width - pad * 2)
+
             var strokePath = Path()
             var area = Path()
+            var run: [CGPoint] = []
+            run.reserveCapacity(points.count)
             var previousSegment: Int?
             var latestPoint: CGPoint?
 
-            func closeArea() {
-                if let last = latestPoint {
-                    area.addLine(to: CGPoint(x: last.x, y: size.height))
-                    area.closeSubpath()
-                }
+            func flushRun() {
+                ChartCurve.append(run, baseline: size.height, stroke: &strokePath, area: &area)
+                run.removeAll(keepingCapacity: true)
             }
+
             for sample in points {
-                let x = (1 - (end - sample.timestamp) / 60) * (size.width - 3) + 1.5
-                let y = 1.5 + (1 - min(max(sample.value / peak, 0), 1)) * (size.height - 3)
-                let point = CGPoint(x: x, y: y)
-                if previousSegment == sample.segment {
-                    strokePath.addLine(to: point)
-                } else {
-                    closeArea()
-                    area.move(to: CGPoint(x: x, y: size.height))
-                    strokePath.move(to: point)
+                let xFrac = min(max(1 - (end - sample.timestamp) / 60, 0), 1)
+                let yFrac = min(max((sample.value - loBound) / span, 0), 1)
+                let point = CGPoint(x: xFrac * usableW + pad, y: pad + (1 - yFrac) * usableH)
+                if previousSegment != nil && previousSegment != sample.segment {
+                    flushRun()
                 }
-                area.addLine(to: point)
+                run.append(point)
                 previousSegment = sample.segment
                 latestPoint = point
             }
-            closeArea()
+            flushRun()
+
             let gradient = Gradient(colors: [tint.opacity(0.24), tint.opacity(0.01)])
             context.fill(area, with: .linearGradient(gradient, startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
             context.stroke(strokePath, with: .color(tint), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
             if let last = latestPoint {
+                context.fill(Path(ellipseIn: CGRect(x: last.x - 3, y: last.y - 3, width: 6, height: 6)), with: .color(tint.opacity(0.22)))
                 context.fill(Path(ellipseIn: CGRect(x: last.x - 1.75, y: last.y - 1.75, width: 3.5, height: 3.5)), with: .color(tint))
             }
         }

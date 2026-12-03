@@ -580,3 +580,32 @@ struct CategorizedMetricPicker: View {
         }
     }
 }
+
+enum ChartCurve {
+    /// Limit each tangent to both adjacent secants, keeping each cubic within its endpoints.
+    static func append(_ points: [CGPoint], baseline: CGFloat, stroke: inout Path, area: inout Path) {
+        guard points.count >= 2, let first = points.first, let last = points.last else { return }
+        var curve = Path()
+        curve.move(to: first)
+        func slope(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            b.x - a.x > 0.0001 ? (b.y - a.y) / (b.x - a.x) : 0
+        }
+        var secant = slope(first, points[1])
+        var tangent = secant
+        for i in 1..<points.count {
+            let a = points[i - 1], b = points[i]
+            let next = i + 1 < points.count ? slope(b, points[i + 1]) : secant
+            let endTangent = secant.sign == next.sign ? (abs(secant) < abs(next) ? secant : next) : 0
+            let dx = (b.x - a.x) / 3
+            curve.addCurve(to: b, control1: CGPoint(x: a.x + dx, y: a.y + dx * tangent),
+                           control2: CGPoint(x: b.x - dx, y: b.y - dx * endTangent))
+            tangent = endTangent
+            secant = next
+        }
+        stroke.addPath(curve)
+        curve.addLine(to: CGPoint(x: last.x, y: baseline))
+        curve.addLine(to: CGPoint(x: first.x, y: baseline))
+        curve.closeSubpath()
+        area.addPath(curve)
+    }
+}
