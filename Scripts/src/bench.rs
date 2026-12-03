@@ -1,12 +1,14 @@
 use crate::repo_root;
-use std::ffi::{CStr, c_int, c_void};
+use std::env;
+use std::ffi::{CStr, OsString, c_int, c_void};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PROC_UID_ONLY: u32 = 4;
 const RUSAGE_INFO_V2: c_int = 2;
@@ -76,7 +78,7 @@ impl Drop for ChildGuard {
     }
 }
 
-fn find_ticker_pids() -> Vec<i32> {
+fn find_ticker_pids(executable: Option<&Path>) -> Vec<i32> {
     let uid = unsafe { getuid() };
     let me = unsafe { getpid() };
     let mut pids = vec![0i32; 1024];
@@ -104,8 +106,10 @@ fn find_ticker_pids() -> Vec<i32> {
         }
         path_buf[(n as usize).min(path_buf.len() - 1)] = 0;
         if let Ok(cstr) = CStr::from_bytes_until_nul(&path_buf)
-            && let Ok(path) = cstr.to_str()
-            && path.ends_with("/Contents/MacOS/Ticker")
+            && executable.map_or_else(
+                || cstr.to_bytes().ends_with(b"/Contents/MacOS/Ticker"),
+                |path| cstr.to_bytes() == path.as_os_str().as_bytes(),
+            )
         {
             matches.push(pid);
         }
@@ -145,12 +149,14 @@ pub fn run(args: &[String]) -> ExitCode {
 
     let root = repo_root();
     let app = root.join("Ticker.app");
-    if !app.is_dir() {
+    let Ok(executable) = app.join("Contents/MacOS/Ticker").canonicalize() else {
         eprintln!("bench: Ticker.app missing, run 'make bundle' first");
         return ExitCode::from(1);
-    }
+    };
 
-    for pid in find_ticker_pids() {
+    let isolated_config = env::var_os("TICKER_CONFIG");
+    // An isolated run can coexist with the installed app and its history cache.
+    for pid in find_ticker_pids(isolated_config.as_ref().map(|_| executable.as_path())) {
         unsafe { kill(pid, SIGTERM) };
     }
     thread::sleep(Duration::from_millis(300));
@@ -161,32 +167,37 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     let _guard = ChildGuard;
 
-    let status = Command::new("/usr/bin/open")
-        .arg("-n")
-        .arg(&app)
-        .current_dir(&root)
-        .status();
+    let launch_start = Instant::now();
+    let mut launch = Command::new("/usr/bin/open");
+    launch.arg("-n").current_dir(&root);
+    if let Some(path) = isolated_config {
+        let mut option = OsString::from("TICKER_CONFIG=");
+        option.push(path);
+        launch.arg("--env").arg(option);
+    }
+    let status = launch.arg(&app).status();
     if !status.is_ok_and(|s| s.success()) {
         eprintln!("bench: failed to open app");
         return ExitCode::from(1);
     }
 
-    thread::sleep(Duration::from_secs(1));
     let mut found_pid = None;
-    for _ in 0..30 {
-        if let Some(&pid) = find_ticker_pids().first() {
+    for _ in 0..400 {
+        if let Some(&pid) = find_ticker_pids(Some(&executable)).first() {
             found_pid = Some(pid);
             break;
         }
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(10));
     }
     let Some(pid) = found_pid else {
         eprintln!("bench: app did not start");
         return ExitCode::from(1);
     };
+    let spawn_ms = launch_start.elapsed().as_secs_f64() * 1000.0;
     BENCH_PID.store(pid, Ordering::SeqCst);
+    thread::sleep(Duration::from_secs(1));
 
-    println!("bench: pid={pid}, sampling for {seconds}s ...");
+    println!("bench: pid={pid}, pid_seen={spawn_ms:.1}ms, sampling for {seconds}s ...");
     let mut tb = MachTimebaseInfo { numer: 1, denom: 1 };
     unsafe { mach_timebase_info(&mut tb) };
 
