@@ -16,6 +16,7 @@ pub const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
 pub const PROX_FDTYPE_SOCKET: u32 = 2;
 const PROC_UID_ONLY: u32 = 4;
 const PROC_PIDTBSDINFO: c_int = 3;
+const PROC_PIDTASKINFO: c_int = 4;
 const PROC_PIDVNODEPATHINFO: c_int = 9;
 const PROC_PIDT_SHORTBSDINFO: c_int = 13;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
@@ -100,6 +101,13 @@ pub struct SocketFdInfo {
 }
 
 #[repr(C)]
+pub struct TaskInfo {
+    pub virtual_size: u64,
+    pub resident_size: u64,
+    _rest: [u8; 80],
+}
+
+#[repr(C)]
 pub struct AuditToken(pub [u32; 8]);
 
 const _: () = {
@@ -132,6 +140,8 @@ const _: () = {
     assert!(offset_of!(SocketFdInfo, local_address) == 312);
     assert!(offset_of!(SocketFdInfo, ifindex) == 340);
     assert!(offset_of!(SocketFdInfo, tcp_state) == 344);
+    assert!(size_of::<TaskInfo>() == 96);
+    assert!(offset_of!(TaskInfo, resident_size) == 8);
     assert!(size_of::<AuditToken>() == 32);
 };
 
@@ -191,6 +201,11 @@ pub fn bsd_info(pid: Pid) -> Result<BsdInfo, c_int> {
 #[inline]
 pub fn short_bsd_info(pid: Pid) -> Result<ShortBsdInfo, c_int> {
     unsafe { info(pid, PROC_PIDT_SHORTBSDINFO) }
+}
+
+#[inline]
+pub fn task_info(pid: Pid) -> Result<TaskInfo, c_int> {
+    unsafe { info(pid, PROC_PIDTASKINFO) }
 }
 
 #[inline]

@@ -50,6 +50,8 @@ final class PortsModel: ObservableObject {
     @Published var force = false
     @Published var error: String?
     @Published var directory = ""
+    @Published var commandLine = ""
+    @Published var processRSS: UInt64 = 0
     @Published var copiedField: String?
 
     private var snapshot: [PortRow]?
@@ -62,47 +64,72 @@ final class PortsModel: ObservableObject {
     private var iconCache: [String: ProcessIcon] = [:]
     var onRescan: (() -> Void)?
 
+    private static let systemPathPrefixes = [
+        "/System/", "/usr/libexec/", "/Library/Apple/", "/sbin/", "/usr/sbin/"
+    ]
+
+    private static let devAppNames: Set<String> = [
+        "docker", "orbstack", "postgres", "ollama", "mamp", "herd", "local", "devkinsta", "lm studio"
+    ]
+
     private static let devProcessNames: Set<String> = [
-        "node", "bun", "deno", "npm", "pnpm", "yarn", "vite", "next", "nuxt", "esbuild",
-        "webpack", "turbopack", "tsx", "ts-node", "python", "python3", "uvicorn", "gunicorn",
-        "flask", "django", "ruby", "rails", "puma", "php", "php-fpm", "java", "gradle",
-        "mvn", "go", "air", "cargo", "rustc", "dotnet", "beam.smp", "elixir", "mix",
-        "swift", "hugo", "jekyll", "caddy", "nginx", "storybook",
-        "postgres", "postmaster", "mysqld", "mariadbd", "redis-server", "mongod",
-        "memcached", "minio", "nats-server", "clickhouse", "etcd",
-        "docker", "com.docker.backend", "orbstack", "colima", "limactl", "kubectl",
-        "cloudflared", "ngrok", "vite-node", "wrangler", "workerd"
+        "node", "bun", "deno", "npm", "pnpm", "yarn", "vite", "next", "nuxt", "astro", "svelte",
+        "esbuild", "webpack", "rspack", "rsbuild", "turbopack", "parcel", "tsx", "ts-node", "storybook",
+        "python", "python3", "uvicorn", "gunicorn", "flask", "django", "fastapi", "streamlit", "gradio", "jupyter",
+        "ruby", "rails", "puma", "sidekiq", "php", "php-fpm", "java", "gradle", "mvn",
+        "go", "air", "cargo", "rustc", "dotnet", "beam.smp", "elixir", "mix",
+        "swift", "hugo", "zola", "jekyll", "mkdocs",
+        "caddy", "nginx", "traefik", "haproxy", "envoy", "mitmproxy", "mitmweb", "whistle",
+        "postgres", "postmaster", "mysqld", "mariadbd", "redis-server", "valkey-server", "mongod",
+        "memcached", "minio", "nats-server", "clickhouse", "etcd", "consul", "vault",
+        "qdrant", "meilisearch", "milvus", "surreal", "pocketbase", "ollama", "llama-server", "vllm",
+        "docker", "com.docker.backend", "orbstack", "colima", "limactl", "kubectl", "k3s", "kind",
+        "cloudflared", "ngrok", "frpc", "frps", "vite-node", "wrangler", "workerd"
     ]
 
     private static let devPathHints = [
         "/nvm/", "/.nvm/", "/fnm/", "/.fnm/", "/volta/", "/.volta/", "/.bun/", "/.deno/",
         "/pyenv/", "/.pyenv/", "/.venv/", "/venv/", "/node_modules/", "/pnpm/",
-        "/.cargo/", "/go/bin/", "/target/debug/", "/target/release/"
+        "/.cargo/", "/go/bin/", "/target/debug/", "/target/release/", "/.build/", "/var/folders/"
     ]
 
-    private static let devPortRanges: [ClosedRange<Int>] = [
-        3000...3099, 5170...5199, 5432...5433, 6379...6379,
-        8000...8099, 8800...8899, 9000...9099, 9229...9229, 27017...27017
-    ]
-
+    /// Match dev services by process identity, dev-infrastructure app bundle, or standalone CLI listener
+    /// without restricting to hardcoded port ranges (custom and high ports are all supported).
     private static func matchesDevService(_ row: PortRow, isListener: Bool) -> Bool {
-        if row.path.hasPrefix("/System/") || row.path.hasPrefix("/usr/libexec/") || row.path.hasPrefix("/Library/Apple/") {
+        if systemPathPrefixes.contains(where: row.path.hasPrefix) {
             return false
         }
         let lowerName = row.name.lowercased()
         if devProcessNames.contains(lowerName)
             || lowerName.hasPrefix("python3.")
             || lowerName.hasPrefix("node-")
-            || (lowerName.hasPrefix("php") && lowerName.count <= 6) {
+            || (lowerName.hasPrefix("php") && lowerName.count <= 6)
+            || lowerName.contains("next-server") {
             return true
+        }
+        if let appPath = enclosingAppPath(for: row.path) {
+            let appStem = URL(fileURLWithPath: appPath).deletingPathExtension().lastPathComponent.lowercased()
+            return devAppNames.contains(appStem)
         }
         let lowerPath = row.path.lowercased()
         if devPathHints.contains(where: { lowerPath.contains($0) }) { return true }
-        // Only apply port-range matching to standalone CLI binaries (never desktop .app bundles like QQ/ControlCenter).
-        if isListener && devPortRanges.contains(where: { $0.contains(row.localPort) }) && enclosingAppPath(for: row.path) == nil {
+        // Any non-system, non-.app standalone CLI binary listening on a TCP port (any port number),
+        // or binding a non-ephemeral non-mDNS UDP service port, is treated as a local dev/CLI service.
+        if row.state == "LISTEN" && row.localPort > 0 {
+            return true
+        }
+        if isListener && row.localPort > 0 && row.localPort != 5353 && row.localPort < 49152 && !row.path.isEmpty {
             return true
         }
         return false
+    }
+
+    static func bindScope(for address: String) -> String {
+        switch address {
+        case "127.0.0.1", "::1": return "localhost"
+        case "", "*", "0.0.0.0", "::": return "*"
+        default: return address
+        }
     }
 
     private static func enclosingAppPath(for path: String) -> String? {
@@ -227,6 +254,23 @@ final class PortsModel: ObservableObject {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         directory = ticker_process_cwd(row.pid, row.start, &buffer, buffer.count) == 0 && buffer[0] != 0
             ? String(cString: buffer) : ""
+        var cmdBuf = [CChar](repeating: 0, count: 2048)
+        var rss: UInt64 = 0
+        if ticker_process_details(row.pid, row.start, &cmdBuf, cmdBuf.count, &rss) == 0 {
+            commandLine = cmdBuf[0] != 0 ? String(cString: cmdBuf) : ""
+            processRSS = rss
+        } else {
+            commandLine = ""
+            processRSS = 0
+        }
+    }
+
+    func openInBrowser(_ port: Int) {
+        guard port > 0 else { return }
+        let scheme = (port == 443 || port == 8443) ? "https" : "http"
+        if let url = URL(string: "\(scheme)://localhost:\(port)") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     func copy(_ text: String, field: String) {
@@ -263,11 +307,20 @@ final class PortsModel: ObservableObject {
     }
 
     private enum SearchTerm {
-        case port(Int?), user(UInt32?, currentUser: Bool), text(String)
+        case port(ClosedRange<Int>?), user(UInt32?, currentUser: Bool), text(String)
 
         init(_ term: Substring, username: String) {
-            if term.hasPrefix("port:") { self = .port(Int(term.dropFirst(5))) }
-            else if term.hasPrefix("user:") {
+            if term.hasPrefix("port:") {
+                let spec = term.dropFirst(5)
+                if let dash = spec.firstIndex(of: "-"),
+                   let lo = Int(spec[..<dash]), let hi = Int(spec[spec.index(after: dash)...]), lo > 0, hi >= lo {
+                    self = .port(lo...hi)
+                } else if let p = Int(spec), p > 0 {
+                    self = .port(p...p)
+                } else {
+                    self = .port(nil)
+                }
+            } else if term.hasPrefix("user:") {
                 let user = term.dropFirst(5)
                 self = .user(UInt32(user), currentUser: user == username)
             } else { self = .text(String(term)) }
@@ -275,23 +328,33 @@ final class PortsModel: ObservableObject {
 
         func matches(_ row: PortRow, uid: UInt32) -> Bool {
             switch self {
-            case .port(let port):
-                guard let port, port > 0 else { return false }
-                return port == row.localPort || port == row.remotePort
+            case .port(let range):
+                guard let range else { return false }
+                return range.contains(row.localPort) || (row.remotePort > 0 && range.contains(row.remotePort))
             case .user(let id, let currentUser):
                 return row.uid == id || (currentUser && row.uid == uid)
             case .text(let text):
                 return row.name == text || row.name.localizedCaseInsensitiveContains(text)
+                    || row.path.localizedCaseInsensitiveContains(text)
                     || String(row.pid) == text || String(row.localPort) == text
             }
         }
+    }
+
+    private struct DualStackKey: Hashable {
+        let pid: Int32
+        let start: UInt64
+        let localPort: Int
+        let transport: String
+        let state: String
+        let scope: String
     }
 
     private func filter() {
         let filters = self.filters
         let terms = filters.query.lowercased().split(whereSeparator: \.isWhitespace).map { SearchTerm($0, username: username) }
         var protection: [Int32: (start: UInt64, isProtected: Bool)] = [:]
-        let matches = (snapshot ?? []).filter { row in
+        var matches = (snapshot ?? []).filter { row in
             let isListener = row.state == "LISTEN" || row.state == "BOUND"
             let isConnected = row.state == "ESTABLISHED" || row.state == "CONNECTED"
             guard (filters.listening && isListener) || (filters.established && isConnected),
@@ -310,6 +373,35 @@ final class PortsModel: ObservableObject {
             protection[row.pid] = (row.start, protected)
             return !protected
         }
+        // Collapse duplicate dual-stack IPv4+IPv6 listener rows (e.g. 127.0.0.1 + ::1 or 0.0.0.0 + ::),
+        // keeping the IPv4 entry for cleaner scanning.
+        var deduped: [PortRow] = []
+        deduped.reserveCapacity(matches.count)
+        var listenerIndex: [DualStackKey: Int] = [:]
+        for row in matches {
+            let isListener = row.state == "LISTEN" || row.state == "BOUND"
+            guard isListener && row.localPort > 0 else {
+                deduped.append(row)
+                continue
+            }
+            let scope = Self.bindScope(for: row.localAddress)
+            guard scope == "localhost" || scope == "*" else {
+                deduped.append(row)
+                continue
+            }
+            let key = DualStackKey(pid: row.pid, start: row.start, localPort: row.localPort,
+                                   transport: row.transport, state: row.state, scope: scope)
+            if let existingIdx = listenerIndex[key] {
+                // Prefer IPv4 over IPv6 when collapsing identical dual-stack listeners.
+                if deduped[existingIdx].localAddress.contains(":") && !row.localAddress.contains(":") {
+                    deduped[existingIdx] = row
+                }
+            } else {
+                listenerIndex[key] = deduped.count
+                deduped.append(row)
+            }
+        }
+        matches = deduped
         if let selection, !matches.contains(where: { $0.id == selection }) { self.selection = nil }
         if visibleRows != matches { visibleRows = matches }
         if matches.isEmpty {
@@ -414,8 +506,7 @@ struct PortsView: View {
         .animation(PanelMotion.quick(reduced: reduced), value: model.filters.query.isEmpty)
         .padding(.horizontal, 9)
         .padding(.vertical, 6.5)
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.85), in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.75))
+        .cardSurface(radius: 8.5, fill: Color(nsColor: .textBackgroundColor).opacity(0.85), stroke: Color.primary.opacity(0.11))
     }
 
     private var filterToolbar: some View {
@@ -462,48 +553,54 @@ struct PortsView: View {
     private var portList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 5) {
-                if model.visibleRows.isEmpty {
-                    let hasFilter = model.filters != .all
-                    EmptyStateView(
-                        icon: model.filters.devOnly ? "hammer" : (model.filters.query.isEmpty ? "network.slash" : "magnifyingglass"),
-                        title: model.emptyMessage,
-                        detail: model.filters.devOnly ? L("匹配 Node、Python、Go、数据库及本地开发服务") : (model.filters.query.isEmpty ? L("可切换筛选或检查排除端口") : L("支持进程名、PID 或 port:3000")),
-                        actionTitle: hasFilter ? L("显示全部") : nil,
-                        action: hasFilter ? { model.filters = .all } : nil
-                    )
-                } else {
-                    ForEach(model.visibleRows) { row in
-                        PortRowCard(
-                            row: row,
-                            icon: model.icon(for: row),
-                            expanded: model.selection == row.id,
-                            directory: model.directory,
-                            copiedField: model.copiedField,
-                            busy: model.waitingFor != nil || model.confirmation != nil,
-                            onToggle: {
-                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                    model.select(row)
-                                }
-                            },
-                            onCopy: { text, field in model.copy(text, field: field) },
-                            onReveal: { model.revealInFinder(row.path) },
-                            onEnd: { model.requestEnd(row) }
-                        )
-                        .zIndex(model.selection == row.id ? 2 : 0)
-                        .transition(
-                            reduced
-                                ? .opacity
-                                : .asymmetric(
-                                    insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.05)),
-                                    removal: .opacity.animation(.easeOut(duration: 0.07))
-                                )
-                        )
-                    }
-                }
+                portListBody
             }
             .padding(.vertical, 2)
             .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
         }
+    }
+
+    private var portListBody: AnyView {
+        if model.visibleRows.isEmpty {
+            let hasFilter = model.filters != .all
+            return AnyView(EmptyStateView(
+                icon: model.filters.devOnly ? "hammer" : (model.filters.query.isEmpty ? "network.slash" : "magnifyingglass"),
+                title: model.emptyMessage,
+                detail: model.filters.devOnly ? L("匹配全部端口的命令行服务、开发运行时与容器数据库") : (model.filters.query.isEmpty ? L("可切换筛选或检查排除端口") : L("支持进程名、路径、PID 或 port:3000 / port:10000-20000")),
+                actionTitle: hasFilter ? L("显示全部") : nil,
+                action: hasFilter ? { model.filters = .all } : nil
+            ))
+        }
+        return AnyView(ForEach(model.visibleRows) { row in
+            PortRowCard(
+                row: row,
+                icon: model.icon(for: row),
+                expanded: model.selection == row.id,
+                directory: model.directory,
+                commandLine: model.commandLine,
+                processRSS: model.processRSS,
+                copiedField: model.copiedField,
+                busy: model.waitingFor != nil || model.confirmation != nil,
+                onToggle: {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                        model.select(row)
+                    }
+                },
+                onCopy: { text, field in model.copy(text, field: field) },
+                onOpenBrowser: { model.openInBrowser(row.localPort) },
+                onReveal: { model.revealInFinder(row.path) },
+                onEnd: { model.requestEnd(row) }
+            )
+            .zIndex(model.selection == row.id ? 2 : 0)
+            .transition(
+                reduced
+                    ? .opacity
+                    : .asymmetric(
+                        insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.05)),
+                        removal: .opacity.animation(.easeOut(duration: 0.07))
+                    )
+            )
+        })
     }
 
     @ViewBuilder
@@ -535,8 +632,7 @@ struct PortsView: View {
                 }
             }
             .padding(10)
-            .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(color.opacity(0.32), lineWidth: 0.75))
+            .cardSurface(radius: 9, fill: color.opacity(0.10), stroke: color.opacity(0.32))
             .transition(.opacity.combined(with: .move(edge: .bottom)))
         }
 
@@ -594,10 +690,13 @@ private struct PortRowCard: View {
     let icon: ProcessIcon
     let expanded: Bool
     let directory: String
+    let commandLine: String
+    let processRSS: UInt64
     let copiedField: String?
     let busy: Bool
     let onToggle: () -> Void
     let onCopy: (String, String) -> Void
+    let onOpenBrowser: () -> Void
     let onReveal: () -> Void
     let onEnd: () -> Void
 
@@ -653,10 +752,12 @@ private struct PortRowCard: View {
                             Circle()
                                 .fill(isListener ? Color.green : Color.blue)
                                 .frame(width: 5, height: 5)
-                            Text("PID " + String(row.pid) + " · " + row.state)
+                            let scopeSuffix = isListener ? " · " + PortsModel.bindScope(for: row.localAddress) : ""
+                            Text("PID " + String(row.pid) + " · " + row.state + scopeSuffix)
                                 .font(.system(size: 10))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
 
@@ -690,18 +791,22 @@ private struct PortRowCard: View {
                         if row.remotePort != 0 {
                             detailLine(L("远程端点"), value: row.remoteEndpoint, copyKey: "remote")
                         }
+                        if processRSS > 0 {
+                            detailLine(L("内存占用"), value: MetricFormat.display("mem.used", Double(processRSS)), copyKey: nil)
+                        }
+                        if !commandLine.isEmpty {
+                            detailLine(L("启动命令"), value: commandLine, copyKey: "cmd")
+                        }
                         detailLine(L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory, copyKey: directory.isEmpty ? nil : "cwd")
                         detailLine(L("可执行文件"), value: row.path.isEmpty ? L("无法读取") : row.path, copyKey: row.path.isEmpty ? nil : "path")
 
                         HStack(spacing: 6) {
+                            if row.state == "LISTEN" && row.transport.hasPrefix("TCP") && row.localPort > 0 {
+                                ActionButton(title: L("打开网页"), icon: "safari", action: onOpenBrowser)
+                                    .help("http://localhost:\(row.localPort)")
+                            }
                             if !row.path.isEmpty {
-                                Button {
-                                    onReveal()
-                                } label: {
-                                    Label(L("在访达中显示"), systemImage: "folder")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                ActionButton(title: L("在访达中显示"), icon: "folder", action: onReveal)
                             }
                             Spacer()
                             if isProtected {
@@ -712,13 +817,9 @@ private struct PortRowCard: View {
                                     .padding(.vertical, 3)
                                     .background(Color.primary.opacity(0.05), in: Capsule())
                             } else {
-                                Button(role: .destructive, action: onEnd) {
-                                    Label(L("结束进程…"), systemImage: "xmark.circle")
-                                }
-                                .buttonStyle(.bordered)
-                                .tint(.red)
-                                .controlSize(.small)
-                                .disabled(busy)
+                                ActionButton(title: L("结束进程…"), icon: "xmark.circle", destructive: true, action: onEnd)
+                                    .tint(.red)
+                                    .disabled(busy)
                             }
                         }
                         .padding(.top, 2)
@@ -729,13 +830,10 @@ private struct PortRowCard: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.88) : (hovered ? Color(nsColor: .controlBackgroundColor).opacity(0.75) : Color(nsColor: .controlBackgroundColor).opacity(0.58)))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.13 : 0.08), lineWidth: 0.75)
+        .cardSurface(
+            radius: 9,
+            fill: expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.88) : (hovered ? Color(nsColor: .controlBackgroundColor).opacity(0.75) : Color(nsColor: .controlBackgroundColor).opacity(0.58)),
+            stroke: expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.13 : 0.08)
         )
         .onHover { hovered = $0 }
     }

@@ -11,6 +11,9 @@ const SOCKINFO_IN: c_int = 1;
 const SOCKINFO_TCP: c_int = 2;
 const INI_IPV4: u8 = 1;
 const ADDRESS_SIZE: usize = 46 + 12;
+const CTL_KERN: c_int = 1;
+const KERN_PROCARGS2: c_int = 49;
+const MAX_PROCARGS_BYTES: usize = 1024 * 1024;
 
 unsafe extern "C" {
     fn inet_ntop(
@@ -19,6 +22,14 @@ unsafe extern "C" {
         dst: *mut c_char,
         size: u32,
     ) -> *const c_char;
+    fn sysctl(
+        name: *mut c_int,
+        namelen: u32,
+        oldp: *mut c_void,
+        oldlenp: *mut usize,
+        newp: *const c_void,
+        newlen: usize,
+    ) -> c_int;
 }
 
 /// Callback ABI using pure C primitive arrays so Swift `@_extern(c)` needs zero C headers:
@@ -77,6 +88,129 @@ pub unsafe extern "C" fn ticker_process_cwd(
         buffer.add(count).write(0);
     }
     if length < size { 0 } else { ENAMETOOLONG }
+}
+
+fn parse_procargs2(raw: &[u8], out: &mut [u8]) -> usize {
+    if raw.len() < 4 || out.is_empty() {
+        return 0;
+    }
+    let argc = i32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    if argc <= 0 {
+        return 0;
+    }
+    let mut pos = 4usize;
+    // Skip exec_path (NUL-terminated) and any NUL alignment padding.
+    while pos < raw.len() && raw[pos] != 0 {
+        pos += 1;
+    }
+    while pos < raw.len() && raw[pos] == 0 {
+        pos += 1;
+    }
+    let max_write = out.len().saturating_sub(1);
+    let mut written = 0usize;
+    for arg_idx in 0..(argc as usize) {
+        if pos >= raw.len() {
+            break;
+        }
+        let start = pos;
+        while pos < raw.len() && raw[pos] != 0 {
+            pos += 1;
+        }
+        let arg = &raw[start..pos];
+        pos = pos.saturating_add(1);
+        if arg.is_empty() {
+            continue;
+        }
+        if arg_idx > 0 && written > 0 {
+            if written >= max_write {
+                break;
+            }
+            out[written] = b' ';
+            written += 1;
+        }
+        let needs_quote = arg.iter().any(|&b| b == b' ' || b == b'\t');
+        if needs_quote && written < max_write {
+            out[written] = b'"';
+            written += 1;
+        }
+        for &byte in arg {
+            if written >= max_write {
+                break;
+            }
+            out[written] = if byte < 0x20 || byte == 0x7f { b' ' } else { byte };
+            written += 1;
+        }
+        if needs_quote && written < max_write {
+            out[written] = b'"';
+            written += 1;
+        }
+    }
+    out[written] = 0;
+    written
+}
+
+fn read_cmdline(pid: Pid, out: &mut [u8]) -> usize {
+    if out.is_empty() {
+        return 0;
+    }
+    out[0] = 0;
+    let mut mib = [CTL_KERN, KERN_PROCARGS2, pid];
+    let mut size: usize = 0;
+    if unsafe { sysctl(mib.as_mut_ptr(), 3, ptr::null_mut(), &mut size, ptr::null(), 0) } != 0
+        || size < 4
+    {
+        return 0;
+    }
+    let alloc = size.min(MAX_PROCARGS_BYTES);
+    let mut raw = RawBuf::<u8>::new();
+    if !raw.reserve_total(alloc) {
+        return 0;
+    }
+    let mut read_len = alloc;
+    if unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            raw.as_mut_ptr().cast(),
+            &mut read_len,
+            ptr::null(),
+            0,
+        )
+    } != 0
+    {
+        return 0;
+    }
+    unsafe { raw.set_len(read_len.min(alloc)) };
+    parse_procargs2(raw.as_slice(), out)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_process_details(
+    pid: Pid,
+    start: u64,
+    cmd_buffer: *mut c_char,
+    cmd_size: usize,
+    rss_out: *mut u64,
+) -> c_int {
+    let uid = unsafe { getuid() };
+    match identity(pid, uid) {
+        Ok(info) if info.start_time() == start => {}
+        Ok(_) => return ESRCH,
+        Err(error) => return error,
+    }
+    if !rss_out.is_null() {
+        let rss = task_info(pid).map(|t| t.resident_size).unwrap_or(0);
+        unsafe { rss_out.write(rss) };
+    }
+    if !cmd_buffer.is_null() && cmd_size > 0 {
+        let slice = unsafe { core::slice::from_raw_parts_mut(cmd_buffer.cast::<u8>(), cmd_size) };
+        let _ = read_cmdline(pid, slice);
+    }
+    match identity(pid, uid) {
+        Ok(info) if info.start_time() == start => 0,
+        Ok(_) => ESRCH,
+        Err(error) => error,
+    }
 }
 
 #[inline]
@@ -366,5 +500,20 @@ mod tests {
         v4[12..16].copy_from_slice(&[192, 168, 10, 254]);
         let len = format_address(AF_INET, v4, 0, &mut out).unwrap();
         assert_eq!(&out[..len], b"192.168.10.254");
+    }
+
+    #[test]
+    fn procargs2_joins_arguments_and_quotes_spaces() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&3i32.to_ne_bytes());
+        raw.extend_from_slice(b"/usr/local/bin/node\0\0\0");
+        raw.extend_from_slice(b"node\0");
+        raw.extend_from_slice(b"--port=3000\0");
+        raw.extend_from_slice(b"my app.js\0");
+        raw.extend_from_slice(b"HOME=/Users/test\0");
+        let mut out = [0u8; 128];
+        let len = parse_procargs2(&raw, &mut out);
+        assert_eq!(&out[..len], b"node --port=3000 \"my app.js\"");
+        assert_eq!(out[len], 0);
     }
 }
