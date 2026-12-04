@@ -54,7 +54,7 @@ hardware-check: hardware scripts
 bundle: build
 	@rm -rf $(APP)
 	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
-	@cp $(PLIST) $(APP)/Contents/Info.plist
+	@/usr/bin/plutil -convert binary1 -o "$(APP)/Contents/Info.plist" "$(PLIST)"
 	@/usr/bin/compression_tool -encode -a lzma -i "$(I18N_TSV)" -o "$(APP)/Contents/Resources/i18n.xz"
 	@cp $(BIN) $(APP)/Contents/MacOS/Ticker
 	@# dyld binds imports from chained fixups. Keep debug symbols in the release dSYM.
