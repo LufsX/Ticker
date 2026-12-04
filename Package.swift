@@ -18,7 +18,7 @@ let package = Package(
                 .unsafeFlags([
                     "-wmo", "-Osize",
                     // Reduce repeated SwiftUI code in the signed executable.
-                    "-Xfrontend", "-sil-inline-caller-benefit-reduction-factor", "-Xfrontend", "5",
+                    "-Xfrontend", "-sil-inline-caller-benefit-reduction-factor", "-Xfrontend", "4",
                     "-Xfrontend", "-disable-concrete-type-metadata-mangled-name-accessors",
                     "-Xfrontend", "-disable-reflection-names",
                     "-Xfrontend", "-disable-preallocated-instantiation-caches"
