@@ -45,22 +45,33 @@ hardware-check: hardware scripts
 	@mkdir -p "$(RUST_OUT)/checks"
 	@$(CARGO) test --offline --locked --manifest-path "$(HARDWARE)/Cargo.toml" --target-dir "$(RUST_OUT)"
 	@$(CARGO) test --offline --locked --manifest-path "$(SCRIPTS)/Cargo.toml" --target-dir "$(SCRIPT_OUT)"
-	@for name in ports report thermal killer; do \
-		$(RUSTC) --edition 2024 -O -D warnings "docs/hardware/probes/$$name-smoke.rs" \
-			-L "$(RUST_OUT)/release" -lticker_hardware -lframework=IOKit -lframework=CoreFoundation \
-			-C link-arg=-Wl,-dead_strip -o "$(RUST_OUT)/checks/$$name" && "$(RUST_OUT)/checks/$$name" || exit; \
-	done
+	@if [ -d "private/probes" ]; then \
+		for name in ports report thermal killer; do \
+			$(RUSTC) --edition 2024 -O -D warnings "private/probes/$$name-smoke.rs" \
+				-L "$(RUST_OUT)/release" -lticker_hardware -lframework=IOKit -lframework=CoreFoundation \
+				-C link-arg=-Wl,-dead_strip -o "$(RUST_OUT)/checks/$$name" && "$(RUST_OUT)/checks/$$name" || exit; \
+		done; \
+	fi
 
 bundle: build
 	@rm -rf $(APP)
-	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
-	@/usr/bin/plutil -convert binary1 -o "$(APP)/Contents/Info.plist" "$(PLIST)"
+	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources "$(TMPDIR)"
+	@base_ver=$$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$(PLIST)"); \
+		git_rev=$$(git rev-list --count HEAD 2>/dev/null || echo 0); \
+		git_hash=$$(git rev-parse --short HEAD 2>/dev/null || echo unknown); \
+		full_ver="$${base_ver}-r$${git_rev}-$${git_hash}"; \
+		cp "$(PLIST)" "$(TMPDIR)/Info.plist"; \
+		/usr/bin/plutil -replace CFBundleVersion -string "$$git_rev" "$(TMPDIR)/Info.plist"; \
+		/usr/bin/plutil -replace TickerCommitHash -string "$$git_hash" "$(TMPDIR)/Info.plist"; \
+		/usr/bin/plutil -replace TickerFullVersion -string "$$full_ver" "$(TMPDIR)/Info.plist"; \
+		/usr/bin/plutil -convert binary1 -o "$(APP)/Contents/Info.plist" "$(TMPDIR)/Info.plist"
 	@/usr/bin/compression_tool -encode -a lzma -i "$(I18N_TSV)" -o "$(APP)/Contents/Resources/i18n.xz"
 	@cp $(BIN) $(APP)/Contents/MacOS/Ticker
 	@# dyld binds imports from chained fixups. Keep debug symbols in the release dSYM.
 	@strip -N $(APP)/Contents/MacOS/Ticker
 	@codesign --force --sign - --pagesize "$$(getconf PAGESIZE)" $(APP)
-	@printf 'bundled %s (%s)\n' "$(APP)" "$$(du -sh $(APP) | cut -f1)"
+	@ver=$$(/usr/bin/plutil -extract TickerFullVersion raw -o - "$(APP)/Contents/Info.plist" 2>/dev/null || echo dev); \
+		printf 'bundled %s %s (%s)\n' "$(APP)" "$$ver" "$$(du -sh $(APP) | cut -f1)"
 
 run: bundle
 	@-pkill -x Ticker 2>/dev/null

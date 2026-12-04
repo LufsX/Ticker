@@ -314,6 +314,10 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            sectionCard(title: L("关于 Ticker"), icon: "info.circle") {
+                AboutTickerRow()
+            }
         }
     }
 

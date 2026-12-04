@@ -820,3 +820,6 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 %@ 文件过大（上限 256 KB）。	%@ 檔案過大（上限 256 KB）。	%@ exceeds the 256 KB limit.
 %@ 解析失败：%@	%@ 解析失敗：%@	Failed to parse %1$@: %2$@
 手动状态	手動狀態	Manual States
+关于 Ticker	關於 Ticker	About Ticker
+原生轻量 macOS 菜单栏系统监视器 · 零第三方依赖	原生輕量 macOS 選單列系統監視器 · 零第三方相依	Native lightweight macOS menu bar monitor · Zero dependencies
+复制版本号	複製版本號	Copy Version
