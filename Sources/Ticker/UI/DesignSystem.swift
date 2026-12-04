@@ -53,8 +53,8 @@ enum TickerMeta {
 
     static func card(_ id: String) -> CardMeta {
         switch id {
-        case "cpu": return CardMeta(id: id, title: L("CPU"), subtitle: L("占用率、簇频率、功耗与核心负载"), icon: "cpu", tint: .blue)
-        case "gpu": return CardMeta(id: id, title: L("GPU"), subtitle: L("图形占用、功耗与神经引擎"), icon: "square.grid.3x3.topleft.filled", tint: .purple)
+        case "cpu": return CardMeta(id: id, title: "CPU", subtitle: L("占用率、簇频率、功耗与核心负载"), icon: "cpu", tint: .blue)
+        case "gpu": return CardMeta(id: id, title: "GPU", subtitle: L("图形占用、功耗与神经引擎"), icon: "square.grid.3x3.topleft.filled", tint: .purple)
         case "memory": return CardMeta(id: id, title: L("内存"), subtitle: L("已用、固定、压缩内存与压力状态"), icon: "memorychip", tint: .teal)
         case "swap": return CardMeta(id: id, title: L("交换空间"), subtitle: L("虚拟内存交换占用"), icon: "arrow.left.arrow.right.square", tint: .indigo)
         case "network": return CardMeta(id: id, title: L("网络"), subtitle: L("实时下行与上行速率"), icon: "network", tint: .cyan)
@@ -71,13 +71,33 @@ enum TickerMeta {
         list.split(separator: " ").map(String.init)
     }
 
+    private static let groupCacheLock = NSLock()
+    private static var cachedGroupsLang: AppLanguage.Resolved?
+    private static var cachedGroupsWithCores: [MetricGroup] = []
+    private static var cachedGroupsNoCores: [MetricGroup] = []
+
     static func metricGroups(includeCores: Bool = true) -> [MetricGroup] {
+        let lang = L10n.resolved
+        groupCacheLock.lock()
+        if cachedGroupsLang == lang {
+            let hit = includeCores ? cachedGroupsWithCores : cachedGroupsNoCores
+            if !hit.isEmpty {
+                groupCacheLock.unlock()
+                return hit
+            }
+        } else {
+            cachedGroupsLang = lang
+            cachedGroupsWithCores = []
+            cachedGroupsNoCores = []
+        }
+        groupCacheLock.unlock()
+
         var cpuKeys = keys("cpu.usage cpu.user cpu.system cpu.load1 cpu.load5 cpu.load15 cpu.freq cpu.freq.e cpu.freq.p cpu.power")
         if includeCores {
             cpuKeys += (0..<ProcessInfo.processInfo.processorCount).map { "cpu.core.\($0)" }
         }
-        return [
-            MetricGroup(id: "cpu", title: L("CPU"), icon: "cpu", keys: cpuKeys),
+        let built = [
+            MetricGroup(id: "cpu", title: "CPU", icon: "cpu", keys: cpuKeys),
             MetricGroup(id: "gpu", title: L("GPU 与神经引擎"), icon: "square.grid.3x3.topleft.filled",
                         keys: keys("gpu.usage gpu.freq gpu.power ane.power")),
             MetricGroup(id: "memory", title: L("内存与交换"), icon: "memorychip",
@@ -93,6 +113,13 @@ enum TickerMeta {
             MetricGroup(id: "fan", title: L("风扇"), icon: "fan",
                         keys: keys("fan.rpm fan.target fan.min fan.max")),
         ]
+        groupCacheLock.lock()
+        if cachedGroupsLang == lang {
+            if includeCores { cachedGroupsWithCores = built }
+            else { cachedGroupsNoCores = built }
+        }
+        groupCacheLock.unlock()
+        return built
     }
 
     static func metricColor(for key: String) -> Color {
@@ -576,17 +603,77 @@ struct EmptyStateView: View {
     }
 }
 
-struct MiniProgressBar: View {
+struct MiniProgressBar: NSViewRepresentable {
     let fraction: Double
     let tint: Color
     var height: CGFloat = 4
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        ProgressTrack(fraction: (min(max(fraction, 0), 1) * 100).rounded() / 100,
-                      tint: tint, reduced: reduced)
-            .frame(height: height)
-            .accessibilityHidden(true)
+    final class Track: NSView {
+        private let fill = CALayer()
+        private var fraction: CGFloat?
+        private var tint: NSColor = .clear
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            fill.anchorPoint = CGPoint(x: 0, y: 0.5)
+            layer?.addSublayer(fill)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.cornerRadius = bounds.height / 2
+            fill.bounds = CGRect(origin: .zero, size: bounds.size)
+            fill.position = CGPoint(x: bounds.minX, y: bounds.midY)
+            fill.cornerRadius = bounds.height / 2
+            CATransaction.commit()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateColors()
+        }
+
+        private func updateColors() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+                fill.backgroundColor = tint.cgColor
+                CATransaction.commit()
+            }
+        }
+
+        func update(_ next: CGFloat, color: NSColor, reduced: Bool) {
+            if tint != color { tint = color; updateColors() }
+            if reduced { fill.removeAllAnimations() }
+            guard next != fraction else { return }
+            let scale = max(0.001, next)
+            let opacity: Float = next > 0.005 ? 1 : 0
+            let animate = fraction != nil && window != nil && !reduced
+            CATransaction.begin()
+            CATransaction.setDisableActions(!animate)
+            CATransaction.setAnimationDuration(PanelMotion.barDuration)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            fill.transform = CATransform3DMakeScale(scale, 1, 1)
+            fill.opacity = opacity
+            fraction = next
+            CATransaction.commit()
+        }
+    }
+
+    func makeNSView(context: Context) -> Track { Track(frame: .zero) }
+    func updateNSView(_ view: Track, context: Context) {
+        let clamped = CGFloat((min(max(fraction, 0), 1) * 100).rounded() / 100)
+        view.update(clamped, color: NSColor(tint), reduced: context.environment.accessibilityReduceMotion)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Track, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 10, height: height)
     }
 }
 
@@ -595,27 +682,10 @@ struct ProgressBarSegment {
     let color: Color
 }
 
-struct SegmentedProgressBar: View {
+/// Core Animation multi-segment track matching `MiniProgressBar`'s render-server interpolation.
+struct SegmentedProgressBar: NSViewRepresentable {
     let segments: [ProgressBarSegment]
     var height: CGFloat = 4.5
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    var body: some View {
-        SegmentedProgressTrack(
-            segments: segments.map {
-                ((min(max($0.fraction, 0), 1) * 200).rounded() / 200, $0.color)
-            },
-            reduced: reduced
-        )
-        .frame(height: height)
-        .accessibilityHidden(true)
-    }
-}
-
-/// Core Animation multi-segment track matching `ProgressTrack`'s render-server interpolation.
-private struct SegmentedProgressTrack: NSViewRepresentable {
-    let segments: [(CGFloat, Color)]
-    let reduced: Bool
 
     final class Track: NSView {
         private var layers: [CALayer] = []
@@ -629,6 +699,7 @@ private struct SegmentedProgressTrack: NSViewRepresentable {
         }
         required init?(coder: NSCoder) { nil }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
 
         override func layout() {
             super.layout()
@@ -723,75 +794,13 @@ private struct SegmentedProgressTrack: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Track { Track(frame: .zero) }
     func updateNSView(_ view: Track, context: Context) {
-        view.update(segments.map { ($0.0, NSColor($0.1)) }, reduced: reduced)
+        let mapped = segments.map {
+            (CGFloat((min(max($0.fraction, 0), 1) * 200).rounded() / 200), NSColor($0.color))
+        }
+        view.update(mapped, reduced: context.environment.accessibilityReduceMotion)
     }
-}
-
-/// Core Animation interpolates the fill between samples on the render server.
-private struct ProgressTrack: NSViewRepresentable {
-    let fraction: CGFloat, tint: Color, reduced: Bool
-
-    final class Track: NSView {
-        private let fill = CALayer()
-        private var fraction: CGFloat?
-        private var tint: NSColor = .clear
-
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            wantsLayer = true
-            fill.anchorPoint = CGPoint(x: 0, y: 0.5)
-            layer?.addSublayer(fill)
-        }
-        required init?(coder: NSCoder) { nil }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func layout() {
-            super.layout()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer?.cornerRadius = bounds.height / 2
-            fill.bounds = CGRect(origin: .zero, size: bounds.size)
-            fill.position = CGPoint(x: bounds.minX, y: bounds.midY)
-            fill.cornerRadius = bounds.height / 2
-            CATransaction.commit()
-        }
-
-        override func viewDidChangeEffectiveAppearance() {
-            super.viewDidChangeEffectiveAppearance()
-            updateColors()
-        }
-
-        private func updateColors() {
-            effectiveAppearance.performAsCurrentDrawingAppearance {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
-                fill.backgroundColor = tint.cgColor
-                CATransaction.commit()
-            }
-        }
-
-        func update(_ next: CGFloat, color: NSColor, reduced: Bool) {
-            if tint != color { tint = color; updateColors() }
-            if reduced { fill.removeAllAnimations() }
-            guard next != fraction else { return }
-            let scale = max(0.001, next)
-            let opacity: Float = next > 0.005 ? 1 : 0
-            let animate = fraction != nil && window != nil && !reduced
-            CATransaction.begin()
-            CATransaction.setDisableActions(!animate)
-            CATransaction.setAnimationDuration(PanelMotion.barDuration)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-            fill.transform = CATransform3DMakeScale(scale, 1, 1)
-            fill.opacity = opacity
-            fraction = next
-            CATransaction.commit()
-        }
-    }
-
-    func makeNSView(context: Context) -> Track { Track(frame: .zero) }
-    func updateNSView(_ view: Track, context: Context) {
-        view.update(fraction, color: NSColor(tint), reduced: reduced)
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Track, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 10, height: height)
     }
 }
 
@@ -902,7 +911,7 @@ struct IssueBanner: View {
     }
 }
 
-struct CategorizedMetricPicker: View, Equatable {
+struct CategorizedMetricPicker: NSViewRepresentable, Equatable {
     let label: String
     @Binding var selection: String
     var includeCores: Bool = true
@@ -915,44 +924,138 @@ struct CategorizedMetricPicker: View, Equatable {
             && lhs.allowedKeys == rhs.allowedKeys
     }
 
-    private func computeGroups() -> [MetricGroup] {
-        TickerMeta.metricGroups(includeCores: includeCores).compactMap { group in
-            let keys = allowedKeys.map { allowed in group.keys.filter { allowed.contains($0) } } ?? group.keys
-            return keys.isEmpty ? nil : MetricGroup(id: group.id, title: group.title, icon: group.icon, keys: keys)
-        }
-    }
+    final class PopUpControl: NSPopUpButton, NSMenuDelegate {
+        var currentSelection = ""
+        var includeCores = true
+        var allowedKeys: Set<String>?
+        var renderedLang: AppLanguage.Resolved?
+        var populated = false
+        var onSelect: ((String) -> Void)?
 
-    private func computeExtraKeys(from resolvedGroups: [MetricGroup]) -> [String] {
-        let known = Set(resolvedGroups.flatMap(\.keys))
-        var extras: [String] = []
-        if let allowedKeys {
-            extras.append(contentsOf: allowedKeys.filter { !known.contains($0) }.sorted())
-        }
-        if !known.contains(selection) && !extras.contains(selection) && !selection.isEmpty {
-            extras.append(selection)
-        }
-        return extras
-    }
+        func configure(label: String, selection: String, includeCores: Bool, allowedKeys: Set<String>?) {
+            setAccessibilityLabel(label)
+            let lang = L10n.resolved
+            let schemaChanged = self.includeCores != includeCores || self.allowedKeys != allowedKeys || self.renderedLang != lang
+            self.includeCores = includeCores
+            self.allowedKeys = allowedKeys
+            self.renderedLang = lang
+            self.currentSelection = selection
+            if schemaChanged { populated = false }
 
-    var body: some View {
-        let resolvedGroups = computeGroups()
-        let extras = computeExtraKeys(from: resolvedGroups)
-        Picker(label, selection: $selection) {
-            ForEach(resolvedGroups) { group in
-                Section(group.title) {
-                    ForEach(group.keys, id: \.self) { key in
-                        Text(MetricFormat.label(key).name).tag(key)
-                    }
+            if populated, let menu, let existing = menu.items.first(where: { ($0.representedObject as? String) == selection }) {
+                if selectedItem !== existing { select(existing) }
+                return
+            }
+            populated = false
+            guard let menu else { return }
+            let title = MetricFormat.label(selection).name
+            if menu.numberOfItems == 1, let only = menu.item(at: 0) {
+                if only.title != title { only.title = title }
+                only.representedObject = selection
+                select(only)
+            } else {
+                menu.removeAllItems()
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                item.representedObject = selection
+                menu.addItem(item)
+                select(item)
+            }
+            invalidateIntrinsicContentSize()
+        }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            if !populated {
+                populateFullMenu(menu)
+            }
+            for item in menu.items {
+                if let key = item.representedObject as? String {
+                    item.state = (key == currentSelection) ? .on : .off
                 }
+            }
+            if let match = menu.items.first(where: { ($0.representedObject as? String) == currentSelection }) {
+                select(match)
+            }
+        }
+
+        private func populateFullMenu(_ menu: NSMenu) {
+            menu.removeAllItems()
+            let baseGroups = TickerMeta.metricGroups(includeCores: includeCores)
+            var groups: [MetricGroup] = []
+            for g in baseGroups {
+                let keys = allowedKeys.map { allowed in g.keys.filter { allowed.contains($0) } } ?? g.keys
+                if !keys.isEmpty {
+                    groups.append(MetricGroup(id: g.id, title: g.title, icon: g.icon, keys: keys))
+                }
+            }
+            for i in 0..<groups.count {
+                if i > 0 { menu.addItem(.separator()) }
+                menu.addItem(.sectionHeader(title: groups[i].title))
+                for key in groups[i].keys {
+                    let item = NSMenuItem(title: MetricFormat.label(key).name, action: nil, keyEquivalent: "")
+                    item.representedObject = key
+                    menu.addItem(item)
+                }
+            }
+            func inGroups(_ key: String) -> Bool {
+                groups.contains { $0.keys.contains(key) }
+            }
+            var extras: [String] = []
+            if let allowedKeys {
+                for k in allowedKeys.sorted() where !inGroups(k) { extras.append(k) }
+            }
+            if !currentSelection.isEmpty && !inGroups(currentSelection) && !extras.contains(currentSelection) {
+                extras.append(currentSelection)
             }
             if !extras.isEmpty {
-                Section(L("其他")) {
-                    ForEach(extras, id: \.self) { key in
-                        Text(MetricFormat.label(key).name).tag(key)
-                    }
+                if !groups.isEmpty { menu.addItem(.separator()) }
+                menu.addItem(.sectionHeader(title: L("其他")))
+                for key in extras {
+                    let item = NSMenuItem(title: MetricFormat.label(key).name, action: nil, keyEquivalent: "")
+                    item.representedObject = key
+                    menu.addItem(item)
                 }
             }
+            populated = true
         }
+
+        @objc func handlePick() {
+            guard let key = selectedItem?.representedObject as? String, key != currentSelection else { return }
+            currentSelection = key
+            invalidateIntrinsicContentSize()
+            onSelect?(key)
+        }
+    }
+
+    func makeNSView(context: Context) -> PopUpControl {
+        let button = PopUpControl(frame: .zero, pullsDown: false)
+        button.controlSize = .regular
+        button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .regular))
+        (button.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let menu = NSMenu()
+        menu.delegate = button
+        button.menu = menu
+        button.target = button
+        button.action = #selector(PopUpControl.handlePick)
+        return button
+    }
+
+    func updateNSView(_ button: PopUpControl, context: Context) {
+        let binding = $selection
+        button.onSelect = { next in binding.wrappedValue = next }
+        button.configure(label: label, selection: selection, includeCores: includeCores, allowedKeys: allowedKeys)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PopUpControl, context: Context) -> CGSize {
+        let intrinsic = nsView.intrinsicContentSize
+        let natural = min(220, max(82, intrinsic.width))
+        let width: CGFloat
+        if let proposed = proposal.width, proposed.isFinite {
+            width = min(natural, max(64, proposed))
+        } else {
+            width = natural
+        }
+        return CGSize(width: width, height: intrinsic.height)
     }
 }
 

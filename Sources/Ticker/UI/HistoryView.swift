@@ -171,13 +171,13 @@ struct HistoryView: View {
     private func windowBar(layout: WindowBarLayout) -> AnyView {
         switch layout {
         case .inline:
-            return AnyView(WindowButtonsStrip(windows: model.windows, selection: $model.window, expand: false, namespace: windowNamespace)
+            return AnyView(windowButtonsStrip(expand: false)
                 .padding(2)
                 .background(SegmentSurface(radius: 8))
                 .fixedSize(horizontal: true, vertical: false))
 
         case .fullWidth:
-            return AnyView(WindowButtonsStrip(windows: model.windows, selection: $model.window, expand: true, namespace: windowNamespace)
+            return AnyView(windowButtonsStrip(expand: true)
                 .padding(2)
                 .frame(maxWidth: .infinity)
                 .background(SegmentSurface(radius: 8)))
@@ -185,7 +185,7 @@ struct HistoryView: View {
         case .scrollable:
             return AnyView(ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    WindowButtonsStrip(windows: model.windows, selection: $model.window, expand: false, namespace: windowNamespace)
+                    windowButtonsStrip(expand: false)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                 }
@@ -206,6 +206,41 @@ struct HistoryView: View {
             }
             .background(SegmentSurface(radius: 8))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)))
+        }
+    }
+
+    @inline(never)
+    private func windowButtonsStrip(expand: Bool) -> some View {
+        HStack(spacing: 2) {
+            ForEach(model.windows, id: \.self) { seconds in
+                let active = model.window == seconds
+                Button {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                        model.window = seconds
+                    }
+                } label: {
+                    Text(formattedDuration(seconds))
+                        .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(expand ? 0.85 : 1)
+                        .foregroundStyle(active ? .primary : .secondary)
+                        .padding(.horizontal, expand ? 4 : 7)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: expand ? .infinity : nil)
+                        .fixedSize(horizontal: !expand, vertical: true)
+                        .background {
+                            if active {
+                                SegmentSurface(radius: 6, selected: true)
+                                    .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
+                                    .matchedGeometryEffect(id: "history-window-pill", in: windowNamespace)
+                            }
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .id(seconds)
+            }
         }
     }
 
@@ -240,48 +275,6 @@ struct HistoryView: View {
         }
     }
 
-}
-
-private struct WindowButtonsStrip: View {
-    let windows: [Int]
-    @Binding var selection: Int
-    let expand: Bool
-    let namespace: Namespace.ID
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(windows, id: \.self) { seconds in
-                let active = selection == seconds
-                Button {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        selection = seconds
-                    }
-                } label: {
-                    Text(formattedDuration(seconds))
-                        .font(.system(size: 10.5, weight: active ? .semibold : .medium))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(expand ? 0.85 : 1)
-                        .foregroundStyle(active ? .primary : .secondary)
-                        .padding(.horizontal, expand ? 4 : 7)
-                        .padding(.vertical, 4)
-                        .frame(maxWidth: expand ? .infinity : nil)
-                        .fixedSize(horizontal: !expand, vertical: true)
-                        .background {
-                            if active {
-                                SegmentSurface(radius: 6, selected: true)
-                                    .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
-                                    .matchedGeometryEffect(id: "history-window-pill", in: namespace)
-                            }
-                        }
-                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .id(seconds)
-            }
-        }
-    }
 }
 
 private struct AxisScale {
@@ -1155,26 +1148,21 @@ private struct HistoryPlot: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
-                    HistoryStatTile(
+                    statTile(
                         title: hoverPoint == nil ? (snapshot.currentValue == nil ? L("末点") : L("当前")) : (ageSeconds == 0 ? L("最新") : L10n.ago(ageSeconds)),
                         value: MetricFormat.display(key, hoverPoint?.value ?? snapshot.currentValue ?? last.value),
                         accent: hoverPoint != nil ? tint : .primary,
                         highlighted: hoverPoint != nil,
                         dotColor: tint
                     )
-                    HistoryStatTile(title: L("平均"), value: average)
-                    HistoryStatTile(title: L("最低"), value: minimum)
-                    HistoryStatTile(title: L("最高"), value: maximum)
+                    statTile(title: L("平均"), value: average)
+                    statTile(title: L("最低"), value: minimum)
+                    statTile(title: L("最高"), value: maximum)
                 }
 
                 SurfaceCard(padding: 10, cornerRadius: 10) {
                     VStack(alignment: .leading, spacing: 6) {
-                        PlotHeader(key: key, seconds: seconds, spanSeconds: spanSeconds, sampleCount: samples.count,
-                                   bucketSeconds: snapshot.bucketSeconds, matchedFromOverview: matchedFromOverview,
-                                   metricNamespace: metricNamespace, isSparse: isSparse, fitToData: fitToData) {
-                            fitToData.toggle()
-                            hoverFraction = nil
-                        }
+                        plotHeader(sampleCount: samples.count)
 
                         GeometryReader { geo in
                             let plotWidth = geom.plotWidth(for: geo.size.width)
@@ -1402,103 +1390,84 @@ private struct HistoryPlot: View {
             // Do not falsely snap across wide empty recording gaps.
             return abs(candidate.timestamp - target) <= maxSnapSeconds ? candidate : nil
         }
-    }
-}
 
-private struct HistoryStatTile: View {
-    let title: String
-    let value: String
-    var accent: Color = .primary
-    var highlighted = false
-    var dotColor: Color?
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2.5) {
-            HStack(spacing: 4) {
-                if let dotColor {
-                    Circle().fill(dotColor).frame(width: 5, height: 5)
+        @inline(never)
+        private func statTile(title: String, value: String, accent: Color = .primary,
+                              highlighted: Bool = false, dotColor: Color? = nil) -> some View {
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 4) {
+                    if let dotColor {
+                        Circle().fill(dotColor).frame(width: 5, height: 5)
+                    }
+                    Text(title)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(highlighted ? accent : .secondary)
+                        .lineLimit(1)
                 }
-                Text(title)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(highlighted ? accent : .secondary)
+                Text(value)
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(accent)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            Text(value)
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .foregroundStyle(accent)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 6.5)
+            .cardSurface(
+                radius: 8.5,
+                fill: highlighted ? accent.opacity(0.11) : Color(nsColor: .controlBackgroundColor).opacity(0.72),
+                stroke: highlighted ? accent.opacity(0.4) : Color.primary.opacity(0.09)
+            )
+            .animation(PanelMotion.quick(reduced: reduced), value: highlighted)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8.5)
-        .padding(.vertical, 6.5)
-        .cardSurface(
-            radius: 8.5,
-            fill: highlighted ? accent.opacity(0.11) : Color(nsColor: .controlBackgroundColor).opacity(0.72),
-            stroke: highlighted ? accent.opacity(0.4) : Color.primary.opacity(0.09)
-        )
-        .animation(PanelMotion.quick(reduced: reduced), value: highlighted)
-    }
-}
 
-private struct PlotHeader: View {
-    let key: String
-    let seconds: Int
-    let spanSeconds: Int
-    let sampleCount: Int
-    let bucketSeconds: Double
-    let matchedFromOverview: Bool
-    let metricNamespace: Namespace.ID
-    let isSparse: Bool
-    let fitToData: Bool
-    let toggleFit: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(TickerMeta.metricColor(for: key))
-                .frame(width: 7, height: 7)
-            Text(MetricFormat.label(key).name)
-                .font(.system(size: 12, weight: .semibold))
-                .lineLimit(1)
-                .matchedGeometryEffect(
-                    id: matchedFromOverview && !reduced ? "metric-label-\(key)" : "history-title-\(key)",
-                    in: metricNamespace,
-                    isSource: matchedFromOverview && !reduced
-                )
-            if bucketSeconds >= 10 {
-                StatusPill(text: TimeAxisFormat.resolutionBadge(bucketSeconds: bucketSeconds, count: sampleCount), color: .secondary)
-            }
-            Spacer(minLength: 4)
-            if isSparse {
-                Button {
-                    withAnimation(PanelMotion.quick(reduced: reduced)) {
-                        toggleFit()
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: fitToData ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 8.5, weight: .semibold))
-                        Text(fitToData ? L("完整窗口") : L("适配已有"))
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                    .foregroundStyle(fitToData ? Color.accentColor : .secondary)
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(fitToData ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
-                    )
-                }
-                .buttonStyle(.plain)
-                .help(fitToData ? L("切回完整 %@ 时间轴", formattedDuration(seconds)) : L("缩放时间轴以铺满已记录的 %@", formattedDuration(spanSeconds)))
-            } else {
-                Text(L("已记录 %@", formattedDuration(spanSeconds)))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+        @inline(never)
+        private func plotHeader(sampleCount: Int) -> some View {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 7, height: 7)
+                Text(MetricFormat.label(key).name)
+                    .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
+                    .matchedGeometryEffect(
+                        id: matchedFromOverview && !reduced ? "metric-label-\(key)" : "history-title-\(key)",
+                        in: metricNamespace,
+                        isSource: matchedFromOverview && !reduced
+                    )
+                if snapshot.bucketSeconds >= 10 {
+                    StatusPill(text: TimeAxisFormat.resolutionBadge(bucketSeconds: snapshot.bucketSeconds, count: sampleCount), color: .secondary)
+                }
+                Spacer(minLength: 4)
+                if isSparse {
+                    Button {
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            fitToData.toggle()
+                            hoverFraction = nil
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: fitToData ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Text(fitToData ? L("完整窗口") : L("适配已有"))
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .foregroundStyle(fitToData ? Color.accentColor : .secondary)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(fitToData ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(fitToData ? L("切回完整 %@ 时间轴", formattedDuration(seconds)) : L("缩放时间轴以铺满已记录的 %@", formattedDuration(spanSeconds)))
+                } else {
+                    Text(L("已记录 %@", formattedDuration(spanSeconds)))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
     }

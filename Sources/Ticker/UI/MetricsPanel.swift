@@ -1,101 +1,34 @@
 import AppKit
 import SwiftUI
 
-struct PanelCardParam: Identifiable, Hashable {
+struct PanelCardParam: Identifiable {
     let id: String
     let title: String
 }
 
 enum PanelCardCatalog {
+    private static let spec = """
+    cpu:cpu.summary=系统/用户占比与运行时间|cpu.usage=总占用率|cpu.load=平均负载|cpu.freq.p=性能核频率|cpu.freq.e=能效核频率|cpu.power=CPU 功耗|cpu.cores=单核负载网格|cpu.processes=CPU 占用排行入口
+    gpu:gpu.bar=占用进度条|gpu.usage=图形占用|gpu.freq=GPU 频率|gpu.power=GPU 功耗|ane.power=神经引擎功耗
+    memory:mem.bar=内存分布条|mem.used=已用内存|mem.app=应用内存|mem.wired=固定内存|mem.compressed=压缩内存|mem.pressure=内存压力|swap.used=交换空间|mem.processes=内存占用排行入口
+    swap:swap.used=已用交换|swap.total=交换总量
+    network:net.down=下行速率|net.up=上行速率|net.sessionDown=本次累计下行|net.sessionUp=本次累计上行|net.interface=网卡与本机 IP
+    thermal:temp.cpu=CPU 芯片|temp.gpu=GPU 传感器|temp.soc=SoC 封装|temp.ane=神经引擎|power.total=总计算功耗|thermal.sensors=全部传感器列表
+    fan:fan.rpm=当前转速|fan.target=目标转速|fan.min=最低转速|fan.max=最高转速
+    disk:disk.bar=容量进度条|disk.free=可用空间|disk.physicalFree=直接剩余|disk.purgeable=可释放空间|disk.read=读取速率|disk.write=写入速率|disk.volumes=外接卷列表
+    battery:battery.bar=电量进度条|battery.status=供电状态与充电器|battery.pct=剩余电量|battery.inputPower=输入功率|battery.inputVoltage=输入电压|battery.inputCurrent=输入电流|battery.systemLoad=整机功耗|battery.watt=电池功率|battery.health=电池健康度|battery.cycles=循环次数|battery.temp=电池温度|battery.capacity=最大容量
+    """
+
     static func parameters(for card: String) -> [PanelCardParam] {
-        switch card {
-        case "cpu":
-            return [
-                PanelCardParam(id: "cpu.summary", title: L("系统/用户占比与运行时间")),
-                PanelCardParam(id: "cpu.usage", title: L("总占用率")),
-                PanelCardParam(id: "cpu.load", title: L("平均负载")),
-                PanelCardParam(id: "cpu.freq.p", title: L("性能核频率")),
-                PanelCardParam(id: "cpu.freq.e", title: L("能效核频率")),
-                PanelCardParam(id: "cpu.power", title: L("CPU 功耗")),
-                PanelCardParam(id: "cpu.cores", title: L("单核负载网格")),
-                PanelCardParam(id: "cpu.processes", title: L("CPU 占用排行入口")),
-            ]
-        case "gpu":
-            return [
-                PanelCardParam(id: "gpu.bar", title: L("占用进度条")),
-                PanelCardParam(id: "gpu.usage", title: L("图形占用")),
-                PanelCardParam(id: "gpu.freq", title: L("GPU 频率")),
-                PanelCardParam(id: "gpu.power", title: L("GPU 功耗")),
-                PanelCardParam(id: "ane.power", title: L("神经引擎功耗")),
-            ]
-        case "memory":
-            return [
-                PanelCardParam(id: "mem.bar", title: L("内存分布条")),
-                PanelCardParam(id: "mem.used", title: L("已用内存")),
-                PanelCardParam(id: "mem.app", title: L("应用内存")),
-                PanelCardParam(id: "mem.wired", title: L("固定内存")),
-                PanelCardParam(id: "mem.compressed", title: L("压缩内存")),
-                PanelCardParam(id: "mem.pressure", title: L("内存压力")),
-                PanelCardParam(id: "swap.used", title: L("交换空间")),
-                PanelCardParam(id: "mem.processes", title: L("内存占用排行入口")),
-            ]
-        case "swap":
-            return [
-                PanelCardParam(id: "swap.used", title: L("已用交换")),
-                PanelCardParam(id: "swap.total", title: L("交换总量")),
-            ]
-        case "network":
-            return [
-                PanelCardParam(id: "net.down", title: L("下行速率")),
-                PanelCardParam(id: "net.up", title: L("上行速率")),
-                PanelCardParam(id: "net.sessionDown", title: L("本次累计下行")),
-                PanelCardParam(id: "net.sessionUp", title: L("本次累计上行")),
-                PanelCardParam(id: "net.interface", title: L("网卡与本机 IP")),
-            ]
-        case "thermal":
-            return [
-                PanelCardParam(id: "temp.cpu", title: L("CPU 芯片")),
-                PanelCardParam(id: "temp.gpu", title: L("GPU 传感器")),
-                PanelCardParam(id: "temp.soc", title: L("SoC 封装")),
-                PanelCardParam(id: "temp.ane", title: L("神经引擎")),
-                PanelCardParam(id: "power.total", title: L("总计算功耗")),
-                PanelCardParam(id: "thermal.sensors", title: L("全部传感器列表")),
-            ]
-        case "fan":
-            return [
-                PanelCardParam(id: "fan.rpm", title: L("当前转速")),
-                PanelCardParam(id: "fan.target", title: L("目标转速")),
-                PanelCardParam(id: "fan.min", title: L("最低转速")),
-                PanelCardParam(id: "fan.max", title: L("最高转速")),
-            ]
-        case "disk":
-            return [
-                PanelCardParam(id: "disk.bar", title: L("容量进度条")),
-                PanelCardParam(id: "disk.free", title: L("可用空间")),
-                PanelCardParam(id: "disk.physicalFree", title: L("直接剩余")),
-                PanelCardParam(id: "disk.purgeable", title: L("可释放空间")),
-                PanelCardParam(id: "disk.read", title: L("读取速率")),
-                PanelCardParam(id: "disk.write", title: L("写入速率")),
-                PanelCardParam(id: "disk.volumes", title: L("外接卷列表")),
-            ]
-        case "battery":
-            return [
-                PanelCardParam(id: "battery.bar", title: L("电量进度条")),
-                PanelCardParam(id: "battery.status", title: L("供电状态与充电器")),
-                PanelCardParam(id: "battery.pct", title: L("剩余电量")),
-                PanelCardParam(id: "battery.inputPower", title: L("输入功率")),
-                PanelCardParam(id: "battery.inputVoltage", title: L("输入电压")),
-                PanelCardParam(id: "battery.inputCurrent", title: L("输入电流")),
-                PanelCardParam(id: "battery.systemLoad", title: L("整机功耗")),
-                PanelCardParam(id: "battery.watt", title: L("电池功率")),
-                PanelCardParam(id: "battery.health", title: L("电池健康度")),
-                PanelCardParam(id: "battery.cycles", title: L("循环次数")),
-                PanelCardParam(id: "battery.temp", title: L("电池温度")),
-                PanelCardParam(id: "battery.capacity", title: L("最大容量")),
-            ]
-        default:
-            return []
+        let prefix = card + ":"
+        for line in spec.split(separator: "\n") where line.hasPrefix(prefix) {
+            return line.dropFirst(prefix.count).split(separator: "|").compactMap { entry in
+                let kv = entry.split(separator: "=", maxSplits: 1)
+                guard kv.count == 2 else { return nil }
+                return PanelCardParam(id: String(kv[0]), title: L10n.string(String(kv[1])))
+            }
         }
+        return []
     }
 }
 
@@ -235,7 +168,7 @@ struct MetricsPanel: View {
                 StagedDisclosure(isExpanded: !collapsed) {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(devices) { device in
-                            BluetoothDeviceRow(device: device)
+                            bluetoothDeviceRow(device)
                         }
                     }
                     .padding(.horizontal, 6)
@@ -292,36 +225,19 @@ struct MetricsPanel: View {
 
                 StagedDisclosure(isExpanded: !collapsed) {
                     VStack(alignment: .leading, spacing: 2) {
-                        MetricCardRows(
-                            card: id, value: value, heroColor: heroColor, snapshot: snapshot,
-                            coreKeys: model.coreKeys, cards: cards, hiddenMetrics: hiddenMetrics,
-                            matchedMetric: matchedMetric, metricNamespace: metricNamespace,
-                            onInspectMetric: onInspectMetric, onInspectProcesses: onInspectProcesses
-                        )
+                        metricCardRows(id, value: value, heroColor: heroColor)
                     }
                 }
             }
             .animation(PanelMotion.snappy(reduced: reduced), value: collapsed)
         }
     }
-}
-
-private struct MetricCardRows: View {
-    let card: String
-    let value: Double?
-    let heroColor: Color
-    let snapshot: PanelSnapshot?
-    let coreKeys: [String]
-    let cards: [String]
-    let hiddenMetrics: Set<String>
-    let matchedMetric: String?
-    let metricNamespace: Namespace.ID
-    let onInspectMetric: (String) -> Void
-    let onInspectProcesses: (ProcessSort) -> Void
 
     private func show(_ key: String) -> Bool { !hiddenMetrics.contains(key) }
 
-    var body: AnyView {
+    @inline(never)
+    private func metricCardRows(_ card: String, value: Double?, heroColor: Color) -> AnyView {
+        let coreKeys = model.coreKeys
         switch card {
         case "cpu":
             return AnyView(Group {
@@ -335,7 +251,7 @@ private struct MetricCardRows: View {
                             height: 4.5
                         )
                         .padding(.horizontal, 6)
-                        CPUSummaryStrip(system: sys, user: user, uptimeSeconds: OverviewExtras.systemUptimeSeconds())
+                        cpuSummaryStrip(system: sys, user: user, uptimeSeconds: OverviewExtras.systemUptimeSeconds())
                             .padding(.horizontal, 6)
                             .padding(.bottom, 2)
                     } else if let usage = value {
@@ -353,7 +269,11 @@ private struct MetricCardRows: View {
                    let l1 = snapshot?.values["cpu.load1"],
                    let l5 = snapshot?.values["cpu.load5"],
                    let l15 = snapshot?.values["cpu.load15"] {
-                    LoadAverageRow(l1: l1, l5: l5, l15: l15) {
+                    SummaryMetricRow(
+                        title: L("平均负载"),
+                        trailingText: String(format: "%.2f · %.2f · %.2f", l1, l5, l15),
+                        helpText: L("点击查看「%@」历史曲线", L("1 分钟负载"))
+                    ) {
                         onInspectMetric("cpu.load1")
                     }
                 }
@@ -370,7 +290,7 @@ private struct MetricCardRows: View {
                         .padding(.top, 4)
                 }
                 if show("cpu.processes") {
-                    OverviewDivider()
+                    overviewDivider()
                         .padding(.top, 4)
                     CardFooterActionRow(title: L("查看 CPU 占用排行"), icon: "list.bullet.indent") {
                         onInspectProcesses(.cpu)
@@ -414,7 +334,7 @@ private struct MetricCardRows: View {
                             height: 4.5
                         )
                         .padding(.horizontal, 6)
-                        MemoryLegendStrip()
+                        memoryLegendStrip()
                             .padding(.horizontal, 6)
                             .padding(.bottom, 2)
                     } else if let pct = value {
@@ -433,7 +353,12 @@ private struct MetricCardRows: View {
                 ])
                 if show("mem.pressure"), let pressure = snapshot?.values["mem.pressure"] {
                     let info = TickerMeta.pressureInfo(pressure)
-                    PressureMetricRow(label: info.label, color: info.color) {
+                    SummaryMetricRow(
+                        title: L("内存压力"),
+                        trailingText: info.label,
+                        pillColor: info.color,
+                        helpText: L("点击查看「内存压力」历史曲线")
+                    ) {
                         onInspectMetric("mem.pressure")
                     }
                 }
@@ -441,7 +366,7 @@ private struct MetricCardRows: View {
                     metricRow("swap.used", label: L("交换空间"), tint: .indigo)
                 }
                 if show("mem.processes") {
-                    OverviewDivider()
+                    overviewDivider()
                         .padding(.top, 2)
                     CardFooterActionRow(title: L("查看内存占用排行"), icon: "list.bullet.indent") {
                         onInspectProcesses(.memory)
@@ -487,7 +412,7 @@ private struct MetricCardRows: View {
                     ("power.total", "总计算功耗")
                 ])
                 if show("thermal.sensors") {
-                    OverviewDivider()
+                    overviewDivider()
                         .padding(.top, 2)
                     AllSensorsDisclosure(tick: Int((snapshot?.timestamp ?? 0) / 5))
                 }
@@ -535,7 +460,7 @@ private struct MetricCardRows: View {
                         .padding(.bottom, 3)
                 }
                 if show("battery.status"), let state = snapshot?.values["battery.state"] {
-                    BatteryStatusStrip(
+                    batteryStatusStrip(
                         state: Int(state.rounded()),
                         minutes: snapshot?.values["battery.time"],
                         adapterWatts: snapshot?.values["battery.adapter"]
@@ -601,7 +526,7 @@ private struct MetricCardRows: View {
     private func detailRows(_ metrics: [(key: String, label: String)]) -> some View {
         ForEach(metrics, id: \.key) { metric in
             if show(metric.key) {
-                detailRow(metric.key, label: L(metric.label))
+                detailRow(metric.key, label: L10n.string(metric.label))
             }
         }
     }

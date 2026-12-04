@@ -262,6 +262,7 @@ struct SettingsView: View {
 
     // MARK: General Tab
 
+    @inline(never)
     private var generalSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionCard(title: L("外观"), icon: "circle.lefthalf.filled") {
@@ -401,6 +402,7 @@ struct SettingsView: View {
 
     // MARK: Menu Bar Tab
 
+    @inline(never)
     @ViewBuilder
     private var menuSection: some View {
         let menuConfig = draft.previewMenuConfig()
@@ -537,6 +539,7 @@ struct SettingsView: View {
 
     // MARK: Panel Tab
 
+    @inline(never)
     @ViewBuilder
     private var panelSection: some View {
         sectionCard(title: L("自动关闭"), icon: "macwindow.badge.plus") {
@@ -660,6 +663,7 @@ struct SettingsView: View {
 
     // MARK: Sampling Tab
 
+    @inline(never)
     private var samplingSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionCard(title: L("采样预设"), icon: "leaf", subtitle: L("一键套用采集与刷新频率")) {
@@ -764,6 +768,7 @@ struct SettingsView: View {
         }
     }
 
+    @inline(never)
     private var portsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionCard(title: L("活动默认项"), icon: "waveform.path.ecg", subtitle: L("打开活动页时的默认视图，页内仍可随时切换")) {
@@ -834,6 +839,7 @@ struct SettingsView: View {
 
     // MARK: Alerts Tab
 
+    @inline(never)
     private var alertsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionCard(title: L("告警规则"), icon: "bell.badge", subtitle: L("越过阈值并持续达标时发送通知，支持冷却与恢复提醒")) {
@@ -852,11 +858,12 @@ struct SettingsView: View {
         EmptyStateView(
             icon: "wrench.and.screwdriver",
             title: L("配置文件格式异常"),
-            detail: draft.message.isEmpty ? L("无法解析当前 config.json，点击右下角恢复默认设置（原文件将自动备份为 .bak）。") : draft.message
+            detail: draft.message.isEmpty ? L("配置文件无法解析。可一键恢复默认设置，原文件会自动保留为 .bak 备份。") : draft.message
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    @inline(never)
     private var footerBar: some View {
         let errorText = [draft.runtimeIssue, draft.message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         let statusKey = "\(draft.dirty):\(draft.savedBanner):\(draft.repair):\(errorText)"
@@ -921,8 +928,8 @@ struct SettingsView: View {
         icon: String,
         subtitle: String? = nil,
         @ViewBuilder content: () -> Content
-    ) -> SettingsCard {
-        SettingsCard(title: title, icon: icon, subtitle: subtitle, body: AnyView(content()))
+    ) -> SurfaceCard {
+        makeSettingsSectionCard(title: title, icon: icon, subtitle: subtitle, bodyContent: AnyView(content()))
     }
 }
 
@@ -934,48 +941,25 @@ private struct PreviewHeightKey: PreferenceKey {
     }
 }
 
-private struct SettingsCard: View {
-    let title: String
-    let icon: String
-    let subtitle: String?
-    let bodyContent: AnyView
-
-    init(title: String, icon: String, subtitle: String?, body: AnyView) {
-        self.title = title
-        self.icon = icon
-        self.subtitle = subtitle
-        self.bodyContent = body
-    }
-
-    var body: some View {
-        SurfaceCard(padding: 11, cornerRadius: 10) {
-            VStack(alignment: .leading, spacing: 9) {
-                SettingsSectionHeader(title: title, icon: icon, subtitle: subtitle)
-                bodyContent
-            }
-        }
-    }
-}
-
-private struct SettingsSectionHeader: View {
-    let title: String
-    let icon: String
-    let subtitle: String?
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 7) {
-            SectionIconBadge(icon: icon, tint: .accentColor)
-            VStack(alignment: .leading, spacing: 1.5) {
-                Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
+@inline(never)
+private func makeSettingsSectionCard(title: String, icon: String, subtitle: String?, bodyContent: AnyView) -> SurfaceCard {
+    SurfaceCard(padding: 11, cornerRadius: 10) {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .center, spacing: 7) {
+                SectionIconBadge(icon: icon, tint: .accentColor)
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
                 }
             }
+            bodyContent
         }
     }
 }

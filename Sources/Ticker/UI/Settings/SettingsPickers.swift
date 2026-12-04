@@ -11,9 +11,9 @@ struct FontFamilyPicker: View {
     @State private var search = ""
     @State private var allFamilies: [String] = []
 
-    private static let curated = [
-        "SF Mono", "Menlo", "Monaco", "Helvetica Neue", "Avenir Next", "PingFang SC", "DIN Alternate"
-    ]
+    private static var curated: [String] {
+        "SF Mono|Menlo|Monaco|Helvetica Neue|Avenir Next|PingFang SC|DIN Alternate".split(separator: "|").map(String.init)
+    }
 
     private var presetValues: [String] {
         var list = ["System-Regular"] + Self.curated
@@ -69,11 +69,9 @@ struct ThresholdColorField: View {
     let onChange: (String) -> Void
 
     @State private var showPalette = false
-    private static let swatches = [
-        "#34C759", "#30D158", "#0A84FF", "#64D2FF",
-        "#FF9F0A", "#FFD60A", "#FF453A", "#BF5AF2",
-        "#FFFFFF", "#8E8E93"
-    ]
+    private static var swatches: [String] {
+        "#34C759 #30D158 #0A84FF #64D2FF #FF9F0A #FFD60A #FF453A #BF5AF2 #FFFFFF #8E8E93".split(separator: " ").map(String.init)
+    }
 
     var body: some View {
         let swatchColor = Color(hex: hex) ?? Color(hex: fallbackHex) ?? .accentColor

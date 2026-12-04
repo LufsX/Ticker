@@ -128,71 +128,71 @@ enum SamplingPreset: String, CaseIterable, Identifiable {
 @MainActor
 final class SettingsDraft: ObservableObject {
     private static let fieldSpecs = """
-    t:theme:外观
-    t:language:语言
-    t:hotkey:全局快捷键
+    t:theme
+    t:language
+    t:hotkey
     n:sampling.active:接电活跃
     n:sampling.onBattery:电池供电
     n:sampling.panelOpen:面板展开
     n:sampling.idle:空闲降频
     n:sampling.processes:进程列表
-    b:sampling.recordWhileLockedOnAC:接电时继续记录
-    b:sampling.recordWhileLockedOnBattery:电池供电时继续记录
-    t:menubar.font.name:默认字体
-    t:menubar.font.weight:默认字重
+    b:sampling.recordWhileLockedOnAC
+    b:sampling.recordWhileLockedOnBattery
+    t:menubar.font.name
+    t:menubar.font.weight
     n:menubar.font.size:默认字号
-    t:menubar.layout:排列方式
-    t:menubar.separator:分隔符
+    t:menubar.layout
+    t:menubar.separator
     n:menubar.leftPadding:左边距
     n:menubar.rightPadding:右边距
     n:menubar.itemSpacing:项目间距
-    b:menubar.hideWhenIdle:空闲时隐藏
-    b:menubar.runner.enabled:启用动态图标
-    t:menubar.runner.style:动画样式
-    t:menubar.runner.metric:驱动指标
-    t:menubar.runner.position:显示位置
+    b:menubar.hideWhenIdle
+    b:menubar.runner.enabled
+    t:menubar.runner.style
+    t:menubar.runner.metric
+    t:menubar.runner.position
     N:menubar.runner.minValue:起步阈值
     N:menubar.runner.maxValue:满速阈值
     N:menubar.runner.minSpeed:初始速度
     N:menubar.runner.maxSpeed:最终速度
-    B:menubar.runner.pauseBelowMin:低于起步时暂停
-    T:menubar.runner.customPath:自定义动画
-    T:menubar.runner.defaultAnimation:默认动作
-    T:menubar.runner.activeState:固定状态
-    c:menubar.runner.states:状态与图标
-    B:menubar.runner.template:自适应单色模板
-    t:menubar.runner.color:图标颜色
-    c:menubar.items:显示项目
-    c:menubar.thresholds:阈值与颜色
-    c:menubar.presets:自定义预设
+    B:menubar.runner.pauseBelowMin
+    T:menubar.runner.customPath
+    T:menubar.runner.defaultAnimation
+    T:menubar.runner.activeState
+    c:menubar.runner.states
+    B:menubar.runner.template
+    t:menubar.runner.color
+    c:menubar.items
+    c:menubar.thresholds
+    c:menubar.presets
     n:panel.width:面板宽度
     n:panel.height:面板高度
-    b:panel.closeOnClickOutside:点击弹窗外自动关闭
+    b:panel.closeOnClickOutside
     n:panel.autoCloseIdleSeconds:闲置自动关闭时间
-    c:panel.cards:卡片顺序
-    c:panel.hiddenCards:隐藏卡片
-    c:panel.hiddenMetrics:隐藏参数
-    c:panel.curveWindow:曲线窗口
-    b:panel.persistHistory:重启后保留历史
-    t:ports.defaultSubPage:默认子页
-    t:ports.processSort:进程排序
-    b:ports.groupProcesses:默认合并同名进程
+    c:panel.cards
+    c:panel.hiddenCards
+    c:panel.hiddenMetrics
+    c:panel.curveWindow
+    b:panel.persistHistory
+    t:ports.defaultSubPage
+    t:ports.processSort
+    b:ports.groupProcesses
     n:ports.processLimit:进程显示数量
     n:ports.refresh:端口列表
-    b:ports.showEstablished:已建立连接
-    b:ports.showListening:监听与绑定
-    b:ports.devOnly:仅开发服务
-    t:ports.transport:协议类型
-    b:ports.confirmBeforeKill:结束前确认
-    b:ports.gracefulFirst:优先优雅退出
-    c:ports.excludePorts:排除端口
-    c:alerts:告警规则
+    b:ports.showEstablished
+    b:ports.showListening
+    b:ports.devOnly
+    t:ports.transport
+    b:ports.confirmBeforeKill
+    b:ports.gracefulFirst
+    c:ports.excludePorts
+    c:alerts
     """
 
     private static var allFields: [ManagedField] {
         fieldSpecs.split(separator: "\n").compactMap { line in
             let parts = line.split(separator: ":", maxSplits: 2)
-            guard parts.count == 3 else { return nil }
+            guard parts.count >= 2 else { return nil }
             let kind: FieldKind
             switch parts[0] {
             case "t": kind = .text
@@ -204,7 +204,8 @@ final class SettingsDraft: ObservableObject {
             case "B": kind = .optionalToggle
             default: return nil
             }
-            return ManagedField(id: String(parts[1]), label: String(parts[2]), kind: kind)
+            let label = parts.count > 2 ? String(parts[2]) : ""
+            return ManagedField(id: String(parts[1]), label: label, kind: kind)
         }
     }
 
@@ -339,8 +340,7 @@ final class SettingsDraft: ObservableObject {
 
     func applyMenuPreset(_ preset: MenuBarPreset) {
         let menu = preset.makeMenu()
-        guard let encoded = try? JSONEncoder().encode(menu.items),
-              let items = try? JSONSerialization.jsonObject(with: encoded) else { return }
+        guard let items = try? ConfigFile.jsonObject(from: menu.items) else { return }
         var next = values
         next["menubar.items"] = items
         next["menubar.font.name"] = menu.font.name
@@ -374,8 +374,7 @@ final class SettingsDraft: ObservableObject {
             items: menu.items,
             runner: menu.runner
         )
-        guard let encoded = try? JSONEncoder().encode(preset),
-              let dict = try? JSONSerialization.jsonObject(with: encoded) as? [String: Any] else { return }
+        guard let dict = (try? ConfigFile.jsonObject(from: preset)) as? [String: Any] else { return }
         var list = savedMenuPresets
         if let idx = list.firstIndex(where: { ($0["name"] as? String) == name }) {
             list[idx] = dict
@@ -625,14 +624,14 @@ final class SettingsDraft: ObservableObject {
                     case .toggle, .optionalToggle: value = text == "true"
                     case .number:
                         guard let number = Double(text), number.isFinite else {
-                            throw ConfigFile.Problem(message: L("%@需要有效数字。", L(field.label)))
+                            throw ConfigFile.Problem(message: L("%@需要有效数字。", L10n.string(field.label)))
                         }
                         value = number
                     case .optionalNumber:
                         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                         if trimmed.isEmpty { remove(at: path, in: &object); continue }
                         guard let number = Double(trimmed), number.isFinite else {
-                            throw ConfigFile.Problem(message: L("%@需要有效数字。", L(field.label)))
+                            throw ConfigFile.Problem(message: L("%@需要有效数字。", L10n.string(field.label)))
                         }
                         value = number
                     case .collection: value = entry

@@ -40,7 +40,9 @@ struct MenuBarItemsEditor: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private typealias Entry = [String: Any]
-    private static let quickMetrics = ["cpu.usage", "gpu.usage", "mem.pct", "temp.cpu", "power.total", "net.up", "net.down", "battery.pct", "disk.free"]
+    private static var quickMetrics: [String] {
+        "cpu.usage gpu.usage mem.pct temp.cpu power.total net.up net.down battery.pct disk.free".split(separator: " ").map(String.init)
+    }
 
     private var rows: [Entry] { value as? [Entry] ?? [] }
 
@@ -168,12 +170,7 @@ struct MenuBarItemsEditor: View {
                         .zIndex(expandedID == rowID || dropTargetID == rowID ? 2 : 0)
                         .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.96)))
                         .draggable(rowID.uuidString) {
-                            Label(MetricFormat.label(currentRows[i]["metric"] as? String ?? "").name, systemImage: "line.3.horizontal")
-                                .font(.system(size: 12, weight: .medium))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-                                .scaleEffect(0.82)
+                            settingsDragPill(MetricFormat.label(currentRows[i]["metric"] as? String ?? "").name)
                         }
                         .dropDestination(for: String.self) { payloads, _ in
                             dropTargetID = nil
@@ -266,6 +263,7 @@ struct MenuBarItemsEditor: View {
         }
     }
 
+    @inline(never)
     private func networkPairConnector(at leadIndex: Int, rows list: [Entry]) -> some View {
         let paired = isNetworkPaired(at: leadIndex, in: list)
         return HStack(spacing: 6) {
@@ -310,6 +308,7 @@ struct MenuBarItemsEditor: View {
         return (row["sparkline"] as? Bool) == true ? .sparkline : .none
     }
 
+    @inline(never)
     private func itemCard(_ i: Int, id rowID: UUID, row: Entry, total: Int) -> some View {
         let key = row["metric"] as? String ?? ""
         let info = MetricFormat.label(key)
@@ -384,20 +383,8 @@ struct MenuBarItemsEditor: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 7)
 
-            StagedDisclosure(isExpanded: expanded) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Divider().opacity(0.5).padding(.horizontal, 9)
-                    itemInspector(i, row: row)
-                        .padding(10)
-                        .background(
-                            UnevenRoundedRectangle(
-                                topLeadingRadius: 0, bottomLeadingRadius: 9,
-                                bottomTrailingRadius: 9, topTrailingRadius: 0,
-                                style: .continuous
-                            )
-                            .fill(Color.primary.opacity(0.025))
-                        )
-                }
+            expandableCardDrawer(isExpanded: expanded) {
+                AnyView(itemInspector(i, row: row))
             }
         }
         .cardSurface(
@@ -408,6 +395,7 @@ struct MenuBarItemsEditor: View {
         )
     }
 
+    @inline(never)
     @ViewBuilder
     private func itemInspector(_ i: Int, row: Entry) -> some View {
         let key = row["metric"] as? String ?? ""

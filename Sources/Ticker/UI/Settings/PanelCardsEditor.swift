@@ -166,26 +166,14 @@ struct PanelCardsEditor: View {
                     .padding(.vertical, 6)
 
                     if !params.isEmpty {
-                        StagedDisclosure(isExpanded: expanded) {
-                            VStack(alignment: .leading, spacing: 0) {
-                                Divider().opacity(0.45).padding(.horizontal, 9)
-                                parameterDrawer(
-                                    cardID: id,
-                                    params: params,
-                                    hiddenMetrics: hiddenMetrics,
-                                    hiddenCount: hiddenCount,
-                                    cardVisible: visible
-                                )
-                                .padding(9)
-                                .background(
-                                    UnevenRoundedRectangle(
-                                        topLeadingRadius: 0, bottomLeadingRadius: 8,
-                                        bottomTrailingRadius: 8, topTrailingRadius: 0,
-                                        style: .continuous
-                                    )
-                                    .fill(Color.primary.opacity(0.025))
-                                )
-                            }
+                        expandableCardDrawer(isExpanded: expanded, radius: 8, padding: 9) {
+                            AnyView(parameterDrawer(
+                                cardID: id,
+                                params: params,
+                                hiddenMetrics: hiddenMetrics,
+                                hiddenCount: hiddenCount,
+                                cardVisible: visible
+                            ))
                         }
                     }
                 }
@@ -201,12 +189,7 @@ struct PanelCardsEditor: View {
                 )
                 .zIndex(expanded || dropTargetID == id ? 2 : 0)
                 .draggable(id) {
-                    Label(meta.title, systemImage: meta.icon)
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-                        .scaleEffect(0.82)
+                    settingsDragPill(meta.title, icon: meta.icon)
                 }
                 .dropDestination(for: String.self) { payloads, _ in
                     dropTargetID = nil
@@ -222,6 +205,7 @@ struct PanelCardsEditor: View {
         }
     }
 
+    @inline(never)
     @ViewBuilder
     private func parameterDrawer(
         cardID: String,

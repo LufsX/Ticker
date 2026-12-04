@@ -656,7 +656,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         case .settings:
             settings.releaseSavedValues()
             previewSamples.frame = ([:], [:])
-            MenuBarRunner.trimCache()
+            MenuBarRunner.trimCache(clearThumbnails: true)
         }
     }
 

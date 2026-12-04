@@ -54,98 +54,84 @@ struct CoreGridCanvas: View, Equatable {
     }
 }
 
-struct BatteryStatusStrip: View {
-    let state: Int
-    let minutes: Double?
-    var adapterWatts: Double? = nil
-
-    var body: some View {
-        let info: (text: String, color: Color) = {
-            switch state {
-            case 1: return (L("充电中"), .green)
-            case 2: return (L("电源供电"), .blue)
-            default: return (L("使用电池"), .orange)
-            }
-        }()
-        HStack(spacing: 6) {
-            StatusPill(text: info.text, color: info.color)
-            if let minutes, minutes > 0 {
-                let dur = L10n.duration(Int(minutes.rounded()) * 60)
-                Text(state == 1 ? L("预计 %@ 后充满", dur) : L("预计可用 %@", dur))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            Spacer(minLength: 4)
-            if let w = adapterWatts, w > 0 {
-                StatusPill(text: "\(Int(w.rounded()))W", color: .blue)
-            }
+@inline(never)
+func batteryStatusStrip(state: Int, minutes: Double?, adapterWatts: Double? = nil) -> some View {
+    let info: (text: String, color: Color) = {
+        switch state {
+        case 1: return (L("充电中"), .green)
+        case 2: return (L("电源供电"), .blue)
+        default: return (L("使用电池"), .orange)
         }
-        .padding(.vertical, 1)
-    }
-}
-
-struct LegendDot: View {
-    let color: Color
-    let text: String
-
-    var body: some View {
-        HStack(spacing: 3.5) {
-            Circle()
-                .fill(color)
-                .frame(width: 5.5, height: 5.5)
-            Text(text)
-                .font(.system(size: 10))
+    }()
+    return HStack(spacing: 6) {
+        StatusPill(text: info.text, color: info.color)
+        if let minutes, minutes > 0 {
+            let dur = L10n.duration(Int(minutes.rounded()) * 60)
+            Text(state == 1 ? L("预计 %@ 后充满", dur) : L("预计可用 %@", dur))
+                .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-                .lineLimit(1)
         }
+        Spacer(minLength: 4)
+        if let w = adapterWatts, w > 0 {
+            StatusPill(text: "\(Int(w.rounded()))W", color: .blue)
+        }
+    }
+    .padding(.vertical, 1)
+}
+
+@inline(never)
+private func legendDot(color: Color, text: String) -> some View {
+    HStack(spacing: 3.5) {
+        Circle()
+            .fill(color)
+            .frame(width: 5.5, height: 5.5)
+        Text(text)
+            .font(.system(size: 10))
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+            .lineLimit(1)
     }
 }
 
-struct CPUSummaryStrip: View {
-    let system: Double
-    let user: Double
-    let uptimeSeconds: Int
-
-    var body: some View {
-        HStack(spacing: 8) {
-            LegendDot(color: .red, text: "\(L("系统")) \(Int(system.rounded()))%")
-            LegendDot(color: .blue, text: "\(L("用户")) \(Int(user.rounded()))%")
-            Spacer(minLength: 4)
-            Text(L("运行 %@", L10n.duration(uptimeSeconds)))
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
-                .lineLimit(1)
-        }
-        .padding(.top, 1.5)
+@inline(never)
+func cpuSummaryStrip(system: Double, user: Double, uptimeSeconds: Int) -> some View {
+    HStack(spacing: 8) {
+        legendDot(color: .red, text: "\(L("系统")) \(Int(system.rounded()))%")
+        legendDot(color: .blue, text: "\(L("用户")) \(Int(user.rounded()))%")
+        Spacer(minLength: 4)
+        Text(L("运行 %@", L10n.duration(uptimeSeconds)))
+            .font(.system(size: 10))
+            .foregroundStyle(.tertiary)
+            .monospacedDigit()
+            .lineLimit(1)
     }
+    .padding(.top, 1.5)
 }
 
-struct MemoryLegendStrip: View {
-    var body: some View {
-        HStack(spacing: 8) {
-            LegendDot(color: .teal, text: L("应用"))
-            LegendDot(color: .orange, text: L("固定"))
-            LegendDot(color: .purple, text: L("压缩"))
-            Spacer(minLength: 0)
-        }
-        .padding(.top, 1.5)
+@inline(never)
+func memoryLegendStrip() -> some View {
+    HStack(spacing: 8) {
+        legendDot(color: .teal, text: L("应用"))
+        legendDot(color: .orange, text: L("固定"))
+        legendDot(color: .purple, text: L("压缩"))
+        Spacer(minLength: 0)
     }
+    .padding(.top, 1.5)
 }
 
-struct LoadAverageRow: View {
-    let l1: Double
-    let l5: Double
-    let l15: Double
+struct SummaryMetricRow: View {
+    let title: String
+    let trailingText: String
+    var pillColor: Color? = nil
+    let helpText: String
     let onTap: () -> Void
     @State private var hovered = false
 
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 6) {
-                Text(L("平均负载"))
+                Text(title)
                     .foregroundStyle(.secondary)
                 if hovered {
                     Image(systemName: "chart.xyaxis.line")
@@ -154,11 +140,15 @@ struct LoadAverageRow: View {
                         .transition(.opacity)
                 }
                 Spacer(minLength: 4)
-                Text(String(format: "%.2f · %.2f · %.2f", l1, l5, l15))
-                    .font(.system(size: 11.5))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let pillColor {
+                    StatusPill(text: trailingText, color: pillColor)
+                } else {
+                    Text(trailingText)
+                        .font(.system(size: 11.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 3.5)
@@ -171,7 +161,7 @@ struct LoadAverageRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(L("点击查看「%@」历史曲线", L("1 分钟负载")))
+        .help(helpText)
     }
 }
 
@@ -184,7 +174,7 @@ struct MountedVolumesStrip: View {
         VStack(alignment: .leading, spacing: 0) {
             StagedDisclosure(isExpanded: !volumes.isEmpty) {
                 VStack(alignment: .leading, spacing: 4) {
-                    OverviewDivider()
+                    overviewDivider()
                         .padding(.top, 2)
                     Text(L("外接卷"))
                         .font(.system(size: 10, weight: .medium))
@@ -385,30 +375,27 @@ struct AllSensorsDisclosure: View {
     }
 }
 
-struct BluetoothDeviceRow: View {
-    let device: BluetoothDeviceBattery
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: device.icon)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 15)
-            Text(device.name)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            HStack(spacing: 4) {
-                ForEach(Array(device.parts.enumerated()), id: \.offset) { _, part in
-                    let color: Color = part.percent <= 20 ? .red : (part.percent <= 40 ? .orange : .green)
-                    let text = part.label.map { "\($0) \(part.percent)%" } ?? "\(part.percent)%"
-                    StatusPill(text: text, color: color)
-                }
+@inline(never)
+func bluetoothDeviceRow(_ device: BluetoothDeviceBattery) -> some View {
+    HStack(spacing: 6) {
+        Image(systemName: device.icon)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(width: 15)
+        Text(device.name)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+        Spacer(minLength: 4)
+        HStack(spacing: 4) {
+            ForEach(Array(device.parts.enumerated()), id: \.offset) { _, part in
+                let color: Color = part.percent <= 20 ? .red : (part.percent <= 40 ? .orange : .green)
+                let text = part.label.map { "\($0) \(part.percent)%" } ?? "\(part.percent)%"
+                StatusPill(text: text, color: color)
             }
         }
-        .padding(.vertical, 2)
     }
+    .padding(.vertical, 2)
 }
 
 struct ActiveNetworkRow: View {
@@ -423,7 +410,7 @@ struct ActiveNetworkRow: View {
             StagedDisclosure(isExpanded: info != nil) {
                 if let info {
                     VStack(alignment: .leading, spacing: 0) {
-                        OverviewDivider()
+                        overviewDivider()
                             .padding(.top, 2)
                         HStack(spacing: 6) {
                             Text(info.interface)
@@ -499,14 +486,13 @@ struct ActiveNetworkRow: View {
     }
 }
 
-struct OverviewDivider: View {
-    var body: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.06))
-            .frame(height: 0.5)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-    }
+@inline(never)
+func overviewDivider() -> some View {
+    Rectangle()
+        .fill(Color.primary.opacity(0.06))
+        .frame(height: 0.5)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
 }
 
 struct CardFooterActionRow: View {
@@ -541,41 +527,6 @@ struct CardFooterActionRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-    }
-}
-
-struct PressureMetricRow: View {
-    let label: String
-    let color: Color
-    let onTap: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 6) {
-                Text(L("内存压力"))
-                    .foregroundStyle(.secondary)
-                if hovered {
-                    Image(systemName: "chart.xyaxis.line")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
-                        .transition(.opacity)
-                }
-                Spacer(minLength: 4)
-                StatusPill(text: label, color: color)
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3.5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
-            )
-            .animation(.easeOut(duration: 0.12), value: hovered)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .help(L("点击查看「内存压力」历史曲线"))
     }
 }
 

@@ -2,7 +2,22 @@ import Darwin
 import Foundation
 
 enum PortScanner {
-    private static let states = ["CLOSED", "LISTEN", "SYN_SENT", "SYN_RECEIVED", "ESTABLISHED", "CLOSE_WAIT", "FIN_WAIT_1", "CLOSING", "LAST_ACK", "FIN_WAIT_2", "TIME_WAIT"]
+    private static func tcpStateName(_ code: Int) -> String? {
+        switch code {
+        case 0: return "CLOSED"
+        case 1: return "LISTEN"
+        case 2: return "SYN_SENT"
+        case 3: return "SYN_RECEIVED"
+        case 4: return "ESTABLISHED"
+        case 5: return "CLOSE_WAIT"
+        case 6: return "FIN_WAIT_1"
+        case 7: return "CLOSING"
+        case 8: return "LAST_ACK"
+        case 9: return "FIN_WAIT_2"
+        case 10: return "TIME_WAIT"
+        default: return nil
+        }
+    }
 
     private struct ScanContext {
         var rows: [PortRow] = []
@@ -39,7 +54,7 @@ enum PortScanner {
             let localPort = Int(meta[7])
             let remotePort = Int(meta[8])
             let tcp = proto == IPPROTO_TCP
-            let state = tcp && PortScanner.states.indices.contains(stateCode) ? PortScanner.states[stateCode] : (remotePort == 0 ? "BOUND" : "CONNECTED")
+            let state = (tcp ? PortScanner.tcpStateName(stateCode) : nil) ?? (remotePort == 0 ? "BOUND" : "CONNECTED")
             let row = PortRow(pid: pid, start: start, uid: uid, name: statePtr.pointee.lastName, path: statePtr.pointee.lastPath, localAddress: str(2), localPort: localPort, remoteAddress: str(3), remotePort: remotePort, transport: tcp ? "TCP" : "UDP", state: state)
             if statePtr.pointee.seen.insert(row.id).inserted {
                 statePtr.pointee.rows.append(row)

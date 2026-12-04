@@ -62,6 +62,7 @@ struct ThresholdsEditor: View {
         }
     }
 
+    @inline(never)
     private func thresholdCard(metric: String, rule: Entry) -> some View {
         let warn = rule["warn"] as? Double ?? 0
         let crit = rule["crit"] as? Double ?? 0
@@ -461,141 +462,8 @@ struct AlertsEditor: View {
                 )
             } else {
                 ForEach(list.indices, id: \.self) { i in
-                    let row = list[i]
-                    let metric = row["metric"] as? String ?? "cpu.usage"
-                    let isPressure = metric == "mem.pressure"
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "bell.badge.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.orange)
-                            Text(summary(for: row))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .lineLimit(2)
-                            Spacer()
-                            Button(role: .destructive) { remove(at: i) } label: {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.red.opacity(0.8))
-                            }
-                            .buttonStyle(.plain)
-                            .help(L("删除规则"))
-                        }
-
-                        HStack(spacing: 6) {
-                            CategorizedMetricPicker(label: L("指标"), selection: Binding(
-                                get: { metric },
-                                set: { next in
-                                    mutate(at: i) { entry in
-                                        entry["metric"] = next
-                                        if next == "mem.pressure" {
-                                            entry["op"] = "=="
-                                            entry["value"] = "critical"
-                                        } else if entry["value"] is String {
-                                            entry["op"] = ">"
-                                            entry["value"] = 85.0
-                                        }
-                                    }
-                                }
-                            ))
-                            .labelsHidden()
-                            .frame(maxWidth: 165)
-
-                            Picker(L("条件"), selection: Binding(
-                                get: { row["op"] as? String ?? ">" },
-                                set: { op in mutate(at: i) { $0["op"] = op } }
-                            )) {
-                                ForEach([">", ">=", "==", "!=", "<=", "<"], id: \.self) { Text($0).tag($0) }
-                            }
-                            .labelsHidden()
-                            .frame(width: 62)
-
-                            if isPressure {
-                                Picker(L("等级"), selection: Binding(
-                                    get: { (row["value"] as? String)?.lowercased() ?? "critical" },
-                                    set: { level in mutate(at: i) { $0["value"] = level } }
-                                )) {
-                                    Text(L("正常")).tag("normal")
-                                    Text(L("警告")).tag("warning")
-                                    Text(L("严重")).tag("critical")
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.segmented)
-                            } else {
-                                TextField(L("触发值"), text: Binding(
-                                    get: {
-                                        if let num = row["value"] as? Double {
-                                            return num.rounded() == num ? String(Int(num)) : String(num)
-                                        }
-                                        return String(describing: row["value"] ?? "")
-                                    },
-                                    set: { text in
-                                        mutate(at: i) { $0["value"] = Double(text).map { $0 as Any } ?? text }
-                                    }
-                                ))
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 78)
-                                .monospacedDigit()
-                            }
-                            Spacer(minLength: 0)
-                        }
-
-                        HStack(spacing: 6) {
-                            Text(L("持续时间"))
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                            let durBinding = Binding<Double>(
-                                get: { row["for"] as? Double ?? 0 },
-                                set: { next in mutate(at: i) { $0["for"] = max(0, next) } }
-                            )
-                            DoubleTextField(placeholder: "0", value: durBinding, width: 58)
-                            Stepper("", value: durBinding, in: 0...3600, step: 5)
-                                .labelsHidden()
-                            Text(L("秒（0 表示立即触发）"))
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-
-                        HStack(spacing: 10) {
-                            HStack(spacing: 4) {
-                                Text(L("冷却"))
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                DoubleTextField(placeholder: "0", value: Binding(
-                                    get: { row["cooldown"] as? Double ?? 0 },
-                                    set: { next in
-                                        mutate(at: i) { entry in
-                                            let v = min(86400, max(0, next))
-                                            if v > 0 { entry["cooldown"] = v } else { entry.removeValue(forKey: "cooldown") }
-                                        }
-                                    }
-                                ), width: 50)
-                                Text(L("秒"))
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .help(L("持续满足条件时重复提醒的冷却秒数（0 表示仅提醒一次）"))
-
-                            Toggle(L("恢复通知"), isOn: Binding(
-                                get: { row["notifyRecovery"] as? Bool ?? false },
-                                set: { on in mutate(at: i) { if on { $0["notifyRecovery"] = true } else { $0.removeValue(forKey: "notifyRecovery") } } }
-                            ))
-                            .toggleStyle(.checkbox)
-                            .controlSize(.small)
-
-                            Toggle(L("提示音"), isOn: Binding(
-                                get: { row["sound"] as? Bool ?? false },
-                                set: { on in mutate(at: i) { if on { $0["sound"] = true } else { $0.removeValue(forKey: "sound") } } }
-                            ))
-                            .toggleStyle(.checkbox)
-                            .controlSize(.small)
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    .padding(9)
-                    .cardSurface(radius: 9, fill: Color(nsColor: .controlBackgroundColor).opacity(0.55), stroke: Color.primary.opacity(0.08))
-                    .id(ids[i])
+                    alertRuleCard(i, row: list[i])
+                        .id(ids[i])
                 }
             }
 
@@ -614,5 +482,141 @@ struct AlertsEditor: View {
         }
         .onAppear { if rowIDs.count != list.count { rowIDs = resolvedIDs(for: list.count) } }
         .onChange(of: list.count) { _, newCount in if rowIDs.count != newCount { rowIDs = resolvedIDs(for: newCount) } }
+    }
+
+    @inline(never)
+    private func alertRuleCard(_ i: Int, row: Entry) -> some View {
+        let metric = row["metric"] as? String ?? "cpu.usage"
+        let isPressure = metric == "mem.pressure"
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "bell.badge.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                Text(summary(for: row))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(2)
+                Spacer()
+                Button(role: .destructive) { remove(at: i) } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red.opacity(0.8))
+                }
+                .buttonStyle(.plain)
+                .help(L("删除规则"))
+            }
+
+            HStack(spacing: 6) {
+                CategorizedMetricPicker(label: L("指标"), selection: Binding(
+                    get: { metric },
+                    set: { next in
+                        mutate(at: i) { entry in
+                            entry["metric"] = next
+                            if next == "mem.pressure" {
+                                entry["op"] = "=="
+                                entry["value"] = "critical"
+                            } else if entry["value"] is String {
+                                entry["op"] = ">"
+                                entry["value"] = 85.0
+                            }
+                        }
+                    }
+                ))
+                .frame(maxWidth: 165)
+
+                Picker(L("条件"), selection: Binding(
+                    get: { row["op"] as? String ?? ">" },
+                    set: { op in mutate(at: i) { $0["op"] = op } }
+                )) {
+                    ForEach([">", ">=", "==", "!=", "<=", "<"], id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 62)
+
+                if isPressure {
+                    Picker(L("等级"), selection: Binding(
+                        get: { (row["value"] as? String)?.lowercased() ?? "critical" },
+                        set: { level in mutate(at: i) { $0["value"] = level } }
+                    )) {
+                        Text(L("正常")).tag("normal")
+                        Text(L("警告")).tag("warning")
+                        Text(L("严重")).tag("critical")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                } else {
+                    TextField(L("触发值"), text: Binding(
+                        get: {
+                            if let num = row["value"] as? Double {
+                                return num.rounded() == num ? String(Int(num)) : String(num)
+                            }
+                            return String(describing: row["value"] ?? "")
+                        },
+                        set: { text in
+                            mutate(at: i) { $0["value"] = Double(text).map { $0 as Any } ?? text }
+                        }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 78)
+                    .monospacedDigit()
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 6) {
+                Text(L("持续时间"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                let durBinding = Binding<Double>(
+                    get: { row["for"] as? Double ?? 0 },
+                    set: { next in mutate(at: i) { $0["for"] = max(0, next) } }
+                )
+                DoubleTextField(placeholder: "0", value: durBinding, width: 58)
+                Stepper("", value: durBinding, in: 0...3600, step: 5)
+                    .labelsHidden()
+                Text(L("秒（0 表示立即触发）"))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+
+            HStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    Text(L("冷却"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    DoubleTextField(placeholder: "0", value: Binding(
+                        get: { row["cooldown"] as? Double ?? 0 },
+                        set: { next in
+                            mutate(at: i) { entry in
+                                let v = min(86400, max(0, next))
+                                if v > 0 { entry["cooldown"] = v } else { entry.removeValue(forKey: "cooldown") }
+                            }
+                        }
+                    ), width: 50)
+                    Text(L("秒"))
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .help(L("持续满足条件时重复提醒的冷却秒数（0 表示仅提醒一次）"))
+
+                Toggle(L("恢复通知"), isOn: Binding(
+                    get: { row["notifyRecovery"] as? Bool ?? false },
+                    set: { on in mutate(at: i) { if on { $0["notifyRecovery"] = true } else { $0.removeValue(forKey: "notifyRecovery") } } }
+                ))
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+
+                Toggle(L("提示音"), isOn: Binding(
+                    get: { row["sound"] as? Bool ?? false },
+                    set: { on in mutate(at: i) { if on { $0["sound"] = true } else { $0.removeValue(forKey: "sound") } } }
+                ))
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(9)
+        .cardSurface(radius: 9, fill: Color(nsColor: .controlBackgroundColor).opacity(0.55), stroke: Color.primary.opacity(0.08))
     }
 }
