@@ -70,9 +70,63 @@ final class HotKeys {
 
     deinit { remove() }
 
+    // Compact pure-value Carbon keycode tables (stored in __TEXT,__const with zero pointer fixups)
+    private static let letterCodes: [UInt8] = [
+        0x00, 0x0B, 0x08, 0x02, 0x0E, 0x03, 0x05, 0x04, 0x22, 0x26, 0x28, 0x25, 0x2E,
+        0x2D, 0x1F, 0x23, 0x0C, 0x0F, 0x01, 0x11, 0x20, 0x09, 0x0D, 0x07, 0x10, 0x06
+    ]
+    private static let digitCodes: [UInt8] = [
+        0x1D, 0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19
+    ]
+    private static let fnCodes: [UInt8] = [
+        0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D,
+        0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A
+    ]
+
+    static func keyName(for code: UInt16) -> String? {
+        guard code <= 0xFF else { return nil }
+        let byte = UInt8(code)
+        if let idx = letterCodes.firstIndex(of: byte) {
+            return String(UnicodeScalar(UInt8(ascii: "a") + UInt8(idx)))
+        }
+        if let idx = digitCodes.firstIndex(of: byte) { return String(idx) }
+        if let idx = fnCodes.firstIndex(of: byte) { return "f\(idx + 1)" }
+        switch byte {
+        case 0x31: return "space"
+        case 0x24: return "return"
+        case 0x30: return "tab"
+        case 0x7B: return "left"
+        case 0x7C: return "right"
+        case 0x7E: return "up"
+        case 0x7D: return "down"
+        default: return nil
+        }
+    }
+
+    private static func keyCode(for token: String) -> UInt32? {
+        if token.utf8.count == 1, let c = token.utf8.first {
+            if c >= 97 && c <= 122 { return UInt32(letterCodes[Int(c - 97)]) }
+            if c >= 48 && c <= 57 { return UInt32(digitCodes[Int(c - 48)]) }
+        }
+        if token.hasPrefix("f"), let n = Int(token.dropFirst()), (1...20).contains(n) {
+            return UInt32(fnCodes[n - 1])
+        }
+        switch token {
+        case "space": return UInt32(kVK_Space)
+        case "return": return UInt32(kVK_Return)
+        case "tab": return UInt32(kVK_Tab)
+        case "escape": return UInt32(kVK_Escape)
+        case "left": return UInt32(kVK_LeftArrow)
+        case "right": return UInt32(kVK_RightArrow)
+        case "up": return UInt32(kVK_UpArrow)
+        case "down": return UInt32(kVK_DownArrow)
+        default: return nil
+        }
+    }
+
     static func parse(_ spec: String) -> (UInt32, UInt32)? {
         let parts = spec.lowercased().components(separatedBy: "+").map { $0.trimmingCharacters(in: .whitespaces) }
-        guard parts.count >= 2, let last = parts.last, let key = keys[last] else { return nil }
+        guard parts.count >= 2, let last = parts.last, let key = keyCode(for: last) else { return nil }
         var modifiers = 0
         for part in parts.dropLast() {
             switch part {
@@ -83,25 +137,6 @@ final class HotKeys {
             default: return nil
             }
         }
-        return (UInt32(key), UInt32(modifiers))
+        return (key, UInt32(modifiers))
     }
-
-    private static let keys = [
-        "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D,
-        "e": kVK_ANSI_E, "f": kVK_ANSI_F, "g": kVK_ANSI_G, "h": kVK_ANSI_H,
-        "i": kVK_ANSI_I, "j": kVK_ANSI_J, "k": kVK_ANSI_K, "l": kVK_ANSI_L,
-        "m": kVK_ANSI_M, "n": kVK_ANSI_N, "o": kVK_ANSI_O, "p": kVK_ANSI_P,
-        "q": kVK_ANSI_Q, "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T,
-        "u": kVK_ANSI_U, "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X,
-        "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "0": kVK_ANSI_0, "1": kVK_ANSI_1,
-        "2": kVK_ANSI_2, "3": kVK_ANSI_3, "4": kVK_ANSI_4, "5": kVK_ANSI_5,
-        "6": kVK_ANSI_6, "7": kVK_ANSI_7, "8": kVK_ANSI_8, "9": kVK_ANSI_9,
-        "f1": kVK_F1, "f2": kVK_F2, "f3": kVK_F3, "f4": kVK_F4,
-        "f5": kVK_F5, "f6": kVK_F6, "f7": kVK_F7, "f8": kVK_F8,
-        "f9": kVK_F9, "f10": kVK_F10, "f11": kVK_F11, "f12": kVK_F12,
-        "f13": kVK_F13, "f14": kVK_F14, "f15": kVK_F15, "f16": kVK_F16,
-        "f17": kVK_F17, "f18": kVK_F18, "f19": kVK_F19, "f20": kVK_F20,
-        "space": kVK_Space, "return": kVK_Return, "tab": kVK_Tab, "escape": kVK_Escape,
-        "left": kVK_LeftArrow, "right": kVK_RightArrow, "up": kVK_UpArrow, "down": kVK_DownArrow,
-    ]
 }

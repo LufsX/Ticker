@@ -43,7 +43,7 @@ struct MenuDSL {
                         let number = token == .low ? low : token == .high ? high : value
                         let formatted = number == value ? current : format(number)
                         // A shared {u} denotes the current scale, including in "{min}–{max} {u}".
-                        if explicitUnit, formatted.1 != current.1, let factor = MenuDSL.byteScale[current.1] {
+                        if explicitUnit, formatted.1 != current.1, let factor = MenuDSL.scaleForUnit(current.1) {
                             text += String(format: "%.*f", factor == 1 ? 0 : 1, number / factor)
                         } else { text += formatted.0 }
                         if implicitRateUnit { text += " " + formatted.1 }
@@ -95,9 +95,16 @@ struct MenuDSL {
         return Int((min(1, max(0, fraction)) * 100).rounded())
     }
 
-    private static let byteScale: [String: Double] = ["K/s": 1e3, "M/s": 1e6, "G/s": 1e9, "T/s": 1e12,
-                                                      "B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12,
-                                                      "B/s": 1, "KB/s": 1e3, "MB/s": 1e6, "GB/s": 1e9, "TB/s": 1e12]
+    private static func scaleForUnit(_ u: String) -> Double? {
+        switch u {
+        case "B", "B/s": return 1
+        case "K/s", "KB", "KB/s": return 1e3
+        case "M/s", "MB", "MB/s": return 1e6
+        case "G/s", "GB", "GB/s": return 1e9
+        case "T/s", "TB", "TB/s": return 1e12
+        default: return nil
+        }
+    }
     private enum RunnerColorMode {
         case threshold
         case system

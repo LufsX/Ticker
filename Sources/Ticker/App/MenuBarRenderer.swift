@@ -13,25 +13,25 @@ extension MenuBarFontWeight {
         }
     }
 
-    fileprivate var appKitWeight: Int {
+    fileprivate var ctWeight: CGFloat {
         switch self {
-        case .light: return 3
-        case .regular: return 5
-        case .medium: return 6
-        case .semibold: return 8
-        case .bold: return 9
-        case .heavy: return 10
+        case .light: return -0.4
+        case .regular: return 0.0
+        case .medium: return 0.23
+        case .semibold: return 0.3
+        case .bold: return 0.4
+        case .heavy: return 0.56
         }
     }
 
-    fileprivate var styleHints: [String] {
+    fileprivate var styleHintList: StaticString {
         switch self {
-        case .light: return ["light"]
-        case .regular: return ["regular", "book", "roman"]
-        case .medium: return ["medium"]
-        case .semibold: return ["semibold", "demibold", "demi bold", "demi"]
-        case .bold: return ["bold"]
-        case .heavy: return ["heavy", "extrabold", "black"]
+        case .light: return "light"
+        case .regular: return "regular|book|roman"
+        case .medium: return "medium"
+        case .semibold: return "semibold|demibold|demi bold|demi"
+        case .bold: return "bold"
+        case .heavy: return "heavy|extrabold|black"
         }
     }
 }
@@ -72,31 +72,37 @@ final class MenuBarRenderer {
         guard runnerConfig != nil else { return max(12, metricsWidth) }
         return columns.isEmpty ? runnerWidth : runnerWidth + runnerGap + metricsWidth
     }
-    private struct Face: Hashable {
-        let name: String
-        let weight: MenuBarFontWeight
-    }
-
     private static func faceName(_ name: String, weight: MenuBarFontWeight, size: CGFloat) -> String {
-        let fm = NSFontManager.shared
-        let family = NSFont(name: name, size: size)?.familyName ?? name
-        if let members = fm.availableMembers(ofFontFamily: family), !members.isEmpty {
-            let upright = members.filter { member in
-                guard let traits = member[3] as? UInt else { return true }
-                let mask = NSFontTraitMask(rawValue: traits)
-                return !mask.contains(.italicFontMask) && !mask.contains(.condensedFontMask)
+        let baseFont = CTFontCreateWithName(name as CFString, size, nil)
+        let family = (CTFontCopyFamilyName(baseFont) as String?) ?? name
+        let query = CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute: family] as CFDictionary)
+        let mandatory = NSSet(object: kCTFontFamilyNameAttribute) as CFSet
+        if let matches = CTFontDescriptorCreateMatchingFontDescriptors(query, mandatory) as? [CTFontDescriptor],
+           !matches.isEmpty {
+            let upright = matches.filter { desc in
+                guard let traits = CTFontDescriptorCopyAttribute(desc, kCTFontTraitsAttribute) as? NSDictionary,
+                      let symRaw = (traits[kCTFontSymbolicTrait] as? NSNumber)?.uint32Value else { return true }
+                let sym = CTFontSymbolicTraits(rawValue: symRaw)
+                return !sym.contains(.traitItalic) && !sym.contains(.traitCondensed)
             }
-            let pool = upright.isEmpty ? members : upright
-            let target = weight.appKitWeight
-            let hints = weight.styleHints
-            func score(_ member: [Any]) -> (Int, Int, Int) {
-                let w = (member[2] as? Int) ?? 5
-                let style = ((member[1] as? String) ?? "").lowercased()
-                let hintRank = hints.contains { style == $0 } ? 0 : (hints.contains { style.contains($0) } ? 1 : 2)
-                return (abs(w - target), hintRank, abs(w - 5))
+            let pool = upright.isEmpty ? matches : upright
+            let target = weight.ctWeight
+            let hints = weight.styleHintList
+            var bestDesc: CTFontDescriptor?
+            var bestScore = (Int.max, Int.max, Int.max)
+            for desc in pool {
+                let traits = CTFontDescriptorCopyAttribute(desc, kCTFontTraitsAttribute) as? NSDictionary
+                let w = CGFloat((traits?[kCTFontWeightTrait] as? NSNumber)?.doubleValue ?? 0)
+                let style = ((CTFontDescriptorCopyAttribute(desc, kCTFontStyleNameAttribute) as? String) ?? "").lowercased()
+                let exact = tickerInDelimitedSet(style, hints, separator: 124)
+                let hintRank = exact ? 0 : (style.contains("bold") && (weight == .bold || weight == .semibold || weight == .heavy) ? 1 : 2)
+                let s = (Int((abs(w - target) * 1000).rounded()), hintRank, Int((abs(w) * 1000).rounded()))
+                if s < bestScore {
+                    bestScore = s
+                    bestDesc = desc
+                }
             }
-            if let best = pool.min(by: { score($0) < score($1) }),
-               let psName = best[0] as? String {
+            if let bestDesc, let psName = CTFontDescriptorCopyAttribute(bestDesc, kCTFontNameAttribute) as? String {
                 return psName
             }
         }
@@ -106,7 +112,7 @@ final class MenuBarRenderer {
     init(_ config: Config.Menu) {
         let defaultWeight = config.font.resolvedWeight
         let hasGlobalWeight = config.font.weight != nil
-        var faces: [Face: String] = [:]
+        var faces: [(name: String, weight: MenuBarFontWeight, face: String)] = []
         func font(_ name: String, _ size: CGFloat, weight: MenuBarFontWeight, explicitWeight: Bool) -> NSFont {
             switch name {
             case "System-Regular", "System-Bold", "System":
@@ -114,19 +120,20 @@ final class MenuBarRenderer {
             case "SF Mono":
                 return .monospacedSystemFont(ofSize: size, weight: weight.nsWeight)
             default:
-                if !explicitWeight, let exact = NSFont(name: name, size: size) {
-                    return exact
+                if (!explicitWeight || weight == .regular), let exact = NSFont(name: name, size: size) {
+                    let sym = CTFontGetSymbolicTraits(exact)
+                    if !explicitWeight || (!sym.contains(.traitBold) && !sym.contains(.traitItalic)) {
+                        return exact
+                    }
                 }
-                let key = Face(name: name, weight: weight)
                 let face: String
-                if let cached = faces[key] {
+                if let cached = faces.first(where: { $0.name == name && $0.weight == weight })?.face {
                     face = cached
                 } else {
                     face = Self.faceName(name, weight: weight, size: size)
-                    faces[key] = face
+                    faces.append((name, weight, face))
                 }
                 return NSFont(name: face, size: size)
-                    ?? NSFontManager.shared.font(withFamily: name, traits: [], weight: weight.appKitWeight, size: size)
                     ?? .monospacedDigitSystemFont(ofSize: size, weight: weight.nsWeight)
             }
         }
@@ -213,6 +220,9 @@ final class MenuBarRenderer {
         metricsWidth = layout.reduce(0) { $0 + $1.width } + CGFloat(max(0, layout.count - 1)) * gap
     }
 
+    var activeRunnerConfig: Config.Menu.Runner? { runnerConfig }
+    var activeRunnerAsset: MenuBarRunner.CustomAsset? { runnerAsset }
+
     @discardableResult
     func refreshCustomAsset() -> Bool {
         guard let runnerConfig, runnerConfig.style == RunnerStyle.custom.rawValue else { return false }
@@ -228,11 +238,33 @@ final class MenuBarRenderer {
                       width: runnerWidth, height: MenuBarRunner.height)
     }
 
+    private static func setFillRGB(_ rgb: UInt32?, in context: CGContext, alpha: CGFloat = 1) {
+        if let rgb {
+            context.setFillColor(CGColor(srgbRed: CGFloat(rgb >> 16) / 255,
+                                         green: CGFloat((rgb >> 8) & 255) / 255,
+                                         blue: CGFloat(rgb & 255) / 255,
+                                         alpha: alpha))
+        } else {
+            (alpha < 1 ? NSColor.labelColor.withAlphaComponent(alpha) : NSColor.labelColor).setFill()
+        }
+    }
+
+    private static func setStrokeRGB(_ rgb: UInt32?, in context: CGContext, alpha: CGFloat = 1) {
+        if let rgb {
+            context.setStrokeColor(CGColor(srgbRed: CGFloat(rgb >> 16) / 255,
+                                           green: CGFloat((rgb >> 8) & 255) / 255,
+                                           blue: CGFloat(rgb & 255) / 255,
+                                           alpha: alpha))
+        } else {
+            (alpha < 1 ? NSColor.labelColor.withAlphaComponent(alpha) : NSColor.labelColor).setStroke()
+        }
+    }
+
     func draw(_ segments: [MenuBarSegment], scale: CGFloat, runnerFrame: Int = 0, runnerRGB: UInt32? = nil,
-              dirtyRect: CGRect? = nil) {
+              dirtyRect: CGRect? = nil, includeRunner: Bool = true) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let bounds = runnerBounds
-        if let runner = runnerConfig, dirtyRect?.intersects(bounds) != false {
+        if includeRunner, let runner = runnerConfig, dirtyRect?.intersects(bounds) != false {
             let color = runnerRGB.map {
                 NSColor(srgbRed: CGFloat($0 >> 16) / 255, green: CGFloat(($0 >> 8) & 255) / 255, blue: CGFloat($0 & 255) / 255, alpha: 1)
             } ?? .labelColor
@@ -244,13 +276,13 @@ final class MenuBarRenderer {
             }
         }
         context.textMatrix = .identity
-        func draw(_ string: String, slot: Int = 0, font: NSFont, color: NSColor, x: CGFloat, midY: CGFloat, room: CGFloat, leading: Bool = false) {
+        func drawText(_ string: String, slot: Int = 0, font: NSFont, rgb: UInt32?, x: CGFloat, midY: CGFloat, room: CGFloat, leading: Bool = false) {
             guard !string.isEmpty else { return }
             let run = glyphs(string, font: font, slot: slot)
             let fit = min(1, room / max(1, run.width))
             let left = leading ? x : x + ((room - run.width * fit) / 2).rounded()
             let baseline = ((midY - (font.ascender + font.descender) / 2) * scale).rounded() / scale
-            color.setFill()
+            Self.setFillRGB(rgb, in: context)
             if fit < 1 {
                 context.saveGState()
                 context.translateBy(x: left, y: baseline)
@@ -264,47 +296,55 @@ final class MenuBarRenderer {
             }
         }
         var x: CGFloat = runnerConfig != nil && runnerPosition == .leading ? runnerWidth + runnerGap : 0
-        if columns.isEmpty && runnerConfig == nil { draw("—", font: labelFont, color: .labelColor, x: 0, midY: 11, room: width) }
+        if columns.isEmpty && runnerConfig == nil { drawText("—", font: labelFont, rgb: nil, x: 0, midY: 11, room: width) }
         for (index, col) in columns.enumerated() {
             if index > 0 {
                 if separator == "|" {
-                    NSColor.labelColor.withAlphaComponent(0.75).setFill()
+                    Self.setFillRGB(nil, in: context, alpha: 0.75)
                     context.fill(CGRect(x: x + floor(gap / 2), y: 3, width: 1 / scale, height: 16))
-                } else { draw(separator, font: labelFont, color: .labelColor, x: x, midY: 11, room: gap) }
+                } else { drawText(separator, font: labelFont, rgb: nil, x: x, midY: 11, room: gap) }
                 x += gap
             }
             for (line, row) in col.rows.enumerated() where segments.indices.contains(row.index) {
                 let segment = segments[row.index]
-                let color = segment.rgb.map { NSColor(srgbRed: CGFloat($0 >> 16) / 255, green: CGFloat(($0 >> 8) & 255) / 255, blue: CGFloat($0 & 255) / 255, alpha: 1) } ?? .labelColor
                 let paired = col.rows.count == 2
                 let midY: CGFloat = paired ? (line == 0 ? 16 : 6) : col.caption == nil ? 11 : 15
                 let textX = x + col.leadingInset
                 let textWidth = col.width - col.leadingInset - row.graphWidth
-                draw(segment.text, slot: row.index + 1, font: row.font, color: color, x: textX, midY: midY, room: textWidth, leading: paired)
+                drawText(segment.text, slot: row.index + 1, font: row.font, rgb: segment.rgb, x: textX, midY: midY, room: textWidth, leading: paired)
                 let graphX = textX + textWidth
                 switch row.graph {
                 case .none: break
                 case .sparkline:
                     if segment.heights.count >= 2 {
-                        let path = NSBezierPath()
+                        context.saveGState()
+                        context.setLineWidth(1)
+                        Self.setStrokeRGB(segment.rgb, in: context)
+                        let denom = CGFloat(segment.heights.count - 1)
+                        let yScale: CGFloat = row.stacked ? 0.7 : 1
                         for (i, h) in segment.heights.enumerated() {
-                            let p = NSPoint(x: graphX + 1 + CGFloat(i) * (row.graphWidth - 2) / CGFloat(segment.heights.count - 1), y: midY + CGFloat(h - 5) * (row.stacked ? 0.7 : 1))
-                            if i == 0 { path.move(to: p) } else { path.line(to: p) }
+                            let p = CGPoint(x: graphX + 1 + CGFloat(i) * (row.graphWidth - 2) / denom,
+                                            y: midY + CGFloat(h - 5) * yScale)
+                            if i == 0 { context.move(to: p) } else { context.addLine(to: p) }
                         }
-                        color.setStroke(); path.stroke()
+                        context.strokePath()
+                        context.restoreGState()
                     }
                 case .bar:
                     let barW: CGFloat = 3.5
                     let barH: CGFloat = paired ? 7 : (col.caption != nil ? 10.5 : 13)
+                    let radius = barW / 2
                     let rect = CGRect(x: graphX + 2.5, y: midY - barH / 2, width: barW, height: barH)
-                    color.withAlphaComponent(0.22).setFill()
-                    NSBezierPath(roundedRect: rect, xRadius: barW / 2, yRadius: barW / 2).fill()
+                    Self.setFillRGB(segment.rgb, in: context, alpha: 0.22)
+                    context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                    context.fillPath()
                     let frac = CGFloat(min(100, max(0, segment.level))) / 100
                     let fillH = frac > 0 ? max(barW, barH * frac) : 0
                     if fillH > 0 {
-                        color.setFill()
-                        NSBezierPath(roundedRect: CGRect(x: rect.minX, y: rect.minY, width: barW, height: fillH),
-                                     xRadius: barW / 2, yRadius: barW / 2).fill()
+                        Self.setFillRGB(segment.rgb, in: context)
+                        let fillRect = CGRect(x: rect.minX, y: rect.minY, width: barW, height: fillH)
+                        context.addPath(CGPath(roundedRect: fillRect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                        context.fillPath()
                     }
                 case .ring:
                     let diameter: CGFloat = paired ? 7.5 : (col.caption != nil ? 9.5 : 11.5)
@@ -314,12 +354,12 @@ final class MenuBarRenderer {
                     context.saveGState()
                     context.setLineWidth(lineW)
                     context.setLineCap(.round)
-                    color.withAlphaComponent(0.22).setStroke()
+                    Self.setStrokeRGB(segment.rgb, in: context, alpha: 0.22)
                     context.addArc(center: center, radius: radius - lineW / 2, startAngle: 0, endAngle: .pi * 2, clockwise: false)
                     context.strokePath()
                     let frac = CGFloat(min(100, max(0, segment.level))) / 100
                     if frac > 0 {
-                        color.setStroke()
+                        Self.setStrokeRGB(segment.rgb, in: context)
                         let start = CGFloat.pi / 2
                         context.addArc(center: center, radius: radius - lineW / 2,
                                        startAngle: start, endAngle: start - .pi * 2 * frac, clockwise: true)
@@ -328,7 +368,7 @@ final class MenuBarRenderer {
                     context.restoreGState()
                 }
             }
-            if let label = col.caption { draw(label, slot: -index-1, font: col.captionFont, color: .labelColor, x: x, midY: 4.5, room: col.width) }
+            if let label = col.caption { drawText(label, slot: -index-1, font: col.captionFont, rgb: nil, x: x, midY: 4.5, room: col.width) }
             x += col.width
         }
     }

@@ -1,18 +1,105 @@
 import AppKit
 
 /// Draw inside a child view so updating readings never triggers menu bar relayout,
+/// render animated runner frames on a dedicated CALayer so frame steps never redraw text,
 /// and intercept pointer clicks directly so NSStatusBarButtonCell does not paint a
 /// white/translucent selection bezel around the status item on click.
 private final class StatusDrawingView: NSView {
+    private struct RunnerCacheKey: Equatable {
+        let config: Config.Menu.Runner
+        let appearance: NSAppearance.Name
+        let scale: CGFloat
+        let rgb: UInt32?
+        let firstAssetFrame: ObjectIdentifier?
+    }
+
     var leftPadding: CGFloat = 0
     var renderer = MenuBarRenderer(Config.Menu())
     var segments: [MenuBarSegment] = []
     var runnerFrame = 0
     var runnerRGB: UInt32?
     var placeholder: String?
-    var scale: CGFloat = 1
+    var scale: CGFloat = 2
     var onPrimaryClick: (() -> Void)?
     var onContextClick: (() -> Void)?
+
+    private let runnerLayer: CALayer = {
+        let l = CALayer()
+        l.contentsGravity = .resize
+        let null = NSNull()
+        l.actions = ["contents": null, "bounds": null, "position": null, "frame": null, "hidden": null, "contentsScale": null]
+        l.isHidden = true
+        return l
+    }()
+    private var runnerFrames: [CGImage] = []
+    private var runnerCacheKey: RunnerCacheKey?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.addSublayer(runnerLayer)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        layoutRunnerLayer()
+    }
+
+    private func layoutRunnerLayer() {
+        guard placeholder == nil, renderer.activeRunnerConfig != nil else {
+            if !runnerLayer.isHidden { runnerLayer.isHidden = true }
+            return
+        }
+        let rb = renderer.runnerBounds
+        let yBase = (bounds.height - MenuBarRenderer.barHeight) / 2
+        let y = (layer?.isGeometryFlipped == true) ? bounds.height - (yBase + rb.maxY) : (yBase + rb.minY)
+        let targetFrame = CGRect(x: leftPadding + rb.minX, y: y, width: rb.width, height: rb.height)
+        if runnerLayer.frame != targetFrame { runnerLayer.frame = targetFrame }
+        if runnerLayer.contentsScale != scale { runnerLayer.contentsScale = scale }
+        if runnerLayer.isHidden && !runnerFrames.isEmpty { runnerLayer.isHidden = false }
+    }
+
+    func syncRunnerSprites(appearance: NSAppearance) {
+        guard placeholder == nil, let config = renderer.activeRunnerConfig else {
+            runnerLayer.isHidden = true
+            runnerLayer.contents = nil
+            runnerFrames = []
+            runnerCacheKey = nil
+            return
+        }
+        let asset = renderer.activeRunnerAsset
+        let key = RunnerCacheKey(
+            config: config,
+            appearance: appearance.name,
+            scale: scale,
+            rgb: runnerRGB,
+            firstAssetFrame: asset?.frames.first.map { ObjectIdentifier($0) }
+        )
+        if runnerCacheKey != key {
+            runnerCacheKey = key
+            runnerFrames = MenuBarRunner.renderFrames(config: config, asset: asset, scale: scale,
+                                                      appearance: appearance, rgb: runnerRGB)
+            applyRunnerFrame()
+        }
+        layoutRunnerLayer()
+    }
+
+    func setRunnerFrame(_ frame: Int) {
+        guard runnerFrame != frame else { return }
+        runnerFrame = frame
+        applyRunnerFrame()
+    }
+
+    private func applyRunnerFrame() {
+        guard placeholder == nil, !runnerFrames.isEmpty else {
+            runnerLayer.isHidden = true
+            return
+        }
+        runnerLayer.contents = runnerFrames[abs(runnerFrame) % runnerFrames.count]
+        if runnerLayer.isHidden { runnerLayer.isHidden = false }
+    }
 
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control) {
@@ -36,7 +123,8 @@ private final class StatusDrawingView: NSView {
             (placeholder as NSString).draw(at: .zero, withAttributes: [.foregroundColor: NSColor.labelColor])
         } else {
             renderer.draw(segments, scale: scale, runnerFrame: runnerFrame, runnerRGB: runnerRGB,
-                          dirtyRect: dirtyRect.offsetBy(dx: -leftPadding, dy: -(bounds.height - height) / 2))
+                          dirtyRect: dirtyRect.offsetBy(dx: -leftPadding, dy: -(bounds.height - height) / 2),
+                          includeRunner: false)
         }
     }
 }
@@ -161,10 +249,8 @@ final class StatusItem: NSObject {
     }
 
     func updateRunnerFrame(_ frame: Int) {
-        guard !wasHidden, drawing.placeholder == nil, drawing.runnerFrame != frame else { return }
-        drawing.runnerFrame = frame
-        drawing.setNeedsDisplay(drawing.renderer.runnerBounds.offsetBy(dx: drawing.leftPadding,
-            dy: (drawing.bounds.height - MenuBarRenderer.barHeight) / 2))
+        guard !wasHidden, drawing.placeholder == nil else { return }
+        drawing.setRunnerFrame(frame)
     }
 
     private func refresh() {
@@ -176,17 +262,31 @@ final class StatusItem: NSObject {
         let changed = !hidden && dsl.updateSegments(&drawing.segments, values: values, trends: trends)
         let nextRunnerRGB = hidden ? nil : dsl.runnerRGB(values: values)
         let runnerColorChanged = drawing.runnerRGB != nextRunnerRGB
-        let assetChanged = !hidden && drawing.renderer.refreshCustomAsset()
+        let assetChanged = !hidden && drawing.renderer.activeRunnerConfig?.style == RunnerStyle.custom.rawValue
+            && drawing.renderer.activeRunnerAsset == nil && drawing.renderer.refreshCustomAsset()
         guard assetChanged || changed || runnerColorChanged || environment != env || wasHidden != hidden else { return }
+        let needsTextRedraw = changed || environment != env || wasHidden != hidden
         environment = env
         drawing.scale = scale
         drawing.runnerRGB = nextRunnerRGB
         drawing.placeholder = hidden ? "·" : drawing.renderer.width * scale > 16384 ? "—" : nil
+        drawing.syncRunnerSprites(appearance: appearance)
         let length = (drawing.placeholder == nil ? drawing.renderer.width : 12) + horizontalPadding
         if item.length != length { item.length = length }
         wasHidden = hidden
-        drawing.needsDisplay = true
-        button.setAccessibilityValue(hidden ? "Idle" : drawing.segments.map { $0.text }.joined(separator: " "))
+        if needsTextRedraw {
+            drawing.needsDisplay = true
+            if hidden {
+                button.setAccessibilityValue("Idle")
+            } else {
+                var a11y = ""
+                for (idx, seg) in drawing.segments.enumerated() {
+                    if idx > 0 { a11y += " " }
+                    a11y += seg.text
+                }
+                button.setAccessibilityValue(a11y)
+            }
+        }
     }
 
     /// Both the primary click and global hotkey reveal the metrics before anchoring the popover.
