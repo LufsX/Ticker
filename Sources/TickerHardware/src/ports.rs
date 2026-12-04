@@ -327,10 +327,25 @@ fn c_bytes_len(bytes: &[c_char]) -> usize {
         .unwrap_or(bytes.len())
 }
 
+#[derive(Clone, Copy)]
+struct PendingSocket {
+    fd: i32,
+    family: c_int,
+    protocol: c_int,
+    state: c_int,
+    local_port: u16,
+    remote_port: u16,
+    local_len: u8,
+    remote_len: u8,
+    local_buf: [u8; ADDRESS_SIZE],
+    remote_buf: [u8; ADDRESS_SIZE],
+}
+
 fn scan_pid(
     pid: Pid,
     uid: Uid,
     fds: &mut RawBuf<FdInfo>,
+    pending: &mut RawBuf<PendingSocket>,
     path_buf: &mut [u8; PROC_PIDPATHINFO_MAXSIZE],
     callback: PortCallback,
     context: *mut c_void,
@@ -342,28 +357,7 @@ fn scan_pid(
         return Ok(());
     }
 
-    let mut name = [0u8; 33];
-    let name_len = if owner.name[0] == 0 {
-        let len = c_bytes_len(&owner.comm);
-        for i in 0..len {
-            name[i] = owner.comm[i] as u8;
-        }
-        len
-    } else {
-        let len = c_bytes_len(&owner.name);
-        for i in 0..len {
-            name[i] = owner.name[i] as u8;
-        }
-        len
-    };
-    name[name_len] = 0;
-
-    let mut path_len = 0usize;
-    let mut loaded_path = false;
-    let mut local_buf = [0u8; ADDRESS_SIZE];
-    let mut remote_buf = [0u8; ADDRESS_SIZE];
-    let start_time = owner.start_time();
-
+    unsafe { pending.set_len(0) };
     for fd in fd_slice {
         if fd.fd_type != PROX_FDTYPE_SOCKET {
             continue;
@@ -385,11 +379,13 @@ fn scan_pid(
         } else {
             socket.family
         };
+        let mut local_buf = [0u8; ADDRESS_SIZE];
         let Some(local_len) =
             format_address(family, socket.local_address, socket.ifindex, &mut local_buf)
         else {
             continue;
         };
+        let mut remote_buf = [0u8; ADDRESS_SIZE];
         let Some(remote_len) = format_address(
             family,
             socket.foreign_address,
@@ -398,35 +394,76 @@ fn scan_pid(
         ) else {
             continue;
         };
-        if !loaded_path {
-            path_len = pid_path(pid, path_buf);
-            loaded_path = true;
+        if !pending.push(PendingSocket {
+            fd: fd.fd,
+            family,
+            protocol: socket.protocol,
+            state,
+            local_port,
+            remote_port: u16::from_be(socket.foreign_port as u16),
+            local_len: local_len as u8,
+            remote_len: remote_len as u8,
+            local_buf,
+            remote_buf,
+        }) {
+            return Err(ENOMEM);
         }
-        let current = identity(pid, uid)?;
-        if owner.start_seconds != current.start_seconds
-            || owner.start_microseconds != current.start_microseconds
-        {
-            return Err(ESRCH);
+    }
+
+    if pending.as_slice().is_empty() {
+        return Ok(());
+    }
+
+    let path_len = pid_path(pid, path_buf);
+    // Verify PID identity once after collecting all socket FDs and path for this process.
+    let current = identity(pid, uid)?;
+    if owner.start_seconds != current.start_seconds
+        || owner.start_microseconds != current.start_microseconds
+    {
+        return Err(ESRCH);
+    }
+
+    let mut name = [0u8; 33];
+    let name_len = if owner.name[0] == 0 {
+        let len = c_bytes_len(&owner.comm);
+        for i in 0..len {
+            name[i] = owner.comm[i] as u8;
         }
-        let remote_port = u16::from_be(socket.foreign_port as u16);
+        len
+    } else {
+        let len = c_bytes_len(&owner.name);
+        for i in 0..len {
+            name[i] = owner.name[i] as u8;
+        }
+        len
+    };
+    name[name_len] = 0;
+
+    let start_time = owner.start_time();
+    for item in pending.as_slice() {
         let meta: [u64; 9] = [
             pid as i64 as u64,
             start_time,
             u64::from(uid),
-            fd.fd as i64 as u64,
-            family as i64 as u64,
-            socket.protocol as i64 as u64,
-            state as i64 as u64,
-            u64::from(local_port),
-            u64::from(remote_port),
+            item.fd as i64 as u64,
+            item.family as i64 as u64,
+            item.protocol as i64 as u64,
+            item.state as i64 as u64,
+            u64::from(item.local_port),
+            u64::from(item.remote_port),
         ];
         let ptrs: [*const u8; 4] = [
             name.as_ptr(),
             path_buf.as_ptr(),
-            local_buf.as_ptr(),
-            remote_buf.as_ptr(),
+            item.local_buf.as_ptr(),
+            item.remote_buf.as_ptr(),
         ];
-        let lens: [usize; 4] = [name_len, path_len, local_len, remote_len];
+        let lens: [usize; 4] = [
+            name_len,
+            path_len,
+            usize::from(item.local_len),
+            usize::from(item.remote_len),
+        ];
         unsafe { callback(meta.as_ptr(), ptrs.as_ptr(), lens.as_ptr(), context) };
     }
     Ok(())
@@ -435,6 +472,7 @@ fn scan_pid(
 fn scan(pid: Pid, callback: PortCallback, context: *mut c_void) -> Result<(), c_int> {
     let uid = unsafe { getuid() };
     let mut fds = RawBuf::new();
+    let mut pending = RawBuf::new();
     // Single heap-allocated 4 KiB path buffer shared across all scanned PIDs.
     let mut path_buf = RawBuf::<[u8; PROC_PIDPATHINFO_MAXSIZE]>::new();
     if !path_buf.reserve_total(1) {
@@ -444,14 +482,14 @@ fn scan(pid: Pid, callback: PortCallback, context: *mut c_void) -> Result<(), c_
     path_ref[0] = 0;
 
     if pid != 0 {
-        return scan_pid(pid, uid, &mut fds, path_ref, callback, context);
+        return scan_pid(pid, uid, &mut fds, &mut pending, path_ref, callback, context);
     }
     let mut pids = RawBuf::new();
     user_pids(uid, &mut pids)?;
     for &p in pids.as_slice() {
         if p > 0
             && let Err(error @ (ENOMEM | EOVERFLOW)) =
-                scan_pid(p, uid, &mut fds, path_ref, callback, context)
+                scan_pid(p, uid, &mut fds, &mut pending, path_ref, callback, context)
         {
             return Err(error);
         }

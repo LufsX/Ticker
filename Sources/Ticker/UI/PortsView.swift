@@ -9,16 +9,41 @@ enum ProcessIcon {
 
 @MainActor
 final class ProcessIconCache {
-    private var cache: [String: ProcessIcon] = [:]
+    static let shared = ProcessIconCache()
+    static let currentUserName = NSUserName()
+    private static let maxAppIcons = 96
+    private var appIcons: [String: NSImage] = [:]
+    private var appIconOrder: [String] = []
+    private var companionCache: [String: String] = [:]
+    private var cliCache: [String: ProcessIcon] = [:]
+    private var symbolImages: [String: NSImage] = [:]
 
-    func clear() { cache.removeAll() }
+    func clear() {
+        appIcons.removeAll()
+        appIconOrder.removeAll()
+        companionCache.removeAll()
+        cliCache.removeAll()
+        symbolImages.removeAll()
+    }
+
+    func symbolImage(name: String, tint: Color) -> NSImage? {
+        let key = "\(name)|\(tint.description)"
+        if let cached = symbolImages[key] { return cached }
+        let configuration = NSImage.SymbolConfiguration(paletteColors: [NSColor(tint)])
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration) else { return nil }
+        if symbolImages.count >= 64 { symbolImages.removeAll(keepingCapacity: true) }
+        symbolImages[key] = image
+        return image
+    }
 
     static func enclosingAppPath(for path: String) -> String? {
         if let range = path.range(of: ".app/") { return String(path[..<range.lowerBound]) + ".app" }
         return path.hasSuffix(".app") ? path : nil
     }
 
-    private static func companionAppPath(for lowerName: String) -> String? {
+    private func companionAppPath(for lowerName: String) -> String? {
+        if let cached = companionCache[lowerName] { return cached.isEmpty ? nil : cached }
         let candidates: [String]
         if lowerName.contains("orb") {
             candidates = ["/Applications/OrbStack.app"]
@@ -29,54 +54,41 @@ final class ProcessIconCache {
         } else {
             return nil
         }
-        return candidates.first { FileManager.default.fileExists(atPath: $0) }
+        let found = candidates.first { FileManager.default.fileExists(atPath: $0) }
+        companionCache[lowerName] = found ?? ""
+        return found
+    }
+
+    private static func badge(_ tag: String, _ rgb: UInt32, _ hex: Bool = false) -> ProcessIcon {
+        .badge(tag, Color(.sRGB, red: Double((rgb >> 16) & 0xFF) / 255, green: Double((rgb >> 8) & 0xFF) / 255, blue: Double(rgb & 0xFF) / 255, opacity: 1), hex)
     }
 
     private static func cliBadge(for lowerName: String) -> ProcessIcon {
-        switch lowerName {
-        case "node", "npm", "pnpm", "yarn", "vite", "vite-node", "next", "nuxt", "esbuild", "webpack", "turbopack", "storybook", "wrangler", "workerd":
-            return .badge("JS", Color(red: 0.22, green: 0.62, blue: 0.27), true)
-        case "bun":
-            return .badge("Bn", Color(red: 0.88, green: 0.56, blue: 0.22), false)
-        case "deno", "tsx", "ts-node":
-            return .badge("TS", Color(red: 0.19, green: 0.47, blue: 0.78), false)
-        case "python", "python3", "uvicorn", "gunicorn", "flask", "django":
-            return .badge("Py", Color(red: 0.22, green: 0.47, blue: 0.68), false)
-        case "go", "air":
-            return .badge("Go", Color(red: 0.0, green: 0.68, blue: 0.85), false)
-        case "cargo", "rustc":
-            return .badge("Rs", Color(red: 0.81, green: 0.26, blue: 0.17), false)
-        case "ruby", "rails", "puma":
-            return .badge("Rb", Color(red: 0.80, green: 0.20, blue: 0.18), false)
-        case "php", "php-fpm":
-            return .badge("Ph", Color(red: 0.47, green: 0.48, blue: 0.71), false)
-        case "java", "gradle", "mvn":
-            return .badge("Jv", Color(red: 0.90, green: 0.44, blue: 0.0), false)
-        case "swift":
-            return .symbol("swift", .orange)
-        default:
-            if lowerName.hasPrefix("python3.") {
-                return .badge("Py", Color(red: 0.22, green: 0.47, blue: 0.68), false)
-            }
-            if lowerName.hasPrefix("node-") {
-                return .badge("JS", Color(red: 0.22, green: 0.62, blue: 0.27), true)
-            }
-            if lowerName.contains("redis") || lowerName.contains("mongo") || lowerName.contains("sql")
-                || lowerName.contains("postgres") || lowerName.contains("maria") || lowerName.contains("memcache")
-                || lowerName.contains("etcd") || lowerName.contains("clickhouse") {
-                return .symbol("cylinder.split.1x2.fill", .teal)
-            }
-            if lowerName.contains("nginx") || lowerName.contains("caddy") || lowerName.contains("cloudflared") || lowerName.contains("ngrok") {
-                return .symbol("globe", .cyan)
-            }
-            if lowerName == "ssh" || lowerName == "sshd" {
-                return .symbol("lock.shield.fill", .orange)
-            }
-            if lowerName.contains("docker") || lowerName.contains("orb") || lowerName.contains("colima") || lowerName.contains("kubectl") {
-                return .symbol("shippingbox.fill", .blue)
-            }
-            return .symbol("terminal.fill", .secondary)
+        if lowerName == "swift" { return .symbol("swift", .orange) }
+        if lowerName.hasPrefix("node-") || tickerInDelimitedSet(lowerName, "node npm pnpm yarn vite vite-node next nuxt esbuild webpack turbopack storybook wrangler workerd") {
+            return badge("JS", 0x389E45, true)
         }
+        if lowerName == "bun" { return badge("Bn", 0xE08F38) }
+        if tickerInDelimitedSet(lowerName, "deno tsx ts-node") { return badge("TS", 0x3078C7) }
+        if lowerName.hasPrefix("python3.") || tickerInDelimitedSet(lowerName, "python python3 uvicorn gunicorn flask django") {
+            return badge("Py", 0x3878AD)
+        }
+        if tickerInDelimitedSet(lowerName, "go air") { return badge("Go", 0x00ADD9) }
+        if tickerInDelimitedSet(lowerName, "cargo rustc") { return badge("Rs", 0xCF422B) }
+        if tickerInDelimitedSet(lowerName, "ruby rails puma") { return badge("Rb", 0xCC332E) }
+        if tickerInDelimitedSet(lowerName, "php php-fpm") { return badge("Ph", 0x787AB5) }
+        if tickerInDelimitedSet(lowerName, "java gradle mvn") { return badge("Jv", 0xE67000) }
+        if tickerContainsAnyToken(lowerName, "redis mongo sql postgres maria memcache etcd clickhouse") {
+            return .symbol("cylinder.split.1x2.fill", .teal)
+        }
+        if tickerContainsAnyToken(lowerName, "nginx caddy cloudflared ngrok") {
+            return .symbol("globe", .cyan)
+        }
+        if lowerName == "ssh" || lowerName == "sshd" { return .symbol("lock.shield.fill", .orange) }
+        if tickerContainsAnyToken(lowerName, "docker orb colima kubectl") {
+            return .symbol("shippingbox.fill", .blue)
+        }
+        return .symbol("terminal.fill", .secondary)
     }
 
     private static func rasterize(_ source: NSImage) -> NSImage {
@@ -112,20 +124,37 @@ final class ProcessIconCache {
     }
 
     func icon(name: String, path: String) -> ProcessIcon {
-        let lowerName = name.lowercased()
-        let appBundle = Self.enclosingAppPath(for: path)
-        let cacheKey = appBundle ?? "cli:\(lowerName)"
-        if let cached = cache[cacheKey] { return cached }
-        if cache.count >= 80 { cache.removeAll(keepingCapacity: true) }
-
-        let resolved: ProcessIcon
-        if let appBundle = appBundle ?? Self.companionAppPath(for: lowerName) {
-            resolved = .image(Self.rasterize(NSWorkspace.shared.icon(forFile: appBundle)))
-        } else {
-            resolved = Self.cliBadge(for: lowerName)
+        if let appBundle = Self.enclosingAppPath(for: path) {
+            return .image(cachedAppIcon(for: appBundle))
         }
-        cache[cacheKey] = resolved
-        return resolved
+        let lowerName = name.lowercased()
+        if let cached = cliCache[lowerName] { return cached }
+        if let companion = companionAppPath(for: lowerName) {
+            let resolved = ProcessIcon.image(cachedAppIcon(for: companion))
+            if cliCache.count >= 512 { cliCache.removeAll(keepingCapacity: true) }
+            cliCache[lowerName] = resolved
+            return resolved
+        }
+        let badge = Self.cliBadge(for: lowerName)
+        if cliCache.count >= 512 { cliCache.removeAll(keepingCapacity: true) }
+        cliCache[lowerName] = badge
+        return badge
+    }
+
+    private func cachedAppIcon(for appBundle: String) -> NSImage {
+        if let cached = appIcons[appBundle] { return cached }
+        if appIcons.count >= Self.maxAppIcons {
+            let dropCount = max(1, appIconOrder.count / 4)
+            for key in appIconOrder.prefix(dropCount) { appIcons.removeValue(forKey: key) }
+            appIconOrder.removeFirst(min(dropCount, appIconOrder.count))
+        }
+        // Drain full-resolution IconServices representations immediately after downscaling to 36x36.
+        let image: NSImage = autoreleasepool {
+            Self.rasterize(NSWorkspace.shared.icon(forFile: appBundle))
+        }
+        appIcons[appBundle] = image
+        appIconOrder.append(appBundle)
+        return image
     }
 }
 
@@ -170,8 +199,10 @@ struct ProcessDetailLine: View {
     let copyKey: String?
     let copiedField: String?
     let onCopy: (String, String) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
+        let copied = copyKey != nil && copiedField == copyKey
         HStack(alignment: .top, spacing: 6) {
             Text(title)
                 .font(.system(size: 10.5))
@@ -186,14 +217,18 @@ struct ProcessDetailLine: View {
             Spacer(minLength: 4)
             if let copyKey {
                 Button {
-                    onCopy(value, copyKey)
+                    withAnimation(PanelMotion.quick(reduced: reduced)) {
+                        onCopy(value, copyKey)
+                    }
                 } label: {
-                    Image(systemName: copiedField == copyKey ? "checkmark" : "doc.on.doc")
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 10))
-                        .foregroundStyle(copiedField == copyKey ? .green : .secondary)
+                        .foregroundStyle(copied ? .green : .secondary)
+                        .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.plain)
-                .help(copiedField == copyKey ? L("已复制") : L("复制%@", title))
+                .animation(PanelMotion.quick(reduced: reduced), value: copied)
+                .help(copied ? L("已复制") : L("复制%@", title))
             }
         }
     }
@@ -221,9 +256,11 @@ struct SearchFieldBar: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .transition(reduced ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
                 .help(L("清空搜索"))
             }
         }
+        .animation(PanelMotion.quick(reduced: reduced), value: text.isEmpty)
         .padding(.horizontal, 9)
         .padding(.vertical, 6.5)
         .cardSurface(radius: 8.5, fill: Color(nsColor: .textBackgroundColor).opacity(0.85), stroke: Color.primary.opacity(0.11))
@@ -258,6 +295,7 @@ struct ActivityToolbarTrailing: View {
                     Image(systemName: isPaused ? "play.fill" : "pause.fill")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(isPaused ? Color.orange : (pauseHovered ? .primary : .secondary))
+                        .contentTransition(.symbolEffect(.replace))
                         .frame(width: 24, height: 22)
                         .background(
                             isPaused
@@ -265,6 +303,8 @@ struct ActivityToolbarTrailing: View {
                                 : (pauseHovered ? Color.primary.opacity(0.06) : Color.clear),
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                         )
+                        .animation(PanelMotion.quick(reduced: reduced), value: pauseHovered)
+                        .animation(PanelMotion.quick(reduced: reduced), value: isPaused)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -290,6 +330,7 @@ struct ActivityToolbarTrailing: View {
                             refreshHovered ? Color.primary.opacity(0.06) : Color.clear,
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                         )
+                        .animation(PanelMotion.quick(reduced: reduced), value: refreshHovered)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -305,6 +346,7 @@ struct ActivityToolbarTrailing: View {
 struct UserScopeFooter: View {
     let text: String
     var paused: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         VStack(spacing: 6) {
@@ -320,8 +362,10 @@ struct UserScopeFooter: View {
                 Spacer(minLength: 4)
                 if paused {
                     StatusPill(text: L("已暂停"), color: .orange)
+                        .transition(reduced ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
                 }
             }
+            .animation(PanelMotion.quick(reduced: reduced), value: paused)
         }
     }
 }
@@ -453,56 +497,37 @@ final class PortsModel: ObservableObject {
     private var excluded = Set<Int>()
     private var configured = false
     private(set) var defaults = Config.Ports()
-    private let username = NSUserName().lowercased()
+    private let username = ProcessIconCache.currentUserName.lowercased()
     private let uid = getuid()
-    private let iconCache = ProcessIconCache()
+    private let iconCache = ProcessIconCache.shared
     var onRescan: (() -> Void)?
     var onPausedChange: ((Bool) -> Void)?
 
-    private static let systemPathPrefixes = [
-        "/System/", "/usr/libexec/", "/Library/Apple/", "/sbin/", "/usr/sbin/"
-    ]
-
-    private static let devAppNames: Set<String> = [
-        "docker", "orbstack", "postgres", "ollama", "mamp", "herd", "local", "devkinsta", "lm studio"
-    ]
-
-    private static let devProcessNames: Set<String> = [
-        "node", "bun", "deno", "npm", "pnpm", "yarn", "vite", "next", "nuxt", "astro", "svelte",
-        "esbuild", "webpack", "rspack", "rsbuild", "turbopack", "parcel", "tsx", "ts-node", "storybook",
-        "python", "python3", "uvicorn", "gunicorn", "flask", "django", "fastapi", "streamlit", "gradio", "jupyter",
-        "ruby", "rails", "puma", "sidekiq", "php", "php-fpm", "java", "gradle", "mvn",
-        "go", "air", "cargo", "rustc", "dotnet", "beam.smp", "elixir", "mix",
-        "swift", "hugo", "zola", "jekyll", "mkdocs",
-        "caddy", "nginx", "traefik", "haproxy", "envoy", "mitmproxy", "mitmweb", "whistle",
-        "postgres", "postmaster", "mysqld", "mariadbd", "redis-server", "valkey-server", "mongod",
-        "memcached", "minio", "nats-server", "clickhouse", "etcd", "consul", "vault",
-        "qdrant", "meilisearch", "milvus", "surreal", "pocketbase", "ollama", "llama-server", "vllm",
-        "docker", "com.docker.backend", "orbstack", "colima", "limactl", "kubectl", "k3s", "kind",
-        "cloudflared", "ngrok", "frpc", "frps", "vite-node", "wrangler", "workerd"
-    ]
-
-    private static let devPathHints = [
-        "/nvm/", "/.nvm/", "/fnm/", "/.fnm/", "/volta/", "/.volta/", "/.bun/", "/.deno/",
-        "/pyenv/", "/.pyenv/", "/.venv/", "/venv/", "/node_modules/", "/pnpm/",
-        "/.cargo/", "/go/bin/", "/target/debug/", "/target/release/", "/.build/", "/var/folders/"
-    ]
-
     private static let ephemeralPortStart = 49152
+    private static let devProcList: StaticString = """
+    node bun deno npm pnpm yarn vite next nuxt astro svelte esbuild webpack rspack rsbuild turbopack parcel tsx ts-node storybook \
+    python python3 uvicorn gunicorn flask django fastapi streamlit gradio jupyter ruby rails puma sidekiq php php-fpm java gradle mvn \
+    go air cargo rustc dotnet beam.smp elixir mix swift hugo zola jekyll mkdocs caddy nginx traefik haproxy envoy mitmproxy mitmweb whistle \
+    postgres postmaster mysqld mariadbd redis-server valkey-server mongod memcached minio nats-server clickhouse etcd consul vault \
+    qdrant meilisearch milvus surreal pocketbase ollama llama-server vllm docker com.docker.backend orbstack colima limactl kubectl k3s kind \
+    cloudflared ngrok frpc frps vite-node wrangler workerd
+    """
+    private static let devHintList: StaticString =
+        "/nvm/ /.nvm/ /fnm/ /.fnm/ /volta/ /.volta/ /.bun/ /.deno/ /pyenv/ /.pyenv/ /.venv/ /venv/ /node_modules/ /pnpm/ /.cargo/ /go/bin/ /target/debug/ /target/release/ /.build/ /var/folders/"
 
     /// Match dev services by process identity, dev-infrastructure app bundle, or standalone CLI listener.
     /// Excludes macOS ephemeral loopback RPC ports (49152..65535) for generic CLI/helper processes so
     /// internal IPC sockets do not spam the list while keeping all custom 1..49151 ports, wildcard (*)
     /// servers, gRPC 50051, and known dev runtimes on any port.
     private static func matchesDevService(_ row: PortRow, isListener: Bool) -> Bool {
-        if systemPathPrefixes.contains(where: row.path.hasPrefix) {
+        if tickerContainsAnyToken(row.path, "/System/ /usr/libexec/ /Library/Apple/ /sbin/ /usr/sbin/", prefixOnly: true) {
             return false
         }
         let lowerName = row.name.lowercased()
         let scope = bindScope(for: row.localAddress)
         let isIntentionalPort = row.localPort > 0
             && (row.localPort < ephemeralPortStart || scope == "*" || row.localPort == 50051)
-        if devProcessNames.contains(lowerName)
+        if tickerInDelimitedSet(lowerName, devProcList)
             || lowerName.hasPrefix("python3.")
             || lowerName.hasPrefix("node-")
             || (lowerName.hasPrefix("php") && lowerName.count <= 6)
@@ -511,10 +536,10 @@ final class PortsModel: ObservableObject {
         }
         if let appPath = ProcessIconCache.enclosingAppPath(for: row.path) {
             let appStem = URL(fileURLWithPath: appPath).deletingPathExtension().lastPathComponent.lowercased()
-            return devAppNames.contains(appStem) && isIntentionalPort
+            return tickerInDelimitedSet(appStem, "docker|orbstack|postgres|ollama|mamp|herd|local|devkinsta|lm studio", separator: 124) && isIntentionalPort
         }
         let lowerPath = row.path.lowercased()
-        if devPathHints.contains(where: { lowerPath.contains($0) }) {
+        if tickerContainsAnyToken(lowerPath, devHintList) {
             return isIntentionalPort
         }
         if row.state == "LISTEN" && isIntentionalPort {
@@ -542,18 +567,10 @@ final class PortsModel: ObservableObject {
         copiedField = nil
         if selection == row.id { selection = nil; return }
         selection = row.id
-        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-        directory = ticker_process_cwd(row.pid, row.start, &buffer, buffer.count) == 0 && buffer[0] != 0
-            ? String(cString: buffer) : ""
-        var cmdBuf = [CChar](repeating: 0, count: 2048)
-        var rss: UInt64 = 0
-        if ticker_process_details(row.pid, row.start, &cmdBuf, cmdBuf.count, &rss) == 0 {
-            commandLine = cmdBuf[0] != 0 ? String(cString: cmdBuf) : ""
-            processRSS = rss
-        } else {
-            commandLine = ""
-            processRSS = 0
-        }
+        let details = ProcessScanner.inspectDetails(pid: row.pid, start: row.start)
+        directory = details.cwd
+        commandLine = details.cmd
+        processRSS = details.rss
     }
 
     func openInBrowser(_ port: Int) {
@@ -715,7 +732,6 @@ final class PortsModel: ObservableObject {
         processAction = ProcessActionState()
         selection = nil
         copiedField = nil
-        iconCache.clear()
         update(nil)
     }
 
@@ -742,14 +758,29 @@ struct PortsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
+        let dir: CGFloat = subPage == .processes ? 1 : -1
+        let slide: AnyTransition = reduced
+            ? .opacity
+            : .asymmetric(
+                insertion: .opacity.combined(with: .offset(x: dir * 10)),
+                removal: .opacity.combined(with: .offset(x: -dir * 6))
+            )
         VStack(alignment: .leading, spacing: 8) {
             subPageSwitcher
                 .padding(.horizontal, 10)
-            if subPage == .processes {
-                ProcessesSubView(model: processes)
-            } else {
-                PortSubView(model: model)
+            ZStack(alignment: .topLeading) {
+                if subPage == .processes {
+                    ProcessesSubView(model: processes)
+                        .id(ActivitySubPage.processes)
+                        .transition(slide)
+                } else {
+                    PortSubView(model: model)
+                        .id(ActivitySubPage.ports)
+                        .transition(slide)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .animation(PanelMotion.snappy(reduced: reduced), value: subPage)
         }
         .padding(.vertical, 10)
     }
@@ -804,7 +835,7 @@ private struct PortSubView: View {
             .padding(.bottom, 6)
             portList
             ProcessActionBanners(state: $model.processAction, detail: L("该进程的全部网络连接将被关闭。"), onRescan: model.onRescan)
-            UserScopeFooter(text: L("仅显示当前用户 %@ 的端口", NSUserName()), paused: model.isPaused)
+            UserScopeFooter(text: L("仅显示当前用户 %@ 的端口", ProcessIconCache.currentUserName), paused: model.isPaused)
                 .padding(.horizontal, 10)
         }
         .animation(PanelMotion.snappy(reduced: reduced), value: model.processAction)
@@ -862,15 +893,16 @@ private struct PortSubView: View {
             ))
         }
         return AnyView(ForEach(model.visibleRows) { row in
+            let expanded = model.selection == row.id
             PortRowCard(
                 row: row,
                 icon: model.icon(for: row),
-                expanded: model.selection == row.id,
-                directory: model.directory,
-                commandLine: model.commandLine,
-                processRSS: model.processRSS,
-                copiedField: model.copiedField,
-                busy: model.processAction.isBusy,
+                expanded: expanded,
+                directory: expanded ? model.directory : "",
+                commandLine: expanded ? model.commandLine : "",
+                processRSS: expanded ? model.processRSS : 0,
+                copiedField: expanded ? model.copiedField : nil,
+                busy: expanded && model.processAction.isBusy,
                 onToggle: {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) {
                         model.select(row)
@@ -883,7 +915,8 @@ private struct PortSubView: View {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) { model.requestEnd(row) }
                 }
             )
-            .zIndex(model.selection == row.id ? 2 : 0)
+            .equatable()
+            .zIndex(expanded ? 2 : 0)
             .transition(
                 reduced
                     ? .opacity
@@ -896,7 +929,7 @@ private struct PortSubView: View {
     }
 }
 
-private struct PortRowCard: View {
+private struct PortRowCard: View, Equatable {
     let row: PortRow
     let icon: ProcessIcon
     let expanded: Bool
@@ -911,7 +944,20 @@ private struct PortRowCard: View {
     let onReveal: () -> Void
     let onEnd: () -> Void
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.row == rhs.row
+            && lhs.expanded == rhs.expanded
+            && (!lhs.expanded || (
+                lhs.directory == rhs.directory
+                && lhs.commandLine == rhs.commandLine
+                && lhs.processRSS == rhs.processRSS
+                && lhs.copiedField == rhs.copiedField
+                && lhs.busy == rhs.busy
+            ))
+    }
+
     @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var transportColor: Color {
         row.transport.hasPrefix("UDP") ? .purple : .blue
@@ -960,6 +1006,7 @@ private struct PortRowCard: View {
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(hovered ? .secondary : .tertiary)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .animation(PanelMotion.snappy(reduced: reduced), value: expanded)
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 7)
@@ -1009,16 +1056,24 @@ private struct PortRowCard: View {
                         .padding(.top, 2)
                     }
                     .padding(9)
-                    .background(Color.primary.opacity(0.025))
+                    .background(
+                        UnevenRoundedRectangle(
+                            topLeadingRadius: 0, bottomLeadingRadius: 9,
+                            bottomTrailingRadius: 9, topTrailingRadius: 0,
+                            style: .continuous
+                        )
+                        .fill(Color.primary.opacity(0.025))
+                    )
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .cardSurface(
             radius: 9,
             fill: expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.88) : (hovered ? Color(nsColor: .controlBackgroundColor).opacity(0.75) : Color(nsColor: .controlBackgroundColor).opacity(0.58)),
             stroke: expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.13 : 0.08)
         )
+        .animation(PanelMotion.quick(reduced: reduced), value: hovered)
+        .animation(PanelMotion.snappy(reduced: reduced), value: expanded)
         .onHover { hovered = $0 }
     }
 

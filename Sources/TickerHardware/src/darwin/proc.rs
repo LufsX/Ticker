@@ -21,7 +21,7 @@ const PROC_PIDTASKINFO: c_int = 4;
 const PROC_PIDVNODEPATHINFO: c_int = 9;
 const PROC_PIDT_SHORTBSDINFO: c_int = 13;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
-const RUSAGE_INFO_V2: c_int = 2;
+const RUSAGE_INFO_V0: c_int = 0;
 
 pub type Pid = i32;
 pub type Uid = u32;
@@ -120,14 +120,14 @@ pub struct TaskAllInfo {
 }
 
 #[repr(C)]
-pub struct RUsageInfoV2 {
+pub struct RUsageInfoV0 {
     _head: [u8; 16],
     pub user_time: u64,
     pub system_time: u64,
     _mid: [u8; 32],
     pub resident_size: u64,
     pub phys_footprint: u64,
-    _tail: [u8; 80],
+    _tail: [u8; 16],
 }
 
 #[repr(C)]
@@ -178,11 +178,11 @@ const _: () = {
     assert!(size_of::<TaskAllInfo>() == 232);
     assert!(offset_of!(TaskAllInfo, bsd) == 0);
     assert!(offset_of!(TaskAllInfo, task) == 136);
-    assert!(size_of::<RUsageInfoV2>() == 160);
-    assert!(offset_of!(RUsageInfoV2, user_time) == 16);
-    assert!(offset_of!(RUsageInfoV2, system_time) == 24);
-    assert!(offset_of!(RUsageInfoV2, resident_size) == 64);
-    assert!(offset_of!(RUsageInfoV2, phys_footprint) == 72);
+    assert!(size_of::<RUsageInfoV0>() == 96);
+    assert!(offset_of!(RUsageInfoV0, user_time) == 16);
+    assert!(offset_of!(RUsageInfoV0, system_time) == 24);
+    assert!(offset_of!(RUsageInfoV0, resident_size) == 64);
+    assert!(offset_of!(RUsageInfoV0, phys_footprint) == 72);
     assert!(size_of::<AuditToken>() == 32);
 };
 
@@ -213,6 +213,7 @@ pub type SignalFn = unsafe extern "C" fn(*mut AuditToken, c_int) -> c_int;
 // Private libSystem symbol resolved once at runtime via dlsym(RTLD_DEFAULT).
 // 0 = unresolved, 1 = missing, anything else = function address.
 static SIGNAL_SYM: AtomicUsize = AtomicUsize::new(0);
+static TIMEBASE_PACKED: AtomicUsize = AtomicUsize::new(0);
 
 pub fn signal_fn() -> Option<SignalFn> {
     let mut addr = SIGNAL_SYM.load(Ordering::Relaxed);
@@ -257,21 +258,29 @@ pub fn task_all_info(pid: Pid) -> Result<TaskAllInfo, c_int> {
 }
 
 #[inline]
-pub fn pid_rusage(pid: Pid) -> Option<RUsageInfoV2> {
-    let mut output = MaybeUninit::<RUsageInfoV2>::uninit();
-    let status = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V2, output.as_mut_ptr().cast()) };
+pub fn pid_rusage(pid: Pid) -> Option<RUsageInfoV0> {
+    let mut output = MaybeUninit::<RUsageInfoV0>::uninit();
+    let status = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V0, output.as_mut_ptr().cast()) };
     (status == 0).then(|| unsafe { output.assume_init() })
 }
 
 #[inline]
 pub fn timebase_info() -> MachTimebaseInfo {
+    let cached = TIMEBASE_PACKED.load(Ordering::Relaxed);
+    if cached != 0 {
+        return MachTimebaseInfo {
+            numer: (cached >> 32) as u32,
+            denom: (cached & 0xffff_ffff) as u32,
+        };
+    }
     let mut tb = MachTimebaseInfo { numer: 1, denom: 1 };
     unsafe { mach_timebase_info(&mut tb) };
     if tb.denom == 0 {
-        MachTimebaseInfo { numer: 1, denom: 1 }
-    } else {
-        tb
+        tb = MachTimebaseInfo { numer: 1, denom: 1 };
     }
+    let packed = ((tb.numer as usize) << 32) | (tb.denom as usize);
+    TIMEBASE_PACKED.store(packed, Ordering::Relaxed);
+    tb
 }
 
 #[inline]

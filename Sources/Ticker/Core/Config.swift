@@ -65,6 +65,8 @@ struct Config: Codable {
 
         var active = 1.0, onBattery = 2.0, panelOpen = 1.0, idle = 5.0
         var processes = Sampling.defaultProcessInterval
+        var recordWhileLockedOnAC = false
+        var recordWhileLockedOnBattery = false
     }
     struct Menu: Codable, Equatable {
         struct Font: Codable, Equatable {
@@ -115,6 +117,8 @@ struct Config: Codable {
             var position = "leading"
             var minValue: Double? = nil
             var maxValue: Double? = nil
+            var minSpeed: Double? = nil
+            var maxSpeed: Double? = nil
             var pauseBelowMin: Bool? = nil
             var customPath: String? = nil
             var template: Bool? = nil
@@ -157,11 +161,60 @@ struct Config: Codable {
     var hotkey = "ctrl+opt+t", theme = "system", language = "system"
 }
 
+func tickerInDelimitedSet(_ word: String, _ delimited: StaticString, separator: UInt8 = 32) -> Bool {
+    guard !word.isEmpty else { return false }
+    let w = word.utf8
+    let n = w.count
+    return delimited.withUTF8Buffer { buf in
+        guard buf.count >= n else { return false }
+        var i = 0
+        while i <= buf.count - n {
+            if (i == 0 || buf[i - 1] == separator) && (i + n == buf.count || buf[i + n] == separator) {
+                var idx = w.startIndex
+                var j = 0
+                while j < n && buf[i + j] == w[idx] {
+                    w.formIndex(after: &idx)
+                    j += 1
+                }
+                if j == n { return true }
+            }
+            i += 1
+        }
+        return false
+    }
+}
+
+func tickerContainsAnyToken(_ text: String, _ spaceSeparated: StaticString, prefixOnly: Bool = false) -> Bool {
+    let hay = Array(text.utf8)
+    guard !hay.isEmpty else { return false }
+    return spaceSeparated.withUTF8Buffer { buf in
+        var start = 0
+        while start < buf.count {
+            var end = start
+            while end < buf.count && buf[end] != 32 { end += 1 }
+            let len = end - start
+            if len > 0 && len <= hay.count {
+                let maxPos = prefixOnly ? 0 : (hay.count - len)
+                var p = 0
+                while p <= maxPos {
+                    var k = 0
+                    while k < len && hay[p + k] == buf[start + k] { k += 1 }
+                    if k == len { return true }
+                    p += 1
+                }
+            }
+            start = end + 1
+        }
+        return false
+    }
+}
+
 final class ConfigFile {
     static let url: URL = {
         if let path = ProcessInfo.processInfo.environment["TICKER_CONFIG"] { return URL(fileURLWithPath: path) }
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Ticker/config.json")
     }()
+    private static let urlPathCString: [CChar] = Array(url.path.utf8CString)
     private struct Stamp: Equatable {
         let inode: ino_t, size: off_t, seconds: Int, nanos: Int
     }
@@ -223,6 +276,20 @@ final class ConfigFile {
         var errorDescription: String? { message }
     }
 
+    static func isValidHexColor(_ s: String) -> Bool {
+        let utf8 = s.utf8
+        guard utf8.count == 7, utf8.first == UInt8(ascii: "#") else { return false }
+        for b in utf8.dropFirst() {
+            let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+            if !ok { return false }
+        }
+        return true
+    }
+
+    private static func inWordSet(_ word: String, _ spaceSeparated: StaticString) -> Bool {
+        !word.utf8.contains(32) && tickerInDelimitedSet(word, spaceSeparated)
+    }
+
     static func decode(_ data: Data, migratingLegacyValues: Bool = true) throws -> Config {
         var object = try document(data, migratingLegacyValues: migratingLegacyValues)
         logUnknownFields(object)
@@ -262,16 +329,18 @@ final class ConfigFile {
         func check(_ condition: Bool, _ key: String) throws {
             if !condition { throw Problem(message: L(key)) }
         }
+        let s = c.sampling
+        let iv = Config.Sampling.intervals
         try check(c.version == 1, "配置版本必须为 1。")
-        try check(["system", "light", "dark"].contains(c.theme), "主题必须为 system、light 或 dark。")
-        try check(["system", "zh-Hans", "zh-Hant", "en"].contains(c.language), "语言必须为 system、zh-Hans、zh-Hant 或 en。")
-        try check([c.sampling.active, c.sampling.onBattery, c.sampling.panelOpen, c.sampling.idle].allSatisfy { Config.Sampling.intervals.contains($0) }, "采样间隔须在 0.25 至 60 秒之间。")
-        try check(Config.Sampling.intervals.contains(c.sampling.processes), "进程列表刷新间隔须在 0.25 至 60 秒之间。")
-        try check(["ports", "processes"].contains(c.ports.defaultSubPage), "活动默认子页须为 ports 或 processes。")
-        try check(["cpu", "memory", "name"].contains(c.ports.processSort), "进程默认排序须为 cpu、memory 或 name。")
-        try check((10...200).contains(c.ports.processLimit), "进程显示数量须在 10 至 200 之间。")
+        try check(inWordSet(c.theme, "system light dark"), "主题必须为 system、light 或 dark。")
+        try check(inWordSet(c.language, "system zh-Hans zh-Hant en"), "语言必须为 system、zh-Hans、zh-Hant 或 en。")
+        try check(iv.contains(s.active) && iv.contains(s.onBattery) && iv.contains(s.panelOpen) && iv.contains(s.idle), "采样间隔须在 0.25 至 60 秒之间。")
+        try check(iv.contains(s.processes), "进程列表刷新间隔须在 0.25 至 60 秒之间。")
+        try check(inWordSet(c.ports.defaultSubPage, "ports processes"), "活动默认子页须为 ports 或 processes。")
+        try check(inWordSet(c.ports.processSort, "cpu memory name"), "进程默认排序须为 cpu、memory 或 name。")
+        try check(c.ports.processLimit == 0 || (10...200).contains(c.ports.processLimit), "进程显示数量须为 0（不限制）或 10 至 200 之间。")
         try check(c.ports.refresh >= Config.Ports.minimumRefreshInterval, "端口列表刷新间隔须至少为 0.25 秒。")
-        try check(["all", "tcp", "udp"].contains(c.ports.transport), "端口协议筛选须为 all、tcp 或 udp。")
+        try check(inWordSet(c.ports.transport, "all tcp udp"), "端口协议筛选须为 all、tcp 或 udp。")
         try check(c.hotkey.isEmpty || HotKeys.parse(c.hotkey) != nil, "快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。")
         try check(c.panel.width >= 240, "面板宽度须至少为 240 点。")
         try check((0...3600).contains(c.panel.autoCloseIdleSeconds), "闲置自动关闭时间须在 0 至 3600 秒之间（0 为关闭）。")
@@ -279,42 +348,43 @@ final class ConfigFile {
             throw Problem(message: L("曲线窗口需要至少一个 1 至 %d 之间的整数秒数（最长 %d 天）。", HistoryWindows.maximum, HistoryWindows.maximum / 86400))
         }
         try check(c.ports.excludePorts.allSatisfy { (0...65535).contains($0) }, "排除端口须在 0 到 65535 之间。")
-        try check(["stacked", "single"].contains(c.menubar.layout), "请选择双行或单行布局。")
-        try check(!c.menubar.font.name.isEmpty && (6...16).contains(c.menubar.font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
-        try check(c.menubar.font.weight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "菜单栏字重须为 light、regular、medium、semibold、bold 或 heavy。")
-        try check([c.menubar.leftPadding, c.menubar.rightPadding, c.menubar.itemSpacing].allSatisfy { (0...24).contains($0) }, "菜单栏间距须为 0 至 24 之间的整数点。")
-        try check(RunnerStyle(rawValue: c.menubar.runner.style) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
-        try check(RunnerPosition(rawValue: c.menubar.runner.position) != nil, "动态图标位置须为 leading 或 trailing。")
-        try check(isKnownMetric(c.menubar.runner.metric), "动态图标驱动指标无效。")
-        let runnerScale = MenuBarRunner.metricScale(for: c.menubar.runner.metric)
-        let rMin = c.menubar.runner.minValue ?? runnerScale.defaultMin
-        let rMax = c.menubar.runner.maxValue ?? runnerScale.defaultMax
+        let m = c.menubar
+        try check(inWordSet(m.layout, "stacked single"), "请选择双行或单行布局。")
+        try check(!m.font.name.isEmpty && (6...16).contains(m.font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
+        try check(m.font.weight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "菜单栏字重须为 light、regular、medium、semibold、bold 或 heavy。")
+        try check((0...24).contains(m.leftPadding) && (0...24).contains(m.rightPadding) && (0...24).contains(m.itemSpacing), "菜单栏间距须为 0 至 24 之间的整数点。")
+        try check(RunnerStyle(rawValue: m.runner.style) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
+        try check(RunnerPosition(rawValue: m.runner.position) != nil, "动态图标位置须为 leading 或 trailing。")
+        try check(isKnownMetric(m.runner.metric), "动态图标驱动指标无效。")
+        let runnerScale = MenuBarRunner.metricScale(for: m.runner.metric)
+        let rMin = m.runner.minValue ?? runnerScale.defaultMin
+        let rMax = m.runner.maxValue ?? runnerScale.defaultMax
         try check(rMin.isFinite && rMax.isFinite && rMin != rMax, "动态图标的起步与满速阈值须为不相等的有效数字。")
-        if let runnerColor = c.menubar.runner.color {
-            let valid = runnerColor.lowercased() == "system"
-                || runnerColor.range(of: "^#[0-9A-Fa-f]{6}$", options: .regularExpression) != nil
-            try check(valid, "动态图标颜色须为 system 或 #RRGGBB 十六进制色值。")
+        try check(m.runner.minSpeed.map { (0.2...20).contains($0) } ?? true, "动态图标初始速度须在 0.2 至 20 fps 之间。")
+        try check(m.runner.maxSpeed.map { (0.2...20).contains($0) } ?? true, "动态图标最终速度须在 0.2 至 20 fps 之间。")
+        if let runnerColor = m.runner.color {
+            try check(runnerColor.lowercased() == "system" || isValidHexColor(runnerColor), "动态图标颜色须为 system 或 #RRGGBB 十六进制色值。")
         }
-        for item in c.menubar.items {
+        for item in m.items {
             try check(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), "菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。")
             try check(item.fontSize.map { (6...16).contains($0) } ?? true, "项目字号须为 6 至 16 点。")
             try check(item.fontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "项目字重须为 light、regular、medium、semibold、bold 或 heavy。")
             try check(item.graph.map { MenuBarGraph(rawValue: $0.lowercased()) != nil } ?? true, "微图表类型须为 none、sparkline、bar 或 ring。")
-            try check(item.layout.map { ["single", "stacked"].contains($0.lowercased()) } ?? true, "项目布局须为 single 或 stacked。")
+            try check(item.layout.map { inWordSet($0.lowercased(), "single stacked") } ?? true, "项目布局须为 single 或 stacked。")
             if let u = item.unit, !MetricFormat.unitChoices(for: item.metric).contains(u) {
                 throw Problem(message: L("%@ 的显示单位无效。", MetricFormat.label(item.metric).name))
             }
         }
-        for (metric, threshold) in c.menubar.thresholds {
-            if !(threshold.warn <= threshold.crit && threshold.colors.count == 3 && threshold.colors.compactMap { $0 }.allSatisfy { $0.range(of: "^#[0-9A-Fa-f]{6}$", options: .regularExpression) != nil }) {
+        for (metric, threshold) in m.thresholds {
+            if !(threshold.warn <= threshold.crit && threshold.colors.count == 3 && threshold.colors.allSatisfy({ $0.map(isValidHexColor) ?? true })) {
                 throw Problem(message: L("阈值 %@ 需要 warn ≤ crit 及三个颜色（null 或 #RRGGBB）。", metric))
             }
         }
         for rule in c.alerts {
-            if case .text(let value) = rule.value, !(rule.metric == "mem.pressure" && ["normal", "warning", "critical"].contains(value.lowercased())) {
+            if case .text(let value) = rule.value, !(rule.metric == "mem.pressure" && inWordSet(value.lowercased(), "normal warning critical")) {
                 throw Problem(message: L("告警 %@ 需要数值。mem.pressure 也可使用 normal、warning 或 critical。", rule.metric))
             }
-            try check(!rule.metric.isEmpty && [">", "<", ">=", "<=", "==", "!="].contains(rule.op) && rule.action == "notify" && (rule.duration ?? 0) >= 0 && (rule.cooldown.map { (0...86400).contains($0) } ?? true), "告警需要指标、比较符、非负持续时间及 notify 动作。")
+            try check(!rule.metric.isEmpty && inWordSet(rule.op, "> < >= <= == !=") && rule.action == "notify" && (rule.duration ?? 0) >= 0 && (rule.cooldown.map { (0...86400).contains($0) } ?? true), "告警需要指标、比较符、非负持续时间及 notify 动作。")
         }
         return c
     }
@@ -326,19 +396,19 @@ final class ConfigFile {
     static let metrics = MetricFormat.labels.keys
 
     private static func logUnknownFields(_ object: [String: Any]) {
-        func check(_ value: Any?, _ path: String, _ keys: String) {
+        @inline(never)
+        func check(_ value: Any?, _ path: String, _ keys: StaticString) {
             guard let fields = value as? [String: Any] else { return }
-            let allowed = Set(keys.components(separatedBy: " "))
-            for key in fields.keys where !allowed.contains(key) { NSLog("Ticker: ignoring unknown field %@%@", path, key) }
+            for key in fields.keys where !inWordSet(key, keys) { NSLog("Ticker: ignoring unknown field %@%@", path, key) }
         }
         check(object, "", "version sampling menubar panel ports alerts hotkey theme language")
-        check(object["sampling"], "sampling.", "active onBattery panelOpen idle processes")
+        check(object["sampling"], "sampling.", "active onBattery panelOpen idle processes recordWhileLockedOnAC recordWhileLockedOnBattery")
         check(object["panel"], "panel.", "width cards hiddenCards curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
         check(object["ports"], "ports.", "defaultSubPage processSort groupProcesses processLimit refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
         let menu = object["menubar"] as? [String: Any]
         check(menu, "menubar.", "layout font separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle runner")
         check(menu?["font"], "menubar.font.", "name size weight")
-        check(menu?["runner"], "menubar.runner.", "enabled style metric position minValue maxValue pauseBelowMin customPath template color")
+        check(menu?["runner"], "menubar.runner.", "enabled style metric position minValue maxValue minSpeed maxSpeed pauseBelowMin customPath template color")
         for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth graph layout label fontName fontSize fontWeight unit") }
         for (key, value) in menu?["thresholds"] as? [String: Any] ?? [:] { check(value, "menubar.thresholds." + key + ".", "warn crit colors") }
         for rule in object["alerts"] as? [Any] ?? [] { check(rule, "alerts.", "metric op value for action cooldown notifyRecovery sound") }
@@ -410,17 +480,16 @@ final class ConfigFile {
     }
 
     func reload() -> Bool {
-        let url = Self.url
         var info = stat()
-        let stamp = stat(url.path, &info) == 0 ? Stamp(inode: info.st_ino, size: info.st_size,
-                                                        seconds: info.st_mtimespec.tv_sec, nanos: info.st_mtimespec.tv_nsec) : nil
+        let stamp = stat(Self.urlPathCString, &info) == 0 ? Stamp(inode: info.st_ino, size: info.st_size,
+                                                                  seconds: info.st_mtimespec.tv_sec, nanos: info.st_mtimespec.tv_nsec) : nil
         guard modified != stamp else { return false }
         modified = stamp
         issue = nil
         config = Config()
         guard stamp != nil else { return true }
         do {
-            let data = try Data(contentsOf: url)
+            let data = try Data(contentsOf: Self.url)
             do { config = try Self.decode(data) }
             catch { try Self.backup(data); throw error }
         } catch {

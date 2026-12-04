@@ -32,9 +32,14 @@ struct ProcessRow: Identifiable, Equatable {
 }
 
 final class ProcessScanner {
+    private struct Sample {
+        let cpuNs: UInt64
+        let name: String
+    }
+
     private static let maxCPU = Double(ProcessInfo.processInfo.processorCount) * 100
-    private var previous: [ProcessRow.ID: UInt64] = [:]
-    private var current: [ProcessRow.ID: UInt64] = [:]
+    private var previous: [ProcessRow.ID: Sample] = [:]
+    private var current: [ProcessRow.ID: Sample] = [:]
     private var rows: [ProcessRow] = []
     private var lastTime: Double?
     private var elapsedNs = 0.0
@@ -58,6 +63,7 @@ final class ProcessScanner {
         }
         let rc = ticker_processes_scan(receive, Unmanaged.passUnretained(self).toOpaque())
         let result = rows
+        // The snapshot owns this buffer until the UI releases it.
         rows = []
         guard rc == 0 else {
             NSLog("Ticker process scan: %@", String(cString: strerror(rc)))
@@ -71,20 +77,42 @@ final class ProcessScanner {
     private func append(_ meta: UnsafePointer<UInt64>, name: UnsafeBufferPointer<UInt8>) {
         let pid = Int32(truncatingIfNeeded: meta[0]), start = meta[1], cpuNs = meta[2]
         let id = ProcessRow.ID(pid: pid, start: start)
-        current[id] = cpuNs
+        let prior = previous[id]
         let cpu: Double
-        if elapsedNs > 0, let prev = previous[id], cpuNs >= prev {
-            cpu = min(Self.maxCPU, 100 * Double(cpuNs - prev) / elapsedNs)
+        if elapsedNs > 0, let prior, cpuNs >= prior.cpuNs {
+            cpu = min(Self.maxCPU, 100 * Double(cpuNs - prior.cpuNs) / elapsedNs)
         } else {
             cpu = 0
         }
-        rows.append(ProcessRow(pid: pid, start: start, name: String(decoding: name, as: UTF8.self),
+        let internedName: String
+        if let cached = prior?.name, cached.utf8.elementsEqual(name) {
+            internedName = cached
+        } else {
+            internedName = String(decoding: name, as: UTF8.self)
+        }
+        current[id] = Sample(cpuNs: cpuNs, name: internedName)
+        rows.append(ProcessRow(pid: pid, start: start, name: internedName,
                                cpuPercent: cpu, memoryBytes: meta[3], threads: Int(truncatingIfNeeded: meta[4])))
     }
 
     static func resolvePath(pid: Int32, start: UInt64) -> String {
-        var buffer = [CChar](repeating: 0, count: 4096)
-        guard ticker_process_path(pid, start, &buffer, buffer.count) == 0, buffer[0] != 0 else { return "" }
-        return String(cString: buffer)
+        withUnsafeTemporaryAllocation(of: CChar.self, capacity: 4096) { buf in
+            guard let base = buf.baseAddress else { return "" }
+            base[0] = 0
+            guard ticker_process_path(pid, start, base, buf.count) == 0, base[0] != 0 else { return "" }
+            return String(cString: base)
+        }
+    }
+
+    static func inspectDetails(pid: Int32, start: UInt64) -> (cwd: String, cmd: String, rss: UInt64) {
+        withUnsafeTemporaryAllocation(of: CChar.self, capacity: 4096) { buf in
+            guard let base = buf.baseAddress else { return ("", "", 0) }
+            base[0] = 0
+            let cwd = ticker_process_cwd(pid, start, base, Int(MAXPATHLEN)) == 0 && base[0] != 0 ? String(cString: base) : ""
+            base[0] = 0
+            var rss: UInt64 = 0
+            let cmd = ticker_process_details(pid, start, base, 2048, &rss) == 0 && base[0] != 0 ? String(cString: base) : ""
+            return (cwd, cmd, rss)
+        }
     }
 }

@@ -22,25 +22,62 @@ struct ProcessDisplayItem: Identifiable, Equatable {
 
     let id: ID
     let primary: ProcessRow
-    var members: [ProcessRow] = []
+    let memberCount: Int
+    var previewMembers: [ProcessRow] = []
     let cpuPercent: Double
     let memoryBytes: UInt64
     let threads: Int
 
     var name: String { primary.name }
-    var isGroup: Bool { members.count > 1 }
+    var isGroup: Bool { memberCount > 1 }
 }
 
 private func processCPUTenths(_ percent: Double) -> Int {
     percent >= 99.95 ? Int(percent.rounded()) * 10 : Int((percent * 10).rounded())
 }
 
+/// Matches `MetricFormat.display("mem.used", ...)` precision without allocating strings,
+/// so tiny page-level fluctuations that render identically skip SwiftUI and AppKit redraws.
+private func memoryDisplayKey(_ bytes: UInt64) -> Int {
+    var value = Double(bytes)
+    var unit = 0
+    while value >= 1000, unit < 4 {
+        value /= 1000
+        unit += 1
+    }
+    let scaled = unit > 0 ? Int((value * 10).rounded()) : Int(value.rounded())
+    return (unit << 16) | scaled
+}
+
+/// Fast zero-allocation ASCII case-insensitive comparison with localized fallback for non-ASCII names.
+private func fastNameCompare(_ lhs: String, _ rhs: String) -> ComparisonResult {
+    var li = lhs.utf8.startIndex
+    var ri = rhs.utf8.startIndex
+    let le = lhs.utf8.endIndex
+    let re = rhs.utf8.endIndex
+    while li < le && ri < re {
+        var a = lhs.utf8[li]
+        var b = rhs.utf8[ri]
+        if a >= 0x80 || b >= 0x80 {
+            return lhs.localizedCaseInsensitiveCompare(rhs)
+        }
+        if a >= 65 && a <= 90 { a &+= 32 }
+        if b >= 65 && b <= 90 { b &+= 32 }
+        if a != b { return a < b ? .orderedAscending : .orderedDescending }
+        lhs.utf8.formIndex(after: &li)
+        rhs.utf8.formIndex(after: &ri)
+    }
+    if li == le && ri == re { return .orderedSame }
+    return li == le ? .orderedAscending : .orderedDescending
+}
+
 @MainActor
 final class ProcessesModel: ObservableObject {
-    @Published var query = "" { didSet { if query != oldValue { rebuild() } } }
-    @Published var sort: ProcessSort = .cpu { didSet { if sort != oldValue { rebuild() } } }
-    @Published var groupByName = false { didSet { if groupByName != oldValue { selection = nil; rebuild() } } }
+    @Published var query = "" { didSet { if query != oldValue { rebuild(userInitiated: true) } } }
+    @Published var sort: ProcessSort = .cpu { didSet { if sort != oldValue { rebuild(userInitiated: true) } } }
+    @Published var groupByName = false { didSet { if groupByName != oldValue { selection = nil; retainedGroupID = nil; rebuild(userInitiated: true) } } }
     @Published private(set) var items: [ProcessDisplayItem] = []
+    @Published private(set) var orderRevision = 0
     @Published private(set) var totalProcessCount: Int?
     @Published var selection: ProcessDisplayItem.ID?
     @Published var directory = ""
@@ -51,17 +88,30 @@ final class ProcessesModel: ObservableObject {
     @Published var isPaused = false { didSet { if isPaused != oldValue { onPausedChange?(isPaused) } } }
     @Published private(set) var displayLimit = 40
 
+    private struct GroupBucket {
+        let name: String
+        var first: ProcessRow
+        var extras: [ProcessRow] = []
+    }
+
     private var snapshot: [ProcessRow]?
     private var pathCache: [ProcessRow.ID: String] = [:]
+    private var groupIndexByName: [String: Int] = [:]
+    private var groupBuckets: [GroupBucket] = []
+    private var rankedScratch: [ProcessRow] = []
+    private var lastOrderIDs: [ProcessDisplayItem.ID] = []
+    private var lastSampleAt: Double = 0
+    private var lastReorderAt: Double = 0
+    private var retainedGroupID: ProcessDisplayItem.ID?
     private var configured = false
     private var defaults = Config.Ports()
-    private let iconCache = ProcessIconCache()
+    private let iconCache = ProcessIconCache.shared
     var onRescan: (() -> Void)?
     var onPausedChange: ((Bool) -> Void)?
 
     func configure(_ config: Config.Ports) {
         let nextSort = ProcessSort(rawValue: config.processSort) ?? .cpu
-        let nextLimit = min(200, max(10, config.processLimit))
+        let nextLimit = config.processLimit <= 0 ? 0 : min(200, max(10, config.processLimit))
         let sortChanged = !configured || defaults.processSort != config.processSort
         let groupChanged = !configured || defaults.groupProcesses != config.groupProcesses
         let limitChanged = !configured || displayLimit != nextLimit
@@ -88,7 +138,10 @@ final class ProcessesModel: ObservableObject {
             if totalProcessCount != nil { totalProcessCount = nil }
             pathCache.removeAll()
         }
-        rebuild()
+        let now = ProcessInfo.processInfo.systemUptime
+        let sampleDelta = lastSampleAt > 0 ? (now - lastSampleAt) : 3.0
+        lastSampleAt = now
+        rebuild(userInitiated: false, sampleInterval: sampleDelta, now: now)
     }
 
     func resolvedPath(for row: ProcessRow) -> String {
@@ -104,12 +157,17 @@ final class ProcessesModel: ObservableObject {
 
     func select(_ item: ProcessDisplayItem) {
         copiedField = nil
-        if selection == item.id { selection = nil; return }
+        if selection == item.id {
+            selection = nil
+            return
+        }
         selection = item.id
         guard !item.isGroup else {
+            retainedGroupID = item.id
             directory = ""
             commandLine = ""
             selectedPath = ""
+            rebuild()
             return
         }
         loadDetails(for: item.primary)
@@ -117,15 +175,9 @@ final class ProcessesModel: ObservableObject {
 
     private func loadDetails(for row: ProcessRow) {
         selectedPath = resolvedPath(for: row)
-        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-        directory = ticker_process_cwd(row.pid, row.start, &buffer, buffer.count) == 0 && buffer[0] != 0
-            ? String(cString: buffer) : ""
-        var cmdBuf = [CChar](repeating: 0, count: 2048)
-        if ticker_process_details(row.pid, row.start, &cmdBuf, cmdBuf.count, nil) == 0 {
-            commandLine = cmdBuf[0] != 0 ? String(cString: cmdBuf) : ""
-        } else {
-            commandLine = ""
-        }
+        let details = ProcessScanner.inspectDetails(pid: row.pid, start: row.start)
+        directory = details.cwd
+        commandLine = details.cmd
     }
 
     func copy(_ text: String, field: String) {
@@ -148,7 +200,13 @@ final class ProcessesModel: ObservableObject {
         directory = ""
         commandLine = ""
         selectedPath = ""
-        iconCache.clear()
+        retainedGroupID = nil
+        lastSampleAt = 0
+        lastReorderAt = 0
+        lastOrderIDs.removeAll()
+        groupIndexByName.removeAll()
+        groupBuckets.removeAll()
+        rankedScratch.removeAll()
         update(nil)
     }
 
@@ -164,6 +222,7 @@ final class ProcessesModel: ObservableObject {
         if processAction.request(.init(pid: row.pid, start: row.start, name: row.name), config: defaults) { onRescan?() }
     }
 
+    @inline(never)
     private static func ranksBefore(cpu lhsCPU: Double, memory lhsMemory: UInt64, pid lhsPID: Int32,
                                     cpu rhsCPU: Double, memory rhsMemory: UInt64, pid rhsPID: Int32,
                                     memoryFirst: Bool) -> Bool {
@@ -176,9 +235,23 @@ final class ProcessesModel: ObservableObject {
         return lhsPID < rhsPID
     }
 
-    private func rebuild() {
+    @inline(never)
+    private static func sortProcessRows(_ rows: inout [ProcessRow], byName: Bool, memoryFirst: Bool) {
+        rows.sort { lhs, rhs in
+            if byName, lhs.name != rhs.name {
+                let order = fastNameCompare(lhs.name, rhs.name)
+                if order != .orderedSame { return order == .orderedAscending }
+            }
+            return ranksBefore(cpu: lhs.cpuPercent, memory: lhs.memoryBytes, pid: lhs.pid,
+                               cpu: rhs.cpuPercent, memory: rhs.memoryBytes, pid: rhs.pid,
+                               memoryFirst: memoryFirst)
+        }
+    }
+
+    private func rebuild(userInitiated: Bool = false, sampleInterval: Double = 3.0, now: Double = 0) {
         guard let snapshot else {
             if !items.isEmpty { items = [] }
+            lastOrderIDs.removeAll(keepingCapacity: true)
             return
         }
         let terms = query.split(whereSeparator: \.isWhitespace).map { (text: String($0), pid: Int32($0)) }
@@ -188,60 +261,85 @@ final class ProcessesModel: ObservableObject {
             }
         }
         let sort = self.sort
-        let limit = sort == .name ? Int.max : displayLimit
+        let limit = (sort == .name || displayLimit == 0) ? Int.max : displayLimit
         let memoryFirst = sort == .memory
-        func rankMembers(_ lhs: ProcessRow, _ rhs: ProcessRow) -> Bool {
-            Self.ranksBefore(cpu: lhs.cpuPercent, memory: lhs.memoryBytes, pid: lhs.pid,
-                             cpu: rhs.cpuPercent, memory: rhs.memoryBytes, pid: rhs.pid,
-                             memoryFirst: memoryFirst)
-        }
+        defer { rankedScratch.removeAll(keepingCapacity: true) }
         var top: [ProcessDisplayItem]
         if groupByName {
-            let buckets = Dictionary(grouping: filtered, by: \.name)
-            let groups = buckets.compactMap { name, bucket -> ProcessDisplayItem? in
-                // Rank members only against their own group. Keep the accumulation order
-                // aligned with member rank so the displayed CPU total is identical.
-                let members = bucket.count > 1 ? bucket.sorted(by: rankMembers) : bucket
-                guard var primary = members.first else { return nil }
-                var cpu = 0.0
-                var memory: UInt64 = 0
-                var threads = 0
-                for member in members {
-                    if member.pid < primary.pid { primary = member }
-                    cpu += member.cpuPercent
-                    memory &+= member.memoryBytes
-                    threads += member.threads
+            groupIndexByName.removeAll(keepingCapacity: true)
+            groupBuckets.removeAll(keepingCapacity: true)
+            if groupBuckets.capacity < min(filtered.count, 128) {
+                groupBuckets.reserveCapacity(min(filtered.count, 128))
+            }
+            for row in filtered {
+                if let idx = groupIndexByName[row.name] {
+                    groupBuckets[idx].extras.append(row)
+                } else {
+                    groupIndexByName[row.name] = groupBuckets.count
+                    groupBuckets.append(GroupBucket(name: row.name, first: row))
                 }
-                return ProcessDisplayItem(id: .name(name), primary: primary, members: members,
-                                          cpuPercent: cpu, memoryBytes: memory, threads: threads)
-            }.sorted {
+            }
+            var groups: [ProcessDisplayItem] = []
+            groups.reserveCapacity(groupBuckets.count)
+            let activeGroupID = selection ?? retainedGroupID
+            for bucket in groupBuckets {
+                if bucket.extras.isEmpty {
+                    let only = bucket.first
+                    groups.append(ProcessDisplayItem(id: .name(bucket.name), primary: only, memberCount: 1,
+                                                     cpuPercent: only.cpuPercent, memoryBytes: only.memoryBytes, threads: only.threads))
+                } else {
+                    // Rank members only against their own group. Keep the accumulation order
+                    // aligned with member rank so the displayed CPU total is identical.
+                    rankedScratch.removeAll(keepingCapacity: true)
+                    rankedScratch.append(bucket.first)
+                    rankedScratch.append(contentsOf: bucket.extras)
+                    Self.sortProcessRows(&rankedScratch, byName: false, memoryFirst: memoryFirst)
+                    var primary = rankedScratch[0]
+                    var cpu = 0.0
+                    var memory: UInt64 = 0
+                    var threads = 0
+                    for member in rankedScratch {
+                        if member.pid < primary.pid { primary = member }
+                        cpu += member.cpuPercent
+                        memory &+= member.memoryBytes
+                        threads += member.threads
+                    }
+                    let id = ProcessDisplayItem.ID.name(bucket.name)
+                    let preview = activeGroupID == id ? Array(rankedScratch.prefix(12)) : []
+                    groups.append(ProcessDisplayItem(id: id, primary: primary, memberCount: rankedScratch.count,
+                                                     previewMembers: preview, cpuPercent: cpu,
+                                                     memoryBytes: memory, threads: threads))
+                }
+            }
+            groupBuckets.removeAll(keepingCapacity: true)
+            groups.sort {
                 if sort == .name {
-                    let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+                    let order = fastNameCompare($0.name, $1.name)
                     if order != .orderedSame { return order == .orderedAscending }
                 }
                 return Self.ranksBefore(cpu: $0.cpuPercent, memory: $0.memoryBytes, pid: $0.primary.pid,
                                         cpu: $1.cpuPercent, memory: $1.memoryBytes, pid: $1.primary.pid,
                                         memoryFirst: memoryFirst)
             }
-            top = Array(groups.prefix(limit))
+            top = groups.count > limit ? Array(groups.prefix(limit)) : groups
             if let selection, !top.contains(where: { $0.id == selection }),
                let pinned = groups.first(where: { $0.id == selection }) {
                 top.append(pinned)
             }
         } else {
-            let ranked = filtered.sorted { lhs, rhs in
-                if sort == .name, lhs.name != rhs.name {
-                    let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-                    if order != .orderedSame { return order == .orderedAscending }
-                }
-                return rankMembers(lhs, rhs)
+            rankedScratch.append(contentsOf: filtered)
+            Self.sortProcessRows(&rankedScratch, byName: sort == .name, memoryFirst: memoryFirst)
+            let slice = rankedScratch.prefix(limit)
+            top = []
+            top.reserveCapacity(slice.count + 1)
+            for row in slice {
+                top.append(ProcessDisplayItem(id: .process(row.id), primary: row, memberCount: 1,
+                                              cpuPercent: row.cpuPercent, memoryBytes: row.memoryBytes, threads: row.threads))
             }
-            top = ranked.prefix(limit).map { ProcessDisplayItem(id: .process($0.id), primary: $0,
-                cpuPercent: $0.cpuPercent, memoryBytes: $0.memoryBytes, threads: $0.threads) }
-            if ranked.count > limit, case let .process(id)? = selection,
+            if rankedScratch.count > limit, case let .process(id)? = selection,
                !top.contains(where: { $0.id == .process(id) }),
-               let pinned = ranked.first(where: { $0.id == id }) {
-                top.append(ProcessDisplayItem(id: .process(id), primary: pinned,
+               let pinned = rankedScratch.first(where: { $0.id == id }) {
+                top.append(ProcessDisplayItem(id: .process(id), primary: pinned, memberCount: 1,
                     cpuPercent: pinned.cpuPercent, memoryBytes: pinned.memoryBytes, threads: pinned.threads))
             }
         }
@@ -256,7 +354,59 @@ final class ProcessesModel: ObservableObject {
                 self.selection = nil
             }
         }
-        if items != top { items = top }
+        if !Self.visuallyEqual(items, top, selected: selection ?? retainedGroupID) {
+            let commonCount = min(top.count, lastOrderIDs.count)
+            var firstDiff = commonCount
+            for i in 0..<commonCount where top[i].id != lastOrderIDs[i] {
+                firstDiff = i
+                break
+            }
+            if firstDiff < commonCount || top.count != lastOrderIDs.count {
+                if !lastOrderIDs.isEmpty && !top.isEmpty {
+                    if userInitiated {
+                        orderRevision &+= 1
+                    } else if firstDiff < min(5, top.count),
+                              sampleInterval >= 1.0,
+                              (now - lastReorderAt) >= 4.5,
+                              (sort == .memory || top[firstDiff].cpuPercent >= 3.0) {
+                        lastReorderAt = now
+                        orderRevision &+= 1
+                    }
+                }
+                lastOrderIDs.removeAll(keepingCapacity: true)
+                lastOrderIDs.reserveCapacity(top.count)
+                for entry in top { lastOrderIDs.append(entry.id) }
+            }
+            items = top
+        }
+    }
+
+    @inline(never)
+    private static func visuallyEqual(_ lhs: [ProcessDisplayItem], _ rhs: [ProcessDisplayItem],
+                                      selected: ProcessDisplayItem.ID?) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for i in 0..<lhs.count {
+            let a = lhs[i], b = rhs[i]
+            if a.id != b.id || a.primary.id != b.primary.id || a.name != b.name
+                || a.memberCount != b.memberCount || a.threads != b.threads
+                || processCPUTenths(a.cpuPercent) != processCPUTenths(b.cpuPercent)
+                || memoryDisplayKey(a.memoryBytes) != memoryDisplayKey(b.memoryBytes) {
+                return false
+            }
+            if a.id == selected && a.isGroup {
+                let am = a.previewMembers, bm = b.previewMembers
+                if am.count != bm.count { return false }
+                for j in 0..<am.count {
+                    let ma = am[j], mb = bm[j]
+                    if ma.id != mb.id
+                        || processCPUTenths(ma.cpuPercent) != processCPUTenths(mb.cpuPercent)
+                        || memoryDisplayKey(ma.memoryBytes) != memoryDisplayKey(mb.memoryBytes) {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
     }
 
 }
@@ -277,9 +427,9 @@ struct ProcessesSubView: View {
             processList
             ProcessActionBanners(state: $model.processAction, detail: L("该进程及其占用资源将被终止。"), onRescan: model.onRescan)
             UserScopeFooter(
-                text: model.sort == .name
-                    ? L("仅显示当前用户 %@ 的全部进程", NSUserName())
-                    : L("仅显示当前用户 %@ 的前 %d 项进程", NSUserName(), model.displayLimit),
+                text: (model.sort == .name || model.displayLimit == 0)
+                    ? L("仅显示当前用户 %@ 的全部进程", ProcessIconCache.currentUserName)
+                    : L("仅显示当前用户 %@ 的前 %d 项进程", ProcessIconCache.currentUserName, model.displayLimit),
                 paused: model.isPaused
             )
             .padding(.horizontal, 10)
@@ -322,7 +472,9 @@ struct ProcessesSubView: View {
             Spacer(minLength: 4)
 
             ActivityToolbarTrailing(
-                countText: model.totalProcessCount.map { "\(model.items.count)/\($0)" },
+                countText: model.totalProcessCount.map { total in
+                    model.items.count == total ? "\(total)" : "\(model.items.count)/\(total)"
+                },
                 isPaused: $model.isPaused
             ) {
                 model.onRescan?()
@@ -330,44 +482,56 @@ struct ProcessesSubView: View {
         }
     }
 
-    @ViewBuilder private var processList: some View {
-        if model.items.isEmpty {
-            EmptyStateView(
-                icon: model.query.isEmpty ? "cpu" : "magnifyingglass",
-                title: model.totalProcessCount == nil ? L("正在扫描进程…") : L("没有符合筛选条件的进程"),
-                detail: model.totalProcessCount == nil ? L("正在建立基线，稍后显示 CPU 与内存占用")
-                    : model.query.isEmpty ? nil : L("尝试更换进程名或 PID 关键词"),
-                actionTitle: model.query.isEmpty ? nil : L("清空搜索"),
-                action: model.query.isEmpty ? nil : { model.query = "" }
-            )
-            .frame(maxHeight: .infinity, alignment: .top)
-        } else {
-            let maxMem = model.sort == .memory ? (model.items.first?.memoryBytes ?? 0) : 0
-            ScrollView {
-                LazyVStack(spacing: 5) {
-                    ForEach(model.items) { item in
-                        let expanded = model.selection == item.id
-                        let barPct: Int = {
-                            switch model.sort {
-                            case .cpu: return min(100, Int(item.cpuPercent.rounded()))
-                            case .memory: return maxMem > 0 ? min(100, Int((Double(item.memoryBytes) / Double(maxMem) * 100).rounded())) : 0
-                            case .name: return 0
-                            }
-                        }()
-                        ProcessRowCard(item: item, model: model, expanded: expanded, sort: model.sort, barPercent: barPct,
-                                       directory: expanded ? model.directory : "",
-                                       commandLine: expanded ? model.commandLine : "",
-                                       path: expanded ? model.selectedPath : "",
-                                       copiedField: expanded ? model.copiedField : nil,
-                                       busy: expanded && model.processAction.isBusy)
-                            .equatable()
+    private var processList: some View {
+        ZStack(alignment: .top) {
+            if model.items.isEmpty {
+                EmptyStateView(
+                    icon: model.query.isEmpty ? "cpu" : "magnifyingglass",
+                    title: model.totalProcessCount == nil ? L("正在扫描进程…") : L("没有符合筛选条件的进程"),
+                    detail: model.totalProcessCount == nil ? L("正在建立基线，稍后显示 CPU 与内存占用")
+                        : model.query.isEmpty ? nil : L("尝试更换进程名或 PID 关键词"),
+                    actionTitle: model.query.isEmpty ? nil : L("清空搜索"),
+                    action: model.query.isEmpty ? nil : {
+                        withAnimation(PanelMotion.quick(reduced: reduced)) { model.query = "" }
                     }
+                )
+                .frame(maxHeight: .infinity, alignment: .top)
+                .transition(.opacity)
+            } else {
+                let maxMem = model.sort == .memory ? (model.items.first?.memoryBytes ?? 0) : 0
+                ScrollView {
+                    LazyVStack(spacing: 5) {
+                        ForEach(model.items) { item in
+                            let expanded = model.selection == item.id
+                            let barPct: Int = {
+                                switch model.sort {
+                                case .cpu: return min(100, Int(item.cpuPercent.rounded()))
+                                case .memory: return maxMem > 0 ? min(100, Int((Double(item.memoryBytes) / Double(maxMem) * 100).rounded())) : 0
+                                case .name: return 0
+                                }
+                            }()
+                            ProcessRowCard(item: item, model: model, expanded: expanded, sort: model.sort, barPercent: barPct,
+                                           directory: expanded ? model.directory : "",
+                                           commandLine: expanded ? model.commandLine : "",
+                                           path: expanded ? model.selectedPath : "",
+                                           copiedField: expanded ? model.copiedField : nil,
+                                           busy: expanded && model.processAction.isBusy)
+                                .equatable()
+                                .zIndex(expanded ? 2 : 0)
+                                .transition(.opacity)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
+                    .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
+                    .animation(PanelMotion.snappy(reduced: reduced), value: model.selection)
                 }
-                .padding(.horizontal, 10)
-                .padding(.top, 2)
-                .padding(.bottom, 6)
+                .transition(.opacity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(PanelMotion.quick(reduced: reduced), value: model.items.isEmpty)
     }
 }
 
@@ -387,17 +551,19 @@ private struct ProcessRowCard: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.item.id == rhs.item.id && lhs.item.primary.id == rhs.item.primary.id
-            && lhs.item.name == rhs.item.name && lhs.item.members.count == rhs.item.members.count
-            && lhs.item.threads == rhs.item.threads && lhs.item.memoryBytes == rhs.item.memoryBytes
+            && lhs.item.name == rhs.item.name && lhs.item.memberCount == rhs.item.memberCount
+            && lhs.item.threads == rhs.item.threads
+            && memoryDisplayKey(lhs.item.memoryBytes) == memoryDisplayKey(rhs.item.memoryBytes)
             && lhs.cpuTenths == rhs.cpuTenths && lhs.cpuBand == rhs.cpuBand
             && lhs.expanded == rhs.expanded && lhs.sort == rhs.sort && lhs.barPercent == rhs.barPercent
             && (!lhs.expanded || (lhs.directory == rhs.directory && lhs.commandLine == rhs.commandLine
                 && lhs.path == rhs.path && lhs.copiedField == rhs.copiedField && lhs.busy == rhs.busy
-                && lhs.item.members.prefix(12).elementsEqual(rhs.item.members.prefix(12))))
+                && lhs.item.previewMembers.elementsEqual(rhs.item.previewMembers)))
     }
 
     private var cpuTenths: Int { processCPUTenths(item.cpuPercent) }
     private var cpuBand: Int { item.cpuPercent >= 100 ? 2 : item.cpuPercent >= 50 ? 1 : 0 }
+    private var memoryKey: Int { memoryDisplayKey(item.memoryBytes) }
 
     private func end(_ row: ProcessRow) {
         withAnimation(PanelMotion.snappy(reduced: reduced)) { model.requestEnd(row) }
@@ -406,17 +572,21 @@ private struct ProcessRowCard: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ProcessRowHeader(item: item, model: model, expanded: expanded, sort: sort,
-                             barPercent: barPercent, cpuTenths: cpuTenths, cpuBand: cpuBand) {
+                             barPercent: expanded ? 0 : barPercent,
+                             cpuTenths: cpuTenths, cpuBand: cpuBand, memoryKey: memoryKey, reduced: reduced) {
                 withAnimation(PanelMotion.snappy(reduced: reduced)) { model.select(item) }
             }
             .frame(height: 44)
-            if expanded { expandedContent }
+            StagedDisclosure(isExpanded: expanded) {
+                expandedContent
+            }
         }
         .cardSurface(
             radius: 9,
             fill: Color(nsColor: .controlBackgroundColor).opacity(expanded ? 0.88 : 0.58),
             stroke: expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.08)
         )
+        .animation(PanelMotion.snappy(reduced: reduced), value: expanded)
     }
 
     private var expandedContent: AnyView {
@@ -424,7 +594,7 @@ private struct ProcessRowCard: View, Equatable {
             return AnyView(VStack(alignment: .leading, spacing: 0) {
                 Divider().opacity(0.5).padding(.horizontal, 9)
                 VStack(alignment: .leading, spacing: 5) {
-                    ForEach(item.members.prefix(12)) { member in
+                    ForEach(item.previewMembers) { member in
                         let isProtected = Killer.isProtected(pid: member.pid, start: member.start)
                         let memberCPUColor: Color = member.cpuPercent >= 100 ? .red
                             : member.cpuPercent >= 50 ? .orange
@@ -468,8 +638,8 @@ private struct ProcessRowCard: View, Equatable {
                             }
                         }
                     }
-                    if item.members.count > 12 {
-                        Text(L("另有 %d 个较低占用实例", item.members.count - 12))
+                    if item.memberCount > 12 {
+                        Text(L("另有 %d 个较低占用实例", item.memberCount - 12))
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
@@ -523,6 +693,8 @@ private struct ProcessRowHeader: NSViewRepresentable {
     let barPercent: Int
     let cpuTenths: Int
     let cpuBand: Int
+    let memoryKey: Int
+    let reduced: Bool
     let onPress: () -> Void
 
     func makeNSView(context: Context) -> ProcessHeaderButton {
@@ -546,10 +718,49 @@ private final class ProcessHeaderButton: NSButton {
         style.lineBreakMode = .byTruncatingTail
         return style
     }()
-    private static let collapsedChevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
-    private static let expandedChevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
+    private static let titleMeasureAttrs: [NSAttributedString.Key: Any] = [.font: titleFont]
+    private static let primaryMeasureAttrs: [NSAttributedString.Key: Any] = [.font: primaryMetricFont]
+    private static let secondaryMeasureAttrs: [NSAttributedString.Key: Any] = [.font: secondaryMetricFont]
+    private static let titleDrawAttrs: [NSAttributedString.Key: Any] = [
+        .font: titleFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: nameStyle
+    ]
+    private static let metaDrawAttrs: [NSAttributedString.Key: Any] = [
+        .font: metaFont, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: nameStyle
+    ]
+    private static let countBadgeAttrs: [NSAttributedString.Key: Any] = [
+        .font: countBadgeFont, .foregroundColor: NSColor.controlAccentColor
+    ]
+    private static let chevronPath: CGPath = {
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: -1.9, y: -3.5))
+        p.addLine(to: CGPoint(x: 1.8, y: 0))
+        p.addLine(to: CGPoint(x: -1.9, y: 3.5))
+        return p
+    }()
+    private static let chevronTiming = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
 
+    private struct RenderSignature: Equatable {
+        let primaryID: ProcessRow.ID
+        let name: String
+        let membersCount: Int
+        let threads: Int
+        let cpuTenths: Int
+        let cpuBand: Int
+        let memoryKey: Int
+        let sort: ProcessSort
+        let barPercent: Int
+        let expanded: Bool
+    }
+
+    private let hoverLayer = CALayer()
+    private let barLayer = CALayer()
+    private let chevronLayer = CAShapeLayer()
     private var presentation: ProcessRowHeader?
+    private var lastSignature: RenderSignature?
+    private var lastExpanded: Bool?
+    private var lastLayoutSize: CGSize = .zero
+    private var lastBarPercent = -1
+    private var lastBarStyleKey = -1
     private var icon: ProcessIcon?
     private var symbolImage: NSImage?
     private var name = ""
@@ -561,15 +772,82 @@ private final class ProcessHeaderButton: NSButton {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        wantsLayer = true
         isBordered = false
         target = self
         action = #selector(press)
         focusRingType = .default
+
+        layer?.masksToBounds = true
+        layer?.cornerRadius = 9
+        layer?.cornerCurve = .continuous
+
+        hoverLayer.cornerRadius = 9
+        hoverLayer.cornerCurve = .continuous
+        hoverLayer.opacity = 0
+        hoverLayer.zPosition = -1
+        layer?.addSublayer(hoverLayer)
+
+        barLayer.anchorPoint = CGPoint(x: 0, y: 0.5)
+        barLayer.opacity = 0
+        layer?.addSublayer(barLayer)
+
+        chevronLayer.path = Self.chevronPath
+        chevronLayer.fillColor = nil
+        chevronLayer.lineWidth = 1.45
+        chevronLayer.lineCap = .round
+        chevronLayer.lineJoin = .round
+        chevronLayer.bounds = CGRect(x: -5, y: -5, width: 10, height: 10)
+        chevronLayer.opacity = 0.55
+        layer?.addSublayer(chevronLayer)
     }
 
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { updateColors() }
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.size != lastLayoutSize else { return }
+        lastLayoutSize = bounds.size
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hoverLayer.frame = bounds
+        barLayer.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: 2)
+        barLayer.position = CGPoint(x: 0, y: bounds.height - 1)
+        chevronLayer.position = CGPoint(x: bounds.width - 13, y: bounds.midY)
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors(barOnly: Bool = false) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if !barOnly {
+                hoverLayer.backgroundColor = NSColor.labelColor.cgColor
+                chevronLayer.strokeColor = NSColor.labelColor.cgColor
+            }
+            if let header = presentation {
+                let color: NSColor = header.sort != .cpu
+                    ? NSColor.systemTeal.withAlphaComponent(0.32)
+                    : (header.cpuBand == 2 ? NSColor.systemRed.withAlphaComponent(0.55)
+                        : header.cpuBand == 1 ? NSColor.systemOrange.withAlphaComponent(0.5)
+                        : NSColor.controlAccentColor.withAlphaComponent(0.28))
+                barLayer.backgroundColor = color.cgColor
+            }
+            CATransaction.commit()
+        }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -583,38 +861,113 @@ private final class ProcessHeaderButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) {
         hovered = true
-        needsDisplay = true
+        let reduced = presentation?.reduced ?? false
+        CATransaction.begin()
+        CATransaction.setDisableActions(reduced)
+        CATransaction.setAnimationDuration(0.12)
+        hoverLayer.opacity = 0.04
+        chevronLayer.opacity = 0.85
+        CATransaction.commit()
     }
 
     override func mouseExited(with event: NSEvent) {
         hovered = false
-        needsDisplay = true
+        let reduced = presentation?.reduced ?? false
+        CATransaction.begin()
+        CATransaction.setDisableActions(reduced)
+        CATransaction.setAnimationDuration(0.12)
+        hoverLayer.opacity = 0
+        chevronLayer.opacity = 0.55
+        CATransaction.commit()
     }
 
     func update(from header: ProcessRowHeader) {
         let item = header.item
-        if presentation?.item.primary.id != item.primary.id || presentation?.item.name != item.name {
+        let signature = RenderSignature(
+            primaryID: item.primary.id,
+            name: item.name,
+            membersCount: item.memberCount,
+            threads: item.threads,
+            cpuTenths: header.cpuTenths,
+            cpuBand: header.cpuBand,
+            memoryKey: header.memoryKey,
+            sort: header.sort,
+            barPercent: header.barPercent,
+            expanded: header.expanded
+        )
+        let prev = lastSignature
+        let identityChanged = prev?.primaryID != signature.primaryID || prev?.name != signature.name
+        presentation = header
+        guard signature != prev else { return }
+        lastSignature = signature
+
+        if identityChanged {
             icon = header.model.icon(for: item.primary)
-            if case .symbol(let name, let tint)? = icon {
-                let configuration = NSImage.SymbolConfiguration(paletteColors: [NSColor(tint)])
-                symbolImage = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-                    .withSymbolConfiguration(configuration)
+            if case .symbol(let sName, let tint)? = icon {
+                symbolImage = ProcessIconCache.shared.symbolImage(name: sName, tint: tint)
             } else {
                 symbolImage = nil
             }
         }
-        presentation = header
-        name = item.name
-        groupBadge = item.isGroup ? "×\(item.members.count)" : nil
-        meta = item.isGroup ? L("%d 个实例 · %d 线程", item.members.count, item.threads)
-            : L("PID %d · %d 线程", Int(item.primary.pid), item.threads)
-        let value = header.cpuTenths
-        cpu = value >= 1000 ? "\(value / 10)%" : "\(value / 10).\(value % 10)%"
-        memory = MetricFormat.display("mem.used", Double(item.memoryBytes))
-        setAccessibilityLabel(groupBadge.map { "\(name) \($0)" } ?? name)
-        setAccessibilityValue("\(meta), CPU \(cpu), \(L("内存")) \(memory)")
-        setAccessibilityExpanded(header.expanded)
-        needsDisplay = true
+
+        let barStyleKey = (header.sort == .cpu ? 10 : 20) + header.cpuBand
+        if barStyleKey != lastBarStyleKey {
+            lastBarStyleKey = barStyleKey
+            updateColors(barOnly: true)
+        }
+        if lastBarPercent != header.barPercent || identityChanged {
+            if header.reduced { barLayer.removeAllAnimations() }
+            let animateBar = lastBarPercent >= 0 && !identityChanged && window != nil && bounds.width > 0 && !header.reduced
+            let showBar = header.barPercent >= 3
+            let scale = showBar ? max(0.03, CGFloat(header.barPercent) / 100) : 0.001
+            CATransaction.begin()
+            CATransaction.setDisableActions(!animateBar)
+            CATransaction.setAnimationDuration(0.16)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            barLayer.transform = CATransform3DMakeScale(scale, 1, 1)
+            barLayer.opacity = showBar ? 1 : 0
+            CATransaction.commit()
+            lastBarPercent = header.barPercent
+        }
+
+        let targetTransform = header.expanded ? CATransform3DMakeRotation(.pi / 2, 0, 0, 1) : CATransform3DIdentity
+        if lastExpanded != header.expanded || identityChanged {
+            let animate = lastExpanded != nil && !identityChanged && window != nil && !header.reduced
+            CATransaction.begin()
+            CATransaction.setDisableActions(!animate)
+            CATransaction.setAnimationDuration(0.26)
+            CATransaction.setAnimationTimingFunction(Self.chevronTiming)
+            chevronLayer.transform = targetTransform
+            CATransaction.commit()
+            lastExpanded = header.expanded
+            setAccessibilityExpanded(header.expanded)
+        }
+
+        let metaChanged = identityChanged || prev?.membersCount != signature.membersCount || prev?.threads != signature.threads
+        let cpuChanged = prev == nil || prev?.cpuTenths != signature.cpuTenths
+        let memChanged = prev == nil || prev?.memoryKey != signature.memoryKey
+        let textChanged = identityChanged || metaChanged || cpuChanged || memChanged || prev?.sort != signature.sort || prev?.cpuBand != signature.cpuBand
+
+        if identityChanged || prev?.membersCount != signature.membersCount {
+            name = item.name
+            groupBadge = item.isGroup ? "×\(item.memberCount)" : nil
+            setAccessibilityLabel(groupBadge.map { "\(name) \($0)" } ?? name)
+        }
+        if metaChanged {
+            meta = item.isGroup ? L("%d 个实例 · %d 线程", item.memberCount, item.threads)
+                : L("PID %d · %d 线程", Int(item.primary.pid), item.threads)
+        }
+        if cpuChanged {
+            let value = header.cpuTenths
+            cpu = value >= 1000 ? "\(value / 10)%" : "\(value / 10).\(value % 10)%"
+        }
+        if memChanged {
+            memory = MetricFormat.display("mem.used", Double(item.memoryBytes))
+        }
+        if textChanged {
+            setAccessibilityValue("\(meta), CPU \(cpu), \(L("内存")) \(memory)")
+            needsDisplay = true
+        }
     }
 
     @objc private func press() { presentation?.onPress() }
@@ -628,66 +981,37 @@ private final class ProcessHeaderButton: NSButton {
         let memoryFirst = header.sort == .memory
         let primaryText = memoryFirst ? memory : cpu
         let secondaryText = memoryFirst ? "\(cpu) CPU" : memory
-        let primaryAttrs: [NSAttributedString.Key: Any] = [.font: Self.primaryMetricFont]
-        let secondaryAttrs: [NSAttributedString.Key: Any] = [.font: Self.secondaryMetricFont]
         let metricColW = max(
-            (primaryText as NSString).size(withAttributes: primaryAttrs).width,
-            (secondaryText as NSString).size(withAttributes: secondaryAttrs).width
+            (primaryText as NSString).size(withAttributes: Self.primaryMeasureAttrs).width,
+            (secondaryText as NSString).size(withAttributes: Self.secondaryMeasureAttrs).width
         )
         let titleMaxWidth = max(0, metricRight - metricColW - 12 - labelX)
 
         if isHighlighted {
             NSColor.labelColor.withAlphaComponent(0.06).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
-        } else if hovered {
-            NSColor.labelColor.withAlphaComponent(0.03).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
-        }
-
-        // Subtle load meter tucked along the bottom edge (skipped when expanded to keep divider clean).
-        if !header.expanded && header.barPercent >= 3 {
-            NSGraphicsContext.saveGraphicsState()
-            NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).addClip()
-            let barW = max(12, bounds.width * CGFloat(header.barPercent) / 100)
-            let barColor: NSColor
-            if header.sort == .cpu {
-                barColor = header.cpuBand == 2 ? NSColor.systemRed.withAlphaComponent(0.55)
-                    : header.cpuBand == 1 ? NSColor.systemOrange.withAlphaComponent(0.5)
-                    : NSColor.controlAccentColor.withAlphaComponent(0.28)
-            } else {
-                barColor = NSColor.systemTeal.withAlphaComponent(0.32)
-            }
-            barColor.setFill()
-            NSBezierPath(rect: NSRect(x: 0, y: bounds.height - 2, width: barW, height: 2)).fill()
-            NSGraphicsContext.restoreGraphicsState()
         }
 
         if let icon { drawIcon(icon, in: NSRect(x: leading, y: 13, width: 18, height: 18)) }
 
-        let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: Self.titleFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: Self.nameStyle
-        ]
         if let badge = groupBadge {
-            let badgeAttrs: [NSAttributedString.Key: Any] = [.font: Self.countBadgeFont, .foregroundColor: NSColor.controlAccentColor]
-            let badgeTextW = (badge as NSString).size(withAttributes: badgeAttrs).width
+            let badgeTextW = (badge as NSString).size(withAttributes: Self.countBadgeAttrs).width
             let pillW = ceil(badgeTextW) + 10
             let nameSpace = max(0, titleMaxWidth - pillW - 5)
-            let rawNameW = (name as NSString).size(withAttributes: [.font: Self.titleFont]).width
+            let rawNameW = (name as NSString).size(withAttributes: Self.titleMeasureAttrs).width
             let drawnNameW = min(rawNameW, nameSpace)
-            (name as NSString).draw(in: NSRect(x: labelX, y: 6.5, width: nameSpace, height: 16), withAttributes: titleAttrs)
+            (name as NSString).draw(in: NSRect(x: labelX, y: 6.5, width: nameSpace, height: 16), withAttributes: Self.titleDrawAttrs)
             if nameSpace > 0 {
                 let pillRect = NSRect(x: labelX + drawnNameW + 5, y: 7.5, width: pillW, height: 14)
                 NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
                 NSBezierPath(roundedRect: pillRect, xRadius: 7, yRadius: 7).fill()
-                (badge as NSString).draw(at: NSPoint(x: pillRect.minX + 5, y: pillRect.minY + 1), withAttributes: badgeAttrs)
+                (badge as NSString).draw(at: NSPoint(x: pillRect.minX + 5, y: pillRect.minY + 1), withAttributes: Self.countBadgeAttrs)
             }
         } else {
-            (name as NSString).draw(in: NSRect(x: labelX, y: 6.5, width: titleMaxWidth, height: 16), withAttributes: titleAttrs)
+            (name as NSString).draw(in: NSRect(x: labelX, y: 6.5, width: titleMaxWidth, height: 16), withAttributes: Self.titleDrawAttrs)
         }
 
-        (meta as NSString).draw(in: NSRect(x: labelX, y: 24.5, width: titleMaxWidth, height: 13), withAttributes: [
-            .font: Self.metaFont, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: Self.nameStyle
-        ])
+        (meta as NSString).draw(in: NSRect(x: labelX, y: 24.5, width: titleMaxWidth, height: 13), withAttributes: Self.metaDrawAttrs)
 
         let cpuColor: NSColor = header.cpuBand == 2 ? .systemRed
             : header.cpuBand == 1 ? .systemOrange
@@ -699,9 +1023,6 @@ private final class ProcessHeaderButton: NSButton {
                  at: NSPoint(x: metricRight, y: 6.5), trailing: true)
         drawText(secondaryText, font: Self.secondaryMetricFont, color: secondaryColor,
                  at: NSPoint(x: metricRight, y: 24.5), trailing: true)
-
-        let chevron = header.expanded ? Self.expandedChevron : Self.collapsedChevron
-        chevron?.draw(in: NSRect(x: trailing - 8, y: 17, width: 8, height: 10), from: .zero, operation: .sourceOver, fraction: hovered ? 0.85 : 0.55, respectFlipped: true, hints: nil)
     }
 
     private func drawText(_ text: String, font: NSFont, color: NSColor, at point: NSPoint, trailing: Bool = false) {
