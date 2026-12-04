@@ -13,17 +13,17 @@ extension PetPack {
         // Keep the import precedence for folders containing multiple formats.
         if let files = matches["pack.json"], let url = files.first {
             guard files.count == 1 else {
-                throw MenuBarRunner.ImportProblem(message: L("宠物包包含多个 pack.json，请仅保留一个。"))
+                throw MenuBarRunner.ImportProblem(message: L("宠物包包含多个 %@，请仅保留一个。", "pack.json"))
             }
             try importDSHPack(manifestURL: url, to: destination)
         } else if let files = matches["pet.json"], let url = files.first {
             guard files.count == 1 else {
-                throw MenuBarRunner.ImportProblem(message: L("宠物包包含多个 pet.json，请仅保留一个。"))
+                throw MenuBarRunner.ImportProblem(message: L("宠物包包含多个 %@，请仅保留一个。", "pet.json"))
             }
             try importCodexPack(manifestURL: url, to: destination)
         } else if let files = matches["theme.json"], let url = files.first {
             guard files.count == 1 else {
-                throw MenuBarRunner.ImportProblem(message: L("宠物主题包包含多个 theme.json，请仅保留一个。"))
+                throw MenuBarRunner.ImportProblem(message: L("宠物包包含多个 %@，请仅保留一个。", "theme.json"))
             }
             try importClawdTheme(manifestURL: url, to: destination)
         } else {
@@ -57,11 +57,12 @@ extension PetPack {
         return found
     }
 
-    private static func isValidFlatFilename(_ name: String, allowedExtensions: [String]) -> Bool {
+    private static func isValidFlatFilename(_ name: String, allowedExtensions: StaticString) -> Bool {
         guard !name.isEmpty, name.utf16.count <= 120, !name.hasPrefix(".") else { return false }
         if name.contains("/") || name.contains("\\") || name.contains("\0") || name.contains(":") { return false }
-        let lower = name.lowercased()
-        return allowedExtensions.contains { lower.hasSuffix($0) }
+        guard let dot = name.lastIndex(of: "."), dot > name.startIndex else { return false }
+        let ext = String(name[name.index(after: dot)...]).lowercased()
+        return !ext.isEmpty && tickerInDelimitedSet(ext, allowedExtensions)
     }
 
     private static func normalizedFileKey(_ name: String) -> String {
@@ -98,7 +99,7 @@ extension PetPack {
         let fm = FileManager.default
         let data = try Data(contentsOf: manifestURL)
         guard data.count <= maxPackJSONBytes else {
-            throw MenuBarRunner.ImportProblem(message: L("pack.json 文件过大（上限 256 KB）。"))
+            throw MenuBarRunner.ImportProblem(message: L("%@ 文件过大（上限 256 KB）。", "pack.json"))
         }
         if data.starts(with: [0xEF, 0xBB, 0xBF]) {
             throw MenuBarRunner.ImportProblem(message: L("pack.json 不能包含 UTF-8 BOM。"))
@@ -107,7 +108,7 @@ extension PetPack {
         do {
             manifest = try JSONDecoder().decode(PetPackManifest.self, from: data)
         } catch {
-            throw MenuBarRunner.ImportProblem(message: L("pack.json 解析失败：%@", error.localizedDescription))
+            throw MenuBarRunner.ImportProblem(message: L("%@ 解析失败：%@", "pack.json", error.localizedDescription))
         }
 
         let packDir = manifestURL.deletingLastPathComponent()
@@ -127,6 +128,7 @@ extension PetPack {
         }
     }
 
+    @inline(never)
     private static func validateManifest(_ manifest: PetPackManifest, files: [String: URL]) throws -> [String] {
         guard manifest.schema == 1 else {
             throw MenuBarRunner.ImportProblem(message: L("不支持该版本的宠物包清单（仅支持 schema 1）。"))
@@ -152,7 +154,7 @@ extension PetPack {
         var totalSheetBytes = 0
 
         for (animName, anim) in manifest.animations {
-            guard isValidFlatFilename(anim.sheet, allowedExtensions: [".png"]) else {
+            guard isValidFlatFilename(anim.sheet, allowedExtensions: "png") else {
                 throw MenuBarRunner.ImportProblem(message: L("动画 %@ 的图集文件名无效（%@）。", animName, anim.sheet))
             }
             guard (1...maxSheetDimension).contains(anim.frameW),
@@ -176,13 +178,13 @@ extension PetPack {
                 }
                 let size = (try? sheetURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                 guard size > 0, size <= maxSheetBytes else {
-                    throw MenuBarRunner.ImportProblem(message: L("图集 %@ 体积超过 8 MB 限制。", anim.sheet))
+                    throw MenuBarRunner.ImportProblem(message: L("动画资源 %@ 体积超过 8 MB 限制。", anim.sheet))
                 }
                 totalSheetBytes += size
                 guard totalSheetBytes <= maxTotalSheetBytes else {
-                    throw MenuBarRunner.ImportProblem(message: L("宠物包图集总大小超过 48 MB 限制。"))
+                    throw MenuBarRunner.ImportProblem(message: L("宠物包资源总大小超过 48 MB 限制。"))
                 }
-                guard let src = CGImageSourceCreateWithURL(sheetURL as CFURL, nil) else {
+                guard let src = CGImageSourceCreateWithURL(sheetURL as CFURL, MenuBarRunner.uncachedSourceOptions) else {
                     throw MenuBarRunner.ImportProblem(message: L("无法读取图集 PNG：%@", anim.sheet))
                 }
                 if CGImageSourceGetCount(src) != 1 {
@@ -217,117 +219,116 @@ extension PetPack {
 
     // MARK: - Codex pet.json Compatibility (§7 of dsh-Go pets guide)
 
-    private struct CodexPetJSON: Decodable {
-        struct FrameGrid: Decodable {
-            let width: Int
-            let height: Int
-            let columns: Int
-            let rows: Int
-        }
-        struct TrackOverride: Decodable {
-            let frames: [Int]
-            let fps: Double?
-            let loop: Bool?
-        }
-
-        let id: String?
-        let displayName: String?
-        let author: String?
-        let license: String?
-        let source: String?
-        let spriteVersionNumber: Int?
-        let spritesheetPath: String?
-        let frame: FrameGrid?
-        let animations: [String: TrackOverride]?
+    private static func strictInt(_ value: Any?) -> Int? {
+        guard let num = value as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+        return Int(exactly: num.doubleValue)
     }
 
+    private static func strictDouble(_ value: Any?) -> Double? {
+        guard let num = value as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+        let d = num.doubleValue
+        return d.isFinite ? d : nil
+    }
+
+    @inline(never)
+    private static func splitColonItems(_ spec: String) -> [[String]] {
+        spec.split(separator: " ").map { $0.split(separator: ":").map(String.init) }
+    }
+
+    @inline(never)
     private static func importCodexPack(manifestURL: URL, to destination: URL) throws {
         let fm = FileManager.default
         let data = try Data(contentsOf: manifestURL)
         guard data.count <= maxPackJSONBytes else {
-            throw MenuBarRunner.ImportProblem(message: L("pet.json 文件过大。"))
+            throw MenuBarRunner.ImportProblem(message: L("%@ 文件过大（上限 256 KB）。", "pet.json"))
         }
-        let codex: CodexPetJSON
+        let codex: [String: Any]
         do {
-            codex = try JSONDecoder().decode(CodexPetJSON.self, from: data)
+            codex = try ConfigFile.rawDocument(data)
         } catch {
-            throw MenuBarRunner.ImportProblem(message: L("pet.json 解析失败：%@", error.localizedDescription))
+            throw MenuBarRunner.ImportProblem(message: L("%@ 解析失败：%@", "pet.json", error.localizedDescription))
         }
-        let version = codex.spriteVersionNumber ?? 1
+        let version: Int
+        if let rawV = codex["spriteVersionNumber"], !(rawV is NSNull) {
+            guard let parsed = strictInt(rawV) else {
+                throw MenuBarRunner.ImportProblem(message: L("%@ 解析失败：%@", "pet.json", "spriteVersionNumber"))
+            }
+            version = parsed
+        } else {
+            version = 1
+        }
         guard version == 1 || version == 2 else {
             throw MenuBarRunner.ImportProblem(message: L("仅支持 spriteVersionNumber 1 或 2 的 Codex 宠物包。"))
         }
-        let rawSheet = codex.spritesheetPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawSheet = (codex["spritesheetPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let sourceSheetName = rawSheet.isEmpty ? "spritesheet.webp" : rawSheet
-        guard isValidFlatFilename(sourceSheetName, allowedExtensions: [".png", ".webp"]) else {
+        guard isValidFlatFilename(sourceSheetName, allowedExtensions: "png webp") else {
             throw MenuBarRunner.ImportProblem(message: L("Codex 宠物图集文件名无效（%@）。", sourceSheetName))
         }
 
         let packDir = manifestURL.deletingLastPathComponent()
         let fileMap = try indexFlatFiles(in: packDir)
         guard let sheetURL = fileMap[sourceSheetName] else {
-            throw MenuBarRunner.ImportProblem(message: L("Codex 宠物包缺少图集文件：%@", sourceSheetName))
+            throw MenuBarRunner.ImportProblem(message: L("宠物包缺少图集文件：%@", sourceSheetName))
         }
         let expectedH = version == 1 ? 1872 : 2288
         let gridW: Int, gridH: Int, cols: Int, rows: Int
-        if let f = codex.frame {
-            guard version == 1 || (f.width == 192 && f.height == 208 && f.columns == 8 && f.rows == 11) else {
-                throw MenuBarRunner.ImportProblem(message: L("Codex v2 宠物包不支持自定义网格尺寸。"))
-            }
-            guard f.width > 0, f.height > 0, f.columns > 0, f.rows > 0,
-                  f.width * f.columns == 1536, f.height * f.rows == expectedH else {
+        if let rawFrame = codex["frame"], !(rawFrame is NSNull) {
+            guard let f = rawFrame as? [String: Any],
+                  let fw = strictInt(f["width"]), let fh = strictInt(f["height"]),
+                  let fc = strictInt(f["columns"]), let fr = strictInt(f["rows"]) else {
                 throw MenuBarRunner.ImportProblem(message: L("Codex 宠物网格尺寸与图集不匹配。"))
             }
-            gridW = f.width; gridH = f.height; cols = f.columns; rows = f.rows
+            guard version == 1 || (fw == 192 && fh == 208 && fc == 8 && fr == 11) else {
+                throw MenuBarRunner.ImportProblem(message: L("Codex v2 宠物包不支持自定义网格尺寸。"))
+            }
+            guard (1...1536).contains(fw), (1...1536).contains(fc), fw * fc == 1536,
+                  (1...expectedH).contains(fh), (1...expectedH).contains(fr), fh * fr == expectedH else {
+                throw MenuBarRunner.ImportProblem(message: L("Codex 宠物网格尺寸与图集不匹配。"))
+            }
+            gridW = fw; gridH = fh; cols = fc; rows = fr
         } else {
             gridW = 192; gridH = 208; cols = 8; rows = version == 1 ? 9 : 11
         }
-        if version == 2, let overrides = codex.animations, !overrides.isEmpty {
+        let rawOverrides = codex["animations"] as? [String: Any]
+        if version == 2, let rawOverrides, !rawOverrides.isEmpty {
             throw MenuBarRunner.ImportProblem(message: L("Codex v2 宠物包不支持自定义动画覆盖。"))
         }
 
-        guard let src = CGImageSourceCreateWithURL(sheetURL as CFURL, nil),
+        guard let src = CGImageSourceCreateWithURL(sheetURL as CFURL, MenuBarRunner.uncachedSourceOptions),
               CGImageSourceGetCount(src) == 1,
-              let cgSheet = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
-            throw MenuBarRunner.ImportProblem(message: L("无法读取 Codex 静态图集：%@", sourceSheetName))
+              let cgSheet = CGImageSourceCreateImageAtIndex(src, 0, MenuBarRunner.uncachedSourceOptions) else {
+            throw MenuBarRunner.ImportProblem(message: L("无法读取图集 PNG：%@", sourceSheetName))
         }
         guard cgSheet.width == 1536, cgSheet.height == expectedH else {
             throw MenuBarRunner.ImportProblem(message: L("Codex 图集尺寸应为 1536×%d。", expectedH))
         }
 
-        func makeRow(_ row: Int, _ count: Int, _ ms: Int, _ lastMs: Int) -> ([PetPackManifest.FrameRef], Bool) {
-            ((0..<count).map { PetPackManifest.FrameRef(i: row * 8 + $0, ms: $0 == count - 1 ? lastMs : ms) }, true)
-        }
         var tracks: [String: (frames: [PetPackManifest.FrameRef], loop: Bool)] = [
-            "idle": ([
-                .init(i: 0, ms: 1680), .init(i: 1, ms: 660), .init(i: 2, ms: 660),
-                .init(i: 3, ms: 840), .init(i: 4, ms: 840), .init(i: 5, ms: 1920)
-            ], true),
-            "running-right": makeRow(1, 8, 120, 220),
-            "running-left": makeRow(2, 8, 120, 220),
-            "waving": makeRow(3, 4, 140, 280),
-            "jumping": makeRow(4, 5, 140, 280),
-            "failed": makeRow(5, 8, 140, 240),
-            "waiting": makeRow(6, 6, 150, 260),
-            "running": makeRow(7, 6, 120, 220),
-            "review": makeRow(8, 6, 150, 280),
+            "idle": ([1680, 660, 660, 840, 840, 1920].enumerated().map { .init(i: $0.offset, ms: $0.element) }, true)
         ]
-        if let overrides = codex.animations {
-            for (key, ov) in overrides {
-                let fps = ov.fps ?? 8
-                guard !ov.frames.isEmpty, fps.isFinite, fps > 0, fps <= 60 else {
+        for p in splitColonItems("running-right:1:8:120:220 running-left:2:8:120:220 waving:3:4:140:280 jumping:4:5:140:280 failed:5:8:140:240 waiting:6:6:150:260 running:7:6:120:220 review:8:6:150:280") {
+            let r = Int(p[1])!, cnt = Int(p[2])!, ms = Int(p[3])!, lastMs = Int(p[4])!
+            tracks[p[0]] = ((0..<cnt).map { .init(i: r * 8 + $0, ms: $0 == cnt - 1 ? lastMs : ms) }, true)
+        }
+        if let rawOverrides {
+            for (key, val) in rawOverrides {
+                guard let ov = val as? [String: Any], let rawList = ov["frames"] as? [Any], !rawList.isEmpty else {
                     throw MenuBarRunner.ImportProblem(message: L("Codex 动画 %@ 配置无效。", key))
                 }
-                let ms = max(1, Int((1000.0 / fps).rounded()))
-                let refs = ov.frames.map { PetPackManifest.FrameRef(i: $0, ms: ms) }
-                tracks[key] = (refs, ov.loop ?? true)
+                let indices = rawList.compactMap(strictInt)
+                let rawFPS = ov["fps"]
+                let fps = rawFPS == nil || rawFPS is NSNull ? 8.0 : (strictDouble(rawFPS) ?? -1)
+                guard indices.count == rawList.count, fps > 0, fps <= 60,
+                      let ms = Int(exactly: (1000 / fps).rounded()) else {
+                    throw MenuBarRunner.ImportProblem(message: L("Codex 动画 %@ 配置无效。", key))
+                }
+                tracks[key] = (indices.map { .init(i: $0, ms: ms) }, (ov["loop"] as? Bool) ?? true)
             }
         }
         let maxIndex = cols * rows
-        for (name, track) in tracks {
-            if track.frames.contains(where: { $0.i < 0 || $0.i >= maxIndex }) {
-                throw MenuBarRunner.ImportProblem(message: L("Codex 动画 %@ 帧索引越界。", name))
-            }
+        for (name, track) in tracks where track.frames.contains(where: { $0.i < 0 || $0.i >= maxIndex }) {
+            throw MenuBarRunner.ImportProblem(message: L("Codex 动画 %@ 帧索引越界。", name))
         }
 
         let targetSheetName = sourceSheetName.lowercased().hasSuffix(".webp")
@@ -349,37 +350,34 @@ extension PetPack {
             box: box, loop: true, frames: [.init(i: idleFirst, ms: 1000)]
         )
 
-        let idText = codex.id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var stateMap: [String: [String]] = ["sleeping": [sleepName]]
+        for kv in splitColonItems("idle:idle thinking:waiting working:running juggling:running notification:waiting attention:review error:failed sweeping:running carrying:running waking:jumping") {
+            stateMap[kv[0]] = [kv[1]]
+        }
+        var reactMap: [String: String] = [:]
+        for kv in splitColonItems("tapLeft:waving tapRight:waving tickle:jumping drag:running-right") {
+            reactMap[kv[0]] = kv[1]
+        }
+
+        let idText = (codex["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let resolvedID = idText.isEmpty ? "codex-pet" : idText
-        let displayText = codex.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayText = (codex["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let manifest = PetPackManifest(
             schema: 1,
             id: resolvedID,
             name: (displayText?.isEmpty == false) ? displayText : resolvedID,
-            author: codex.author,
-            license: codex.license,
-            source: codex.source,
+            author: codex["author"] as? String,
+            license: codex["license"] as? String,
+            source: codex["source"] as? String,
             pixelArt: false,
             scale: 1,
             canvas: .init(w: Double(gridW), h: Double(gridH)),
             anchor: .init(x: Double(gridW / 2), baseline: Double(gridH)),
             contentBox: box,
             animations: anims,
-            states: [
-                "idle": ["idle"],
-                "thinking": ["waiting"],
-                "working": ["running"],
-                "juggling": ["running"],
-                "notification": ["waiting"],
-                "attention": ["review"],
-                "error": ["failed"],
-                "sweeping": ["running"],
-                "carrying": ["running"],
-                "sleeping": [sleepName],
-                "waking": ["jumping"]
-            ],
+            states: stateMap,
             tiers: nil,
-            reactions: ["tapLeft": "waving", "tapRight": "waving", "tickle": "jumping", "drag": "running-right"],
+            reactions: reactMap,
             roam: .init(anim: "running-right", faces: "right")
         )
 
@@ -388,7 +386,7 @@ extension PetPack {
             let destSheet = destination.appendingPathComponent(targetSheetName)
             if sourceSheetName.lowercased().hasSuffix(".webp") {
                 guard let dest = CGImageDestinationCreateWithURL(destSheet as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-                    throw MenuBarRunner.ImportProblem(message: L("无法保存转换后的 PNG 图集。"))
+                    throw MenuBarRunner.ImportProblem(message: L("无法写入转换后的 PNG 图集。"))
                 }
                 CGImageDestinationAddImage(dest, cgSheet, nil)
                 guard CGImageDestinationFinalize(dest) else {
@@ -409,68 +407,8 @@ extension PetPack {
 
     // MARK: - Clawd-on-Desk theme.json Compatibility
 
-    private struct ClawdThemeJSON: Decodable {
-        struct TierEntry: Decodable {
-            let file: String
-        }
-        struct IdleAnimEntry: Decodable {
-            let file: String
-            init(from decoder: Decoder) throws {
-                if let single = try? decoder.singleValueContainer().decode(String.self) {
-                    file = single
-                } else {
-                    let c = try decoder.container(keyedBy: CodingKeys.self)
-                    file = try c.decode(String.self, forKey: .file)
-                }
-            }
-            private enum CodingKeys: String, CodingKey { case file }
-        }
-        struct ReactionEntry: Decodable {
-            let file: String?
-            let files: [String]?
-        }
-        struct MiniMode: Decodable {
-            let states: [String: [String]]?
-        }
-        struct ViewBox: Decodable {
-            let width: Double?
-            let height: Double?
-        }
-        struct RectBox: Decodable {
-            let x: Double?
-            let y: Double?
-            let w: Double?
-            let h: Double?
-            let width: Double?
-            let height: Double?
-            var resolvedWidth: Double? { width ?? w }
-            var resolvedHeight: Double? { height ?? h }
-        }
-        struct LayoutInfo: Decodable {
-            let contentBox: RectBox?
-            let centerX: Double?
-            let baselineY: Double?
-        }
-
-        let schemaVersion: Int?
-        let name: String?
-        let author: String?
-        let license: String?
-        let repo: String?
-        let viewBox: ViewBox?
-        let layout: LayoutInfo?
-        let states: [String: [String]]?
-        let workingTiers: [TierEntry]?
-        let jugglingTiers: [TierEntry]?
-        let idleAnimations: [IdleAnimEntry]?
-        let reactions: [String: ReactionEntry]?
-        let miniMode: MiniMode?
-    }
-
-    private static let clawdAssetExtensions = [".apng", ".gif", ".webp", ".png", ".jpg", ".jpeg", ".tiff", ".tif", ".heic", ".bmp", ".svg"]
-
     private static func clawdAssetURL(_ filename: String, in directory: URL) -> URL? {
-        guard isValidFlatFilename(filename, allowedExtensions: clawdAssetExtensions) else { return nil }
+        guard isValidFlatFilename(filename, allowedExtensions: "apng gif webp png jpg jpeg tiff tif heic bmp svg") else { return nil }
         let fm = FileManager.default
         let inAssets = directory.appendingPathComponent("assets").appendingPathComponent(filename)
         if fm.fileExists(atPath: inAssets.path) { return inAssets }
@@ -483,9 +421,10 @@ extension PetPack {
         URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
     }
 
+    @inline(never)
     static func parseClawdThemeManifest(from data: Data, in directory: URL) -> PetPackManifest? {
-        guard let theme = try? JSONDecoder().decode(ClawdThemeJSON.self, from: data) else { return nil }
-        if let v = theme.schemaVersion, v != 1 { return nil }
+        guard let theme = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        if let rawV = theme["schemaVersion"], strictInt(rawV) != 1 { return nil }
 
         var animations: [String: PetPackManifest.Animation] = [:]
         var states: [String: [String]] = [:]
@@ -504,7 +443,7 @@ extension PetPack {
             return key
         }
 
-        if let rawStates = theme.states {
+        if let rawStates = theme["states"] as? [String: [String]] {
             for (stateName, files) in rawStates {
                 var keys: [String] = []
                 for f in files {
@@ -513,41 +452,42 @@ extension PetPack {
                 if !keys.isEmpty { states[stateName] = keys }
             }
         }
-        if let idleAnims = theme.idleAnimations {
+        if let idleAnims = theme["idleAnimations"] as? [Any] {
             var rasterIdleKeys: [String] = []
             for entry in idleAnims {
-                if let key = registerFile(entry.file) {
-                    if !entry.file.lowercased().hasSuffix(".svg") {
-                        rasterIdleKeys.append(key)
-                    }
+                let file = (entry as? String) ?? (entry as? [String: Any])?["file"] as? String
+                if let file, let key = registerFile(file), !file.lowercased().hasSuffix(".svg") {
+                    rasterIdleKeys.append(key)
                 }
             }
-            // Prefer animated raster idleAnimations (e.g. calico-idle.apng) over static SVG fallback for menu bar.
             if !rasterIdleKeys.isEmpty {
                 let currentIdle = states["idle"] ?? []
                 let firstIsSVG = currentIdle.first.flatMap { animations[$0]?.sheet.lowercased().hasSuffix(".svg") } ?? true
-                if firstIsSVG {
-                    states["idle"] = rasterIdleKeys + currentIdle.filter { !rasterIdleKeys.contains($0) }
-                } else {
-                    states["idle"] = currentIdle + rasterIdleKeys.filter { !currentIdle.contains($0) }
-                }
+                states["idle"] = firstIsSVG
+                    ? rasterIdleKeys + currentIdle.filter { !rasterIdleKeys.contains($0) }
+                    : currentIdle + rasterIdleKeys.filter { !currentIdle.contains($0) }
             }
         }
-        for tier in theme.workingTiers ?? [] { _ = registerFile(tier.file) }
-        for tier in theme.jugglingTiers ?? [] { _ = registerFile(tier.file) }
+        for tierKey in ["workingTiers", "jugglingTiers"] {
+            for tier in (theme[tierKey] as? [[String: Any]]) ?? [] {
+                if let f = tier["file"] as? String { _ = registerFile(f) }
+            }
+        }
         var reactions: [String: String] = [:]
-        for (reactName, entry) in theme.reactions ?? [:] {
-            if let f = entry.file, let key = registerFile(f) { reactions[reactName] = key }
-            for f in entry.files ?? [] {
+        for (reactName, entry) in (theme["reactions"] as? [String: [String: Any]]) ?? [:] {
+            if let f = entry["file"] as? String, let key = registerFile(f) { reactions[reactName] = key }
+            for f in (entry["files"] as? [String]) ?? [] {
                 if let key = registerFile(f), reactions[reactName] == nil { reactions[reactName] = key }
             }
         }
-        for (miniState, files) in theme.miniMode?.states ?? [:] {
-            var keys: [String] = []
-            for f in files {
-                if let key = registerFile(f), !keys.contains(key) { keys.append(key) }
+        if let miniStates = (theme["miniMode"] as? [String: Any])?["states"] as? [String: [String]] {
+            for (miniState, files) in miniStates where states[miniState] == nil {
+                var keys: [String] = []
+                for f in files {
+                    if let key = registerFile(f), !keys.contains(key) { keys.append(key) }
+                }
+                if !keys.isEmpty { states[miniState] = keys }
             }
-            if !keys.isEmpty && states[miniState] == nil { states[miniState] = keys }
         }
 
         guard !animations.isEmpty else { return nil }
@@ -555,24 +495,30 @@ extension PetPack {
             if let firstAnim = animations.keys.sorted().first { states["idle"] = [firstAnim] }
         }
         let fallbackID = directory.lastPathComponent
-        let cw = (theme.viewBox?.width).flatMap { $0 > 0 ? $0 : nil } ?? 32
-        let ch = (theme.viewBox?.height).flatMap { $0 > 0 ? $0 : nil } ?? 32
+        let viewBox = theme["viewBox"] as? [String: Any]
+        let cw = strictDouble(viewBox?["width"]).flatMap { $0 > 0 ? $0 : nil } ?? 32
+        let ch = strictDouble(viewBox?["height"]).flatMap { $0 > 0 ? $0 : nil } ?? 32
+        let layout = theme["layout"] as? [String: Any]
+        let cb = layout?["contentBox"] as? [String: Any]
         let box: PetPackManifest.Box
-        if let cb = theme.layout?.contentBox, let bw = cb.resolvedWidth, let bh = cb.resolvedHeight, bw > 0, bh > 0 {
-            box = PetPackManifest.Box(x: cb.x ?? 0, y: cb.y ?? 0, w: bw, h: bh)
+        if let cb,
+           let bw = strictDouble(cb["width"] ?? cb["w"]),
+           let bh = strictDouble(cb["height"] ?? cb["h"]),
+           bw > 0, bh > 0 {
+            box = PetPackManifest.Box(x: strictDouble(cb["x"]) ?? 0, y: strictDouble(cb["y"]) ?? 0, w: bw, h: bh)
         } else {
             box = PetPackManifest.Box(x: 0, y: 0, w: cw, h: ch)
         }
-        let anchor: PetPackManifest.Anchor? = theme.layout.map {
-            PetPackManifest.Anchor(x: $0.centerX, baseline: $0.baselineY)
+        let anchor: PetPackManifest.Anchor? = layout.map {
+            PetPackManifest.Anchor(x: strictDouble($0["centerX"]), baseline: strictDouble($0["baselineY"]))
         }
         return PetPackManifest(
             schema: 1,
             id: fallbackID,
-            name: theme.name,
-            author: theme.author,
-            license: theme.license,
-            source: theme.repo,
+            name: theme["name"] as? String,
+            author: theme["author"] as? String,
+            license: theme["license"] as? String,
+            source: theme["repo"] as? String,
             pixelArt: false,
             scale: 1,
             canvas: .init(w: cw, h: ch),
@@ -586,11 +532,12 @@ extension PetPack {
         )
     }
 
+    @inline(never)
     private static func importClawdTheme(manifestURL: URL, to destination: URL) throws {
         let fm = FileManager.default
         let data = try Data(contentsOf: manifestURL)
         guard data.count <= maxPackJSONBytes else {
-            throw MenuBarRunner.ImportProblem(message: L("theme.json 文件过大（上限 256 KB）。"))
+            throw MenuBarRunner.ImportProblem(message: L("%@ 文件过大（上限 256 KB）。", "theme.json"))
         }
         let themeDir = manifestURL.deletingLastPathComponent()
         guard let manifest = parseClawdThemeManifest(from: data, in: themeDir) else {

@@ -62,9 +62,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.panel?.setIssue(self.issue)
             }
             controller.onDidClose = { [weak self] hasUnsavedDraft in
-                guard let self, !hasUnsavedDraft else { return }
-                self.panel = nil
+                guard let self else { return }
                 self.sampler.setOverviewTrendKeys(nil)
+                if !hasUnsavedDraft {
+                    self.panel = nil
+                }
                 DispatchQueue.main.async {
                     malloc_zone_pressure_relief(nil, 0)
                 }
@@ -136,7 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 menu["leftPadding"] = layout.leftPadding
                 menu["rightPadding"] = layout.rightPadding
                 menu["itemSpacing"] = layout.itemSpacing
-                menu["items"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(layout.items))
+                menu["items"] = try ConfigFile.jsonObject(from: layout.items)
                 document["menubar"] = menu
             }
         }
@@ -145,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.quickMutateConfig { document in
                 var menu = document["menubar"] as? [String: Any] ?? [:]
                 menu["layout"] = saved.layout
-                menu["font"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved.font))
+                menu["font"] = try ConfigFile.jsonObject(from: saved.font)
                 menu["separator"] = saved.separator
                 menu["leftPadding"] = saved.leftPadding
                 menu["rightPadding"] = saved.rightPadding
@@ -153,9 +155,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let hideWhenIdle = saved.hideWhenIdle {
                     menu["hideWhenIdle"] = hideWhenIdle
                 }
-                menu["items"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved.items))
+                menu["items"] = try ConfigFile.jsonObject(from: saved.items)
                 if let runner = saved.runner {
-                    menu["runner"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(runner))
+                    menu["runner"] = try ConfigFile.jsonObject(from: runner)
                 }
                 document["menubar"] = menu
             }

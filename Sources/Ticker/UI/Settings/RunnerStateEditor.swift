@@ -64,12 +64,7 @@ extension RunnerSettingsSection {
                                 .id(id)
                                 .zIndex(expandedStateID == id || dropTargetID == id ? 2 : 0)
                                 .draggable(id.uuidString) {
-                                    Label(rows[idx]["name"] as? String ?? "", systemImage: "line.3.horizontal")
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 5)
-                                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-                                        .scaleEffect(0.84)
+                                    settingsDragPill(rows[idx]["name"] as? String ?? "")
                                 }
                                 .dropDestination(for: String.self) { payloads, _ in
                                     dropTargetID = nil
@@ -292,6 +287,7 @@ extension RunnerSettingsSection {
 
     // MARK: - State Card (Clean 2-Line Header + 3-Block Drawer)
 
+    @inline(never)
     private func stateCard(index i: Int, id rowID: UUID, row: RunnerDraftStore.Entry, total: Int) -> some View {
         let name = row["name"] as? String ?? ""
         let isEnabled = (row["enabled"] as? Bool) ?? true
@@ -309,7 +305,7 @@ extension RunnerSettingsSection {
                     .help(L("拖拽调整优先级"))
 
                 iconBadge(style: effStyle, path: effPath, animation: effAnim,
-                          template: row["template"] as? Bool, playing: true)
+                          template: row["template"] as? Bool, playing: expanded || isPreviewing)
 
                 Button {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) {
@@ -382,20 +378,8 @@ extension RunnerSettingsSection {
             .padding(.horizontal, 9)
             .padding(.vertical, 7.5)
 
-            StagedDisclosure(isExpanded: expanded) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Divider().opacity(0.45).padding(.horizontal, 9)
-                    stateDrawer(index: i, row: row, total: total)
-                        .padding(10)
-                        .background(
-                            UnevenRoundedRectangle(
-                                topLeadingRadius: 0, bottomLeadingRadius: 9,
-                                bottomTrailingRadius: 9, topTrailingRadius: 0,
-                                style: .continuous
-                            )
-                            .fill(Color.primary.opacity(0.025))
-                        )
-                }
+            expandableCardDrawer(isExpanded: expanded) {
+                AnyView(stateDrawer(index: i, row: row, total: total))
             }
         }
         .cardSurface(
@@ -425,6 +409,7 @@ extension RunnerSettingsSection {
         return parts.joined(separator: " · ")
     }
 
+    @inline(never)
     private func stateDrawer(index i: Int, row: RunnerDraftStore.Entry, total: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             editorGroup(title: L("1. 什么时候切换"), icon: "bolt.circle") {
@@ -465,6 +450,7 @@ extension RunnerSettingsSection {
         }
     }
 
+    @inline(never)
     @ViewBuilder
     private func stateConditionBlock(index i: Int, row: RunnerDraftStore.Entry) -> some View {
         let trigger = RunnerDraftStore.trigger(of: row)
@@ -599,6 +585,7 @@ extension RunnerSettingsSection {
         }
     }
 
+    @inline(never)
     @ViewBuilder
     private func stateIconBlock(index i: Int, row: RunnerDraftStore.Entry) -> some View {
         let explicitStyle = row["style"] as? String ?? ""
@@ -732,6 +719,7 @@ extension RunnerSettingsSection {
         }
     }
 
+    @inline(never)
     @ViewBuilder
     private func stateSpeedBlock(index i: Int, row: RunnerDraftStore.Entry) -> some View {
         let explicitMetric = row["speedMetric"] as? String

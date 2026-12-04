@@ -85,21 +85,30 @@ extension MenuBarRunner {
         return PetPack.loadManifest(in: url)
     }
 
+    static let uncachedSourceOptions: CFDictionary = [
+        kCGImageSourceShouldCache: false
+    ] as CFDictionary
+
+    @inline(never)
+    static func logicalWidth(forAspect aspect: CGFloat) -> CGFloat {
+        min(maxCustomWidthPt, max(minCustomWidthPt, (customHeight * aspect).rounded()))
+    }
+
     /// Reads only image header dimensions (no full pixel decode) to compute a logical menu-bar width.
     static func headerLogicalWidth(at url: URL, verticalTrimRatio: CGFloat = 1.0) -> CGFloat? {
         let trim = min(1.0, max(0.3, verticalTrimRatio))
         if url.pathExtension.lowercased() == "svg" {
             guard let img = NSImage(contentsOf: url), img.size.width > 0, img.size.height > 0 else { return nil }
             let aspect = img.size.width / (img.size.height * trim)
-            return min(maxCustomWidthPt, max(minCustomWidthPt, (customHeight * aspect).rounded()))
+            return logicalWidth(forAspect: aspect)
         }
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, uncachedSourceOptions),
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
               let pw = props[kCGImagePropertyPixelWidth] as? CGFloat,
               let ph = props[kCGImagePropertyPixelHeight] as? CGFloat,
               pw > 0, ph > 0 else { return nil }
         let aspect = pw / (ph * trim)
-        return min(maxCustomWidthPt, max(minCustomWidthPt, (customHeight * aspect).rounded()))
+        return logicalWidth(forAspect: aspect)
     }
 
     /// Lightweight logical width measurement for slot reservation across all configured states/packs.
@@ -193,7 +202,7 @@ extension MenuBarRunner {
         cache.removeAll {
             $0.key.path == key.path && $0.key.animation == key.animation && $0.key != key
         }
-        let limit = thumbnailOnly ? 24 : 16
+        let limit = thumbnailOnly ? 16 : 4
         if cache.count(where: { $0.thumbnailOnly == thumbnailOnly }) >= limit,
            let oldest = cache.firstIndex(where: { $0.thumbnailOnly == thumbnailOnly }) {
             cache.remove(at: oldest)
@@ -202,13 +211,20 @@ extension MenuBarRunner {
         return loaded
     }
 
-    static func trimCache() {
+    static func trimCache(clearThumbnails: Bool = false) {
         cacheLock.lock()
-        defer { cacheLock.unlock() }
+        if clearThumbnails {
+            cache.removeAll { $0.thumbnailOnly }
+        }
         var fullCount = cache.count(where: { !$0.thumbnailOnly })
-        while fullCount > 2, let oldest = cache.firstIndex(where: { !$0.thumbnailOnly }) {
+        while fullCount > 1, let oldest = cache.firstIndex(where: { !$0.thumbnailOnly }) {
             cache.remove(at: oldest)
             fullCount -= 1
+        }
+        cacheLock.unlock()
+        if clearThumbnails {
+            PetPack.clearManifestCache()
+            malloc_zone_pressure_relief(nil, 0)
         }
     }
 
@@ -236,6 +252,31 @@ extension MenuBarRunner {
         }
     }
 
+    static func libraryCount() -> Int {
+        ((try? FileManager.default.contentsOfDirectory(
+            at: runnersDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ))?.count) ?? 0
+    }
+
+    static func displayName(forStoredPath storedPath: String?) -> String? {
+        guard let url = resolveCustomURL(storedPath) else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return nil }
+        if isDir.boolValue {
+            if let manifest = PetPack.loadManifest(in: url) { return manifest.displayName }
+            if let meta = loadMetadata(in: url), let names = meta.displayName {
+                let key: String
+                switch L10n.resolved {
+                case .zhHans: key = "zh-Hans"
+                case .zhHant: key = "zh-Hant"
+                case .en: key = "en"
+                }
+                if let localized = names[key] ?? names["en"], !localized.isEmpty { return localized }
+            }
+        }
+        return cleanDisplayName(from: url)
+    }
+
     @RunnerAssetDecoding
     static func listLibrary() -> [LibraryEntry] {
         let fm = FileManager.default
@@ -248,7 +289,7 @@ extension MenuBarRunner {
             let d = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             return (d, url)
         }
-        return dated.sorted { $0.0 > $1.0 }.compactMap { _, url in
+        let entries: [LibraryEntry] = dated.sorted { $0.0 > $1.0 }.compactMap { _, url in
             guard !Task.isCancelled else { return nil }
             return autoreleasepool {
                 let name = url.lastPathComponent
@@ -263,6 +304,8 @@ extension MenuBarRunner {
                 )
             }
         }
+        malloc_zone_pressure_relief(nil, 0)
+        return entries
     }
 
     static func deleteFromLibrary(_ storedPath: String) throws {
@@ -448,15 +491,20 @@ extension MenuBarRunner {
             frames.reserveCapacity(thumbnailOnly ? 1 : indices.count)
             var aspectSum: CGFloat = 0
             for i in indices {
-                guard let src = CGImageSourceCreateWithURL(files[i] as CFURL, nil),
-                      let scaled = thumbnail(from: src, index: 0) else { continue }
+                guard !Task.isCancelled else { return nil }
+                var scaledImg: CGImage?
+                autoreleasepool {
+                    guard let src = CGImageSourceCreateWithURL(files[i] as CFURL, uncachedSourceOptions) else { return }
+                    scaledImg = thumbnail(from: src, index: 0)
+                }
+                guard let scaled = scaledImg else { continue }
                 aspectSum += CGFloat(scaled.width) / max(1, CGFloat(scaled.height))
                 frames.append(scaled)
                 if thumbnailOnly { break }
             }
             guard let first = frames.first else { return nil }
             let avgAspect = aspectSum / CGFloat(frames.count)
-            let logicalWidth = min(maxCustomWidthPt, max(minCustomWidthPt, (customHeight * avgAspect).rounded()))
+            let logicalWidth = logicalWidth(forAspect: avgAspect)
             let isMono: Bool
             if let type = meta?.type?.lowercased() {
                 isMono = type == "monochrome" || type == "template"
@@ -482,20 +530,10 @@ extension MenuBarRunner {
             }
         }
 
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let count = CGImageSourceGetCount(src)
-        guard count > 0 else { return nil }
-        let indices = stridedIndices(count: count, limit: maxCustomFrames)
-        var frames: [CGImage] = []
-        frames.reserveCapacity(thumbnailOnly ? 1 : indices.count)
-        for i in indices {
-            guard let scaled = thumbnail(from: src, index: i) else { continue }
-            frames.append(scaled)
-            if thumbnailOnly { break }
-        }
+        let (frames, _) = decodeImageFrames(at: url, thumbnailOnly: thumbnailOnly)
         guard let first = frames.first else { return nil }
         let aspect = CGFloat(first.width) / max(1, CGFloat(first.height))
-        let logicalWidth = min(maxCustomWidthPt, max(minCustomWidthPt, (customHeight * aspect).rounded()))
+        let logicalWidth = logicalWidth(forAspect: aspect)
         return CustomAsset(frames: frames, frameDurations: nil, averageFrameDuration: nil, width: logicalWidth,
                            displayNames: [:], fallbackName: fallbackName,
                            isMonochrome: detectMonochrome(first))
@@ -521,8 +559,64 @@ extension MenuBarRunner {
 
     private static let thumbnailOptions: CFDictionary = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
-        kCGImageSourceThumbnailMaxPixelSize: Int(maxCustomWidthPt * 2)
+        kCGImageSourceThumbnailMaxPixelSize: Int(maxCustomWidthPt * 2),
+        kCGImageSourceShouldCache: false,
+        kCGImageSourceShouldCacheImmediately: false
     ] as CFDictionary
+
+    static func decodeImageFrames(at url: URL, thumbnailOnly: Bool, trimRatio: CGFloat? = nil) -> ([CGImage], [Double]?) {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, uncachedSourceOptions) else { return ([], nil) }
+        let count = CGImageSourceGetCount(src)
+        let limit = min(count, maxCustomFrames)
+        let options = trimRatio.map {
+            [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(120, Int((maxCustomWidthPt * 2 / $0).rounded())),
+                kCGImageSourceShouldCache: false,
+                kCGImageSourceShouldCacheImmediately: false
+            ] as CFDictionary
+        } ?? thumbnailOptions
+        let readDelays = !thumbnailOnly && trimRatio != nil
+        var frames: [CGImage] = []
+        var durations: [Double] = []
+        frames.reserveCapacity(thumbnailOnly ? 1 : limit)
+        if readDelays { durations.reserveCapacity(limit) }
+        for slot in 0..<limit {
+            guard !Task.isCancelled else { return ([], nil) }
+            let index = count == limit ? slot : Int(Double(slot) * Double(count) / Double(limit))
+            autoreleasepool {
+                guard var image = CGImageSourceCreateThumbnailAtIndex(src, index, options) else { return }
+                if let trimRatio, trimRatio < 0.99 {
+                    let cropHeight = max(1, Int((CGFloat(image.height) * trimRatio).rounded()))
+                    if cropHeight < image.height,
+                       let cropped = image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: cropHeight)) {
+                        image = cropped
+                    }
+                }
+                guard let normalized = normalizeFrame(image) else { return }
+                frames.append(normalized)
+                if readDelays, let delay = imageSourceFrameDelay(src, index: index) {
+                    durations.append(delay)
+                }
+            }
+            if thumbnailOnly, !frames.isEmpty { break }
+        }
+        return (frames, !durations.isEmpty && durations.count == frames.count ? durations : nil)
+    }
+
+    private static func imageSourceFrameDelay(_ source: CGImageSource, index: Int) -> Double? {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] else { return nil }
+        func read(_ dictKey: CFString, _ unclamped: CFString, _ clamped: CFString) -> Double? {
+            guard let sub = props[dictKey] as? [CFString: Any] else { return nil }
+            if let v = sub[unclamped] as? Double, v > 0 { return v }
+            if let v = sub[clamped] as? Double, v > 0 { return v }
+            return nil
+        }
+        if let v = read(kCGImagePropertyPNGDictionary, kCGImagePropertyAPNGUnclampedDelayTime, kCGImagePropertyAPNGDelayTime) { return v }
+        if let v = read(kCGImagePropertyGIFDictionary, kCGImagePropertyGIFUnclampedDelayTime, kCGImagePropertyGIFDelayTime) { return v }
+        if let v = read(kCGImagePropertyWebPDictionary, kCGImagePropertyWebPUnclampedDelayTime, kCGImagePropertyWebPDelayTime) { return v }
+        return nil
+    }
 
     private static func thumbnail(from source: CGImageSource, index: Int) -> CGImage? {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, thumbnailOptions) else { return nil }

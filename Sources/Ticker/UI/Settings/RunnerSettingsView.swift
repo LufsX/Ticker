@@ -10,6 +10,7 @@ struct RunnerSettingsSection: View {
     @State var tab: RunnerTab = .states
     @State var tabDirection: Int = 1
     @State var library: [MenuBarRunner.LibraryEntry] = []
+    @State var libraryCount = 0
     @State var libraryRevision = 0
     @State var rowIDs: [UUID] = []
     @State var expandedStateID: UUID?
@@ -63,16 +64,21 @@ struct RunnerSettingsSection: View {
         .animation(PanelMotion.snappy(reduced: reduced), value: enabled)
         .onAppear {
             syncRowIDs(for: store.states.count)
+            libraryCount = MenuBarRunner.libraryCount()
             if store.states.isEmpty { defaultExpanded = true }
         }
         .onChange(of: store.states.count) { _, count in syncRowIDs(for: count) }
-        .task(id: enabled ? "\(store.customPath ?? ""):\(libraryRevision)" : nil) {
-            guard enabled else {
-                library = []
+        .onChange(of: libraryRevision) { _, _ in libraryCount = MenuBarRunner.libraryCount() }
+        .task(id: (enabled && (tab == .library || defaultExpanded || expandedStateID != nil)) ? "\(store.customPath ?? ""):\(libraryRevision)" : nil) {
+            guard enabled, (tab == .library || defaultExpanded || expandedStateID != nil) else {
+                if !enabled { library = [] }
                 return
             }
             let entries = await MenuBarRunner.listLibrary()
-            if !Task.isCancelled { library = entries }
+            if !Task.isCancelled {
+                library = entries
+                libraryCount = entries.count
+            }
         }
     }
 
@@ -105,7 +111,9 @@ struct RunnerSettingsSection: View {
                 let badge: Int? = {
                     switch item {
                     case .states: return store.states.isEmpty ? nil : store.states.count
-                    case .library: return library.isEmpty ? nil : library.count
+                    case .library:
+                        let count = library.isEmpty ? libraryCount : library.count
+                        return count == 0 ? nil : count
                     case .appearance: return nil
                     }
                 }()
@@ -153,6 +161,7 @@ struct RunnerSettingsSection: View {
 
     // MARK: - Tab 2: Asset Library
 
+    @inline(never)
     private var libraryTab: some View {
         VStack(alignment: .leading, spacing: 9) {
             VStack(spacing: 7) {
@@ -169,7 +178,7 @@ struct RunnerSettingsSection: View {
                     ActionButton(title: L("导入文件 / 文件夹…"), icon: "plus", prominent: true) {
                         openImportPanel(forStateIndex: nil)
                     }
-                    ActionButton(title: L("RunnerGallery"), icon: "arrow.up.right.square") {
+                    ActionButton(title: "RunnerGallery", icon: "arrow.up.right.square") {
                         if let url = URL(string: "https://runcat-dev.github.io/RunnerGallery/") {
                             NSWorkspace.shared.open(url)
                         }
@@ -216,6 +225,7 @@ struct RunnerSettingsSection: View {
         }
     }
 
+    @inline(never)
     private func libraryRow(_ item: MenuBarRunner.LibraryEntry) -> some View {
         let usage = store.usage(for: item.storedPath)
         let inUse = usage.isDefault || usage.stateCount > 0
@@ -285,6 +295,7 @@ struct RunnerSettingsSection: View {
 
     // MARK: - Tab 3: Appearance & Position
 
+    @inline(never)
     private var appearanceTab: some View {
         let colorMode: String = {
             guard let raw = store.rawColor else { return "threshold" }
@@ -439,7 +450,9 @@ struct RunnerSettingsSection: View {
         guard style == RunnerStyle.custom.rawValue else {
             return (RunnerStyle(rawValue: style) ?? .cat).title
         }
-        let assetName = path.flatMap { p in library.first(where: { $0.storedPath == p })?.displayName } ?? L("自定义")
+        let assetName = path.flatMap { p in
+            library.first(where: { $0.storedPath == p })?.displayName ?? MenuBarRunner.displayName(forStoredPath: p)
+        } ?? L("自定义")
         if let animation, !animation.isEmpty {
             return "\(assetName) · \(PetPack.stateLabel(animation))"
         }
@@ -475,7 +488,7 @@ struct RunnerSettingsSection: View {
     func openImportPanel(forStateIndex stateIndex: Int?) {
         let panel = NSOpenPanel()
         panel.title = stateIndex == nil ? L("导入自定义动画") : L("导入状态图标")
-        panel.message = L("支持 GIF、APNG、WebP、多张图片、图片文件夹或 ZIP 动画/宠物包")
+        panel.message = L("支持 GIF / APNG / WebP、图片文件夹及 ZIP 动画/宠物包")
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true

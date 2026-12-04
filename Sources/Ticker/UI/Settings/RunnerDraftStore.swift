@@ -318,6 +318,14 @@ struct RunnerAssetThumb: NSViewRepresentable {
     var frameUpdates: CurrentValueSubject<Int, Never>? = nil
 
     final class ThumbView: NSView {
+        private let spriteLayer: CALayer = {
+            let l = CALayer()
+            l.contentsGravity = .resizeAspect
+            let null = NSNull()
+            l.actions = ["contents": null, "bounds": null, "position": null, "frame": null, "hidden": null]
+            l.isHidden = true
+            return l
+        }()
         var image: CGImage?
         var template = false
         var frames: [CGImage] = []
@@ -326,10 +334,44 @@ struct RunnerAssetThumb: NSViewRepresentable {
         var frameUpdates: CurrentValueSubject<Int, Never>?
         var subscription: AnyCancellable?
 
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            layer?.addSublayer(spriteLayer)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            let target = bounds.insetBy(dx: 1, dy: 1)
+            if spriteLayer.frame != target { spriteLayer.frame = target }
+        }
+
+        private var usesDirectLayer: Bool { builtinStyle == nil && !template }
+
+        func syncMode() {
+            if usesDirectLayer {
+                spriteLayer.contents = image
+                if spriteLayer.isHidden != (image == nil) { spriteLayer.isHidden = (image == nil) }
+            } else {
+                if !spriteLayer.isHidden {
+                    spriteLayer.isHidden = true
+                    spriteLayer.contents = nil
+                }
+                if window != nil { needsDisplay = true }
+            }
+        }
+
         func show(_ next: CGImage) {
             guard image !== next else { return }
             image = next
-            if window != nil, !visibleRect.isEmpty { needsDisplay = true }
+            if usesDirectLayer {
+                spriteLayer.contents = next
+                if spriteLayer.isHidden { spriteLayer.isHidden = false }
+            } else if window != nil, !visibleRect.isEmpty {
+                needsDisplay = true
+            }
         }
 
         func showBuiltin(frame: Int) {
@@ -340,16 +382,16 @@ struct RunnerAssetThumb: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if window != nil { needsDisplay = true }
+            if window != nil, !usesDirectLayer { needsDisplay = true }
         }
 
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
-            if template || builtinStyle != nil { needsDisplay = true }
+            if !usesDirectLayer { needsDisplay = true }
         }
 
         override func draw(_ dirtyRect: NSRect) {
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            guard !usesDirectLayer, let ctx = NSGraphicsContext.current?.cgContext else { return }
             if let builtinStyle {
                 let scale = min((bounds.width - 4) / MenuBarRunner.width, (bounds.height - 4) / MenuBarRunner.height)
                 let drawW = MenuBarRunner.width * scale
@@ -369,27 +411,23 @@ struct RunnerAssetThumb: NSViewRepresentable {
             let rect = CGRect(x: (bounds.width - w) * 0.5, y: (bounds.height - h) * 0.5, width: w, height: h)
             ctx.saveGState()
             defer { ctx.restoreGState() }
-            if template {
-                ctx.clip(to: rect, mask: image)
-                NSColor.labelColor.setFill()
-                ctx.fill(rect)
-            } else {
-                ctx.interpolationQuality = .high
-                ctx.draw(image, in: rect)
-            }
+            ctx.clip(to: rect, mask: image)
+            NSColor.labelColor.setFill()
+            ctx.fill(rect)
         }
     }
 
-    func makeNSView(context: Context) -> ThumbView { ThumbView() }
+    func makeNSView(context: Context) -> ThumbView { ThumbView(frame: .zero) }
     func updateNSView(_ view: ThumbView, context: Context) {
         view.frames = frames
+        var modeChanged = false
         if view.builtinStyle != builtinStyle {
             view.builtinStyle = builtinStyle
-            view.needsDisplay = true
+            modeChanged = true
         }
         if view.template != template {
             view.template = template
-            view.needsDisplay = true
+            modeChanged = true
         }
         let frame = frameUpdates?.value ?? 0
         if let builtinStyle {
@@ -400,6 +438,7 @@ struct RunnerAssetThumb: NSViewRepresentable {
         } else if let image {
             view.show(image)
         }
+        if modeChanged { view.syncMode() }
         guard view.frameUpdates !== frameUpdates else { return }
         view.frameUpdates = frameUpdates
         view.subscription = frameUpdates?.sink { [weak view] index in

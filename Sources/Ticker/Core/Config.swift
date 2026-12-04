@@ -335,6 +335,10 @@ final class ConfigFile {
         (try? JSONSerialization.jsonObject(with: defaults()) as? [String: Any]) ?? [:]
     }()
 
+    static func jsonObject<T: Encodable>(from value: T) throws -> Any {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+    }
+
     static func rawDocument(_ data: Data) throws -> [String: Any] {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw CocoaError(.propertyListReadCorrupt)
@@ -405,28 +409,31 @@ final class ConfigFile {
             guard let metric = (value as? [String: Any])?["metric"] as? String else { return true }
             return supported(metric)
         }
+        func sanitizeRunner(_ r: inout [String: Any]) {
+            if let metric = r["metric"] as? String, !supported(metric) {
+                r["metric"] = Config.Menu.Runner().metric
+                r.removeValue(forKey: "minValue")
+                r.removeValue(forKey: "maxValue")
+            }
+            if let states = r["states"] as? [Any] {
+                r["states"] = states.compactMap { sEntry -> Any? in
+                    guard var dict = sEntry as? [String: Any] else { return sEntry }
+                    if let sm = dict["speedMetric"] as? String, !supported(sm) {
+                        dict.removeValue(forKey: "speedMetric")
+                        dict.removeValue(forKey: "minValue")
+                        dict.removeValue(forKey: "maxValue")
+                    }
+                    let trigger = (dict["trigger"] as? String)?.lowercased()
+                    if trigger == "idle" || trigger == "alert" || trigger == "manual" { return dict }
+                    return supportedEntry(dict) ? dict : nil
+                }
+            }
+        }
         if var menu = object["menubar"] as? [String: Any] {
             if let items = menu["items"] as? [Any] { menu["items"] = items.filter(supportedEntry) }
             if let rules = menu["thresholds"] as? [String: Any] { menu["thresholds"] = rules.filter { supported($0.key) } }
             if var runner = menu["runner"] as? [String: Any] {
-                if let metric = runner["metric"] as? String, !supported(metric) {
-                    runner["metric"] = Config.Menu.Runner().metric
-                    runner.removeValue(forKey: "minValue")
-                    runner.removeValue(forKey: "maxValue")
-                }
-                if let states = runner["states"] as? [Any] {
-                    runner["states"] = states.compactMap { entry -> Any? in
-                        guard var dict = entry as? [String: Any] else { return entry }
-                        if let sm = dict["speedMetric"] as? String, !supported(sm) {
-                            dict.removeValue(forKey: "speedMetric")
-                            dict.removeValue(forKey: "minValue")
-                            dict.removeValue(forKey: "maxValue")
-                        }
-                        let trigger = (dict["trigger"] as? String)?.lowercased()
-                        if trigger == "idle" || trigger == "alert" || trigger == "manual" { return dict }
-                        return supportedEntry(dict) ? dict : nil
-                    }
-                }
+                sanitizeRunner(&runner)
                 menu["runner"] = runner
             }
             if let presets = menu["presets"] as? [Any] {
@@ -434,24 +441,7 @@ final class ConfigFile {
                     guard var p = entry as? [String: Any] else { return entry }
                     if let items = p["items"] as? [Any] { p["items"] = items.filter(supportedEntry) }
                     if var r = p["runner"] as? [String: Any] {
-                        if let metric = r["metric"] as? String, !supported(metric) {
-                            r["metric"] = Config.Menu.Runner().metric
-                            r.removeValue(forKey: "minValue")
-                            r.removeValue(forKey: "maxValue")
-                        }
-                        if let states = r["states"] as? [Any] {
-                            r["states"] = states.compactMap { sEntry -> Any? in
-                                guard var dict = sEntry as? [String: Any] else { return sEntry }
-                                if let sm = dict["speedMetric"] as? String, !supported(sm) {
-                                    dict.removeValue(forKey: "speedMetric")
-                                    dict.removeValue(forKey: "minValue")
-                                    dict.removeValue(forKey: "maxValue")
-                                }
-                                let trigger = (dict["trigger"] as? String)?.lowercased()
-                                if trigger == "idle" || trigger == "alert" || trigger == "manual" { return dict }
-                                return supportedEntry(dict) ? dict : nil
-                            }
-                        }
+                        sanitizeRunner(&r)
                         p["runner"] = r
                     }
                     return p
@@ -473,7 +463,7 @@ final class ConfigFile {
         }
         @inline(never)
         func check(_ condition: Bool, _ key: String) throws {
-            if !condition { throw Problem(message: L(key)) }
+            if !condition { throw Problem(message: L10n.string(key)) }
         }
         let s = c.sampling
         let iv = Config.Sampling.intervals
@@ -495,11 +485,20 @@ final class ConfigFile {
             throw Problem(message: L("曲线窗口需要至少一个 1 至 %d 之间的整数秒数（最长 %d 天）。", HistoryWindows.maximum, HistoryWindows.maximum / 86400))
         }
         try check(c.ports.excludePorts.allSatisfy { (0...65535).contains($0) }, "排除端口须在 0 到 65535 之间。")
+        func checkMenuBasics(_ layout: String, _ font: Config.Menu.Font, _ lp: Int, _ rp: Int, _ sp: Int) throws {
+            try check(inWordSet(layout, "stacked single"), "请选择双行或单行布局。")
+            try check(!font.name.isEmpty && (6...16).contains(font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
+            try check(font.weight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "字重须为 light、regular、medium、semibold、bold 或 heavy。")
+            try check((0...24).contains(lp) && (0...24).contains(rp) && (0...24).contains(sp), "菜单栏间距须为 0 至 24 之间的整数点。")
+        }
+        func checkRunnerSpeedAndColor(_ minSpd: Double?, _ maxSpd: Double?, _ col: String?) throws {
+            try check((minSpd.map { (0.2...20).contains($0) } ?? true) && (maxSpd.map { (0.2...20).contains($0) } ?? true), "动态图标速度须在 0.2 至 20 fps 之间。")
+            if let col {
+                try check(col.lowercased() == "system" || isValidHexColor(col), "动态图标颜色须为 system 或 #RRGGBB 十六进制色值。")
+            }
+        }
         let m = c.menubar
-        try check(inWordSet(m.layout, "stacked single"), "请选择双行或单行布局。")
-        try check(!m.font.name.isEmpty && (6...16).contains(m.font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
-        try check(m.font.weight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "菜单栏字重须为 light、regular、medium、semibold、bold 或 heavy。")
-        try check((0...24).contains(m.leftPadding) && (0...24).contains(m.rightPadding) && (0...24).contains(m.itemSpacing), "菜单栏间距须为 0 至 24 之间的整数点。")
+        try checkMenuBasics(m.layout, m.font, m.leftPadding, m.rightPadding, m.itemSpacing)
         try check(RunnerStyle(rawValue: m.runner.style) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
         try check(RunnerPosition(rawValue: m.runner.position) != nil, "动态图标位置须为 leading 或 trailing。")
         try check(isKnownMetric(m.runner.metric), "动态图标驱动指标无效。")
@@ -507,11 +506,7 @@ final class ConfigFile {
         let rMin = m.runner.minValue ?? runnerScale.defaultMin
         let rMax = m.runner.maxValue ?? runnerScale.defaultMax
         try check(rMin.isFinite && rMax.isFinite && rMin != rMax, "动态图标的起步与满速阈值须为不相等的有效数字。")
-        try check(m.runner.minSpeed.map { (0.2...20).contains($0) } ?? true, "动态图标初始速度须在 0.2 至 20 fps 之间。")
-        try check(m.runner.maxSpeed.map { (0.2...20).contains($0) } ?? true, "动态图标最终速度须在 0.2 至 20 fps 之间。")
-        if let runnerColor = m.runner.color {
-            try check(runnerColor.lowercased() == "system" || isValidHexColor(runnerColor), "动态图标颜色须为 system 或 #RRGGBB 十六进制色值。")
-        }
+        try checkRunnerSpeedAndColor(m.runner.minSpeed, m.runner.maxSpeed, m.runner.color)
         for state in m.runner.states ?? [] {
             let trimmedName = state.name.trimmingCharacters(in: .whitespacesAndNewlines)
             try check(!trimmedName.isEmpty, "动态图标状态需要非空名称。")
@@ -534,9 +529,6 @@ final class ConfigFile {
             if let st = state.style {
                 try check(RunnerStyle(rawValue: st) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
             }
-            if let col = state.color {
-                try check(col.lowercased() == "system" || isValidHexColor(col), "动态图标颜色须为 system 或 #RRGGBB 十六进制色值。")
-            }
             if let sm = state.speedMetric, !sm.isEmpty {
                 try check(isKnownMetric(sm), "动态图标驱动指标无效。")
             }
@@ -547,13 +539,12 @@ final class ConfigFile {
                 let hi = state.maxValue ?? (effectiveMetric == m.runner.metric ? (m.runner.maxValue ?? scale.defaultMax) : scale.defaultMax)
                 try check(lo.isFinite && hi.isFinite && lo != hi, "动态图标的起步与满速阈值须为不相等的有效数字。")
             }
-            try check(state.minSpeed.map { (0.2...20).contains($0) } ?? true, "动态图标初始速度须在 0.2 至 20 fps 之间。")
-            try check(state.maxSpeed.map { (0.2...20).contains($0) } ?? true, "动态图标最终速度须在 0.2 至 20 fps 之间。")
+            try checkRunnerSpeedAndColor(state.minSpeed, state.maxSpeed, state.color)
         }
         for item in m.items {
             try check(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), "菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。")
             try check(item.fontSize.map { (6...16).contains($0) } ?? true, "项目字号须为 6 至 16 点。")
-            try check(item.fontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "项目字重须为 light、regular、medium、semibold、bold 或 heavy。")
+            try check(item.fontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "字重须为 light、regular、medium、semibold、bold 或 heavy。")
             try check(item.graph.map { MenuBarGraph(rawValue: $0.lowercased()) != nil } ?? true, "微图表类型须为 none、sparkline、bar 或 ring。")
             try check(item.layout.map { inWordSet($0.lowercased(), "single stacked") } ?? true, "项目布局须为 single 或 stacked。")
             if let u = item.unit, !MetricFormat.unitChoices(for: item.metric).contains(u) {
@@ -562,9 +553,7 @@ final class ConfigFile {
         }
         for preset in m.presets ?? [] {
             try check(!preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "自定义预设需要非空名称。")
-            try check(inWordSet(preset.layout, "stacked single"), "请选择双行或单行布局。")
-            try check(!preset.font.name.isEmpty && (6...16).contains(preset.font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
-            try check((0...24).contains(preset.leftPadding) && (0...24).contains(preset.rightPadding) && (0...24).contains(preset.itemSpacing), "菜单栏间距须为 0 至 24 之间的整数点。")
+            try checkMenuBasics(preset.layout, preset.font, preset.leftPadding, preset.rightPadding, preset.itemSpacing)
         }
         for (metric, threshold) in m.thresholds {
             if !(threshold.warn <= threshold.crit && threshold.colors.count == 3 && threshold.colors.allSatisfy({ $0.map(isValidHexColor) ?? true })) {

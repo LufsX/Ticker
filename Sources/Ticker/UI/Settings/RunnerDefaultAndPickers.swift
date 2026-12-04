@@ -50,20 +50,8 @@ extension RunnerSettingsSection {
             }
             .buttonStyle(.plain)
 
-            StagedDisclosure(isExpanded: defaultExpanded) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Divider().opacity(0.45).padding(.horizontal, 9)
-                    defaultDrawer
-                        .padding(10)
-                        .background(
-                            UnevenRoundedRectangle(
-                                topLeadingRadius: 0, bottomLeadingRadius: 9,
-                                bottomTrailingRadius: 9, topTrailingRadius: 0,
-                                style: .continuous
-                            )
-                            .fill(Color.primary.opacity(0.025))
-                        )
-                }
+            expandableCardDrawer(isExpanded: defaultExpanded) {
+                AnyView(defaultDrawer)
             }
         }
         .cardSurface(
@@ -74,6 +62,7 @@ extension RunnerSettingsSection {
         )
     }
 
+    @inline(never)
     private var defaultDrawer: some View {
         let isCustom = store.style == RunnerStyle.custom.rawValue
         let pack = store.basePetPack
@@ -195,6 +184,11 @@ extension RunnerSettingsSection {
     // MARK: - Shared Visual Building Blocks
 
     func editorGroup<Content: View>(title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
+        makeEditorGroup(title: title, icon: icon, body: AnyView(content()))
+    }
+
+    @inline(never)
+    private func makeEditorGroup(title: String, icon: String, body: AnyView) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
                 Image(systemName: icon)
@@ -204,7 +198,7 @@ extension RunnerSettingsSection {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            content()
+            body
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)

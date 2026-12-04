@@ -5,19 +5,9 @@ import AppKit
 /// and intercept pointer clicks directly so NSStatusBarButtonCell does not paint a
 /// white/translucent selection bezel around the status item on click.
 private final class StatusDrawingView: NSView {
-    private struct RunnerCacheKey: Equatable {
-        let style: String
-        let template: Bool
-        let appearance: NSAppearance.Name
-        let scale: CGFloat
-        let rgb: UInt32?
-        let firstAssetFrame: ObjectIdentifier?
-    }
-
     var leftPadding: CGFloat = 0
     var renderer = MenuBarRenderer(Config.Menu())
     var segments: [MenuBarSegment] = []
-    var runnerFrame = 0
     var runnerRGB: UInt32?
     var placeholder: String?
     var scale: CGFloat = 2
@@ -25,21 +15,12 @@ private final class StatusDrawingView: NSView {
     var onContextClick: (() -> Void)?
     var onAppearanceChange: (() -> Void)?
 
-    private let runnerLayer: CALayer = {
-        let l = CALayer()
-        l.contentsGravity = .resize
-        let null = NSNull()
-        l.actions = ["contents": null, "bounds": null, "position": null, "frame": null, "hidden": null, "contentsScale": null]
-        l.isHidden = true
-        return l
-    }()
-    private var runnerFrames: [CGImage] = []
-    private var runnerCacheKey: RunnerCacheKey?
+    private let runnerHost = RunnerSpriteLayerHost()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.addSublayer(runnerLayer)
+        layer?.addSublayer(runnerHost.layer)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -51,64 +32,21 @@ private final class StatusDrawingView: NSView {
 
     override func layout() {
         super.layout()
-        layoutRunnerLayer()
-    }
-
-    private func layoutRunnerLayer() {
-        guard placeholder == nil, renderer.activeRunnerConfig != nil else {
-            if !runnerLayer.isHidden { runnerLayer.isHidden = true }
-            return
-        }
-        let rb = renderer.activeRunnerDrawBounds
-        let yBase = (bounds.height - MenuBarRenderer.barHeight) / 2
-        let y = (layer?.isGeometryFlipped == true) ? bounds.height - (yBase + rb.maxY) : (yBase + rb.minY)
-        let targetFrame = CGRect(x: leftPadding + rb.minX, y: y, width: rb.width, height: rb.height)
-        if runnerLayer.frame != targetFrame { runnerLayer.frame = targetFrame }
-        if runnerLayer.contentsScale != scale { runnerLayer.contentsScale = scale }
-        if runnerLayer.isHidden && !runnerFrames.isEmpty { runnerLayer.isHidden = false }
+        runnerHost.layout(in: self, renderer: renderer, leftPadding: leftPadding,
+                          barHeight: MenuBarRenderer.barHeight, scale: scale, hidden: placeholder != nil)
     }
 
     func syncRunnerSprites(appearance: NSAppearance) {
-        guard placeholder == nil, let resolved = renderer.activeResolvedRunner else {
-            runnerLayer.isHidden = true
-            runnerLayer.contents = nil
-            runnerFrames = []
-            runnerCacheKey = nil
-            return
-        }
-        let asset = renderer.activeRunnerAsset
-        let template = asset.map { resolved.template ?? $0.isMonochrome } ?? true
-        let key = RunnerCacheKey(
-            style: resolved.style,
-            template: template,
-            appearance: appearance.name,
-            scale: scale,
-            rgb: template ? runnerRGB : nil,
-            firstAssetFrame: asset?.frames.first.map { ObjectIdentifier($0) }
-        )
-        if runnerCacheKey != key {
-            runnerCacheKey = key
-            runnerFrames = MenuBarRunner.renderFrames(resolved: resolved, asset: asset, scale: scale,
-                                                      appearance: appearance, rgb: runnerRGB)
-            applyRunnerFrame()
-        }
-        layoutRunnerLayer()
+        runnerHost.sync(in: self, renderer: renderer, leftPadding: leftPadding,
+                        scale: scale, appearance: appearance, rgb: runnerRGB, hidden: placeholder != nil)
     }
 
     func setRunnerFrame(_ frame: Int) {
-        guard runnerFrame != frame else { return }
-        runnerFrame = frame
-        applyRunnerFrame()
-    }
-
-    private func applyRunnerFrame() {
-        guard placeholder == nil, !runnerFrames.isEmpty else {
-            runnerLayer.isHidden = true
+        guard placeholder == nil else {
+            runnerHost.clear()
             return
         }
-        let image = runnerFrames[abs(runnerFrame) % runnerFrames.count]
-        if (runnerLayer.contents as AnyObject?) !== image { runnerLayer.contents = image }
-        if runnerLayer.isHidden { runnerLayer.isHidden = false }
+        runnerHost.setFrame(frame)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -132,7 +70,7 @@ private final class StatusDrawingView: NSView {
         if let placeholder {
             (placeholder as NSString).draw(at: .zero, withAttributes: [.foregroundColor: NSColor.labelColor])
         } else {
-            renderer.draw(segments, scale: scale, runnerFrame: runnerFrame, runnerRGB: runnerRGB,
+            renderer.draw(segments, scale: scale, runnerFrame: runnerHost.frameIndex, runnerRGB: runnerRGB,
                           dirtyRect: dirtyRect.offsetBy(dx: -leftPadding, dy: -(bounds.height - height) / 2),
                           includeRunner: false)
         }
@@ -403,13 +341,15 @@ final class StatusItem: NSObject {
         let assetChanged = !hidden && drawing.renderer.activeResolvedRunner?.style == RunnerStyle.custom.rawValue
             && drawing.renderer.activeRunnerAsset == nil && drawing.renderer.refreshCustomAsset()
         let widthChanged = oldWidth != drawing.renderer.width
-        guard stateChanged || assetChanged || changed || runnerColorChanged || environment != env || wasHidden != hidden else { return }
-        let needsTextRedraw = changed || widthChanged || environment != env || wasHidden != hidden
+        let geometryChanged = widthChanged || environment != env || wasHidden != hidden
+        let spriteChanged = stateChanged || assetChanged || runnerColorChanged || geometryChanged
+        guard spriteChanged || changed else { return }
+        let needsTextRedraw = changed || geometryChanged
         environment = env
         drawing.scale = scale
         drawing.runnerRGB = nextRunnerRGB
         drawing.placeholder = hidden ? "·" : drawing.renderer.width * scale > 16384 ? "—" : nil
-        drawing.syncRunnerSprites(appearance: appearance)
+        if spriteChanged { drawing.syncRunnerSprites(appearance: appearance) }
         let length = (drawing.placeholder == nil ? drawing.renderer.width : 12) + horizontalPadding
         if item.length != length { item.length = length }
         wasHidden = hidden

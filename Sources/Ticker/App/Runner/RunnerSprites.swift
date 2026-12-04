@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 
 extension MenuBarRunner {
-    private static func makeRGBContext(width: Int, height: Int) -> CGContext? {
+    static func makeRGBContext(width: Int, height: Int) -> CGContext? {
         CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue

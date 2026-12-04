@@ -17,7 +17,8 @@ private final class MenuBarPreviewCache: ObservableObject {
     private var lastRGB: UInt32?
 
     func cachedOutput() -> (renderer: MenuBarRenderer, segments: [MenuBarSegment], runnerRGB: UInt32?, playback: RunnerPreviewPlayback?) {
-        (renderer, buffer, lastRGB, nil)
+        renderer.releaseRunnerAsset()
+        return (renderer, buffer, lastRGB, nil)
     }
 
     func segments(
@@ -108,20 +109,43 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
         var segments: [MenuBarSegment] = []
         var runnerRGB: UInt32?
         var playback: RunnerPreviewPlayback?
+        private let runnerHost = RunnerSpriteLayerHost()
         private var playing: RunnerPreviewPlayback?
         private var animationRevision = 0
-        private var runnerFrame = 0
+
+        private var runnerSuspended: Bool { playback == nil && renderer?.activeRunnerConfig != nil }
 
         init(samples: PreviewSampleModel) {
             self.samples = samples
             super.init(frame: .zero)
+            wantsLayer = true
+            layer?.addSublayer(runnerHost.layer)
         }
 
         required init?(coder: NSCoder) { nil }
 
+        override func layout() {
+            super.layout()
+            guard !runnerSuspended else { return }
+            runnerHost.layout(in: self, renderer: renderer, leftPadding: 0,
+                              barHeight: MenuBarRenderer.barHeight, scale: window?.backingScaleFactor ?? 2)
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            syncSprites()
             syncPlayback()
+        }
+
+        func syncSprites() {
+            guard !runnerSuspended else {
+                runnerHost.releaseFrames()
+                return
+            }
+            let scale = window?.backingScaleFactor ?? 2
+            let effAppearance = appearance ?? effectiveAppearance
+            runnerHost.sync(in: self, renderer: renderer, leftPadding: 0,
+                            scale: scale, appearance: effAppearance, rgb: runnerRGB)
         }
 
         func syncPlayback() {
@@ -132,7 +156,7 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
             playing = next
             if restart {
                 animationRevision &+= 1
-                setFrame(0)
+                setFrame(0, force: true)
             }
             let revision = animationRevision
             samples.setRunnerPreview?(next, ObjectIdentifier(self), restart) { [weak self] frame in
@@ -141,15 +165,14 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
             }
         }
 
-        private func setFrame(_ frame: Int) {
+        private func setFrame(_ frame: Int, force: Bool = false) {
             if samples.runnerFrame.value != frame { samples.runnerFrame.send(frame) }
-            guard runnerFrame != frame else { return }
-            runnerFrame = frame
-            if let bounds = renderer?.runnerBounds, !bounds.isEmpty { setNeedsDisplay(bounds) }
+            runnerHost.setFrame(frame, force: force)
         }
 
         override func draw(_ dirtyRect: NSRect) {
-            renderer?.draw(segments, scale: window?.backingScaleFactor ?? 2, runnerFrame: runnerFrame, runnerRGB: runnerRGB, dirtyRect: dirtyRect)
+            renderer?.draw(segments, scale: window?.backingScaleFactor ?? 2, runnerFrame: runnerHost.frameIndex,
+                           runnerRGB: runnerRGB, dirtyRect: dirtyRect, includeRunner: false)
         }
     }
 
@@ -160,23 +183,31 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
     static func dismantleNSView(_ view: DrawingView, coordinator: ()) {
         view.playback = nil
         view.syncPlayback()
+        view.renderer = nil
+        view.syncSprites()
     }
 
     func updateNSView(_ view: DrawingView, context: Context) {
         let appearance: NSAppearance.Name = dark ? .darkAqua : .aqua
+        var needsSpriteSync = false
         if view.appearance?.name != appearance {
             view.appearance = NSAppearance(named: appearance)
             view.needsDisplay = true
+            needsSpriteSync = true
         }
-        if view.renderer !== renderer || view.segments != segments || view.runnerRGB != runnerRGB
-            || view.playback?.runner != playback?.runner || view.playback?.firstFrame != playback?.firstFrame {
+        let textChanged = view.renderer !== renderer || view.segments != segments
+        let runnerChanged = view.runnerRGB != runnerRGB
+            || view.playback?.runner != playback?.runner || view.playback?.firstFrame != playback?.firstFrame
+        if textChanged || runnerChanged {
             view.renderer = renderer
             view.segments = segments
             view.runnerRGB = runnerRGB
-            view.needsDisplay = true
+            if textChanged { view.needsDisplay = true }
+            needsSpriteSync = true
         }
         view.playback = playback
         view.syncPlayback()
+        if needsSpriteSync { view.syncSprites() }
     }
 }
 

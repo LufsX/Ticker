@@ -381,3 +381,96 @@ struct RunnerPreviewPlayback: Equatable {
     let firstFrame: ObjectIdentifier?
     var load: Double
 }
+
+/// Shared Core Animation sprite layer host used by both the live menu bar status item
+/// and the Settings preview bar so frame steps swap `CGImage` pointers with zero CPU redraw.
+final class RunnerSpriteLayerHost {
+    private struct CacheKey: Equatable {
+        let style: String
+        let template: Bool
+        let appearance: NSAppearance.Name
+        let scale: CGFloat
+        let rgb: UInt32?
+        let firstAssetFrame: ObjectIdentifier?
+    }
+
+    let layer: CALayer = {
+        let l = CALayer()
+        l.contentsGravity = .resize
+        let null = NSNull()
+        l.actions = ["contents": null, "bounds": null, "position": null, "frame": null, "hidden": null, "contentsScale": null]
+        l.isHidden = true
+        return l
+    }()
+
+    private var frames: [CGImage] = []
+    private var cacheKey: CacheKey?
+    private(set) var frameIndex = 0
+
+    func clear() {
+        layer.isHidden = true
+        layer.contents = nil
+        releaseFrames()
+    }
+
+    // The layer retains the visible image during the Settings fade-out.
+    func releaseFrames() {
+        frames = []
+        cacheKey = nil
+    }
+
+    func layout(in hostView: NSView, renderer: MenuBarRenderer?, leftPadding: CGFloat, barHeight: CGFloat, scale: CGFloat, hidden: Bool = false) {
+        guard !hidden, let renderer, renderer.activeRunnerConfig != nil else {
+            if !layer.isHidden { layer.isHidden = true }
+            return
+        }
+        let rb = renderer.activeRunnerDrawBounds
+        let yBase = (hostView.bounds.height - barHeight) / 2
+        let y = (hostView.layer?.isGeometryFlipped == true) ? hostView.bounds.height - (yBase + rb.maxY) : (yBase + rb.minY)
+        let targetFrame = CGRect(x: leftPadding + rb.minX, y: y, width: rb.width, height: rb.height)
+        if layer.frame != targetFrame { layer.frame = targetFrame }
+        if layer.contentsScale != scale { layer.contentsScale = scale }
+        if layer.isHidden && !frames.isEmpty { layer.isHidden = false }
+    }
+
+    func sync(in hostView: NSView, renderer: MenuBarRenderer?, leftPadding: CGFloat, scale: CGFloat,
+              appearance: NSAppearance, rgb: UInt32?, hidden: Bool = false) {
+        guard !hidden, let renderer, let resolved = renderer.activeResolvedRunner else {
+            clear()
+            return
+        }
+        let asset = renderer.activeRunnerAsset
+        let template = asset.map { resolved.template ?? $0.isMonochrome } ?? true
+        let key = CacheKey(
+            style: resolved.style,
+            template: template,
+            appearance: appearance.name,
+            scale: scale,
+            rgb: template ? rgb : nil,
+            firstAssetFrame: asset?.frames.first.map { ObjectIdentifier($0) }
+        )
+        if cacheKey != key {
+            cacheKey = key
+            frames = MenuBarRunner.renderFrames(resolved: resolved, asset: asset, scale: scale,
+                                                appearance: appearance, rgb: rgb)
+            applyFrame()
+        }
+        layout(in: hostView, renderer: renderer, leftPadding: leftPadding, barHeight: MenuBarRenderer.barHeight, scale: scale)
+    }
+
+    func setFrame(_ next: Int, force: Bool = false) {
+        guard force || frameIndex != next else { return }
+        frameIndex = next
+        applyFrame()
+    }
+
+    private func applyFrame() {
+        guard !frames.isEmpty else {
+            layer.isHidden = true
+            return
+        }
+        let image = frames[abs(frameIndex) % frames.count]
+        if (layer.contents as AnyObject?) !== image { layer.contents = image }
+        if layer.isHidden { layer.isHidden = false }
+    }
+}

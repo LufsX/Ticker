@@ -80,7 +80,19 @@ final class MenuBarRenderer {
         guard runnerConfig != nil else { return max(12, metricsWidth) }
         return columns.isEmpty ? runnerWidth : runnerWidth + runnerGap + metricsWidth
     }
+    private static let faceCacheLock = NSLock()
+    private static var faceCache: [String: String] = [:]
+
     private static func faceName(_ name: String, weight: MenuBarFontWeight, size: CGFloat) -> String {
+        let cacheKey = "\(name)\0\(weight.rawValue)"
+        faceCacheLock.lock()
+        if let hit = faceCache[cacheKey] {
+            faceCacheLock.unlock()
+            return hit
+        }
+        faceCacheLock.unlock()
+
+        var resolved = name
         let baseFont = CTFontCreateWithName(name as CFString, size, nil)
         let family = (CTFontCopyFamilyName(baseFont) as String?) ?? name
         let query = CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute: family] as CFDictionary)
@@ -111,10 +123,14 @@ final class MenuBarRenderer {
                 }
             }
             if let bestDesc, let psName = CTFontDescriptorCopyAttribute(bestDesc, kCTFontNameAttribute) as? String {
-                return psName
+                resolved = psName
             }
         }
-        return name
+        faceCacheLock.lock()
+        if faceCache.count >= 32 { faceCache.removeAll(keepingCapacity: true) }
+        faceCache[cacheKey] = resolved
+        faceCacheLock.unlock()
+        return resolved
     }
 
     init(_ config: Config.Menu) {
@@ -240,6 +256,10 @@ final class MenuBarRenderer {
     var activeRunnerConfig: Config.Menu.Runner? { runnerConfig }
     var activeResolvedRunner: ResolvedRunner? { resolvedRunner }
     var activeRunnerAsset: MenuBarRunner.CustomAsset? { runnerAsset }
+
+    func releaseRunnerAsset() {
+        runnerAsset = nil
+    }
 
     @discardableResult
     func setResolvedRunner(_ next: ResolvedRunner?) -> Bool {

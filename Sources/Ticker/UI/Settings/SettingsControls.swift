@@ -303,6 +303,35 @@ func presentModalPanel(_ panel: NSSavePanel, onOK: @escaping () -> Void) {
     }
 }
 
+@inline(never)
+func expandableCardDrawer(isExpanded: Bool, radius: CGFloat = 9, padding: CGFloat = 10, content: @escaping () -> AnyView) -> some View {
+    StagedDisclosure(isExpanded: isExpanded) {
+        VStack(alignment: .leading, spacing: 0) {
+            Divider().opacity(0.45).padding(.horizontal, 9)
+            content()
+                .padding(padding)
+                .background(
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: 0, bottomLeadingRadius: radius,
+                        bottomTrailingRadius: radius, topTrailingRadius: 0,
+                        style: .continuous
+                    )
+                    .fill(Color.primary.opacity(0.025))
+                )
+        }
+    }
+}
+
+@inline(never)
+func settingsDragPill(_ title: String, icon: String = "line.3.horizontal") -> some View {
+    Label(title, systemImage: icon)
+        .font(.system(size: 11.5, weight: .medium))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+        .scaleEffect(0.84)
+}
+
 
 // MARK: - Interactive Hotkey Recorder
 
