@@ -16,7 +16,7 @@ final class HardwareProvider {
         ticker_report_reset(report)
         lastThermal = -.infinity
         lastStorage = -.infinity
-        storage = StoragePowerProvider()
+        storage.resetDelta()
     }
     func sample(into values: inout [String: Double], at now: Double, cadence: Double = 1) {
         var r = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
@@ -39,9 +39,16 @@ final class HardwareProvider {
             let fanCount = withUnsafeMutablePointer(to: &t) {
                 $0.withMemoryRebound(to: Double.self, capacity: 8) { ticker_thermal_read(thermal, $0) }
             }
-            sensors = ["temp.cpu": t.0, "temp.gpu": t.1, "temp.soc": t.2, "temp.ane": t.3].filter { $0.value.isFinite }
+            sensors.removeAll(keepingCapacity: true)
+            if t.0.isFinite { sensors["temp.cpu"] = t.0 }
+            if t.1.isFinite { sensors["temp.gpu"] = t.1 }
+            if t.2.isFinite { sensors["temp.soc"] = t.2 }
+            if t.3.isFinite { sensors["temp.ane"] = t.3 }
             if fanCount > 0 {
-                for (key, speed) in [("fan.rpm", t.4), ("fan.min", t.5), ("fan.max", t.6), ("fan.target", t.7)] where speed.isFinite { sensors[key] = speed }
+                if t.4.isFinite { sensors["fan.rpm"] = t.4 }
+                if t.5.isFinite { sensors["fan.min"] = t.5 }
+                if t.6.isFinite { sensors["fan.max"] = t.6 }
+                if t.7.isFinite { sensors["fan.target"] = t.7 }
             }
         }
         if now - lastStorage >= 5 * max(1, cadence) - 0.1 {

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct MetricPoint {
@@ -37,27 +38,36 @@ struct HistorySnapshot {
     let secondaryPoints: [MetricPoint]
 }
 
-/// Aggregates observations in occupied time buckets. Gaps stay empty; `capacity == 0` allocates nothing.
+/// Aggregates observations in occupied time buckets using 8-byte readings (`1/64s` tick offset + `Float` value),
+/// cutting multi-tier history footprint by >50%. Gaps stay empty; `capacity == 0` allocates nothing.
 private struct MetricRing {
     enum Aggregation { case latest, mean, maximum }
+    private static let ticksPerSecond = 64.0
+    private static let invTicksPerSecond = 1.0 / 64.0
+
     private struct Reading {
-        let timestamp: Double, value: Double
+        var ticks: Int32
+        var value: Float
     }
     private struct Bounds {
-        let low: Double, high: Double
+        var low: Float
+        var high: Float
     }
+    private var baseTimestamp = 0.0
     private var slots = ContiguousArray<Reading>()
     // Materialize min/max envelope bounds only when a bucket actually observes spread.
     private var bounds = ContiguousArray<Bounds>()
     // Most rings contain one continuous series. Materialize per-slot IDs on the first gap.
-    private var uniformSegment = 0
-    private var segments = ContiguousArray<Int>()
+    private var uniformSegment: Int32 = 0
+    private var segments = ContiguousArray<Int32>()
     let capacity: Int
     private var lastBucket = -Double.infinity
     private var next = 0
     let seconds: Double
     private let aggregation: Aggregation
     private var activeBucketSum = 0.0
+    private var activeBucketMin = 0.0
+    private var activeBucketMax = 0.0
     private var activeBucketCount = 0
     private var activeBucketSegment = 0
 
@@ -65,65 +75,105 @@ private struct MetricRing {
         self.capacity = max(0, capacity)
         self.seconds = seconds
         self.aggregation = aggregation
-        if self.capacity > 0 {
-            // Keep the first minute of recent data reserved and grow longer tiers as they fill.
-            slots.reserveCapacity(min(self.capacity, 60))
+    }
+
+    mutating func reserveExact(_ count: Int) {
+        guard capacity > 0, count > 0 else { return }
+        let clamped = min(capacity, count)
+        if clamped > slots.capacity { slots.reserveCapacity(clamped) }
+    }
+
+    @inline(__always)
+    private func decodeTimestamp(_ r: Reading) -> Double {
+        baseTimestamp + Double(r.ticks) * Self.invTicksPerSecond
+    }
+
+    private mutating func encodeTicks(_ timestamp: Double) -> Int32 {
+        if slots.isEmpty {
+            baseTimestamp = floor(timestamp)
         }
+        var scaled = (timestamp - baseTimestamp) * Self.ticksPerSecond
+        if abs(scaled) > 2_000_000_000 {
+            let nextBase = floor(timestamp)
+            for i in slots.indices {
+                let ts = baseTimestamp + Double(slots[i].ticks) * Self.invTicksPerSecond
+                slots[i].ticks = Int32(clamping: Int64(((ts - nextBase) * Self.ticksPerSecond).rounded()))
+            }
+            baseTimestamp = nextBase
+            scaled = (timestamp - baseTimestamp) * Self.ticksPerSecond
+        }
+        return Int32(clamping: Int64(scaled.rounded()))
     }
 
     mutating func append(_ point: MetricPoint, averagingSince cutoff: Double = -.infinity) {
         guard capacity > 0 else { return }
         let last = next > 0 ? next - 1 : slots.count - 1
         let bucket = floor(point.timestamp / seconds)
-        let sameBucket = bucket == lastBucket
+        let sameBucket = bucket == lastBucket && last >= 0
         let index = sameBucket ? last : next
         var storedValue = point.value
         var lo = point.min, hi = point.max
         if aggregation != .latest {
-            if sameBucket && slots[last].timestamp >= cutoff && activeBucketSegment == point.segment {
-                lo = min(lo, bounds.isEmpty ? slots[last].value : bounds[last].low)
-                hi = max(hi, bounds.isEmpty ? slots[last].value : bounds[last].high)
+            if sameBucket && decodeTimestamp(slots[last]) >= cutoff && activeBucketSegment == point.segment {
+                let prevVal = Double(slots[last].value)
+                let prevLo = bounds.isEmpty ? prevVal : Double(bounds[last].low)
+                let prevHi = bounds.isEmpty ? prevVal : Double(bounds[last].high)
+                lo = min(lo, prevLo)
+                hi = max(hi, prevHi)
+                activeBucketMin = min(activeBucketMin, point.value)
+                activeBucketMax = max(activeBucketMax, point.value)
                 if aggregation == .mean {
                     activeBucketSum += point.value
                     activeBucketCount += 1
-                    storedValue = activeBucketSum / Double(activeBucketCount)
+                    // Avoid 1-ULP IEEE-754 division drift on constant metrics so bounds stay unallocated.
+                    storedValue = activeBucketMin == activeBucketMax
+                        ? activeBucketMin
+                        : activeBucketSum / Double(activeBucketCount)
                 } else {
-                    storedValue = max(slots[last].value, point.value)
+                    storedValue = max(prevVal, point.value)
                 }
             } else {
                 activeBucketSum = point.value
+                activeBucketMin = point.value
+                activeBucketMax = point.value
                 activeBucketCount = 1
                 activeBucketSegment = point.segment
             }
             lo = min(lo, storedValue)
             hi = max(hi, storedValue)
         }
-        let needsBounds = aggregation != .latest && (lo != storedValue || hi != storedValue)
+        let fVal = Float(storedValue)
+        guard fVal.isFinite else { return }
+        let fLo = min(Float(lo).isFinite ? Float(lo) : fVal, fVal)
+        let fHi = max(Float(hi).isFinite ? Float(hi) : fVal, fVal)
+        let needsBounds = aggregation != .latest && (fLo < fVal || fHi > fVal)
         if needsBounds && bounds.isEmpty {
-            bounds.reserveCapacity(slots.capacity)
+            bounds.reserveCapacity(max(slots.capacity, min(capacity, 8)))
             for existing in slots { bounds.append(Bounds(low: existing.value, high: existing.value)) }
         }
-        if slots.isEmpty { uniformSegment = point.segment }
-        if segments.isEmpty && point.segment != uniformSegment {
-            segments.reserveCapacity(slots.capacity)
+        let seg32 = Int32(clamping: point.segment)
+        if slots.isEmpty { uniformSegment = seg32 }
+        if segments.isEmpty && seg32 != uniformSegment {
+            segments.reserveCapacity(max(slots.capacity, min(capacity, 8)))
             segments.append(contentsOf: repeatElement(uniformSegment, count: slots.count))
         }
-        let reading = Reading(timestamp: point.timestamp, value: storedValue)
+        let reading = Reading(ticks: encodeTicks(point.timestamp), value: fVal)
         if index == slots.count {
-            // Grow long windows as they fill. Cap the last growth at the configured ring size.
+            // Grow long windows gradually as they fill. Cap the last growth at the configured ring size.
             if index == slots.capacity {
-                let size = min(capacity, max(1, index * 2))
+                let initial = seconds <= 1 ? 16 : 8
+                let size = min(capacity, max(initial, index * 2))
                 slots.reserveCapacity(size)
                 if needsBounds || !bounds.isEmpty { bounds.reserveCapacity(size) }
                 if !segments.isEmpty { segments.reserveCapacity(size) }
             }
             slots.append(reading)
-            if needsBounds || !bounds.isEmpty { bounds.append(Bounds(low: lo, high: hi)) }
-            if !segments.isEmpty { segments.append(point.segment) }
+            if needsBounds || !bounds.isEmpty { bounds.append(Bounds(low: fLo, high: fHi)) }
+            if !segments.isEmpty { segments.append(seg32) }
         } else {
             slots[index] = reading
-            if !bounds.isEmpty { bounds[index] = Bounds(low: lo, high: hi) }
-            if !segments.isEmpty { segments[index] = point.segment }
+            if !bounds.isEmpty { bounds[index] = Bounds(low: fLo, high: fHi) }
+            if !segments.isEmpty { segments[index] = seg32 }
         }
         if !sameBucket {
             lastBucket = bucket
@@ -145,7 +195,7 @@ private struct MetricRing {
             let mid = (low + high) / 2
             let position = first + mid
             let index = position < capacity ? position : position - capacity
-            if slots[index].timestamp < earliest { low = mid + 1 }
+            if decodeTimestamp(slots[index]) < earliest { low = mid + 1 }
             else { high = mid }
         }
         var result: [MetricPoint] = []
@@ -154,12 +204,14 @@ private struct MetricRing {
         if index >= capacity { index -= capacity }
         for _ in low..<slots.count {
             let reading = slots[index]
-            let seg = segments.isEmpty ? uniformSegment : segments[index]
+            let ts = decodeTimestamp(reading)
+            let val = Double(reading.value)
+            let seg = Int(segments.isEmpty ? uniformSegment : segments[index])
             if bounds.isEmpty {
-                result.append(MetricPoint(timestamp: reading.timestamp, value: reading.value, segment: seg))
+                result.append(MetricPoint(timestamp: ts, value: val, segment: seg))
             } else {
                 let b = bounds[index]
-                result.append(MetricPoint(timestamp: reading.timestamp, value: reading.value, min: b.low, max: b.high, segment: seg))
+                result.append(MetricPoint(timestamp: ts, value: val, min: Double(b.low), max: Double(b.high), segment: seg))
             }
             index += 1
             if index == capacity { index = 0 }
@@ -180,10 +232,13 @@ private struct MetricRing {
         var ring = MetricRing(capacity: capacity, seconds: seconds, aggregation: aggregation)
         if capacity > 0 {
             let existing = points(at: now)
+            ring.reserveExact(existing.count + older.count)
             ring.seed(from: older, before: existing.first, now: now, cutoff: cutoff)
             for point in existing { ring.append(point, averagingSince: cutoff) }
             if !existing.isEmpty {
                 ring.activeBucketSum = activeBucketSum
+                ring.activeBucketMin = activeBucketMin
+                ring.activeBucketMax = activeBucketMax
                 ring.activeBucketCount = activeBucketCount
                 ring.activeBucketSegment = activeBucketSegment
             }
@@ -230,6 +285,7 @@ final class MetricsStore {
 
     private let lock = NSLock()
     private var series: [String: Series] = [:]
+    private var cachedSortedKeys: [String]?
     private var frame: UInt64 = 0
     private var current: [String: Double] = [:]
     private var timestamp = -Double.infinity
@@ -325,6 +381,7 @@ final class MetricsStore {
             } else {
                 samples = Series(key: key, historyCapacity: historyCapacity, longTermCapacity: longTermCapacity, extendedCapacity: extendedCapacity)
                 series[key] = samples
+                cachedSortedKeys = nil
             }
             if samples.lastSamplerSegment != nil,
                samples.lastFrame != (frame &- 1) || samples.lastSamplerSegment != segment || missedTicks {
@@ -345,12 +402,29 @@ final class MetricsStore {
     }
 
     // Only these overview rows draw sparklines. Other rows use the current reading.
+    static let overviewTrendsByCard: [String: [String]] = [
+        "cpu": ["cpu.usage", "cpu.system"],
+        "gpu": ["gpu.usage", "gpu.power"],
+        "memory": ["mem.used", "swap.used"],
+        "swap": ["swap.used"],
+        "network": ["net.down", "net.up"],
+        "thermal": ["temp.cpu", "temp.gpu"],
+        "fan": ["fan.rpm"],
+        "disk": ["disk.free"],
+        "battery": ["battery.pct"]
+    ]
     private static let overviewTrends = ["cpu.usage", "cpu.system", "mem.used", "swap.used", "net.down", "net.up", "gpu.usage", "gpu.power", "temp.cpu", "temp.gpu", "fan.rpm", "disk.free", "battery.pct"]
-    func snapshot() -> PanelSnapshot {
+
+    func snapshot(trendKeys: [String]? = nil) -> PanelSnapshot {
         lock.lock()
         defer { lock.unlock() }
-        var recent = [String: [MetricPoint]]()
-        for key in Self.overviewTrends { recent[key] = series[key]?.recent.points(at: timestamp) }
+        let requested = trendKeys ?? Self.overviewTrends
+        var recent = [String: [MetricPoint]](minimumCapacity: requested.count)
+        for key in requested where current[key] != nil {
+            if let pts = series[key]?.recent.points(at: timestamp), !pts.isEmpty {
+                recent[key] = pts
+            }
+        }
         return PanelSnapshot(timestamp: timestamp.isFinite ? timestamp : 0, values: current, recent: recent)
     }
 
@@ -385,15 +459,28 @@ final class MetricsStore {
         return ([], fallbackBucket)
     }
 
+    private func seriesHasPoints(_ s: Series, at now: Double) -> Bool {
+        s.recent.containsPoints(at: now) || s.history.containsPoints(at: now)
+            || s.longTerm.containsPoints(at: now) || s.extended.containsPoints(at: now)
+    }
+
     func historySnapshot(for requested: String, window: Int) -> HistorySnapshot {
         let wallNow = Date().timeIntervalSince1970
         lock.lock()
         defer { lock.unlock() }
         let now = timestamp.isFinite ? timestamp : 0
-        let keys = series.compactMap { entry -> String? in
-            let s = entry.value
-            return (s.recent.containsPoints(at: now) || s.history.containsPoints(at: now) || s.longTerm.containsPoints(at: now) || s.extended.containsPoints(at: now)) ? entry.key : nil
-        }.sorted()
+        let allKeys: [String]
+        if let cached = cachedSortedKeys {
+            allKeys = cached
+        } else {
+            let sorted = series.keys.sorted()
+            cachedSortedKeys = sorted
+            allKeys = sorted
+        }
+        let keys = allKeys.filter { key in
+            guard let s = series[key] else { return false }
+            return seriesHasPoints(s, at: now)
+        }
         let key = keys.contains(requested) ? requested : keys.first ?? requested
         let primary = extractSeries(for: key, window: window, now: now)
         let secondary: [MetricPoint] = key == "cpu.usage" ? extractSeries(for: "cpu.system", window: window, now: now).points : []
@@ -509,20 +596,28 @@ final class MetricsStore {
                 }
                 guard !recent.isEmpty || !medium.isEmpty || !long.isEmpty || !extended.isEmpty else { continue }
                 let samples = Series(key: key, historyCapacity: historyCapacity, longTermCapacity: longTermCapacity, extendedCapacity: extendedCapacity)
+                samples.recent.reserveExact(recent.count)
                 for p in recent { samples.recent.append(p) }
-                samples.history.seed(from: long.isEmpty ? extended : long, before: medium.first, now: monotonicNow)
+                let historySeed = long.isEmpty ? extended : long
+                samples.history.reserveExact(medium.count + min(64, historySeed.count))
+                samples.history.seed(from: historySeed, before: medium.first, now: monotonicNow)
                 for p in medium { samples.history.append(p) }
                 if longTermCapacity > 0 {
+                    let longSource = long.isEmpty ? medium : long
+                    samples.longTerm.reserveExact(longSource.count + min(32, extended.count))
                     if !extended.isEmpty {
                         samples.longTerm.seed(from: extended, before: long.first ?? medium.first, now: monotonicNow)
                     }
-                    for p in long.isEmpty ? medium : long { samples.longTerm.append(p) }
+                    for p in longSource { samples.longTerm.append(p) }
                 }
                 if extendedCapacity > 0 {
                     if !extended.isEmpty {
+                        samples.extended.reserveExact(extended.count)
                         for p in extended { samples.extended.append(p) }
                     } else {
-                        for p in long.isEmpty ? medium : long { samples.extended.append(p) }
+                        let fallback = long.isEmpty ? medium : long
+                        samples.extended.reserveExact(min(extendedCapacity, max(8, fallback.count / 12 + 1)))
+                        for p in fallback { samples.extended.append(p) }
                     }
                 }
                 samples.lineSegment = max(recent.last?.segment ?? 0, medium.last?.segment ?? 0, long.last?.segment ?? 0, extended.last?.segment ?? 0) + 1
@@ -530,7 +625,9 @@ final class MetricsStore {
             }
             guard cursor == buf.count, !restored.isEmpty else { return false }
             series = restored
+            cachedSortedKeys = nil
             timestamp = monotonicNow
+            malloc_zone_pressure_relief(nil, 0)
             return true
         }
     }

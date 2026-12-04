@@ -1,29 +1,81 @@
 import Foundation
 
 enum MetricFormat {
+    private static let rawCatalog = """
+    cpu.usage\tCPU\tCPU 使用率\t24
+    cpu.user\tUSR\tCPU 用户态\t18
+    cpu.system\tSYS\tCPU 系统态\t6
+    cpu.load1\tLOAD\t1 分钟负载\t2.35
+    cpu.load5\tLD5\t5 分钟负载\t2.15
+    cpu.load15\tLD15\t15 分钟负载\t1.98
+    cpu.freq\tFREQ\tCPU 频率\t2420
+    cpu.freq.e\tE-FREQ\t能效核频率\t1380
+    cpu.freq.p\tP-FREQ\t性能核频率\t2840
+    cpu.power\tCPU PWR\tCPU 功耗\t3850
+    gpu.usage\tGPU\tGPU 使用率\t18
+    gpu.freq\tGPU FQ\tGPU 频率\t528
+    gpu.power\tGPU PWR\tGPU 功耗\t1420
+    ane.power\tANE PWR\t神经引擎功耗\t180
+    power.total\tPWR\t计算功耗\t6.45
+    temp.cpu\tSEN\tCPU 温度\t48.2
+    temp.gpu\tGPU °C\tGPU 温度\t45.6
+    temp.soc\tSOC °C\tSoC 温度\t44
+    temp.ane\tANE °C\t神经引擎温度\t41.5
+    mem.pct\tMEM\t内存使用率\t62
+    mem.used\tUSED\t已用内存\t10.6e9
+    mem.app\tAPP\t应用内存\t6.4e9
+    mem.physicalUsed\tPHYS\t已用物理内存\t11.2e9
+    mem.wired\tWIRED\t固定内存\t2.4e9
+    mem.compressed\tCOMP\t压缩内存\t1.8e9
+    mem.total\tMEM MAX\t总内存\t16e9
+    mem.pressure\tPRESS\t内存压力\t1
+    swap.used\tSWAP\t已用交换空间\t420e6
+    swap.total\tSWAP MAX\t交换空间总量\t2e9
+    net.up\tUP\t↑ 上行网速\t148000
+    net.down\tDOWN\t↓ 下行网速\t2450000
+    net.sessionDown\tΣ↓\t本次累计下行\t1.42e9
+    net.sessionUp\tΣ↑\t本次累计上行\t268e6
+    fan.rpm\tFAN\t风扇转速\t1850
+    fan.min\tFAN MIN\t最低风扇转速\t1200
+    fan.max\tFAN MAX\t最高风扇转速\t5800
+    fan.target\tFAN SET\t目标风扇转速\t2000
+    disk.free\tFREE\t可用磁盘空间\t186.4e9
+    disk.physicalFree\tRAW\t直接剩余空间\t142e9
+    disk.purgeable\tPURGE\t可释放空间\t44.4e9
+    disk.total\tDISK\t磁盘总容量\t494.4e9
+    disk.io\tI/O\t磁盘读写速率\t12.5e6
+    disk.read\tREAD\t磁盘读取速率\t8.2e6
+    disk.write\tWRITE\t磁盘写入速率\t4.3e6
+    battery.pct\tBAT\t电池电量\t84
+    battery.watt\tBAT PWR\t电池功率\t-7.2
+    battery.adapter\tAC W\t充电器功率\t65
+    battery.health\tHEALTH\t电池健康度\t91.5
+    battery.cycles\tCYCLES\t循环次数\t142
+    battery.temp\tBAT °C\t电池温度\t30.2
+    battery.time\tBAT TM\t预计时间\t245
+    battery.maxCap\tMAX CAP\t当前最大容量\t4010
+    battery.designCap\tDESIGN\t设计容量\t4382
+    battery.state\tBAT ST\t供电状态\t0
+    """
+
+    private static let parsedCatalog: (labels: [String: (caption: String, name: String)], samples: [String: Double]) = {
+        var lbls: [String: (caption: String, name: String)] = [:]
+        var smps: [String: Double] = [:]
+        lbls.reserveCapacity(56)
+        smps.reserveCapacity(56)
+        for line in rawCatalog.split(separator: "\n") {
+            let cols = line.split(separator: "\t")
+            guard cols.count == 4 else { continue }
+            let k = String(cols[0])
+            lbls[k] = (String(cols[1]), String(cols[2]))
+            if let v = Double(cols[3]) { smps[k] = v }
+        }
+        return (lbls, smps)
+    }()
+
     // The menu caption and the settings label describe the same selectable metric.
-    static let labels: [String: (caption: String, name: String)] = [
-        "cpu.usage": ("CPU", "CPU 使用率"), "cpu.user": ("USR", "CPU 用户态"), "cpu.system": ("SYS", "CPU 系统态"),
-        "cpu.load1": ("LOAD", "1 分钟负载"), "cpu.load5": ("LD5", "5 分钟负载"), "cpu.load15": ("LD15", "15 分钟负载"),
-        "cpu.freq": ("FREQ", "CPU 频率"),
-        "cpu.freq.e": ("E-FREQ", "能效核频率"), "cpu.freq.p": ("P-FREQ", "性能核频率"),
-        "cpu.power": ("CPU PWR", "CPU 功耗"), "gpu.usage": ("GPU", "GPU 使用率"), "gpu.freq": ("GPU FQ", "GPU 频率"),
-        "gpu.power": ("GPU PWR", "GPU 功耗"), "ane.power": ("ANE PWR", "神经引擎功耗"), "power.total": ("PWR", "计算功耗"),
-        "temp.cpu": ("SEN", "CPU 温度"), "temp.gpu": ("GPU °C", "GPU 温度"), "temp.soc": ("SOC °C", "SoC 温度"), "temp.ane": ("ANE °C", "神经引擎温度"),
-        "mem.pct": ("MEM", "内存使用率"), "mem.used": ("USED", "已用内存"), "mem.app": ("APP", "应用内存"), "mem.physicalUsed": ("PHYS", "已用物理内存"),
-        "mem.wired": ("WIRED", "固定内存"), "mem.compressed": ("COMP", "压缩内存"), "mem.total": ("MEM MAX", "总内存"), "mem.pressure": ("PRESS", "内存压力"),
-        "swap.used": ("SWAP", "已用交换空间"), "swap.total": ("SWAP MAX", "交换空间总量"),
-        "net.up": ("UP", "↑ 上行网速"), "net.down": ("DOWN", "↓ 下行网速"),
-        "net.sessionDown": ("Σ↓", "本次累计下行"), "net.sessionUp": ("Σ↑", "本次累计上行"),
-        "fan.rpm": ("FAN", "风扇转速"), "fan.min": ("FAN MIN", "最低风扇转速"), "fan.max": ("FAN MAX", "最高风扇转速"), "fan.target": ("FAN SET", "目标风扇转速"),
-        "disk.free": ("FREE", "可用磁盘空间"), "disk.physicalFree": ("RAW", "直接剩余空间"), "disk.purgeable": ("PURGE", "可释放空间"), "disk.total": ("DISK", "磁盘总容量"),
-        "disk.io": ("I/O", "磁盘读写速率"), "disk.read": ("READ", "磁盘读取速率"), "disk.write": ("WRITE", "磁盘写入速率"),
-        "battery.pct": ("BAT", "电池电量"), "battery.watt": ("BAT PWR", "电池功率"), "battery.adapter": ("AC W", "充电器功率"),
-        "battery.health": ("HEALTH", "电池健康度"), "battery.cycles": ("CYCLES", "循环次数"),
-        "battery.temp": ("BAT °C", "电池温度"), "battery.time": ("BAT TM", "预计时间"),
-        "battery.maxCap": ("MAX CAP", "当前最大容量"), "battery.designCap": ("DESIGN", "设计容量"),
-        "battery.state": ("BAT ST", "供电状态")
-    ]
+    static var labels: [String: (caption: String, name: String)] { parsedCatalog.labels }
+    static var previewSamples: [String: Double] { parsedCatalog.samples }
     static func label(_ key: String) -> (caption: String, name: String) {
         if let label = labels[key] { return (label.caption, L(label.name)) }
         if key.hasPrefix("cpu.core.") {

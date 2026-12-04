@@ -12,13 +12,14 @@ struct ThermalSensorReading: Identifiable, Equatable {
 /// Owned by the expanded disclosure and accessed on the overview query queue.
 final class OverviewThermalScanner {
     private var handle: UnsafeMutableRawPointer?
+    private var readings: [String: Double] = [:]
 
     deinit { ticker_thermal_scan_close(handle) }
 
     func scan() -> [ThermalSensorReading] {
         if handle == nil { handle = ticker_thermal_scan_open() }
         guard let handle else { return [] }
-        var readings: [String: Double] = [:]
+        readings.removeAll(keepingCapacity: true)
         let callback: TickerSensorCallback = { namePtr, len, value, ctx in
             guard let namePtr, let ctx, len > 0, value.isFinite else { return }
             let readings = ctx.assumingMemoryBound(to: [String: Double].self)
@@ -144,11 +145,11 @@ enum OverviewExtras {
             if low.contains("airpods pro") { return "airpodspro" }
             if low.contains("airpods max") { return "airpodsmax" }
             if low.contains("airpods") { return "airpods" }
-            if low.contains("keyboard") || low.contains("键盘") || low.contains("keychron") { return "keyboard" }
-            if low.contains("trackpad") || low.contains("触控板") { return "trackpad" }
-            if low.contains("mouse") || low.contains("鼠标") { return "computermouse" }
-            if low.contains("xbox") || low.contains("dualsense") || low.contains("controller") || low.contains("gamepad") { return "gamecontroller" }
-            if low.contains("buds") || low.contains("headphone") || low.contains("headset") || low.contains("beats") || low.contains("sony wh") || low.contains("sony wf") { return "headphones" }
+            if tickerContainsAnyToken(low, "keyboard 键盘 keychron") { return "keyboard" }
+            if tickerContainsAnyToken(low, "trackpad 触控板") { return "trackpad" }
+            if tickerContainsAnyToken(low, "mouse 鼠标") { return "computermouse" }
+            if tickerContainsAnyToken(low, "xbox dualsense controller gamepad") { return "gamecontroller" }
+            if tickerContainsAnyToken(low, "buds headphone headset beats") || low.contains("sony wh") || low.contains("sony wf") { return "headphones" }
             if major == 4 { return "headphones" }
             if major == 5 {
                 if (minor & 0x10) != 0 { return "keyboard" }
@@ -156,6 +157,10 @@ enum OverviewExtras {
                 if minor == 1 || minor == 2 { return "gamecontroller" }
             }
             return "dot.radiowaves.left.and.right"
+        }
+
+        func regProp(_ svc: io_object_t, _ key: CFString) -> AnyObject? {
+            IORegistryEntryCreateCFProperty(svc, key, kCFAllocatorDefault, 0)?.takeRetainedValue()
         }
 
         // 1. IOKit HID services (Magic accessories, BLE keyboards/mice/gamepads; zero permission prompt).
@@ -167,14 +172,14 @@ enum OverviewExtras {
                 let svc = IOIteratorNext(it)
                 guard svc != 0 else { break }
                 defer { IOObjectRelease(svc) }
-                guard let pct = (IORegistryEntryCreateCFProperty(svc, "BatteryPercent" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue,
+                guard let pct = (regProp(svc, "BatteryPercent" as CFString) as? NSNumber)?.intValue,
                       (0...100).contains(pct) else { continue }
-                let transport = (IORegistryEntryCreateCFProperty(svc, "Transport" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String) ?? ""
+                let transport = (regProp(svc, "Transport" as CFString) as? String) ?? ""
                 if transport == "SPI" || transport == "Internal" { continue }
-                let name = (IORegistryEntryCreateCFProperty(svc, "Product" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String)?
+                let name = (regProp(svc, "Product" as CFString) as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 guard !name.isEmpty else { continue }
-                let addr = IORegistryEntryCreateCFProperty(svc, "DeviceAddress" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String
+                let addr = regProp(svc, "DeviceAddress" as CFString) as? String
                 let key = normalizeKey(address: addr, name: name)
                 byKey[key] = BluetoothDeviceBattery(
                     id: key, name: name, icon: inferIcon(name: name),

@@ -3,24 +3,55 @@ import Foundation
 import IOKit
 
 struct StoragePowerProvider {
+    private static let kCurrentCapacity: CFString = "CurrentCapacity" as CFString
+    private static let kMaxCapacity: CFString = "MaxCapacity" as CFString
+    private static let kVoltage: CFString = "Voltage" as CFString
+    private static let kAmperage: CFString = "Amperage" as CFString
+    private static let kInstantAmperage: CFString = "InstantAmperage" as CFString
+    private static let kDesignCapacity: CFString = "DesignCapacity" as CFString
+    private static let kNominalChargeCapacity: CFString = "NominalChargeCapacity" as CFString
+    private static let kAppleRawMaxCapacity: CFString = "AppleRawMaxCapacity" as CFString
+    private static let kCycleCount: CFString = "CycleCount" as CFString
+    private static let kTemperature: CFString = "Temperature" as CFString
+    private static let kIsCharging: CFString = "IsCharging" as CFString
+    private static let kExternalConnected: CFString = "ExternalConnected" as CFString
+    private static let kAdapterDetails: CFString = "AdapterDetails" as CFString
+    private static let kAvgTimeToFull: CFString = "AvgTimeToFull" as CFString
+    private static let kAvgTimeToEmpty: CFString = "AvgTimeToEmpty" as CFString
+    private static let kTimeRemaining: CFString = "TimeRemaining" as CFString
+    private static let kStatistics: CFString = "Statistics" as CFString
+
     // Own the matching references together so copies of the provider release them safely.
     private final class Services {
         let battery = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         var disks: [UInt64: io_service_t] = [:]
 
         init() {
+            refreshDisks()
+        }
+
+        func refreshDisks() {
             var iterator: io_iterator_t = 0
             guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOBlockStorageDriver"), &iterator) == KERN_SUCCESS else { return }
             defer { IOObjectRelease(iterator) }
+            var seen = Set<UInt64>(minimumCapacity: disks.count)
             while true {
                 let disk = IOIteratorNext(iterator)
                 guard disk != 0 else { break }
                 var id: UInt64 = 0
                 if IORegistryEntryGetRegistryEntryID(disk, &id) == KERN_SUCCESS {
-                    disks[id] = disk
+                    seen.insert(id)
+                    if disks[id] != nil {
+                        IOObjectRelease(disk)
+                    } else {
+                        disks[id] = disk
+                    }
                 } else {
                     IOObjectRelease(disk)
                 }
+            }
+            for key in Array(disks.keys) where !seen.contains(key) {
+                if let old = disks.removeValue(forKey: key) { IOObjectRelease(old) }
             }
         }
 
@@ -35,23 +66,40 @@ struct StoragePowerProvider {
     }
 
     private var services: Services?
-    private var refreshedAt = 0.0
+    private var refreshedAt = -Double.infinity
     private var previous: [UInt64: Counters] = [:]
     private var current: [UInt64: Counters] = [:]
     private var lastSample: Double?
     private var cachedPurgeable = 0.0
     private var lastPurgeableCheck = -Double.infinity
     private var lastPurgeableFree = -Double.infinity
+    private var cachedDesignCap: Double?
+    private var cachedMaxCap: Double?
+    private var cachedCycles: Double?
 
     init() {}
+
+    mutating func resetDelta() {
+        previous.removeAll(keepingCapacity: true)
+        lastSample = nil
+    }
 
     mutating func sample(into values: inout [String: Double]) {
         values.removeAll(keepingCapacity: true)
         let now = ProcessInfo.processInfo.systemUptime
-        // Pick up hot-plugged devices even if the sampler runs continuously.
-        if services == nil || now - refreshedAt >= 60 {
+        let refreshSlowMetrics: Bool
+        if let existing = services {
+            if now - refreshedAt >= 60 {
+                existing.refreshDisks()
+                refreshedAt = now
+                refreshSlowMetrics = true
+            } else {
+                refreshSlowMetrics = false
+            }
+        } else {
             services = Services()
             refreshedAt = now
+            refreshSlowMetrics = true
         }
         var fs = statfs()
         if statfs("/", &fs) == 0 {
@@ -80,44 +128,54 @@ struct StoragePowerProvider {
         }
         guard let services else { return }
         if services.battery != 0 {
-            func number(_ key: String) -> NSNumber? {
-                IORegistryEntryCreateCFProperty(services.battery, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber
+            func number(_ key: CFString) -> NSNumber? {
+                IORegistryEntryCreateCFProperty(services.battery, key, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber
             }
-            if let capacity = number("CurrentCapacity")?.doubleValue,
-               let maximum = number("MaxCapacity")?.doubleValue, maximum > 0, (0...maximum).contains(capacity) {
+            if let capacity = number(Self.kCurrentCapacity)?.doubleValue,
+               let maximum = number(Self.kMaxCapacity)?.doubleValue, maximum > 0, (0...maximum).contains(capacity) {
                 values["battery.pct"] = 100 * capacity / maximum
             }
-            if let millivolts = number("Voltage")?.doubleValue, millivolts > 0,
-               let milliamps = (number("Amperage") ?? number("InstantAmperage"))?.int32Value {
+            if let millivolts = number(Self.kVoltage)?.doubleValue, millivolts > 0,
+               let milliamps = (number(Self.kAmperage) ?? number(Self.kInstantAmperage))?.int32Value {
                 // Signed mA, including drivers that expose a negative value as unsigned bits.
                 values["battery.watt"] = millivolts * Double(milliamps) / 1_000_000
             }
-            if let design = number("DesignCapacity")?.doubleValue, design > 0,
-               let nominal = (number("NominalChargeCapacity") ?? number("AppleRawMaxCapacity"))?.doubleValue, nominal > 0 {
+            if refreshSlowMetrics {
+                if cachedDesignCap == nil, let design = number(Self.kDesignCapacity)?.doubleValue, design > 0 {
+                    cachedDesignCap = design
+                }
+                if let nominal = (number(Self.kNominalChargeCapacity) ?? number(Self.kAppleRawMaxCapacity))?.doubleValue, nominal > 0 {
+                    cachedMaxCap = nominal
+                }
+                if let cycles = number(Self.kCycleCount)?.doubleValue, cycles >= 0 {
+                    cachedCycles = cycles
+                }
+            }
+            if let design = cachedDesignCap, let nominal = cachedMaxCap {
                 values["battery.health"] = min(120, 100 * nominal / design)
                 values["battery.designCap"] = design
                 values["battery.maxCap"] = nominal
             }
-            if let cycles = number("CycleCount")?.doubleValue, cycles >= 0 {
+            if let cycles = cachedCycles {
                 values["battery.cycles"] = cycles
             }
-            if let rawTemp = number("Temperature")?.doubleValue {
+            if let rawTemp = number(Self.kTemperature)?.doubleValue {
                 let celsius = rawTemp / 100.0
                 if (0...100).contains(celsius) { values["battery.temp"] = celsius }
             }
-            let isCharging = number("IsCharging")?.boolValue ?? false
-            let external = number("ExternalConnected")?.boolValue ?? false
+            let isCharging = number(Self.kIsCharging)?.boolValue ?? false
+            let external = number(Self.kExternalConnected)?.boolValue ?? false
             values["battery.state"] = isCharging ? 1 : (external ? 2 : 0)
             if external,
-               let adapter = IORegistryEntryCreateCFProperty(services.battery, "AdapterDetails" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary,
+               let adapter = IORegistryEntryCreateCFProperty(services.battery, Self.kAdapterDetails, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary,
                let watts = (adapter["Watts"] as? NSNumber)?.doubleValue, watts > 0 {
                 values["battery.adapter"] = watts
             }
             let rawTime: Double?
             if isCharging {
-                rawTime = (number("AvgTimeToFull") ?? number("TimeRemaining"))?.doubleValue
+                rawTime = (number(Self.kAvgTimeToFull) ?? number(Self.kTimeRemaining))?.doubleValue
             } else if !external {
-                rawTime = (number("AvgTimeToEmpty") ?? number("TimeRemaining"))?.doubleValue
+                rawTime = (number(Self.kAvgTimeToEmpty) ?? number(Self.kTimeRemaining))?.doubleValue
             } else {
                 rawTime = nil
             }
@@ -130,7 +188,7 @@ struct StoragePowerProvider {
         var readBytes = 0.0, writtenBytes = 0.0
         var hasDelta = false
         for (id, disk) in services.disks {
-            guard let stats = IORegistryEntryCreateCFProperty(disk, "Statistics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary,
+            guard let stats = IORegistryEntryCreateCFProperty(disk, Self.kStatistics, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary,
                   let read = stats["Bytes (Read)"] as? NSNumber,
                   let write = stats["Bytes (Write)"] as? NSNumber else { continue }
             let counters = Counters(read: read.uint64Value, write: write.uint64Value)

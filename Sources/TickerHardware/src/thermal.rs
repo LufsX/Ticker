@@ -377,12 +377,65 @@ pub unsafe extern "C" fn ticker_thermal_destroy(handle: *mut TickerThermal) {
 
 pub type SensorCallback = unsafe extern "C" fn(*const u8, usize, f64, *mut core::ffi::c_void);
 
-#[unsafe(no_mangle)]
-pub extern "C" fn ticker_thermal_scan_open() -> *mut core::ffi::c_void {
-    TemperatureClient::open().map_or(core::ptr::null_mut(), |client| into_handle(client).cast())
+struct NamedSensor {
+    service: CfObject,
+    name_offset: u32,
+    name_len: u16,
 }
 
-/// Reads the current service list for an expanded temperature panel.
+struct ThermalScanner {
+    // Drop retained services before their client.
+    sensors: RawBuf<NamedSensor>,
+    names: RawBuf<u8>,
+    client: TemperatureClient,
+}
+
+impl ThermalScanner {
+    fn open() -> Option<Self> {
+        let client = TemperatureClient::open()?;
+        let mut sensors = RawBuf::new();
+        let mut names = RawBuf::new();
+        client.visit(|service, name| {
+            // Skip disconnected/invalid sensors (such as -21°C PMU tdev channels) upfront
+            // so repeated expanded-panel scans avoid both CopyServices/CopyProperty and dead IPC.
+            if client.temperature(service).is_some()
+                && let Ok(len) = u16::try_from(name.len())
+                && let Ok(offset) = u32::try_from(names.as_slice().len())
+            {
+                let needed = names.as_slice().len().checked_add(name.len())?;
+                if !names.reserve_total(needed.max(256)) {
+                    return None;
+                }
+                for &b in name {
+                    if !names.push(b) {
+                        return None;
+                    }
+                }
+                let retained = unsafe { CfObject::retain(service) }?;
+                if !sensors.push(NamedSensor {
+                    service: retained,
+                    name_offset: offset,
+                    name_len: len,
+                }) {
+                    return None;
+                }
+            }
+            Some(())
+        })?;
+        Some(Self {
+            sensors,
+            names,
+            client,
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ticker_thermal_scan_open() -> *mut core::ffi::c_void {
+    ThermalScanner::open().map_or(core::ptr::null_mut(), |scanner| into_handle(scanner).cast())
+}
+
+/// Reads the cached valid service list for an expanded temperature panel.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ticker_thermal_scan_all(
     handle: *mut core::ffi::c_void,
@@ -392,23 +445,27 @@ pub unsafe extern "C" fn ticker_thermal_scan_all(
     let Some(callback) = callback else {
         return 0;
     };
-    let Some(client) = (unsafe { handle.cast::<TemperatureClient>().as_ref() }) else {
+    let Some(scanner) = (unsafe { handle.cast::<ThermalScanner>().as_ref() }) else {
         return -1;
     };
+    let name_bytes = scanner.names.as_slice();
     let mut emitted: c_int = 0;
-    let _ = client.visit(|service, name| {
-        if let Some(value) = client.temperature(service) {
-            unsafe { callback(name.as_ptr(), name.len(), value, context) };
-            emitted += 1;
+    for entry in scanner.sensors.as_slice() {
+        if let Some(value) = scanner.client.temperature(entry.service.as_ref()) {
+            let start = entry.name_offset as usize;
+            let len = usize::from(entry.name_len);
+            if let Some(slice) = name_bytes.get(start..start + len) {
+                unsafe { callback(slice.as_ptr(), slice.len(), value, context) };
+                emitted += 1;
+            }
         }
-        Some(())
-    });
+    }
     emitted
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ticker_thermal_scan_close(handle: *mut core::ffi::c_void) {
-    unsafe { drop_handle(handle.cast::<TemperatureClient>()) };
+    unsafe { drop_handle(handle.cast::<ThermalScanner>()) };
 }
 
 #[cfg(test)]

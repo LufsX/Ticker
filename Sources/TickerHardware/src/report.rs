@@ -371,10 +371,71 @@ impl Gpu {
     }
 }
 
+struct PmpSubscription {
+    previous: Option<(CfObject, u64)>,
+    subscription: CfObject,
+    channels: CfObject,
+    scale: f64,
+    last_mw: f64,
+}
+
+impl PmpSubscription {
+    fn reset(&mut self) {
+        self.previous = None;
+        self.last_mw = f64::NAN;
+    }
+
+    fn read(&mut self, api: &RuntimeApi, channels_key: &CfObject, now: u64) -> f64 {
+        // After the first valid delta, coalesce PMP co-processor queries to ~2s cadence
+        // since PMP IOReport sampling blocks ~2ms on Apple Silicon while accumulating exact mJ.
+        if self.last_mw.is_finite()
+            && let Some((_, prev_ts)) = self.previous.as_ref()
+            && now.saturating_sub(*prev_ts) < 1_900_000_000
+        {
+            return self.last_mw;
+        }
+        let Some(energy) = &api.energy else {
+            return f64::NAN;
+        };
+        let current = unsafe {
+            CfObject::from_owned((api.sample)(
+                self.subscription.as_ref(),
+                self.channels.as_ref(),
+                null_mut(),
+            ))
+        };
+        let previous = core::mem::replace(&mut self.previous, current.map(|s| (s, now)));
+        let (Some((previous, timestamp)), Some((current, _))) = (previous, self.previous.as_ref())
+        else {
+            return f64::NAN;
+        };
+        if now <= timestamp {
+            return self.last_mw;
+        }
+        let delta = unsafe {
+            CfObject::from_owned((api.delta)(previous.as_ref(), current.as_ref(), null_mut()))
+        };
+        let Some(arr) = delta.as_ref().and_then(|v| channel_array(v, channels_key)) else {
+            return self.last_mw;
+        };
+        if unsafe { CFArrayGetCount(arr) } <= 0 {
+            return self.last_mw;
+        }
+        let channel = unsafe { CFArrayGetValueAtIndex(arr, 0) };
+        let raw = unsafe { (energy.integer)(channel, 0) };
+        if raw >= 0 {
+            let inv_seconds = 1e9 / (now - timestamp) as f64;
+            self.last_mw = raw as f64 * self.scale * inv_seconds;
+        }
+        self.last_mw
+    }
+}
+
 struct Report {
     previous: Option<(CfObject, u64)>,
     subscription: CfObject,
     channels: CfObject,
+    pmp: Option<PmpSubscription>,
     channels_key: CfObject,
     idle_key: CfObject,
     off_key: CfObject,
@@ -414,7 +475,7 @@ impl Report {
 
         let result = (|| {
             let labels = InitLabels::new()?;
-            let (subscription, channels, slots) = unsafe {
+            let (subscription, channels, slots, pmp) = unsafe {
                 let catalog = CfObject::from_owned(copy_all(0, 0))?;
                 let raw_channels = channel_array(&catalog, &labels.channels)?;
                 let selected = CfObject::from_owned(CFArrayCreateMutable(
@@ -422,9 +483,11 @@ impl Report {
                     0,
                     &kCFTypeArrayCallBacks,
                 ))?;
+                let mut has_native_ane = false;
+                let mut pmp_channel: CfRef = null();
                 for index in 0..CFArrayGetCount(raw_channels) {
                     let ch = CFArrayGetValueAtIndex(raw_channels, index);
-                    if classify(
+                    match classify(
                         group_fn,
                         subgroup_fn,
                         name_fn,
@@ -432,9 +495,15 @@ impl Report {
                         frequency.is_some(),
                         &labels,
                         ch,
-                    ) != SlotKind::Unknown
-                    {
-                        CFArrayAppendValue(selected.as_mut_ptr(), ch);
+                    ) {
+                        SlotKind::Unknown => {}
+                        SlotKind::PmpAne => pmp_channel = ch,
+                        kind => {
+                            if kind == SlotKind::Ane {
+                                has_native_ane = true;
+                            }
+                            CFArrayAppendValue(selected.as_mut_ptr(), ch);
+                        }
                     }
                 }
                 if CFArrayGetCount(selected.as_ref()) == 0 {
@@ -490,7 +559,55 @@ impl Report {
                         scale,
                     });
                 }
-                (sub, subbed, slots)
+
+                // Subscribe to PMP ANE separately only when Energy Model lacks native ANE energy.
+                let pmp = if !has_native_ane && !pmp_channel.is_null() {
+                    (|| {
+                        let pmp_sel = CfObject::from_owned(CFArrayCreateMutable(
+                            null(),
+                            1,
+                            &kCFTypeArrayCallBacks,
+                        ))?;
+                        CFArrayAppendValue(pmp_sel.as_mut_ptr(), pmp_channel);
+                        let pmp_req = CfObject::from_owned(CFDictionaryCreateMutableCopy(
+                            null(),
+                            0,
+                            catalog.as_ref(),
+                        ))?;
+                        CFDictionarySetValue(
+                            pmp_req.as_mut_ptr(),
+                            labels.channels.as_ref(),
+                            pmp_sel.as_ref(),
+                        );
+                        let mut pmp_chosen = null_mut();
+                        let pmp_sub = CfObject::from_owned(subscribe_fn(
+                            null_mut(),
+                            pmp_req.as_mut_ptr(),
+                            &mut pmp_chosen,
+                            0,
+                            null_mut(),
+                        ));
+                        let pmp_subbed = CfObject::from_owned(pmp_chosen);
+                        let (pmp_sub, pmp_subbed) = (pmp_sub?, pmp_subbed?);
+                        let pmp_arr = channel_array(&pmp_subbed, &labels.channels)?;
+                        if CFArrayGetCount(pmp_arr) <= 0 {
+                            return None;
+                        }
+                        let ch0 = CFArrayGetValueAtIndex(pmp_arr, 0);
+                        let scale = unit_scale(unit_fn, &labels, ch0);
+                        scale.is_finite().then_some(PmpSubscription {
+                            previous: None,
+                            subscription: pmp_sub,
+                            channels: pmp_subbed,
+                            scale,
+                            last_mw: f64::NAN,
+                        })
+                    })()
+                } else {
+                    None
+                };
+
+                (sub, subbed, slots, pmp)
             };
 
             let pmgr = IoService::name_matching(c"pmgr");
@@ -504,6 +621,7 @@ impl Report {
                 previous: None,
                 subscription,
                 channels,
+                pmp,
                 channels_key,
                 idle_key,
                 off_key,
@@ -552,6 +670,10 @@ impl Report {
             ))
         };
         let now = unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) };
+        let pmp_ane = self
+            .pmp
+            .as_mut()
+            .map_or(f64::NAN, |pmp| pmp.read(&self.api, &self.channels_key, now));
         let previous = core::mem::replace(&mut self.previous, current.map(|sample| (sample, now)));
         let (Some((previous, timestamp)), Some((current, _))) = (previous, self.previous.as_ref())
         else {
@@ -577,7 +699,6 @@ impl Report {
         let mut efficiency = Frequency::default();
         let mut performance = Frequency::default();
         let mut gpu_freq = Frequency::default();
-        let mut pmp_ane = f64::NAN;
         let count = unsafe { CFArrayGetCount(channels) } as usize;
         for index in 0..count {
             let channel = unsafe { CFArrayGetValueAtIndex(channels, index as CfIndex) };
@@ -587,7 +708,7 @@ impl Report {
                 continue;
             };
             match slot.kind {
-                SlotKind::Cpu | SlotKind::Gpu | SlotKind::Ane | SlotKind::PmpAne => {
+                SlotKind::Cpu | SlotKind::Gpu | SlotKind::Ane => {
                     if let Some(api) = &self.api.energy {
                         let raw = unsafe { (api.integer)(channel, 0) };
                         let mw = if raw >= 0 {
@@ -599,7 +720,6 @@ impl Report {
                             SlotKind::Cpu => out[0] = mw,
                             SlotKind::Gpu => out[1] = mw,
                             SlotKind::Ane => out[2] = mw,
-                            SlotKind::PmpAne => pmp_ane = mw,
                             _ => {}
                         }
                     }
@@ -625,7 +745,7 @@ impl Report {
                         );
                     }
                 }
-                SlotKind::Unknown => {}
+                SlotKind::PmpAne | SlotKind::Unknown => {}
             }
         }
         if pmp_ane.is_finite() {
@@ -672,6 +792,9 @@ pub unsafe extern "C" fn ticker_report_read(handle: *mut TickerReport, out: *mut
 pub unsafe extern "C" fn ticker_report_reset(handle: *mut TickerReport) {
     if let Some(report) = unsafe { handle.as_mut() }.and_then(|value| value.report.as_mut()) {
         report.previous = None;
+        if let Some(pmp) = report.pmp.as_mut() {
+            pmp.reset();
+        }
     }
 }
 

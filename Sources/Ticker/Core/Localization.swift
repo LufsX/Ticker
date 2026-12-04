@@ -1,4 +1,5 @@
 import Compression
+import Darwin
 import Foundation
 
 enum AppLanguage: String, CaseIterable, Identifiable {
@@ -50,6 +51,7 @@ final class L10n: ObservableObject {
 
     private static let lock = NSLock()
     private static var currentResolved: AppLanguage.Resolved = AppLanguage.system.resolved
+    private static var activeTable: (lang: AppLanguage.Resolved, map: [String: String])?
 
     @MainActor @Published private(set) var language: AppLanguage = .system
     @MainActor @Published private(set) var revision: Int = 0
@@ -67,6 +69,11 @@ final class L10n: ObservableObject {
         let changed: Bool = Self.lock.withLock {
             let diff = Self.currentResolved != nextResolved
             Self.currentResolved = nextResolved
+            if nextResolved == .zhHans {
+                Self.activeTable = nil
+            } else if Self.activeTable?.lang != nextResolved {
+                Self.activeTable = nil
+            }
             return diff
         }
         if language != next { language = next }
@@ -75,11 +82,26 @@ final class L10n: ObservableObject {
     }
 
     static func string(_ key: String) -> String {
-        switch resolved {
-        case .zhHans: return key
-        case .zhHant: return zhHantTable[key] ?? key
-        case .en: return enTable[key] ?? key
+        lock.lock()
+        let lang = currentResolved
+        if lang == .zhHans {
+            lock.unlock()
+            return key
         }
+        if let loaded = activeTable, loaded.lang == lang {
+            let result = loaded.map[key] ?? key
+            lock.unlock()
+            return result
+        }
+        lock.unlock()
+
+        let parsed = parseTranslations(traditional: lang == .zhHant)
+        lock.lock()
+        if currentResolved == lang {
+            activeTable = (lang, parsed)
+        }
+        lock.unlock()
+        return parsed[key] ?? key
     }
 
     static func format(_ key: String, _ args: [CVarArg]) -> String {
@@ -183,28 +205,21 @@ final class L10n: ObservableObject {
         }
     }
 
-    private static let zhHantTable = parseTranslations(traditional: true)
-    private static let enTable = parseTranslations(traditional: false)
-
-    private static func loadRawTranslations() -> String {
+    private static func loadRawTranslationBytes() -> Data? {
         if let url = Bundle.main.url(forResource: "i18n", withExtension: "xz"),
            let compressed = try? Data(contentsOf: url),
-           let decoded = decompressLZMA(compressed),
-           let text = String(data: decoded, encoding: .utf8) {
-            return text
+           let decoded = decompressLZMA(compressed) {
+            return decoded
         }
         // Fallback when running unbundled (e.g. .build/release/Ticker during development).
         let devURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("Resources/i18n.tsv")
-        if let text = try? String(contentsOf: devURL, encoding: .utf8) {
-            return text
-        }
-        return ""
+        return try? Data(contentsOf: devURL)
     }
 
     private static func decompressLZMA(_ source: Data) -> Data? {
         guard !source.isEmpty else { return nil }
-        var capacity = max(65_536, source.count * 5)
+        var capacity = max(49_152, source.count * 4)
         for _ in 0..<4 {
             var output = Data(count: capacity)
             let written = source.withUnsafeBytes { src in
@@ -226,21 +241,48 @@ final class L10n: ObservableObject {
     }
 
     private static func parseTranslations(traditional: Bool) -> [String: String] {
-        let raw = loadRawTranslations()
-        var table = [String: String](minimumCapacity: 520)
-        for line in raw.split(separator: "\n") {
-            guard let first = line.firstIndex(of: "\t"), let last = line.lastIndex(of: "\t"), last > first else { continue }
-            let text = traditional ? line[line.index(after: first)..<last] : line[line.index(after: last)...]
-            if !text.isEmpty { table[String(line[..<first])] = String(text) }
+        guard let data = loadRawTranslationBytes(), !data.isEmpty else { return [:] }
+        var table = [String: String](minimumCapacity: 540)
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var lineStart = 0
+            let count = bytes.count
+            while lineStart < count {
+                var lineEnd = lineStart
+                while lineEnd < count && bytes[lineEnd] != 0x0A { lineEnd += 1 }
+                var trimEnd = lineEnd
+                if trimEnd > lineStart && bytes[trimEnd - 1] == 0x0D { trimEnd -= 1 }
+                if trimEnd > lineStart {
+                    var firstTab = -1
+                    var lastTab = -1
+                    for i in lineStart..<trimEnd where bytes[i] == 0x09 {
+                        if firstTab < 0 { firstTab = i }
+                        lastTab = i
+                    }
+                    if firstTab > lineStart && lastTab > firstTab {
+                        let valStart = traditional ? (firstTab + 1) : (lastTab + 1)
+                        let valEnd = traditional ? lastTab : trimEnd
+                        if valEnd > valStart {
+                            let key = String(decoding: bytes[lineStart..<firstTab], as: UTF8.self)
+                            let val = String(decoding: bytes[valStart..<valEnd], as: UTF8.self)
+                            table[key] = val
+                        }
+                    }
+                }
+                lineStart = lineEnd + 1
+            }
         }
+        malloc_zone_pressure_relief(nil, 0)
         return table
     }
 }
 
-func L(_ key: String) -> String {
-    L10n.string(key)
+@inline(never)
+func L(_ key: UnsafePointer<CChar>) -> String {
+    L10n.string(String(cString: key))
 }
 
-func L(_ key: String, _ args: CVarArg...) -> String {
-    L10n.format(key, args)
+@inline(never)
+func L(_ key: UnsafePointer<CChar>, _ args: CVarArg...) -> String {
+    L10n.format(String(cString: key), args)
 }

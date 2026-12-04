@@ -122,8 +122,18 @@ enum MenuBarRunner {
         return (min(max(normalized, 0), 1), false)
     }
 
-    static func frameInterval(load: Double, onBattery: Bool, idle: Bool) -> Double {
+    static let defaultMinSpeed = 2.0
+    static let defaultMaxSpeed = 4.0
+    static let speedRange: ClosedRange<Double> = 0.2...20.0
+
+    static func frameInterval(config: Config.Menu.Runner, load: Double, onBattery: Bool, idle: Bool) -> Double {
         let clamped = min(max(load, 0), 1)
+        if config.minSpeed != nil || config.maxSpeed != nil {
+            let minFps = config.minSpeed ?? ((idle && clamped < 0.06) ? 1.25 : defaultMinSpeed)
+            let maxFps = config.maxSpeed ?? (onBattery ? 3.0 : defaultMaxSpeed)
+            let fps = minFps + (maxFps - minFps) * pow(clamped, 1.35)
+            return 1.0 / min(speedRange.upperBound, max(speedRange.lowerBound, fps))
+        }
         // Leave room for an unaligned hardware sample within the five-wakeup budget.
         let fastest = onBattery ? 1.0 / 3.0 : 0.25
         let slowest = (idle && clamped < 0.06) ? 0.80 : 0.48
@@ -193,9 +203,9 @@ enum MenuBarRunner {
     // The live status item and an unsaved settings preview may use different assets.
     private static var cache: [(key: CacheKey, asset: CustomAsset?)] = []
 
-    private static let imageExtensions: Set<String> = [
-        "png", "gif", "webp", "apng", "jpg", "jpeg", "tiff", "tif", "heic", "bmp"
-    ]
+    private static func isSupportedImageExtension(_ ext: String) -> Bool {
+        tickerInDelimitedSet(ext, "png gif webp apng jpg jpeg tiff tif heic bmp")
+    }
 
     static func loadCustom(path: String?) -> CustomAsset? {
         guard let url = resolveCustomURL(path) else { return nil }
@@ -293,7 +303,7 @@ enum MenuBarRunner {
             let files: [URL]
             let metadataDirectory: URL?
             if urls.count > 1 {
-                files = sortURLsByName(urls.filter { imageExtensions.contains($0.pathExtension.lowercased()) })
+                files = sortURLsByName(urls.filter { isSupportedImageExtension($0.pathExtension.lowercased()) })
                 metadataDirectory = nil
             } else {
                 if !directory.boolValue {
@@ -319,7 +329,7 @@ enum MenuBarRunner {
                 throw error
             }
         } else {
-            guard imageExtensions.contains(ext) else {
+            guard isSupportedImageExtension(ext) else {
                 throw ImportProblem(message: L("仅支持 GIF、PNG/APNG、WebP、图片文件夹或 RunCat ZIP 动画包。"))
             }
             try fm.copyItem(at: source, to: destination)
@@ -369,7 +379,7 @@ enum MenuBarRunner {
             if item.lastPathComponent.hasPrefix("._") { continue }
             guard let vals = try? item.resourceValues(forKeys: [.isRegularFileKey]),
                   vals.isRegularFile == true else { continue }
-            if imageExtensions.contains(item.pathExtension.lowercased()) {
+            if isSupportedImageExtension(item.pathExtension.lowercased()) {
                 found.append(item)
             }
         }
@@ -493,6 +503,13 @@ enum MenuBarRunner {
         return normalizeFrame(image)
     }
 
+    private static func makeRGBContext(width: Int, height: Int) -> CGContext? {
+        CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+    }
+
     /// Downscales any frame to 2x Retina height (36 px), clamped to max width 100 px,
     /// keeping RAM under ~0.5 MB even for large imported GIFs.
     private static func normalizeFrame(_ image: CGImage) -> CGImage? {
@@ -509,15 +526,7 @@ enum MenuBarRunner {
         let drawH = srcH * scale
         let drawRect = CGRect(x: (CGFloat(dstW) - drawW) * 0.5, y: (CGFloat(dstH) - drawH) * 0.5, width: drawW, height: drawH)
 
-        guard let ctx = CGContext(
-            data: nil,
-            width: dstW,
-            height: dstH,
-            bitsPerComponent: 8,
-            bytesPerRow: dstW * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard let ctx = makeRGBContext(width: dstW, height: dstH) else { return nil }
         ctx.interpolationQuality = .high
         ctx.draw(image, in: drawRect)
         return ctx.makeImage()
@@ -527,13 +536,7 @@ enum MenuBarRunner {
     /// automatically render as adaptive template icons in Light/Dark mode.
     private static func detectMonochrome(_ image: CGImage) -> Bool {
         let w = image.width, h = image.height
-        guard w > 0, h > 0,
-              let ctx = CGContext(
-                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ),
-              let data = ctx.data else { return false }
+        guard w > 0, h > 0, let ctx = makeRGBContext(width: w, height: h), let data = ctx.data else { return false }
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         let ptr = data.assumingMemoryBound(to: UInt8.self)
         var visible = 0
@@ -555,6 +558,38 @@ enum MenuBarRunner {
         // Must have transparency (silhouette) and virtually no colored pixels
         guard visible > 0, transparent > total / 10 else { return false }
         return Double(colorful) / Double(visible) < 0.02
+    }
+
+    static func renderFrames(config: Config.Menu.Runner, asset: CustomAsset?, scale: CGFloat,
+                             appearance: NSAppearance, rgb: UInt32?) -> [CGImage] {
+        let style = RunnerStyle(rawValue: config.style) ?? .cat
+        if style == .custom, let asset, !asset.frames.isEmpty, !(config.template ?? asset.isMonochrome) {
+            return asset.frames
+        }
+        let backingScale = max(1, scale)
+        let hasCustom = style == .custom && asset != nil && !(asset?.frames.isEmpty ?? true)
+        let count = hasCustom ? asset!.frames.count : (style == .custom ? RunnerStyle.cat.builtinFrameCount : style.builtinFrameCount)
+        let logicalW = hasCustom ? asset!.width : width
+        let pxW = max(1, Int((logicalW * backingScale).rounded()))
+        let pxH = max(1, Int((height * backingScale).rounded()))
+        var out: [CGImage] = []
+        out.reserveCapacity(count)
+        appearance.performAsCurrentDrawingAppearance {
+            let nsColor = rgb.map {
+                NSColor(srgbRed: CGFloat($0 >> 16) / 255, green: CGFloat(($0 >> 8) & 255) / 255, blue: CGFloat($0 & 255) / 255, alpha: 1)
+            } ?? NSColor.labelColor
+            for f in 0..<count {
+                guard let ctx = makeRGBContext(width: pxW, height: pxH) else { continue }
+                let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = nsCtx
+                ctx.scaleBy(x: backingScale, y: backingScale)
+                draw(config: config, asset: asset, frame: f, in: ctx, origin: .zero, color: nsColor)
+                NSGraphicsContext.restoreGraphicsState()
+                if let img = ctx.makeImage() { out.append(img) }
+            }
+        }
+        return out
     }
 
     // MARK: - Drawing (Built-in Vector + Custom Imported Frames)
@@ -625,124 +660,82 @@ enum MenuBarRunner {
         }
     }
 
-    // MARK: - Running Cat (5-frame feline bound)
+    // MARK: - Running Cat (5-frame feline bound; coordinates stored as tenths of a point)
 
-    private struct CatPose {
-        let bodyY: CGFloat
-        let arch: CGFloat
-        let headX: CGFloat, headY: CGFloat
-        let tailMid: CGPoint, tailTip: CGPoint
-        let f1: (CGPoint, CGPoint, CGPoint)
-        let f2: (CGPoint, CGPoint, CGPoint)
-        let h1: (CGPoint, CGPoint, CGPoint)
-        let h2: (CGPoint, CGPoint, CGPoint)
+    private static let catTable: [Int16] = [
+        86, 4, 186, 114, 34, 112, 10, 102, 158, 82, 190, 64, 220, 58, 148, 78, 176, 54, 200, 40, 78, 82, 52, 58, 24, 44, 88, 78, 68, 52, 48, 32,
+        84, 10, 180, 112, 40, 126, 18, 138, 156, 82, 168, 52, 176, 22, 146, 80, 146, 50, 138, 24, 80, 84, 72, 54, 56, 32, 90, 82, 94, 52, 84, 28,
+        90, 24, 172, 114, 44, 138, 22, 154, 148, 84, 134, 54, 120, 24, 140, 82, 120, 54, 106, 36, 86, 88, 112, 58, 138, 24, 94, 86, 122, 58, 148, 38,
+        92, 12, 182, 120, 38, 130, 15, 128, 156, 88, 184, 72, 210, 64, 148, 86, 170, 62, 188, 46, 80, 86, 74, 52, 66, 20, 90, 84, 94, 52, 92, 20,
+        95, 2, 188, 122, 34, 122, 12, 116, 160, 90, 192, 74, 222, 70, 150, 88, 178, 66, 202, 52, 76, 90, 54, 66, 30, 54, 86, 86, 68, 60, 50, 42
+    ]
+
+    private static func pt10(_ x: Int16, _ y: Int16) -> CGPoint {
+        CGPoint(x: CGFloat(x) * 0.1, y: CGFloat(y) * 0.1)
+    }
+
+    private static func polyFill(_ coords: [CGPoint]) -> CGPath {
+        let p = CGMutablePath()
+        p.addLines(between: coords)
+        p.closeSubpath()
+        return p
     }
 
     private static func buildCatFrame(_ index: Int) -> SpriteFrame {
-        let poses: [CatPose] = [
-            CatPose(
-                bodyY: 8.6, arch: 0.4, headX: 18.6, headY: 11.4,
-                tailMid: CGPoint(x: 3.4, y: 11.2), tailTip: CGPoint(x: 1.0, y: 10.2),
-                f1: (CGPoint(x: 15.8, y: 8.2), CGPoint(x: 19.0, y: 6.4), CGPoint(x: 22.0, y: 5.8)),
-                f2: (CGPoint(x: 14.8, y: 7.8), CGPoint(x: 17.6, y: 5.4), CGPoint(x: 20.0, y: 4.0)),
-                h1: (CGPoint(x: 7.8, y: 8.2), CGPoint(x: 5.2, y: 5.8), CGPoint(x: 2.4, y: 4.4)),
-                h2: (CGPoint(x: 8.8, y: 7.8), CGPoint(x: 6.8, y: 5.2), CGPoint(x: 4.8, y: 3.2))
-            ),
-            CatPose(
-                bodyY: 8.4, arch: 1.0, headX: 18.0, headY: 11.2,
-                tailMid: CGPoint(x: 4.0, y: 12.6), tailTip: CGPoint(x: 1.8, y: 13.8),
-                f1: (CGPoint(x: 15.6, y: 8.2), CGPoint(x: 16.8, y: 5.2), CGPoint(x: 17.6, y: 2.2)),
-                f2: (CGPoint(x: 14.6, y: 8.0), CGPoint(x: 14.6, y: 5.0), CGPoint(x: 13.8, y: 2.4)),
-                h1: (CGPoint(x: 8.0, y: 8.4), CGPoint(x: 7.2, y: 5.4), CGPoint(x: 5.6, y: 3.2)),
-                h2: (CGPoint(x: 9.0, y: 8.2), CGPoint(x: 9.4, y: 5.2), CGPoint(x: 8.4, y: 2.8))
-            ),
-            CatPose(
-                bodyY: 9.0, arch: 2.4, headX: 17.2, headY: 11.4,
-                tailMid: CGPoint(x: 4.4, y: 13.8), tailTip: CGPoint(x: 2.2, y: 15.4),
-                f1: (CGPoint(x: 14.8, y: 8.4), CGPoint(x: 13.4, y: 5.4), CGPoint(x: 12.0, y: 2.4)),
-                f2: (CGPoint(x: 14.0, y: 8.2), CGPoint(x: 12.0, y: 5.4), CGPoint(x: 10.6, y: 3.6)),
-                h1: (CGPoint(x: 8.6, y: 8.8), CGPoint(x: 11.2, y: 5.8), CGPoint(x: 13.8, y: 2.4)),
-                h2: (CGPoint(x: 9.4, y: 8.6), CGPoint(x: 12.2, y: 5.8), CGPoint(x: 14.8, y: 3.8))
-            ),
-            CatPose(
-                bodyY: 9.2, arch: 1.2, headX: 18.2, headY: 12.0,
-                tailMid: CGPoint(x: 3.8, y: 13.0), tailTip: CGPoint(x: 1.5, y: 12.8),
-                f1: (CGPoint(x: 15.6, y: 8.8), CGPoint(x: 18.4, y: 7.2), CGPoint(x: 21.0, y: 6.4)),
-                f2: (CGPoint(x: 14.8, y: 8.6), CGPoint(x: 17.0, y: 6.2), CGPoint(x: 18.8, y: 4.6)),
-                h1: (CGPoint(x: 8.0, y: 8.6), CGPoint(x: 7.4, y: 5.2), CGPoint(x: 6.6, y: 2.0)),
-                h2: (CGPoint(x: 9.0, y: 8.4), CGPoint(x: 9.4, y: 5.2), CGPoint(x: 9.2, y: 2.0))
-            ),
-            CatPose(
-                bodyY: 9.5, arch: 0.2, headX: 18.8, headY: 12.2,
-                tailMid: CGPoint(x: 3.4, y: 12.2), tailTip: CGPoint(x: 1.2, y: 11.6),
-                f1: (CGPoint(x: 16.0, y: 9.0), CGPoint(x: 19.2, y: 7.4), CGPoint(x: 22.2, y: 7.0)),
-                f2: (CGPoint(x: 15.0, y: 8.8), CGPoint(x: 17.8, y: 6.6), CGPoint(x: 20.2, y: 5.2)),
-                h1: (CGPoint(x: 7.6, y: 9.0), CGPoint(x: 5.4, y: 6.6), CGPoint(x: 3.0, y: 5.4)),
-                h2: (CGPoint(x: 8.6, y: 8.6), CGPoint(x: 6.8, y: 6.0), CGPoint(x: 5.0, y: 4.2))
-            ),
-        ]
-        let p = poses[index]
-        var fills: [CGPath] = []
+        let b = index * 32
+        let bodyY = CGFloat(catTable[b]) * 0.1
+        let arch = CGFloat(catTable[b + 1]) * 0.1
+        let headX = CGFloat(catTable[b + 2]) * 0.1
+        let headY = CGFloat(catTable[b + 3]) * 0.1
+        let rumpX: CGFloat = 6.8
+        let chestX = headX - 2.6
+        let midX = (rumpX + chestX) * 0.5
 
         let torso = CGMutablePath()
-        let rumpX: CGFloat = 6.8
-        let chestX = p.headX - 2.6
-        let midX = (rumpX + chestX) * 0.5
-        torso.move(to: CGPoint(x: rumpX, y: p.bodyY + 1.0))
-        torso.addQuadCurve(to: CGPoint(x: chestX, y: p.bodyY + 1.6),
-                           control: CGPoint(x: midX, y: p.bodyY + 2.3 + p.arch))
-        torso.addLine(to: CGPoint(x: chestX + 0.6, y: p.bodyY - 1.5))
-        torso.addQuadCurve(to: CGPoint(x: rumpX + 0.4, y: p.bodyY - 1.4),
-                           control: CGPoint(x: midX, y: p.bodyY - 1.6 + p.arch * 0.6))
-        torso.addQuadCurve(to: CGPoint(x: rumpX, y: p.bodyY + 1.0),
-                           control: CGPoint(x: rumpX - 1.2, y: p.bodyY - 0.2))
+        torso.move(to: CGPoint(x: rumpX, y: bodyY + 1.0))
+        torso.addQuadCurve(to: CGPoint(x: chestX, y: bodyY + 1.6), control: CGPoint(x: midX, y: bodyY + 2.3 + arch))
+        torso.addLine(to: CGPoint(x: chestX + 0.6, y: bodyY - 1.5))
+        torso.addQuadCurve(to: CGPoint(x: rumpX + 0.4, y: bodyY - 1.4), control: CGPoint(x: midX, y: bodyY - 1.6 + arch * 0.6))
+        torso.addQuadCurve(to: CGPoint(x: rumpX, y: bodyY + 1.0), control: CGPoint(x: rumpX - 1.2, y: bodyY - 0.2))
         torso.closeSubpath()
-        fills.append(torso)
 
-        fills.append(CGPath(ellipseIn: CGRect(x: p.headX - 2.4, y: p.headY - 2.1, width: 5.2, height: 4.3), transform: nil))
-
-        let ear1 = CGMutablePath()
-        ear1.move(to: CGPoint(x: p.headX - 1.6, y: p.headY + 1.4))
-        ear1.addLine(to: CGPoint(x: p.headX - 1.1, y: p.headY + 4.3))
-        ear1.addLine(to: CGPoint(x: p.headX + 0.3, y: p.headY + 1.7))
-        ear1.closeSubpath()
-        fills.append(ear1)
-
-        let ear2 = CGMutablePath()
-        ear2.move(to: CGPoint(x: p.headX + 0.1, y: p.headY + 1.5))
-        ear2.addLine(to: CGPoint(x: p.headX + 1.2, y: p.headY + 4.1))
-        ear2.addLine(to: CGPoint(x: p.headX + 2.0, y: p.headY + 1.3))
-        ear2.closeSubpath()
-        fills.append(ear2)
-
-        let neck = CGMutablePath()
-        neck.move(to: CGPoint(x: chestX - 1.2, y: p.bodyY + 1.4))
-        neck.addLine(to: CGPoint(x: p.headX - 1.4, y: p.headY + 1.0))
-        neck.addLine(to: CGPoint(x: p.headX - 0.2, y: p.headY - 1.6))
-        neck.addLine(to: CGPoint(x: chestX + 0.6, y: p.bodyY - 1.4))
-        neck.closeSubpath()
-        fills.append(neck)
+        let fills: [CGPath] = [
+            torso,
+            CGPath(ellipseIn: CGRect(x: headX - 2.4, y: headY - 2.1, width: 5.2, height: 4.3), transform: nil),
+            polyFill([CGPoint(x: headX - 1.6, y: headY + 1.4), CGPoint(x: headX - 1.1, y: headY + 4.3), CGPoint(x: headX + 0.3, y: headY + 1.7)]),
+            polyFill([CGPoint(x: headX + 0.1, y: headY + 1.5), CGPoint(x: headX + 1.2, y: headY + 4.1), CGPoint(x: headX + 2.0, y: headY + 1.3)]),
+            polyFill([CGPoint(x: chestX - 1.2, y: bodyY + 1.4), CGPoint(x: headX - 1.4, y: headY + 1.0), CGPoint(x: headX - 0.2, y: headY - 1.6), CGPoint(x: chestX + 0.6, y: bodyY - 1.4)])
+        ]
 
         let stroke = CGMutablePath()
-        stroke.move(to: CGPoint(x: rumpX, y: p.bodyY + 0.6))
-        stroke.addQuadCurve(to: p.tailTip, control: p.tailMid)
-
-        for leg in [p.f1, p.f2, p.h1, p.h2] {
-            stroke.move(to: leg.0)
-            stroke.addLine(to: leg.1)
-            stroke.addLine(to: leg.2)
+        stroke.move(to: CGPoint(x: rumpX, y: bodyY + 0.6))
+        stroke.addQuadCurve(to: pt10(catTable[b + 6], catTable[b + 7]), control: pt10(catTable[b + 4], catTable[b + 5]))
+        for l in 0..<4 {
+            let o = b + 8 + l * 6
+            stroke.move(to: pt10(catTable[o], catTable[o + 1]))
+            stroke.addLine(to: pt10(catTable[o + 2], catTable[o + 3]))
+            stroke.addLine(to: pt10(catTable[o + 4], catTable[o + 5]))
         }
         return SpriteFrame(fills: fills, stroke: stroke, lineWidth: 1.85)
     }
 
     // MARK: - Running Dog (5-frame lively hound)
 
-    private static func buildDogFrame(_ index: Int) -> SpriteFrame {
-        let bounce: CGFloat = [0.2, -0.4, 0.5, 0.8, 0.5][index]
-        let arch: CGFloat = [0.2, 0.5, 1.3, 0.6, 0.1][index]
-        let y0: CGFloat = 8.4 + bounce
+    private static let dogTable: [Int16] = [
+        2, 2, -6, 34, 44, 152, -8, 182, -32, 206, 44, 140, -10, 164, -36, 182, 30, 74, -8, 50, -32, 28, 42, 86, -10, 66, -36, 50, 30,
+        -4, 5, 2, 26, 36, 150, -8, 160, -36, 166, 20, 138, -10, 138, -36, 132, 22, 76, -8, 74, -36, 62, 28, 88, -10, 94, -36, 88, 24,
+        5, 13, 8, 42, 50, 146, -8, 130, -34, 114, 26, 136, -10, 116, -32, 102, 38, 82, -8, 106, -32, 130, 26, 92, -10, 118, -30, 140, 38,
+        8, 6, 4, 48, 46, 152, -8, 178, -28, 198, 50, 142, -10, 162, -34, 176, 38, 76, -8, 72, -38, 64, 20, 88, -10, 92, -38, 90, 20,
+        5, 1, -4, 30, 40, 154, -8, 184, -26, 208, 54, 142, -10, 168, -32, 188, 40, 74, -8, 54, -30, 34, 48, 86, -10, 70, -34, 54, 36
+    ]
 
-        var fills: [CGPath] = []
+    private static func buildDogFrame(_ index: Int) -> SpriteFrame {
+        let b = index * 29
+        let y0: CGFloat = 8.4 + CGFloat(dogTable[b]) * 0.1
+        let arch = CGFloat(dogTable[b + 1]) * 0.1
+        let earSwing = CGFloat(dogTable[b + 2]) * 0.1
+        let hx: CGFloat = 17.6, hy: CGFloat = y0 + 3.2
+
         let torso = CGMutablePath()
         torso.move(to: CGPoint(x: 6.4, y: y0 + 1.5))
         torso.addQuadCurve(to: CGPoint(x: 15.6, y: y0 + 2.0), control: CGPoint(x: 11.0, y: y0 + 2.6 + arch))
@@ -750,75 +743,47 @@ enum MenuBarRunner {
         torso.addQuadCurve(to: CGPoint(x: 6.8, y: y0 - 1.6), control: CGPoint(x: 11.4, y: y0 - 1.9 + arch * 0.4))
         torso.addQuadCurve(to: CGPoint(x: 6.4, y: y0 + 1.5), control: CGPoint(x: 5.2, y: y0))
         torso.closeSubpath()
-        fills.append(torso)
 
-        let hx: CGFloat = 17.6
-        let hy: CGFloat = y0 + 3.2
-        fills.append(CGPath(ellipseIn: CGRect(x: hx - 2.3, y: hy - 2.0, width: 4.5, height: 4.3), transform: nil))
-        fills.append(CGPath(roundedRect: CGRect(x: hx + 1.0, y: hy - 1.4, width: 3.4, height: 2.5), cornerWidth: 1.1, cornerHeight: 1.1, transform: nil))
-
-        let earSwing: CGFloat = [-0.6, 0.2, 0.8, 0.4, -0.4][index]
         let ear = CGMutablePath()
         ear.move(to: CGPoint(x: hx - 0.6, y: hy + 1.6))
         ear.addQuadCurve(to: CGPoint(x: hx - 2.4 + earSwing, y: hy - 1.4), control: CGPoint(x: hx - 2.8 + earSwing, y: hy + 1.0))
         ear.addQuadCurve(to: CGPoint(x: hx + 0.4, y: hy + 0.6), control: CGPoint(x: hx - 0.8, y: hy - 1.0))
         ear.closeSubpath()
-        fills.append(ear)
 
-        let neck = CGMutablePath()
-        neck.move(to: CGPoint(x: 14.2, y: y0 + 1.6))
-        neck.addLine(to: CGPoint(x: hx - 1.4, y: hy + 1.2))
-        neck.addLine(to: CGPoint(x: hx + 0.4, y: hy - 1.6))
-        neck.addLine(to: CGPoint(x: 16.2, y: y0 - 1.6))
-        neck.closeSubpath()
-        fills.append(neck)
+        let fills: [CGPath] = [
+            torso,
+            CGPath(ellipseIn: CGRect(x: hx - 2.3, y: hy - 2.0, width: 4.5, height: 4.3), transform: nil),
+            CGPath(roundedRect: CGRect(x: hx + 1.0, y: hy - 1.4, width: 3.4, height: 2.5), cornerWidth: 1.1, cornerHeight: 1.1, transform: nil),
+            ear,
+            polyFill([CGPoint(x: 14.2, y: y0 + 1.6), CGPoint(x: hx - 1.4, y: hy + 1.2), CGPoint(x: hx + 0.4, y: hy - 1.6), CGPoint(x: 16.2, y: y0 - 1.6)])
+        ]
 
         let stroke = CGMutablePath()
-        let tailWag: CGPoint = [
-            CGPoint(x: 3.4, y: y0 + 4.4), CGPoint(x: 2.6, y: y0 + 3.6),
-            CGPoint(x: 4.2, y: y0 + 5.0), CGPoint(x: 4.8, y: y0 + 4.6),
-            CGPoint(x: 3.0, y: y0 + 4.0)
-        ][index]
         stroke.move(to: CGPoint(x: 6.2, y: y0 + 1.2))
-        stroke.addQuadCurve(to: tailWag, control: CGPoint(x: 4.5, y: y0 + 2.2))
-
-        let legSets: [[(CGPoint, CGPoint, CGPoint)]] = [
-            [(CGPoint(x: 15.2, y: y0 - 0.8), CGPoint(x: 18.2, y: y0 - 3.2), CGPoint(x: 20.6, y: 4.4)),
-             (CGPoint(x: 14.0, y: y0 - 1.0), CGPoint(x: 16.4, y: y0 - 3.6), CGPoint(x: 18.2, y: 3.0)),
-             (CGPoint(x: 7.4, y: y0 - 0.8), CGPoint(x: 5.0, y: y0 - 3.2), CGPoint(x: 2.8, y: 4.2)),
-             (CGPoint(x: 8.6, y: y0 - 1.0), CGPoint(x: 6.6, y: y0 - 3.6), CGPoint(x: 5.0, y: 3.0))],
-            [(CGPoint(x: 15.0, y: y0 - 0.8), CGPoint(x: 16.0, y: y0 - 3.6), CGPoint(x: 16.6, y: 2.0)),
-             (CGPoint(x: 13.8, y: y0 - 1.0), CGPoint(x: 13.8, y: y0 - 3.6), CGPoint(x: 13.2, y: 2.2)),
-             (CGPoint(x: 7.6, y: y0 - 0.8), CGPoint(x: 7.4, y: y0 - 3.6), CGPoint(x: 6.2, y: 2.8)),
-             (CGPoint(x: 8.8, y: y0 - 1.0), CGPoint(x: 9.4, y: y0 - 3.6), CGPoint(x: 8.8, y: 2.4))],
-            [(CGPoint(x: 14.6, y: y0 - 0.8), CGPoint(x: 13.0, y: y0 - 3.4), CGPoint(x: 11.4, y: 2.6)),
-             (CGPoint(x: 13.6, y: y0 - 1.0), CGPoint(x: 11.6, y: y0 - 3.2), CGPoint(x: 10.2, y: 3.8)),
-             (CGPoint(x: 8.2, y: y0 - 0.8), CGPoint(x: 10.6, y: y0 - 3.2), CGPoint(x: 13.0, y: 2.6)),
-             (CGPoint(x: 9.2, y: y0 - 1.0), CGPoint(x: 11.8, y: y0 - 3.0), CGPoint(x: 14.0, y: 3.8))],
-            [(CGPoint(x: 15.2, y: y0 - 0.8), CGPoint(x: 17.8, y: y0 - 2.8), CGPoint(x: 19.8, y: 5.0)),
-             (CGPoint(x: 14.2, y: y0 - 1.0), CGPoint(x: 16.2, y: y0 - 3.4), CGPoint(x: 17.6, y: 3.8)),
-             (CGPoint(x: 7.6, y: y0 - 0.8), CGPoint(x: 7.2, y: y0 - 3.8), CGPoint(x: 6.4, y: 2.0)),
-             (CGPoint(x: 8.8, y: y0 - 1.0), CGPoint(x: 9.2, y: y0 - 3.8), CGPoint(x: 9.0, y: 2.0))],
-            [(CGPoint(x: 15.4, y: y0 - 0.8), CGPoint(x: 18.4, y: y0 - 2.6), CGPoint(x: 20.8, y: 5.4)),
-             (CGPoint(x: 14.2, y: y0 - 1.0), CGPoint(x: 16.8, y: y0 - 3.2), CGPoint(x: 18.8, y: 4.0)),
-             (CGPoint(x: 7.4, y: y0 - 0.8), CGPoint(x: 5.4, y: y0 - 3.0), CGPoint(x: 3.4, y: 4.8)),
-             (CGPoint(x: 8.6, y: y0 - 1.0), CGPoint(x: 7.0, y: y0 - 3.4), CGPoint(x: 5.4, y: 3.6))],
-        ]
-        for leg in legSets[index] {
-            stroke.move(to: leg.0)
-            stroke.addLine(to: leg.1)
-            stroke.addLine(to: leg.2)
+        stroke.addQuadCurve(to: CGPoint(x: CGFloat(dogTable[b + 3]) * 0.1, y: y0 + CGFloat(dogTable[b + 4]) * 0.1),
+                            control: CGPoint(x: 4.5, y: y0 + 2.2))
+        for l in 0..<4 {
+            let o = b + 5 + l * 6
+            stroke.move(to: CGPoint(x: CGFloat(dogTable[o]) * 0.1, y: y0 + CGFloat(dogTable[o + 1]) * 0.1))
+            stroke.addLine(to: CGPoint(x: CGFloat(dogTable[o + 2]) * 0.1, y: y0 + CGFloat(dogTable[o + 3]) * 0.1))
+            stroke.addLine(to: pt10(dogTable[o + 4], dogTable[o + 5]))
         }
         return SpriteFrame(fills: fills, stroke: stroke, lineWidth: 1.95)
     }
 
     // MARK: - Flying Bird (4-frame wingbeat)
 
-    private static func buildBirdFrame(_ index: Int) -> SpriteFrame {
-        let lift: CGFloat = [-0.6, 0.4, 1.0, 0.2][index]
-        let y0: CGFloat = 8.4 + lift
-        let body = CGMutablePath()
+    private static let birdTable: [Int16] = [
+        -6, 102, 10, 80, 86, 122, 58, 144, 12, 142, 56,
+        4, 96, 10, 54, 52, 98, 44, 148, 8, 124, 34,
+        10, 100, -2, 74, -74, 114, -48, 146, -4, 138, -44,
+        2, 100, -1, 64, -42, 100, -32, 146, 0, 126, -24
+    ]
 
+    private static func buildBirdFrame(_ index: Int) -> SpriteFrame {
+        let b = index * 11
+        let y0: CGFloat = 8.4 + CGFloat(birdTable[b]) * 0.1
+        let body = CGMutablePath()
         body.move(to: CGPoint(x: 2.2, y: y0 + 1.4))
         body.addLine(to: CGPoint(x: 6.4, y: y0 + 0.6))
         body.addQuadCurve(to: CGPoint(x: 16.6, y: y0 + 2.2), control: CGPoint(x: 11.6, y: y0 + 2.8))
@@ -830,29 +795,14 @@ enum MenuBarRunner {
         body.addLine(to: CGPoint(x: 4.4, y: y0 - 0.2))
         body.closeSubpath()
 
-        let wing = CGMutablePath()
-        switch index {
-        case 0:
-            wing.move(to: CGPoint(x: 10.2, y: y0 + 1.0))
-            wing.addQuadCurve(to: CGPoint(x: 8.0, y: y0 + 8.6), control: CGPoint(x: 12.2, y: y0 + 5.8))
-            wing.addQuadCurve(to: CGPoint(x: 14.4, y: y0 + 1.2), control: CGPoint(x: 14.2, y: y0 + 5.6))
-            wing.closeSubpath()
-        case 1:
-            wing.move(to: CGPoint(x: 9.6, y: y0 + 1.0))
-            wing.addQuadCurve(to: CGPoint(x: 5.4, y: y0 + 5.2), control: CGPoint(x: 9.8, y: y0 + 4.4))
-            wing.addQuadCurve(to: CGPoint(x: 14.8, y: y0 + 0.8), control: CGPoint(x: 12.4, y: y0 + 3.4))
-            wing.closeSubpath()
-        case 2:
-            wing.move(to: CGPoint(x: 10.0, y: y0 - 0.2))
-            wing.addQuadCurve(to: CGPoint(x: 7.4, y: y0 - 7.4), control: CGPoint(x: 11.4, y: y0 - 4.8))
-            wing.addQuadCurve(to: CGPoint(x: 14.6, y: y0 - 0.4), control: CGPoint(x: 13.8, y: y0 - 4.4))
-            wing.closeSubpath()
-        default:
-            wing.move(to: CGPoint(x: 10.0, y: y0 - 0.1))
-            wing.addQuadCurve(to: CGPoint(x: 6.4, y: y0 - 4.2), control: CGPoint(x: 10.0, y: y0 - 3.2))
-            wing.addQuadCurve(to: CGPoint(x: 14.6, y: y0), control: CGPoint(x: 12.6, y: y0 - 2.4))
-            wing.closeSubpath()
+        func wpt(_ o: Int) -> CGPoint {
+            CGPoint(x: CGFloat(birdTable[b + o]) * 0.1, y: y0 + CGFloat(birdTable[b + o + 1]) * 0.1)
         }
+        let wing = CGMutablePath()
+        wing.move(to: wpt(1))
+        wing.addQuadCurve(to: wpt(3), control: wpt(5))
+        wing.addQuadCurve(to: wpt(7), control: wpt(9))
+        wing.closeSubpath()
         return SpriteFrame(fills: [body, wing], stroke: nil, lineWidth: 0)
     }
 

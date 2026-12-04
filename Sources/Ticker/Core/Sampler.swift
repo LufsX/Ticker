@@ -36,9 +36,28 @@ final class Sampler {
     private var interval = 0.0
     private var lastTick = -Double.infinity
     private var segment = 0
-    private var paused = Set<String>()
+    private var conditions = Set<String>()
+    private var effectivelyPaused = false
     private var lastPowerCheck = -Double.infinity
     private var onBattery = false
+    private var hasPowerNotification = false
+    private var overviewTrendKeys: [String]?
+    private var isScreenInactive: Bool { conditions.contains("display") || conditions.contains("lock") }
+    private func shouldPause() -> Bool {
+        if conditions.contains("sleep") { return true }
+        if isScreenInactive {
+            let s = file.config.sampling
+            return !(onBattery ? s.recordWhileLockedOnBattery : s.recordWhileLockedOnAC)
+        }
+        return false
+    }
+    private func refreshPowerSource(now: Double) {
+        lastPowerCheck = now
+        if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+           let type = IOPSGetProvidingPowerSourceType(blob)?.takeUnretainedValue() {
+            onBattery = (type as String) == kIOPSBatteryPowerValue
+        }
+    }
     private var panelOpen = false
     private var historyOpen = false
     private var historyMetric = "cpu.usage"
@@ -88,7 +107,7 @@ final class Sampler {
         queue.async {
             if self.file.reload() {
                 self.publishConfig()
-                if self.paused.isEmpty, self.interval > 0 { self.scheduleNextTick() }
+                self.syncPauseState()
             }
         }
     }
@@ -105,8 +124,8 @@ final class Sampler {
     var onPorts: (([PortRow]?, Bool) -> Void)?
     var onProcesses: (([ProcessRow]?, Bool) -> Void)?
 
-    private var portsScanActive: Bool { portsOpen && activitySubPage == .ports && !portsRefreshPaused }
-    private var processesScanActive: Bool { portsOpen && activitySubPage == .processes && !processesRefreshPaused }
+    private var portsScanActive: Bool { portsOpen && activitySubPage == .ports && !portsRefreshPaused && !isScreenInactive }
+    private var processesScanActive: Bool { portsOpen && activitySubPage == .processes && !processesRefreshPaused && !isScreenInactive }
     private var nextProcessScan: Double {
         let refresh = min(Config.Sampling.maximumInterval, max(Config.Sampling.minimumInterval, file.config.sampling.processes))
         return lastProcessScan + (needsProcessDelta ? min(1, refresh) : refresh)
@@ -126,13 +145,13 @@ final class Sampler {
                 self.rescanUntil = 0
                 self.lastProcessScan = -.infinity
                 if previous == .processes { self.processScanner.reset() }
-                if self.paused.isEmpty {
+                if !self.effectivelyPaused && !self.isScreenInactive {
                     let now = ProcessInfo.processInfo.systemUptime
                     if next == .ports { self.scanPorts(now: now) }
                     if next == .processes { self.scanProcesses(now: now) }
                 }
             }
-            if self.interval > 0, self.paused.isEmpty { self.scheduleNextTick() }
+            if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
         }
     }
 
@@ -140,10 +159,10 @@ final class Sampler {
         queue.async {
             guard self.portsRefreshPaused != value else { return }
             self.portsRefreshPaused = value
-            if !value, self.portsScanActive, self.paused.isEmpty {
+            if !value, self.portsScanActive, !self.effectivelyPaused {
                 self.scanPorts(now: ProcessInfo.processInfo.systemUptime)
             }
-            if self.interval > 0, self.paused.isEmpty { self.scheduleNextTick() }
+            if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
         }
     }
 
@@ -151,18 +170,18 @@ final class Sampler {
         queue.async {
             guard self.processesRefreshPaused != value else { return }
             self.processesRefreshPaused = value
-            if !value, self.processesScanActive, self.paused.isEmpty {
+            if !value, self.processesScanActive, !self.effectivelyPaused {
                 let now = ProcessInfo.processInfo.systemUptime
                 self.processScanner.reset()
                 self.scanProcesses(now: now)
             }
-            if self.interval > 0, self.paused.isEmpty { self.scheduleNextTick() }
+            if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
         }
     }
 
     func rescanPorts() {
         queue.async {
-            guard self.portsOpen, self.activitySubPage == .ports, self.paused.isEmpty else { return }
+            guard self.portsOpen, self.activitySubPage == .ports, !self.effectivelyPaused, !self.isScreenInactive else { return }
             let now = ProcessInfo.processInfo.systemUptime
             if !self.portsRefreshPaused { self.rescanUntil = now + 4 }
             self.scanPorts(now: now, forced: true)
@@ -172,7 +191,7 @@ final class Sampler {
 
     func rescanProcesses() {
         queue.async {
-            guard self.portsOpen, self.activitySubPage == .processes, self.paused.isEmpty else { return }
+            guard self.portsOpen, self.activitySubPage == .processes, !self.effectivelyPaused, !self.isScreenInactive else { return }
             let now = ProcessInfo.processInfo.systemUptime
             self.scanProcesses(now: now, forced: true)
             self.scheduleNextTick()
@@ -197,17 +216,27 @@ final class Sampler {
     var onSample: (([String:Double], [String:[MetricPoint]], Bool, PanelSnapshot?, HistorySnapshot?) -> Void)?
     var onAlert: ((AlertEvent) -> Void)?
 
+    func setPowerNotificationInstalled(_ installed: Bool) {
+        queue.async { self.hasPowerNotification = installed }
+    }
+
+    func setOverviewTrendKeys(_ keys: [String]?) {
+        queue.async { self.overviewTrendKeys = keys }
+    }
+
     func start() {
         queue.async {
             self.timer.setEventHandler { [weak self] in self?.fire() }
             self.timer.schedule(deadline: .now())
+            let now = self.monotonicNow()
+            self.refreshPowerSource(now: now)
             _ = self.file.reload()
             self.publishConfig()
             if self.persistHistory {
-                let now = self.monotonicNow()
                 self.store.loadFromDisk(monotonicNow: now)
                 self.lastHistorySave = now
             }
+            self.syncPauseState()
             self.timer.resume()
         }
     }
@@ -222,27 +251,56 @@ final class Sampler {
 
     func setPaused(_ reason: String, _ value: Bool) {
         queue.async {
-            let wasPaused = !self.paused.isEmpty
+            let wasInactive = self.isScreenInactive
             if value {
                 if reason == "sleep" && self.persistHistory && self.hasUnsavedHistory {
-                    let now = self.monotonicNow()
-                    self.saveHistory(at: now)
+                    self.saveHistory(at: self.monotonicNow())
                 }
-                self.paused.insert(reason)
+                self.conditions.insert(reason)
             } else {
-                self.paused.remove(reason)
+                self.conditions.remove(reason)
             }
-            if !self.paused.isEmpty { self.timer.schedule(deadline: .distantFuture) }
-            else if wasPaused {
-                self.providers.reset()
-                self.processScanner.reset()
-                self.lastProcessScan = -.infinity
-                self.interval = 0
+            self.refreshPowerSource(now: self.monotonicNow())
+            self.syncPauseState()
+            // Refresh the menu bar immediately when unlocking after background locked recording.
+            if wasInactive && !self.isScreenInactive && !self.effectivelyPaused {
                 self.lastTick = -.infinity
-                self.segment += 1
-                self.rules.reset()
                 self.timer.schedule(deadline: .now())
             }
+        }
+    }
+
+    func notifyPowerSourceChanged() {
+        queue.async {
+            let previous = self.onBattery
+            self.refreshPowerSource(now: self.monotonicNow())
+            if self.onBattery != previous || self.isScreenInactive {
+                self.syncPauseState()
+            }
+        }
+    }
+
+    private func syncPauseState() {
+        let nextPaused = shouldPause()
+        if nextPaused == effectivelyPaused {
+            if !nextPaused, interval > 0 { scheduleNextTick() }
+            return
+        }
+        effectivelyPaused = nextPaused
+        if nextPaused {
+            if persistHistory && hasUnsavedHistory {
+                saveHistory(at: monotonicNow())
+            }
+            timer.schedule(deadline: .distantFuture)
+        } else {
+            providers.reset()
+            processScanner.reset()
+            lastProcessScan = -.infinity
+            interval = 0
+            lastTick = -.infinity
+            segment += 1
+            rules.reset()
+            timer.schedule(deadline: .now())
         }
     }
     private func publishConfig() {
@@ -267,15 +325,16 @@ final class Sampler {
         DispatchQueue.main.async { self.onConfig?(config, issue) }
     }
     private var runnerActive: Bool {
-        runnerConfig.enabled && runnerFrameCount > 1 && !runnerPausedByThreshold && !(file.config.menubar.hideWhenIdle && idle)
+        runnerConfig.enabled && runnerFrameCount > 1 && !runnerPausedByThreshold && !isScreenInactive && !(file.config.menubar.hideWhenIdle && idle)
     }
     private func fire() {
-        guard paused.isEmpty else { return }
+        guard !effectivelyPaused else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
         let sampleDue = uptime >= lastTick + interval - 0.005
         if sampleDue {
             lastTick = uptime
             sample()
+            if effectivelyPaused { return }
         }
         if portsScanActive, uptime >= lastScan + scanInterval(at: uptime) - 0.005 {
             scanPorts(now: uptime)
@@ -284,7 +343,7 @@ final class Sampler {
             scanProcesses(now: uptime)
         }
         if runnerActive {
-            let step = MenuBarRunner.frameInterval(load: runnerLoad, onBattery: onBattery, idle: idle)
+            let step = MenuBarRunner.frameInterval(config: runnerConfig, load: runnerLoad, onBattery: onBattery, idle: idle)
             if uptime >= lastRunnerStep + step - 0.004 {
                 lastRunnerStep = uptime
                 runnerFrame = (runnerFrame + 1) % runnerFrameCount
@@ -304,17 +363,25 @@ final class Sampler {
     }
 
     private func sample() {
-        if file.reload() { publishConfig() }
+        if file.reload() {
+            publishConfig()
+            syncPauseState()
+            if effectivelyPaused { return }
+        }
         let now = monotonicNow()
-        if now - lastPowerCheck >= 5 {
-            lastPowerCheck = now
-            if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let type = IOPSGetProvidingPowerSourceType(blob)?.takeUnretainedValue() {
-                onBattery = (type as String) == kIOPSBatteryPowerValue
+        if now - lastPowerCheck >= (hasPowerNotification ? 60 : 5) {
+            refreshPowerSource(now: now)
+            if shouldPause() {
+                syncPauseState()
+                return
             }
         }
         let values = providers.sample(at: now, cadence: interval)
-        if runnerConfig.enabled {
-            if runnerConfig.style == RunnerStyle.custom.rawValue { runnerFrameCount = MenuBarRunner.frameCount(for: runnerConfig) }
+        let screenInactive = isScreenInactive
+        if runnerConfig.enabled && !screenInactive {
+            if runnerConfig.style == RunnerStyle.custom.rawValue && runnerFrameCount <= 1 {
+                runnerFrameCount = MenuBarRunner.frameCount(for: runnerConfig)
+            }
             let eval = MenuBarRunner.evaluateLoad(config: runnerConfig, value: values[runnerConfig.metric])
             runnerLoad = eval.load
             let wasPaused = runnerPausedByThreshold
@@ -331,10 +398,18 @@ final class Sampler {
                 saveHistory(at: now)
             }
         }
-        let history = historyOpen ? store.historySnapshot(for: historyMetric, window: historyWindow) : nil
-        let snapshot = panelOpen ? store.snapshot() : nil
-        let trends = store.menuTrends(keys: trendKeys), isIdle = idle
         let events = rules.evaluate(file.config.alerts, values: values, at: now)
+        if screenInactive {
+            if !events.isEmpty {
+                DispatchQueue.main.async {
+                    for event in events { self.onAlert?(event) }
+                }
+            }
+            return
+        }
+        let history = historyOpen ? store.historySnapshot(for: historyMetric, window: historyWindow) : nil
+        let snapshot = panelOpen ? store.snapshot(trendKeys: overviewTrendKeys) : nil
+        let trends = store.menuTrends(keys: trendKeys), isIdle = idle
         DispatchQueue.main.async {
             self.onSample?(values, trends, isIdle, snapshot, history)
             for event in events { self.onAlert?(event) }
@@ -351,18 +426,23 @@ final class Sampler {
         if processesScanActive, nextProcessScan + Self.processCoalescingWindow < sampleDeadline {
             earliest = min(earliest, nextProcessScan)
         }
-        var leewayMs = 100
+        var leewayMs = isScreenInactive ? max(250, min(1000, Int((interval * 100).rounded()))) : 100
         if runnerActive && !idle {
-            let step = MenuBarRunner.frameInterval(load: runnerLoad, onBattery: onBattery, idle: idle)
+            let step = MenuBarRunner.frameInterval(config: runnerConfig, load: runnerLoad, onBattery: onBattery, idle: idle)
             earliest = min(earliest, lastRunnerStep + step)
-            leewayMs = max(10, min(50, Int((step * 200).rounded())))
+            leewayMs = max(5, min(50, Int((step * 200).rounded())))
         }
         timer.schedule(deadline: .now() + max(0, earliest - now), leeway: .milliseconds(leewayMs))
     }
     private func updateCadence() {
-        idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!) >= 60
         let sampling = file.config.sampling
-        let preferred = panelOpen || historyOpen || portsOpen ? sampling.panelOpen : idle ? sampling.idle : onBattery ? sampling.onBattery : sampling.active
+        let preferred: Double
+        if isScreenInactive {
+            preferred = max(sampling.idle, onBattery ? sampling.onBattery : sampling.active)
+        } else {
+            idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!) >= 60
+            preferred = panelOpen || historyOpen || portsOpen ? sampling.panelOpen : idle ? sampling.idle : onBattery ? sampling.onBattery : sampling.active
+        }
         interval = min(60, max(0.25, preferred))
     }
 }
