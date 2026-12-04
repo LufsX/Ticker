@@ -4,8 +4,10 @@ import Foundation
 struct MenuBarSegment: Hashable {
     var text: String
     var rgb: UInt32?
-    var heights: [Int] = []  // 0...10, in drawing order
+    var heights: [Int] = []  // 0...20, in drawing order
     var level = 0            // 0...100, normalized fill for bar/ring
+    var gradient = false
+    var palette: [UInt32] = [] // [low, mid, high] RGB stops when gradient is enabled
 }
 
 struct MenuDSL {
@@ -14,13 +16,13 @@ struct MenuDSL {
     private struct Item {
         let key: String, parts: [Part], explicitUnit: Bool, implicitRateUnit: Bool, needsRange: Bool
         let stacked: Bool
-        let graph: MenuBarGraph, width: Int
+        let graph: MenuBarGraph, width: Int, gradient: Bool, palette: [UInt32]
         let threshold: Config.Menu.Threshold?, colors: [UInt32?]
         let unit: String?
         var previous: (Double, Double, Double)?
         var text = ""
 
-        mutating func segment(_ value: Double, points: [MetricPoint], wholeDegrees: Bool) -> MenuBarSegment {
+        mutating func segment(_ value: Double, values: [String: Double], points: [MetricPoint], wholeDegrees: Bool) -> MenuBarSegment {
             var low = value, high = value
             if needsRange {
                 for p in points where p.value.isFinite {
@@ -56,14 +58,16 @@ struct MenuDSL {
                 let band = value >= t.crit ? 2 : value >= t.warn ? 1 : 0
                 if colors.indices.contains(band) { segment.rgb = colors[band] }
             }
+            segment.gradient = gradient
+            if gradient { segment.palette = palette }
             switch graph {
             case .none: break
             case .sparkline:
                 if width > 0 {
-                    segment.heights = MenuDSL.spark(points, width: width)
+                    segment.heights = MenuDSL.spark(key: key, current: value, values: values, points: points, width: width)
                 }
             case .bar, .ring:
-                segment.level = MenuDSL.normalizedLevel(key: key, value: value)
+                segment.level = MenuDSL.normalizedLevel(key: key, value: value, values: values)
             }
             return segment
         }
@@ -71,18 +75,73 @@ struct MenuDSL {
 
     private static let totalMemory = Double(ProcessInfo.processInfo.physicalMemory)
 
-    private static func normalizedLevel(key: String, value: Double) -> Int {
+    private static func isPercentageMetric(_ key: String) -> Bool {
+        key == "cpu.usage" || key == "cpu.user" || key == "cpu.system"
+            || key == "gpu.usage" || key == "mem.pct" || key == "battery.pct"
+            || key == "battery.health" || key.hasPrefix("cpu.core.")
+    }
+
+    private static func isThroughputMetric(_ key: String) -> Bool {
+        key == "net.up" || key == "net.down" || key == "disk.io" || key == "disk.read" || key == "disk.write"
+    }
+
+    private static func isHigherBetterMetric(_ key: String) -> Bool {
+        key == "battery.pct" || key == "battery.health" || key == "disk.free" || key == "disk.physicalFree"
+    }
+
+    private static func gradientPalette(key: String, colors: [UInt32?]) -> [UInt32] {
+        let defaults: [UInt32]
+        if isHigherBetterMetric(key) {
+            defaults = [0xFF453A, 0xFF9F0A, 0x34C759]
+        } else if isThroughputMetric(key) {
+            defaults = [0x5AC8FA, 0x0A84FF, 0xBF5AF2]
+        } else {
+            defaults = [0x34C759, 0xFF9F0A, 0xFF453A]
+        }
+        guard colors.count == 3 else { return defaults }
+        return (0..<3).map { colors[$0] ?? defaults[$0] }
+    }
+
+    private static func normalizedLevel(key: String, value: Double, values: [String: Double]) -> Int {
         guard value.isFinite else { return 0 }
         let fraction: Double
-        if key == "cpu.usage" || key == "cpu.user" || key == "cpu.system"
-            || key == "gpu.usage" || key == "mem.pct" || key == "battery.pct"
-            || key == "battery.health" || key.hasPrefix("cpu.core.") {
+        if isPercentageMetric(key) {
             fraction = value / 100
+        } else if key == "net.up" || key == "net.down" {
+            // Perceptual log10 scale: 0 -> 0%, 1 KB/s -> ~10%, 1 MB/s -> ~55%, 100 MB/s -> 100%.
+            let mag = abs(value)
+            if mag < 100 {
+                fraction = 0
+            } else if mag < 1_000 {
+                fraction = 0.10 * (mag / 1_000)
+            } else {
+                fraction = 0.10 + 0.90 * ((log10(mag) - 3.0) / 5.0)
+            }
+        } else if key == "disk.io" || key == "disk.read" || key == "disk.write" {
+            // Perceptual log10 scale: 100 KB/s -> ~10%, 50 MB/s -> ~60%, 2 GB/s -> 100%.
+            let mag = abs(value)
+            if mag < 10_000 {
+                fraction = 0
+            } else if mag < 100_000 {
+                fraction = 0.10 * (mag / 100_000)
+            } else {
+                fraction = 0.10 + 0.90 * ((log10(mag) - 5.0) / 4.3)
+            }
         } else if key.hasPrefix("temp.") || key == "battery.temp" {
-            fraction = (value - 25) / 75
+            let lo = key == "battery.temp" ? 20.0 : 30.0
+            let hi = key == "battery.temp" ? 50.0 : 95.0
+            fraction = (value - lo) / (hi - lo)
         } else if key == "mem.used" || key == "mem.app" || key == "mem.wired"
             || key == "mem.compressed" || key == "mem.physicalUsed" {
             fraction = totalMemory > 0 ? value / totalMemory : 0
+        } else if key == "swap.used", let swapTotal = values["swap.total"], swapTotal > 0 {
+            fraction = value / swapTotal
+        } else if (key == "disk.free" || key == "disk.physicalFree" || key == "disk.purgeable"),
+                  let diskTotal = values["disk.total"], diskTotal > 0 {
+            fraction = value / diskTotal
+        } else if key == "battery.inputPower" {
+            let cap = max(15.0, values["battery.adapter"] ?? 65.0)
+            fraction = abs(value) / cap
         } else if key == "gpu.freq" {
             fraction = value / 1500
         } else if key.hasPrefix("cpu.freq") {
@@ -116,6 +175,7 @@ struct MenuDSL {
     private let runnerThreshold: Config.Menu.Threshold?
     private let runnerColors: [UInt32?]
     private let runnerColorMode: RunnerColorMode
+    private let thresholdMap: [String: (rule: Config.Menu.Threshold, colors: [UInt32?])]
     private static var logged = Set<String>() // Menu configuration is main-thread confined.
 
     private static func parseHex(_ hex: String?) -> UInt32? {
@@ -131,6 +191,9 @@ struct MenuDSL {
         runnerMetric = config.runner.metric
         runnerThreshold = config.runner.enabled ? config.thresholds[config.runner.metric] : nil
         runnerColors = Self.parseColors(runnerThreshold)
+        thresholdMap = config.runner.enabled
+            ? config.thresholds.mapValues { (rule: $0, colors: Self.parseColors($0)) }
+            : [:]
         if let raw = config.runner.color?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
             if raw.lowercased() == "system" {
                 runnerColorMode = .system
@@ -162,24 +225,35 @@ struct MenuDSL {
             let rate = ["net.down", "net.up", "disk.io", "disk.read", "disk.write"].contains(key)
             let graph = spec.resolvedGraph
             let w = spec.sparkWidth ?? 24
+            let useGradient = spec.gradient == true
             return Item(key: key, parts: parts, explicitUnit: template.contains("{u}"),
                         implicitRateUnit: rate && !template.contains("{u}") && !template.contains("/s"),
                         needsRange: template.contains("{min}") || template.contains("{max}"),
                         stacked: spec.resolvedStacked(defaultLayout: config.layout),
                         graph: graph,
                         width: graph == .sparkline ? Int(min(256, max(2, w.isFinite ? w.rounded() : 24))) : 0,
+                        gradient: useGradient,
+                        palette: useGradient ? Self.gradientPalette(key: key, colors: colors) : [],
                         threshold: threshold, colors: colors, unit: spec.unit)
         }
     }
 
-    func runnerRGB(values: [String: Double]) -> UInt32? {
+    func runnerRGB(values: [String: Double], overrideColor: String? = nil, metric: String? = nil) -> UInt32? {
+        if let raw = overrideColor?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            if raw.lowercased() == "system" { return nil }
+            if let rgb = Self.parseHex(raw) { return rgb }
+        }
         switch runnerColorMode {
         case .system: return nil
         case .fixed(let rgb): return rgb
         case .threshold:
-            guard let t = runnerThreshold, let value = values[runnerMetric], value.isFinite else { return nil }
+            let key = (metric?.isEmpty == false) ? metric! : runnerMetric
+            let entry = (key == runnerMetric)
+                ? runnerThreshold.map { ($0, runnerColors) }
+                : thresholdMap[key]
+            guard let (t, colors) = entry, let value = values[key], value.isFinite else { return nil }
             let band = value >= t.crit ? 2 : value >= t.warn ? 1 : 0
-            return runnerColors.indices.contains(band) ? runnerColors[band] : nil
+            return colors.indices.contains(band) ? colors[band] : nil
         }
     }
 
@@ -202,7 +276,7 @@ struct MenuDSL {
             let key = items[i].key
             let segment: MenuBarSegment
             if let value = values[key], value.isFinite {
-                segment = items[i].segment(value, points: trends[key] ?? [], wholeDegrees: items[i].stacked)
+                segment = items[i].segment(value, values: values, points: trends[key] ?? [], wholeDegrees: items[i].stacked)
             } else {
                 segment = MenuBarSegment(text: "—")
             }
@@ -214,23 +288,95 @@ struct MenuDSL {
         return changed
     }
 
-    /// Do not connect across a sleep/resume. Quantize to drawing coordinates before comparing frames.
-    private static func spark(_ points: [MetricPoint], width: Int) -> [Int] {
+    /// Do not connect across a sleep/resume. Quantize to 0...20 drawing coordinates with metric-aware scaling.
+    private static func spark(key: String, current: Double, values: [String: Double], points: [MetricPoint], width: Int) -> [Int] {
         guard let last = points.last else { return [] }
         var start = points.count - 1
         while start > 0, points[start - 1].segment == last.segment { start -= 1 }
         let samples = points[start...]
         guard samples.count >= 2 else { return [] }
-        var low = last.value, high = low
-        for p in samples { low = min(low, p.value); high = max(high, p.value) }
-        guard high > low, (high - low).isFinite else { return [5, 5] }
+
+        var rawLo = current, rawHi = current
+        for p in samples where p.value.isFinite {
+            rawLo = min(rawLo, p.value)
+            rawHi = max(rawHi, p.value)
+        }
+
+        let loBound: Double
+        let hiBound: Double
+        if isPercentageMetric(key) {
+            loBound = 0
+            hiBound = 100
+        } else if isThroughputMetric(key) || key == "power.total" || key == "battery.inputPower"
+                    || key == "battery.systemLoad" || key == "cpu.power" || key == "gpu.power" || key == "ane.power" {
+            // Zero-anchored baseline with sensible floor so idle traffic/power rests calmly at the bottom.
+            loBound = 0
+            let floorMax: Double
+            if key == "net.up" || key == "net.down" { floorMax = 200_000 }        // 200 KB/s
+            else if key.hasPrefix("disk.") { floorMax = 1_000_000 }               // 1 MB/s
+            else if key == "cpu.power" || key == "gpu.power" || key == "ane.power" { floorMax = 2_000 } // 2 W
+            else { floorMax = 5.0 }                                               // 5 W
+            hiBound = max(floorMax, rawHi * 1.12)
+        } else if key.hasPrefix("temp.") || key == "battery.temp" {
+            let minSpan = 8.0
+            let span = rawHi - rawLo
+            if span < minSpan {
+                let mid = (rawLo + rawHi) * 0.5
+                loBound = max(0, mid - minSpan * 0.5)
+                hiBound = loBound + minSpan
+            } else {
+                loBound = max(0, rawLo - span * 0.15)
+                hiBound = rawHi + span * 0.15
+            }
+        } else if key == "mem.used" || key == "mem.app" || key == "mem.wired" || key == "mem.compressed", totalMemory > 0 {
+            loBound = 0
+            hiBound = totalMemory
+        } else if key == "disk.free" || key == "disk.physicalFree", let total = values["disk.total"], total > 0 {
+            loBound = 0
+            hiBound = total
+        } else {
+            let scale = MenuBarRunner.metricScale(for: key)
+            let minSpan = max(1e-6, (scale.defaultMax - scale.defaultMin) * 0.1)
+            let span = rawHi - rawLo
+            if span < minSpan {
+                let mid = (rawLo + rawHi) * 0.5
+                loBound = max(0, mid - minSpan * 0.5)
+                hiBound = loBound + minSpan
+            } else {
+                loBound = rawLo - span * 0.12
+                hiBound = rawHi + span * 0.12
+            }
+        }
+
+        let span = max(1e-9, hiBound - loBound)
         let n = min(width, samples.count)
+        guard n >= 2 else { return [] }
         return (0..<n).map { i in
-            // Preserve brief peaks when a minute of samples is compressed to a few pixels.
-            let from = start + i * samples.count / n, end = start + (i + 1) * samples.count / n
-            var peak = low
-            for p in points[from..<end] where p.value.isFinite { peak = max(peak, p.value) }
-            return Int(((peak - low) / (high - low) * 10).rounded())
+            let sampleValue: Double
+            if i == n - 1 {
+                // Always pin the rightmost endpoint to the exact live value so the indicator matches the number.
+                sampleValue = current
+            } else {
+                let from = start + i * samples.count / n
+                let end = max(from + 1, start + (i + 1) * samples.count / n)
+                var sum = 0.0
+                var count = 0
+                var peak = -Double.infinity
+                for p in points[from..<end] where p.value.isFinite {
+                    sum += p.value
+                    count += 1
+                    if p.value > peak { peak = p.value }
+                }
+                if count > 0 {
+                    let mean = sum / Double(count)
+                    // Blend mean and peak (65/35) to preserve brief spikes without exaggerating steady load.
+                    sampleValue = mean * 0.65 + peak * 0.35
+                } else {
+                    sampleValue = loBound
+                }
+            }
+            let frac = min(1, max(0, (sampleValue - loBound) / span))
+            return Int((frac * 20).rounded())
         }
     }
 }

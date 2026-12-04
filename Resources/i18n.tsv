@@ -594,3 +594,355 @@ GPU 频率	GPU 頻率	GPU Frequency
 最终速度	最終速度	Max Speed
 动态图标初始速度须在 0.2 至 20 fps 之间。	動態圖示初始速度須在 0.2 至 20 fps 之間。	Runner initial speed must be between 0.2 and 20 fps.
 动态图标最终速度须在 0.2 至 20 fps 之间。	動態圖示最終速度須在 0.2 至 20 fps 之間。	Runner max speed must be between 0.2 and 20 fps.
+
+待机	待機	Idle
+思考		Thinking
+工作中		Working
+执行工具	執行工具	Executing
+多线程	多執行緒	Juggling
+完成/关注	完成/關注	Attention
+等待确认	等待確認	Notification
+异常	異常	Error
+整理中		Sweeping
+搬运中	搬運中	Carrying
+休眠		Sleeping
+唤醒	喚醒	Waking
+游走	遊走	Roaming
+打哈欠		Yawning
+打盹		Dozing
+趴下		Collapsing
+高温异常	高溫異常	Overheating
+告警触发	警示觸發	Alert Active
+极高负载	極高負載	Peak Load
+高负载	高負載	High Load
+中负载	中負載	Moderate Load
+空闲休眠	閒置休眠	Idle Sleep
+宠物包包含多个 pack.json，请仅保留一个。	寵物包包含多個 pack.json，請僅保留一個。	Pet pack contains multiple pack.json files; keep only one.
+宠物包包含多个 pet.json，请仅保留一个。	寵物包包含多個 pet.json，請僅保留一個。	Pet pack contains multiple pet.json files; keep only one.
+宠物主题包包含多个 theme.json，请仅保留一个。	寵物主題包包含多個 theme.json，請僅保留一個。	Theme pack contains multiple theme.json files; keep only one.
+宠物包不允许包含符号链接。	寵物包不允許包含符號連結。	Symbolic links are not allowed inside a pet pack.
+宠物包内存在重名文件（%@）。	寵物包內存在重名檔案（%@）。	Duplicate filename in pet pack (%@).
+pack.json 文件过大（上限 256 KB）。	pack.json 檔案過大（上限 256 KB）。	pack.json exceeds the 256 KB limit.
+pack.json 不能包含 UTF-8 BOM。	pack.json 不能包含 UTF-8 BOM。	pack.json must not include a UTF-8 BOM.
+pack.json 解析失败：%@	pack.json 解析失敗：%@	Failed to parse pack.json: %@
+仅支持 schema 1 的 dsh-go 宠物包。	僅支援 schema 1 的 dsh-go 寵物包。	Only schema 1 dsh-go pet packs are supported.
+pack.json 缺少有效的 id 字段。	pack.json 缺少有效的 id 欄位。	pack.json is missing a valid id.
+pack.json 的 canvas 尺寸无效。	pack.json 的 canvas 尺寸無效。	Invalid canvas dimensions in pack.json.
+pack.json 的 contentBox 尺寸无效。	pack.json 的 contentBox 尺寸無效。	Invalid contentBox dimensions in pack.json.
+pack.json 至少需要包含一段动画。	pack.json 至少需要包含一段動畫。	pack.json must define at least one animation.
+pack.json 必须包含有效的 states.idle 动画映射。	pack.json 必須包含有效的 states.idle 動畫對應。	pack.json must define a valid states.idle animation mapping.
+动画 %@ 的图集文件名无效（%@）。	動畫 %@ 的圖集檔名無效（%@）。	Invalid sheet filename (%2$@) for animation %1$@.
+动画 %@ 的网格参数（frameW/frameH/cols）无效。	動畫 %@ 的格線參數（frameW/frameH/cols）無效。	Invalid grid metrics (frameW/frameH/cols) for animation %@.
+动画 %@ 缺少帧序列。	動畫 %@ 缺少影格序列。	Animation %@ has no frames.
+宠物包图集数量超过上限（%d 张）。	寵物包圖集數量超過上限（%d 張）。	Pet pack exceeds the maximum of %d sprite sheets.
+宠物包缺少图集文件：%@	寵物包缺少圖集檔案：%@	Pet pack is missing sprite sheet: %@
+图集 %@ 体积超过 8 MB 限制。	圖集 %@ 體積超過 8 MB 限制。	Sprite sheet %@ exceeds the 8 MB limit.
+宠物包图集总大小超过 48 MB 限制。	寵物包圖集總大小超過 48 MB 限制。	Total pet pack sprite sheets exceed the 48 MB limit.
+无法读取图集 PNG：%@	無法讀取圖集 PNG：%@	Unable to read sprite sheet PNG: %@
+图集 %@ 必须为静态 PNG（不支持 APNG）。	圖集 %@ 必須為靜態 PNG（不支援 APNG）。	Sprite sheet %@ must be a static PNG (APNG is not allowed).
+图集 %@ 尺寸无效或超过 4096px。	圖集 %@ 尺寸無效或超過 4096px。	Sprite sheet %@ has invalid dimensions or exceeds 4096px.
+动画 %@ 的列数超出图集 %@ 宽度。	動畫 %@ 的欄數超出圖集 %@ 寬度。	Animation %1$@ columns exceed sheet %2$@ width.
+动画 %@ 含无效帧索引或时长。	動畫 %@ 含無效影格索引或時長。	Animation %@ contains an invalid frame index or duration.
+动画 %@ 第 %d 格超出图集 %@ 边界。	動畫 %@ 第 %d 格超出圖集 %@ 邊界。	Frame cell %2$d of animation %1$@ is outside sheet %3$@ bounds.
+pet.json 文件过大。	pet.json 檔案過大。	pet.json is too large.
+pet.json 解析失败：%@	pet.json 解析失敗：%@	Failed to parse pet.json: %@
+仅支持 spriteVersionNumber 1 或 2 的 Codex 宠物包。	僅支援 spriteVersionNumber 1 或 2 的 Codex 寵物包。	Only Codex pet packs with spriteVersionNumber 1 or 2 are supported.
+Codex 宠物图集文件名无效（%@）。	Codex 寵物圖集檔名無效（%@）。	Invalid Codex spritesheet filename (%@).
+Codex 宠物包缺少图集文件：%@	Codex 寵物包缺少圖集檔案：%@	Codex pet pack is missing spritesheet: %@
+Codex v2 宠物包不支持自定义网格尺寸。	Codex v2 寵物包不支援自訂格線尺寸。	Codex v2 pet packs do not support custom frame grids.
+Codex 宠物网格尺寸与图集不匹配。	Codex 寵物格線尺寸與圖集不符。	Codex frame grid does not match atlas dimensions.
+Codex v2 宠物包不支持自定义动画覆盖。	Codex v2 寵物包不支援自訂動畫覆寫。	Codex v2 pet packs do not support custom animation overrides.
+无法读取 Codex 静态图集：%@	無法讀取 Codex 靜態圖集：%@	Unable to read static Codex atlas: %@
+Codex 图集尺寸应为 1536×%d。	Codex 圖集尺寸應為 1536×%d。	Codex atlas dimensions must be 1536×%d.
+Codex 动画 %@ 配置无效。	Codex 動畫 %@ 設定無效。	Invalid Codex animation configuration for %@.
+Codex 动画 %@ 帧索引越界。	Codex 動畫 %@ 影格索引越界。	Codex animation %@ frame index out of range.
+无法保存转换后的 PNG 图集。	無法儲存轉換後的 PNG 圖集。	Unable to create converted PNG atlas.
+无法写入转换后的 PNG 图集。	無法寫入轉換後的 PNG 圖集。	Unable to write converted PNG atlas.
+theme.json 文件过大（上限 256 KB）。	theme.json 檔案過大（上限 256 KB）。	theme.json exceeds the 256 KB limit.
+theme.json 无效或未找到可用的动画资源。	theme.json 無效或未找到可用的動畫資源。	Invalid theme.json or no usable animation assets found.
+动画资源 %@ 体积超过 8 MB 限制。	動畫資源 %@ 體積超過 8 MB 限制。	Animation asset %@ exceeds the 8 MB limit.
+宠物包资源总大小超过 48 MB 限制。	寵物包資源總大小超過 48 MB 限制。	Total pet pack assets exceed the 48 MB limit.
+未找到可用的 Clawd 主题动画文件。	未找到可用的 Clawd 主題動畫檔案。	No usable Clawd theme animation files found.
+该素材正被自定义状态引用，请先修改并保存配置后再删除。	該素材正被自訂狀態引用，請先修改並儲存設定後再刪除。	This asset is referenced by a custom state. Update and save your config before deleting it.
+仅支持 GIF、PNG/APNG、WebP、图片文件夹、RunCat 或 dsh-go 宠物包 (.zip)。	僅支援 GIF、PNG/APNG、WebP、圖片資料夾、RunCat 或 dsh-go 寵物包 (.zip)。	Supports GIF, PNG/APNG, WebP, image folders, RunCat, or dsh-go/Clawd/Codex pet packs (.zip).
+图标状态	圖示狀態	Runner State
+自动	自動	Auto
+动态图标状态需要非空名称。	動態圖示狀態需要非空名稱。	Runner state requires a non-empty name.
+动态图标状态触发方式须为 metric、idle、alert 或 manual。	動態圖示狀態觸發方式須為 metric、idle、alert 或 manual。	Runner state trigger must be metric, idle, alert, or manual.
+动态图标状态指标条件需要有效指标、比较符、目标值和非负持续时间。	動態圖示狀態指標條件需要有效指標、比較符、目標值與非負持續時間。	Runner state metric condition requires a valid metric, operator, value, and non-negative duration.
+状态 %@ 的条件值无效。	狀態 %@ 的條件值無效。	Invalid condition value for state %@.
+默认动作	預設動作	Default Action
+固定状态	固定狀態	Pinned State
+状态与图标	狀態與圖示	States & Icons
+支持 GIF、RunCat 与 dsh-go / Clawd 宠物包，可按状态独立绑定图标与指标	支援 GIF、RunCat 與 dsh-go / Clawd 寵物包，可依狀態獨立綁定圖示與指標	Supports GIF, RunCat & dsh-go/Clawd pet packs with per-state icon and metric binding
+拖入或选择 GIF、APNG、WebP、图片文件夹、RunCat 或 dsh-go / Clawd 宠物包 (.zip)	拖入或選擇 GIF、APNG、WebP、圖片資料夾、RunCat 或 dsh-go / Clawd 寵物包 (.zip)	Drop or pick GIF, APNG, WebP, image folder, RunCat, or dsh-go/Clawd pet pack (.zip)
+宠物包 · %d 动作	寵物包 · %d 動作	Pet Pack · %d actions
+支持 GIF、APNG、WebP、多张 PNG 帧、帧文件夹、RunCat 或 dsh-go / Clawd / Codex 宠物包 (.zip)	支援 GIF、APNG、WebP、多張 PNG 影格、影格資料夾、RunCat 或 dsh-go / Clawd / Codex 寵物包 (.zip)	Supports GIF, APNG, WebP, PNG frames, folder, RunCat, or dsh-go/Clawd/Codex pet pack (.zip)
+预览：%@	預覽：%@	Preview: %@
+退出状态预览	結束狀態預覽	Exit state preview
+默认 (idle)	預設 (idle)	Default (idle)
+状态 %d	狀態 %d	State %d
+系统空闲	系統閒置	System Idle
+手动指定	手動指定	Manual
+电源	電源	AC Power
+自定义状态与图标	自訂狀態與圖示	Custom States & Icons
+按优先级自上而下匹配，各状态可独立绑定指标并切换内置/自定义/宠物包	依優先級由上而下配對，各狀態可獨立綁定指標並切換內建/自訂/寵物包	Matched top to bottom; each state can bind its own metric and switch built-in/custom/pet packs
+推荐状态	推薦狀態	Presets
+根据当前宠物包自动生成推荐状态规则	依目前寵物包自動產生推薦狀態規則	Auto-generate recommended state rules for the current pet pack
+尚未添加自定义状态	尚未新增自訂狀態	No Custom States
+可按指标阈值、空闲、告警或手动状态切换不同图标与动作	可依指標閾值、閒置、警示或手動狀態切換不同圖示與動作	Switch icons, packs, and metric bindings by threshold, idle, alert, or manual state
+添加状态	新增狀態	Add State
+生效状态	生效狀態	Active State
+自动（按规则匹配）	自動（依規則配對）	Auto (Match Rules)
+未命名状态	未命名狀態	Untitled State
+在菜单栏预览中查看该状态	在選單列預覽中檢視該狀態	Preview this state in the menu bar preview
+删除状态	刪除狀態	Delete State
+收起编辑	收合編輯	Collapse Editor
+编辑状态与图标	編輯狀態與圖示	Edit State & Icon
+状态名	狀態名	Name
+任意状态名称，如 高负载 / 摸鱼	任意狀態名稱，如 高負載 / 摸魚	Any state name, e.g. Heavy / Focus
+触发	觸發	Trigger
+空闲	閒置	Idle
+手动	手動	Manual
+供电	供電	Power
+充电	充電	Charging
+持续	持續	For
+秒（0 表示立即切换）	秒（0 表示立即切換）	sec (0 = immediate)
+图标样式	圖示樣式	Icon Style
+图标素材	圖示素材	Asset
+跟随默认素材	跟隨預設素材	Follow Default Asset
+宠物包	寵物包	Pet Pack
+宠物动作	寵物動作	Action
+模板着色	範本著色	Tint Mode
+单色	單色	Mono
+原色		Color
+颜色覆写	顏色覆寫	Color
+速度绑定	速度綁定	Speed Bind
+独立绑定	獨立綁定	Custom
+低于起步	低於起步	Below Min
+暂停	暫停	Pause
+不暂停	不暫停	Keep Running
+导入状态图标	匯入狀態圖示	Import State Icon
+支持 GIF、APNG、WebP、PNG、帧文件夹、RunCat 或 dsh-go / Clawd / Codex 宠物包 (.zip)	支援 GIF、APNG、WebP、PNG、影格資料夾、RunCat 或 dsh-go / Clawd / Codex 寵物包 (.zip)	Supports GIF, APNG, WebP, PNG, folder, RunCat, or dsh-go/Clawd/Codex pet pack (.zip)
+素材库	素材庫	Library
+外观与位置	外觀與位置	Appearance
+已加载宠物包「%@」	已載入寵物包「%@」	Pet pack "%@" loaded
+可一键生成高负载、高温、休眠等推荐状态规则	可一鍵產生高負載、高溫、休眠等推薦狀態規則	Auto-generate recommended rules for load, temp, and idle sleep
+一键生成	一鍵產生	Auto-Fill
+生效模式		Active Mode
+自动（按下方顺序匹配）	自動（依下方順序配對）	Auto (Match Top to Bottom)
+固定：%@		Pinned: %@
+补充当前宠物包的推荐状态规则	補充目前寵物包的推薦狀態規則	Add recommended state rules from the current pet pack
++ 高温	+ 高溫	+ Hot
++ GPU		+ GPU
++ 空闲休眠	+ 閒置休眠	+ Idle Sleep
++ 手动状态	+ 手動狀態	+ Manual
+GPU 负载	GPU 負載	GPU Load
+专注模式	專注模式	Focus
+状态	狀態	State
+拖拽调整优先级	拖曳調整優先順序	Drag to reorder priority
+已固定		Pinned
+1. 进入条件	1. 進入條件	1. Trigger Condition
+2. 对应图标	2. 對應圖示	2. Icon & Pack
+3. 速度与指标绑定	3. 速度與指標綁定	3. Speed & Metric Binding
+复制	複製	Duplicate
+删除	刪除	Delete
+60 秒无键鼠操作时自动进入此状态	60 秒無鍵鼠操作時自動進入此狀態	Activates automatically after 60s of inactivity
+任意告警规则触发期间自动进入此状态	任意警示規則觸發期間自動進入此狀態	Activates whenever any alert rule is firing
+仅通过菜单栏右键、上方模式菜单或 CLI --set-state 手动切换	僅透過選單列右鍵、上方模式選單或 CLI --set-state 手動切換	Switch manually via menu bar right-click, mode picker, or CLI --set-state
+沿用默认素材	沿用預設素材	Use Default Asset
+内置图标	內建圖示	Built-in
+指定素材/宠物包	指定素材/寵物包	Asset / Pet Pack
+自动着色	自動著色	Auto Tint
+默认色	預設色	Default
+自选	自選	Custom
+独立绑定指标	獨立綁定指標	Bind Metric
+固定节奏	固定節奏	Fixed FPS
+阈值	閾值	Range
+速度		Speed
+继续播放	繼續播放	Keep Running
+未命中以上状态时显示 · %@ · ⚡ %@	未命中以上狀態時顯示 · %@ · ⚡ %@	Fallback when no rule matches · %@ · ⚡ %@
+默认待机	預設待機	Default Idle
+兜底	預設	Fallback
+默认图标	預設圖示	Default Icon
+素材 / 宠物包	素材 / 寵物包	Asset / Pet Pack
+默认速度绑定	預設速度綁定	Default Speed Binding
+拖入动画或宠物包，或点击导入	拖入動畫或寵物包，或點擊匯入	Drop animations or pet packs here, or click to import
+支持 GIF / APNG / WebP · RunCat (.zip) · dsh-go / Clawd / Codex 宠物包	支援 GIF / APNG / WebP · RunCat (.zip) · dsh-go / Clawd / Codex 寵物包	Supports GIF / APNG / WebP · RunCat (.zip) · dsh-go / Clawd / Codex pet packs
+导入文件 / 文件夹…	匯入檔案 / 資料夾…	Import File / Folder…
+RunnerGallery		RunnerGallery
+素材库为空	素材庫為空	Library is Empty
+导入 GIF、RunCat 或宠物包后，可在任意状态里自由组合切换	匯入 GIF、RunCat 或寵物包後，可在任意狀態中自由組合切換	Import GIFs, RunCat, or pet packs to assign freely across any state
+默认待机使用中	預設待機使用中	Active Default
+%d 个状态引用	%d 個狀態引用	Used by %d state(s)
+未使用		Unused
+设为默认	設為預設	Set Default
+当前正在使用，无法删除	目前正在使用，無法刪除	Currently in use; cannot delete
+默认颜色	預設顏色	Default Color
+仅对内置图标和开启「单色模板」的剪影生效，全彩宠物包保留原色	僅對內建圖示與開啟「單色範本」的剪影生效，全彩寵物包保留原色	Applies to built-in icons and monochrome templates; full-color pets keep original colors
+外部脚本 / Agent Hook 驱动状态	外部腳本 / Agent Hook 驅動狀態	External Script / Agent Hook Control
+复制命令	複製指令	Copy
+更多动作…	更多動作…	More Actions…
+自定义预设	自訂預設	Saved Presets
+自定义预设需要非空名称。	自訂預設需要非空名稱。	Saved preset requires a non-empty name.
+可保存当前菜单栏与动态图标为自定义预设，在右键菜单快速切换	可儲存目前選單列與動態圖示為自訂預設，在右鍵選單快速切換	Save your current menu bar & runner setup as a preset to switch from the right-click menu
+%d 项	%d 項	%d items
+动态图标 · %d 状态	動態圖示 · %d 狀態	Runner · %d states
+输入预设名称，如 日常鲸娘 / 专注模式	輸入預設名稱，如 日常鯨娘 / 專注模式	Preset name, e.g. Daily Whale / Focus
+保存当前	儲存目前	Save Current
+套用		Apply
+更新		Update
+用当前菜单栏和动态图标覆盖此预设	以目前選單列與動態圖示覆蓋此預設	Overwrite this preset with the current menu bar and runner setup
+删除预设	刪除預設	Delete Preset
+按系统状态自动切换图标、动作与速度，支持 GIF 与动画宠物包	依系統狀態自動切換圖示、動作與速度，支援 GIF 與動畫寵物包	Switch icons, actions, and speed by system state — supports GIFs and pet packs
+套用常用布局，或把当前菜单栏与动态图标存为预设	套用常用版面，或將目前選單列與動態圖示存為預設	Apply a built-in layout or save your current menu bar and animated icon as a preset
+内置布局	內建版面	Built-in Layouts
+仅调整排版与指标	僅調整排版與指標	Layout & metrics only
+我的预设	我的預設	My Presets
+同时保存菜单栏与动态图标，保存设置后可在状态栏右键快速切换	同時儲存選單列與動態圖示，儲存設定後可在狀態列右鍵快速切換	Saves both menu bar and animated icon; switch anytime from the status bar right-click menu
+给当前方案起个名字，如 工作 / 专注	為目前方案取個名字，如 工作 / 專注	Name this preset, e.g. Work / Focus
+存为预设	存為預設	Save Preset
+使用		Use
+覆盖	覆蓋	Overwrite
+用当前菜单栏和动态图标更新此预设	以目前選單列與動態圖示更新此預設	Overwrite this preset with the current menu bar and animated icon
+当前模式	目前模式	Current Mode
+自动（按规则顺序切换）	自動（依規則順序切換）	Auto (Switch by Rules)
+保持：%@		Keep: %@
+1. 什么时候切换	1. 什麼時候切換	1. When to Switch
+2. 换成什么图标	2. 換成什麼圖示	2. Icon to Show
+3. 动画速度	3. 動畫速度	3. Animation Speed
+通过菜单栏右键、上方模式切换，或命令行手动切换	透過選單列右鍵、上方模式切換，或命令列手動切換	Switch manually via status bar right-click, mode picker, or command line
+沿用平时素材	沿用平時素材	Use Default Asset
+跟随平时速度	跟隨平時速度	Use Default Speed
+随指定指标变速	隨指定指標變速	Drive by Metric
+固定速度		Fixed Speed
+未触发以上状态时显示 · %@ · 随 %@ 调速	未觸發以上狀態時顯示 · %@ · 隨 %@ 調速	Shown when no state matches · %@ · speed by %@
+平时显示	平時顯示	Normal Display
+拖入动图或宠物包，或点击导入	拖入動圖或寵物包，或點擊匯入	Drop animations or pet packs here, or click to import
+支持 GIF / APNG / WebP、图片文件夹及 ZIP 动画/宠物包	支援 GIF / APNG / WebP、圖片資料夾及 ZIP 動畫/寵物包	Supports GIF / APNG / WebP, image folders, and ZIP animation/pet packs
+导入动图或宠物包后，可为不同状态分别指定图标与动作	匯入動圖或寵物包後，可為不同狀態分別指定圖示與動作	Import animations or pet packs to assign icons and actions per state
+平时显示使用中	平時顯示使用中	Used by Normal Display
+命令行切换状态	命令列切換狀態	Switch via Command Line
+支持 GIF、APNG、WebP、多张图片、图片文件夹或 ZIP 动画/宠物包	支援 GIF、APNG、WebP、多張圖片、圖片資料夾或 ZIP 動畫/寵物包	Supports GIF, APNG, WebP, multiple images, image folders, or ZIP animation/pet packs
+仅支持 GIF、PNG/APNG、WebP、图片文件夹或 ZIP 动画/宠物包。	僅支援 GIF、PNG/APNG、WebP、圖片資料夾或 ZIP 動畫/寵物包。	Supports GIF, PNG/APNG, WebP, image folders, or ZIP animation/pet packs.
+不支持该版本的宠物包清单（仅支持 schema 1）。	不支援此版本的寵物包清單（僅支援 schema 1）。	Unsupported pet pack manifest version (schema 1 required).
+未找到可用的主题动画文件。	未找到可用的主題動畫檔案。	No usable theme animation files found.
+
+输入功率	輸入功率	Input Power
+输入电压	輸入電壓	Input Voltage
+输入电流	輸入電流	Input Current
+整机功耗	整機功耗	System Power
+电量、输入功率、整机功耗与健康度	電量、輸入功率、整機功耗與健康度	Charge, input power, system draw, and health
+面板尺寸	面板尺寸	Panel Size
+面板高度	面板高度	Panel Height
+隐藏参数	隱藏參數	Hidden Parameters
+面板高度须在 320 至 1000 点之间。	面板高度須在 320 至 1000 點之間。	Panel height must be between 320 and 1000 pt.
+宽度	寬度	Width
+高度	高度	Height
+紧凑 440	緊湊 440	Compact 440
+标准 540	標準 540	Standard 540
+加高 660	加高 660	Tall 660
+超高 760	超高 760	Extra Tall 760
+拖拽排序，点击卡片可展开单独控制每个参数显隐	拖曳排序，點擊卡片可展開單獨控制每個參數顯示	Drag to reorder; click a card to customize individual metrics
+显示参数	顯示參數	Visible Metrics
+全部显示	全部顯示	Show All
+已隐藏 %d 项	已隱藏 %d 項	%d hidden
+展开自定义显示参数	展開自訂顯示參數	Expand to customize metrics
+收起参数设置	收合參數設定	Collapse metric settings
+更多动作	更多動作	More Actions
+系统/用户占比与运行时间	系統/使用者佔比與執行時間	System/User Split & Uptime
+单核负载网格	單核負載網格	Per-Core Usage Grid
+CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
+占用进度条	佔用進度條	Usage Bar
+内存分布条	記憶體分布條	Memory Breakdown Bar
+内存占用排行入口	記憶體佔用排行入口	Memory Process Ranking Link
+网卡与本机 IP	網卡與本機 IP	Active Interface & Local IP
+全部传感器列表	全部感測器列表	All Thermal Sensors
+容量进度条	容量進度條	Capacity Bar
+外接卷列表	外接磁碟列表	External Volumes
+电量进度条	電量進度條	Battery Level Bar
+供电状态与充电器	供電狀態與充電器	Power State & Adapter
+正在预览「%@」，点击退出	正在預覽「%@」，點擊退出	Previewing “%@” — click to exit
+打字中	打字中	Typing
+听音乐	聽音樂	Music
+开心	開心	Happy
+整理压缩	整理壓縮	Compacting
+游泳	游泳	Swimming
+构建中	建置中	Building
+指挥中	指揮中	Conducting
+拖拽中	拖曳中	Dragging
+东张西望	東張西望	Looking Around
+喷水玩耍	噴水玩耍	Spouting
+轻戳左侧	輕戳左側	Poke Left
+轻戳右侧	輕戳右側	Poke Right
+爱心微笑	愛心微笑	Smiling with Hearts
+点赞	按讚	Thumbs Up
+挠痒痒	搔癢	Tickle
+跳跃	跳躍	Jumping
+奔跑	奔跑	Running
+向左奔跑	向左奔跑	Running Left
+向右奔跑	向右奔跑	Running Right
+散步	散步	Walking
+挥手	揮手	Waving
+等待中	等待中	Waiting
+检查中	檢查中	Reviewing
+失败	失敗	Failed
+轻点左侧	輕點左側	Tap Left
+轻点右侧	輕點右側	Tap Right
+跳舞	跳舞	Dancing
+庆祝	慶祝	Celebrating
+吃东西	吃東西	Eating
+喝水	喝水	Drinking
+编码中	編碼中	Coding
+阅读中	閱讀中	Reading
+伸懒腰	伸懶腰	Stretching
+头晕	頭暈	Dizzy
+惊讶	驚訝	Surprised
+哭泣	哭泣	Crying
+生气	生氣	Angry
+喜爱	喜愛	Love
+摸头	摸頭	Patting
+完成	完成	Done
+加载中	載入中	Loading
+专注中	專注中	Focused
+运行方式	執行方式	Mode
+自动切换	自動切換	Auto
+固定显示	固定顯示	Pin State
+固定为	固定為	Pinned to
+已有状态	已有狀態	Configured States
+宠物包动作	寵物包動作	Pet Pack Actions
+已暂停自动切换	已暫停自動切換	Auto-switching paused
+固定为已有状态	固定為已有狀態	Pin to State
+可在上方切到「固定显示」、状态栏右键「图标状态」或命令行启用	可在上方切到「固定顯示」、狀態列右鍵「圖示狀態」或命令列啟用	Activate via “Pin State” above, the menu bar right-click menu, or the CLI
+当前已临时锁定为「%@」	目前已暫時鎖定為「%@」	Temporarily pinned to “%@”
+自动规则已暂停，随时可恢复或在状态栏右键切换	自動規則已暫停，隨時可恢復或在狀態列右鍵切換	Auto-switching paused — restore here or switch from the menu bar right-click menu
+恢复自动	恢復自動	Resume Auto
+在状态栏右键「图标状态」或命令行切换启用	在狀態列右鍵「圖示狀態」或命令列切換啟用	Switch from the menu bar right-click “Icon State” menu or CLI
+图标与状态	圖示與狀態	Icon & States
+主图标	主圖示	Primary Icon
+平时	平時	Base
+固定 %@ fps	固定 %@ fps	Fixed %@ fps
+随 %@ 变速	隨 %@ 變速	Speed by %@
+图标与素材	圖示與素材	Icon & Asset
+播放速度	播放速度	Playback Speed
+随指标变速	隨指標變速	Scale with Metric
+恒定速度循环播放，不随系统负载变化	恆定速度循環播放，不隨系統負載變化	Plays at a constant rate regardless of system load
+按条件自动切换	按條件自動切換	Conditional Rules
+%d 条规则	%d 條規則	%d rules
+可选	可選	Optional
+自上而下匹配，未命中则用主图标	由上而下配對，未命中則用主圖示	Matched top to bottom; falls back to Primary Icon
+可一键生成高负载、高温、休眠等推荐规则	可一鍵產生高負載、高溫、休眠等推薦規則	One-click presets for high load, high temp, idle, and more
+同主图标	同主圖示	Same as Primary
+其他素材/宠物包	其他素材/寵物包	Other Asset / Pack
+跟随主速度	跟隨主速度	Follow Primary Speed
+最慢	最慢	Min
+最快	最快	Max
+图表着色	圖表著色	Graph Color
+渐变	漸層	Gradient
+网速排布	網速排布	Network Layout
+合并两行	合併兩行	Merged
+拆成两列	拆成兩欄	Split
+上下行已合并 · 点击拆分	上下行已合併 · 點擊拆分	Up/Down merged · Click to split
+上下行已拆分 · 点击合并	上下行已拆分 · 點擊合併	Up/Down split · Click to merge
+将上传与下载拆分为独立两列显示	將上傳與下載拆分為獨立兩欄顯示	Split upload and download into two separate columns
+将相邻的上传与下载合并为上下两行	將相鄰的上傳與下載合併為上下兩行	Merge adjacent upload and download into one stacked pair

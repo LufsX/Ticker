@@ -16,6 +16,7 @@ struct StoragePowerProvider {
     private static let kIsCharging: CFString = "IsCharging" as CFString
     private static let kExternalConnected: CFString = "ExternalConnected" as CFString
     private static let kAdapterDetails: CFString = "AdapterDetails" as CFString
+    private static let kPowerTelemetryData: CFString = "PowerTelemetryData" as CFString
     private static let kAvgTimeToFull: CFString = "AvgTimeToFull" as CFString
     private static let kAvgTimeToEmpty: CFString = "AvgTimeToEmpty" as CFString
     private static let kTimeRemaining: CFString = "TimeRemaining" as CFString
@@ -166,10 +167,38 @@ struct StoragePowerProvider {
             let isCharging = number(Self.kIsCharging)?.boolValue ?? false
             let external = number(Self.kExternalConnected)?.boolValue ?? false
             values["battery.state"] = isCharging ? 1 : (external ? 2 : 0)
-            if external,
-               let adapter = IORegistryEntryCreateCFProperty(services.battery, Self.kAdapterDetails, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary,
-               let watts = (adapter["Watts"] as? NSNumber)?.doubleValue, watts > 0 {
+            let adapter = external
+                ? (IORegistryEntryCreateCFProperty(services.battery, Self.kAdapterDetails, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary)
+                : nil
+            if let adapter, let watts = (adapter["Watts"] as? NSNumber)?.doubleValue, watts > 0 {
                 values["battery.adapter"] = watts
+            }
+            if let telemetry = IORegistryEntryCreateCFProperty(services.battery, Self.kPowerTelemetryData, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary {
+                if let rawLoad = (telemetry["SystemLoad"] as? NSNumber)?.doubleValue, (0...500_000).contains(rawLoad) {
+                    values["battery.systemLoad"] = rawLoad / 1000.0
+                }
+                if external {
+                    if let rawPowerIn = (telemetry["SystemPowerIn"] as? NSNumber)?.doubleValue, (0...500_000).contains(rawPowerIn) {
+                        values["battery.inputPower"] = rawPowerIn / 1000.0
+                    }
+                    if let rawVoltageIn = (telemetry["SystemVoltageIn"] as? NSNumber)?.doubleValue, (1...100_000).contains(rawVoltageIn) {
+                        values["battery.inputVoltage"] = rawVoltageIn / 1000.0
+                    }
+                    if let rawCurrentIn = (telemetry["SystemCurrentIn"] as? NSNumber)?.doubleValue, (0...50_000).contains(rawCurrentIn) {
+                        values["battery.inputCurrent"] = rawCurrentIn / 1000.0
+                    }
+                }
+            }
+            if external {
+                if values["battery.inputVoltage"] == nil,
+                   let rawAdapterV = (adapter?["AdapterVoltage"] as? NSNumber)?.doubleValue, (1...100_000).contains(rawAdapterV) {
+                    values["battery.inputVoltage"] = rawAdapterV / 1000.0
+                }
+                if values["battery.inputPower"] == nil,
+                   let v = values["battery.inputVoltage"],
+                   let a = values["battery.inputCurrent"] {
+                    values["battery.inputPower"] = v * a
+                }
             }
             let rawTime: Double?
             if isCharging {

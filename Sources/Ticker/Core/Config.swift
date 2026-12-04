@@ -1,6 +1,6 @@
 import Foundation
 
-enum RuleValue: Codable {
+enum RuleValue: Codable, Equatable {
     case number(Double), text(String)
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer()
@@ -84,6 +84,8 @@ struct Config: Codable {
             var template: String? = nil
             var sparkline: Bool?, sparkWidth: Double?
             var graph: String? = nil
+            var gradient: Bool? = nil
+            var pairNetwork: Bool? = nil
             var layout: String? = nil
             var label: String?, fontName: String?, fontSize: Double?, fontWeight: String?, unit: String?
 
@@ -111,6 +113,42 @@ struct Config: Codable {
         }
         struct Threshold: Codable, Equatable { var warn: Double, crit: Double, colors: [String?] }
         struct Runner: Codable, Equatable {
+            struct StateRule: Codable, Equatable {
+                var name: String
+                var enabled: Bool? = nil
+                var trigger: String? = nil      // "metric" | "idle" | "alert" | "manual"
+                var metric: String? = nil
+                var op: String? = nil
+                var value: RuleValue? = nil
+                var duration: Double? = nil     // JSON key "for"
+                var style: String? = nil
+                var customPath: String? = nil
+                var animation: String? = nil
+                var template: Bool? = nil
+                var color: String? = nil
+                var speedMetric: String? = nil
+                var minValue: Double? = nil
+                var maxValue: Double? = nil
+                var minSpeed: Double? = nil
+                var maxSpeed: Double? = nil
+                var pauseBelowMin: Bool? = nil
+
+                enum CodingKeys: String, CodingKey {
+                    case name, enabled, trigger, metric, op, value, duration = "for"
+                    case style, customPath, animation, template, color
+                    case speedMetric, minValue, maxValue, minSpeed, maxSpeed, pauseBelowMin
+                }
+
+                var isEnabled: Bool { enabled ?? true }
+
+                var resolvedTrigger: String {
+                    if let raw = trigger?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty {
+                        return raw
+                    }
+                    return (metric?.isEmpty == false) ? "metric" : "manual"
+                }
+            }
+
             var enabled = false
             var style = "cat"
             var metric = "cpu.usage"
@@ -121,8 +159,68 @@ struct Config: Codable {
             var maxSpeed: Double? = nil
             var pauseBelowMin: Bool? = nil
             var customPath: String? = nil
+            var defaultAnimation: String? = nil
+            var activeState: String? = nil
+            var states: [StateRule]? = nil
             var template: Bool? = nil
             var color: String? = nil
+
+            init() {}
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+                style = try c.decodeIfPresent(String.self, forKey: .style) ?? "cat"
+                metric = try c.decodeIfPresent(String.self, forKey: .metric) ?? "cpu.usage"
+                position = try c.decodeIfPresent(String.self, forKey: .position) ?? "leading"
+                minValue = try c.decodeIfPresent(Double.self, forKey: .minValue)
+                maxValue = try c.decodeIfPresent(Double.self, forKey: .maxValue)
+                minSpeed = try c.decodeIfPresent(Double.self, forKey: .minSpeed)
+                maxSpeed = try c.decodeIfPresent(Double.self, forKey: .maxSpeed)
+                pauseBelowMin = try c.decodeIfPresent(Bool.self, forKey: .pauseBelowMin)
+                customPath = try c.decodeIfPresent(String.self, forKey: .customPath)
+                defaultAnimation = try c.decodeIfPresent(String.self, forKey: .defaultAnimation)
+                activeState = try c.decodeIfPresent(String.self, forKey: .activeState)
+                states = try c.decodeIfPresent([StateRule].self, forKey: .states)
+                template = try c.decodeIfPresent(Bool.self, forKey: .template)
+                color = try c.decodeIfPresent(String.self, forKey: .color)
+            }
+        }
+        struct SavedPreset: Codable, Equatable {
+            var name: String
+            var layout: String = "stacked"
+            var font = Font()
+            var separator = " | "
+            var leftPadding = 1
+            var rightPadding = 1
+            var itemSpacing = 1
+            var hideWhenIdle: Bool? = nil
+            var items: [Item] = []
+            var runner: Runner? = nil
+
+            init(
+                name: String, layout: String = "stacked", font: Font = Font(), separator: String = " | ",
+                leftPadding: Int = 1, rightPadding: Int = 1, itemSpacing: Int = 1,
+                hideWhenIdle: Bool? = nil, items: [Item] = [], runner: Runner? = nil
+            ) {
+                self.name = name; self.layout = layout; self.font = font; self.separator = separator
+                self.leftPadding = leftPadding; self.rightPadding = rightPadding; self.itemSpacing = itemSpacing
+                self.hideWhenIdle = hideWhenIdle; self.items = items; self.runner = runner
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                name = try c.decode(String.self, forKey: .name)
+                layout = try c.decodeIfPresent(String.self, forKey: .layout) ?? "stacked"
+                font = try c.decodeIfPresent(Font.self, forKey: .font) ?? Font()
+                separator = try c.decodeIfPresent(String.self, forKey: .separator) ?? " | "
+                leftPadding = try c.decodeIfPresent(Int.self, forKey: .leftPadding) ?? 1
+                rightPadding = try c.decodeIfPresent(Int.self, forKey: .rightPadding) ?? 1
+                itemSpacing = try c.decodeIfPresent(Int.self, forKey: .itemSpacing) ?? 1
+                hideWhenIdle = try c.decodeIfPresent(Bool.self, forKey: .hideWhenIdle)
+                items = try c.decodeIfPresent([Item].self, forKey: .items) ?? []
+                runner = try c.decodeIfPresent(Runner.self, forKey: .runner)
+            }
         }
         var layout = "stacked"
         var font = Font(), separator = " | ", hideWhenIdle = false
@@ -130,9 +228,14 @@ struct Config: Codable {
         var items = ["cpu.usage", "mem.pct", "temp.cpu", "net.up", "net.down"].map { Item(metric: $0) }
         var thresholds = ["cpu.usage": Threshold(warn: 60, crit: 85, colors: [nil, "#FF9F0A", "#FF453A"])]
         var runner = Runner()
+        var presets: [SavedPreset]? = nil
     }
     struct Panel: Codable {
-        var width = 320.0, cards = ["cpu", "gpu", "memory", "network", "thermal", "disk", "battery", "bluetooth", "fan"], hiddenCards: [String] = [], curveWindow = [60, 300, 3600]
+        var width = 320.0, height = 540.0
+        var cards = ["cpu", "gpu", "memory", "network", "thermal", "disk", "battery", "bluetooth", "fan"]
+        var hiddenCards: [String] = []
+        var hiddenMetrics: [String] = []
+        var curveWindow = [60, 300, 3600]
         var persistHistory = false
         var closeOnClickOutside = true
         var autoCloseIdleSeconds = 60.0
@@ -305,11 +408,54 @@ final class ConfigFile {
         if var menu = object["menubar"] as? [String: Any] {
             if let items = menu["items"] as? [Any] { menu["items"] = items.filter(supportedEntry) }
             if let rules = menu["thresholds"] as? [String: Any] { menu["thresholds"] = rules.filter { supported($0.key) } }
-            if var runner = menu["runner"] as? [String: Any], let metric = runner["metric"] as? String, !supported(metric) {
-                runner["metric"] = Config.Menu.Runner().metric
-                runner.removeValue(forKey: "minValue")
-                runner.removeValue(forKey: "maxValue")
+            if var runner = menu["runner"] as? [String: Any] {
+                if let metric = runner["metric"] as? String, !supported(metric) {
+                    runner["metric"] = Config.Menu.Runner().metric
+                    runner.removeValue(forKey: "minValue")
+                    runner.removeValue(forKey: "maxValue")
+                }
+                if let states = runner["states"] as? [Any] {
+                    runner["states"] = states.compactMap { entry -> Any? in
+                        guard var dict = entry as? [String: Any] else { return entry }
+                        if let sm = dict["speedMetric"] as? String, !supported(sm) {
+                            dict.removeValue(forKey: "speedMetric")
+                            dict.removeValue(forKey: "minValue")
+                            dict.removeValue(forKey: "maxValue")
+                        }
+                        let trigger = (dict["trigger"] as? String)?.lowercased()
+                        if trigger == "idle" || trigger == "alert" || trigger == "manual" { return dict }
+                        return supportedEntry(dict) ? dict : nil
+                    }
+                }
                 menu["runner"] = runner
+            }
+            if let presets = menu["presets"] as? [Any] {
+                menu["presets"] = presets.map { entry -> Any in
+                    guard var p = entry as? [String: Any] else { return entry }
+                    if let items = p["items"] as? [Any] { p["items"] = items.filter(supportedEntry) }
+                    if var r = p["runner"] as? [String: Any] {
+                        if let metric = r["metric"] as? String, !supported(metric) {
+                            r["metric"] = Config.Menu.Runner().metric
+                            r.removeValue(forKey: "minValue")
+                            r.removeValue(forKey: "maxValue")
+                        }
+                        if let states = r["states"] as? [Any] {
+                            r["states"] = states.compactMap { sEntry -> Any? in
+                                guard var dict = sEntry as? [String: Any] else { return sEntry }
+                                if let sm = dict["speedMetric"] as? String, !supported(sm) {
+                                    dict.removeValue(forKey: "speedMetric")
+                                    dict.removeValue(forKey: "minValue")
+                                    dict.removeValue(forKey: "maxValue")
+                                }
+                                let trigger = (dict["trigger"] as? String)?.lowercased()
+                                if trigger == "idle" || trigger == "alert" || trigger == "manual" { return dict }
+                                return supportedEntry(dict) ? dict : nil
+                            }
+                        }
+                        p["runner"] = r
+                    }
+                    return p
+                }
             }
             object["menubar"] = menu
         }
@@ -343,6 +489,7 @@ final class ConfigFile {
         try check(inWordSet(c.ports.transport, "all tcp udp"), "端口协议筛选须为 all、tcp 或 udp。")
         try check(c.hotkey.isEmpty || HotKeys.parse(c.hotkey) != nil, "快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。")
         try check(c.panel.width >= 240, "面板宽度须至少为 240 点。")
+        try check((320...1000).contains(c.panel.height), "面板高度须在 320 至 1000 点之间。")
         try check((0...3600).contains(c.panel.autoCloseIdleSeconds), "闲置自动关闭时间须在 0 至 3600 秒之间（0 为关闭）。")
         if c.panel.curveWindow.isEmpty || !c.panel.curveWindow.allSatisfy({ (1...HistoryWindows.maximum).contains($0) }) {
             throw Problem(message: L("曲线窗口需要至少一个 1 至 %d 之间的整数秒数（最长 %d 天）。", HistoryWindows.maximum, HistoryWindows.maximum / 86400))
@@ -365,6 +512,44 @@ final class ConfigFile {
         if let runnerColor = m.runner.color {
             try check(runnerColor.lowercased() == "system" || isValidHexColor(runnerColor), "动态图标颜色须为 system 或 #RRGGBB 十六进制色值。")
         }
+        for state in m.runner.states ?? [] {
+            let trimmedName = state.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            try check(!trimmedName.isEmpty, "动态图标状态需要非空名称。")
+            let trigger = state.resolvedTrigger
+            try check(inWordSet(trigger, "metric idle alert manual"), "动态图标状态触发方式须为 metric、idle、alert 或 manual。")
+            if trigger == "metric" {
+                let metric = state.metric ?? ""
+                let op = state.op ?? ""
+                try check(!metric.isEmpty && isKnownMetric(metric) && inWordSet(op, "> < >= <= == !=") && state.value != nil && (state.duration ?? 0) >= 0,
+                          "动态图标状态指标条件需要有效指标、比较符、目标值和非负持续时间。")
+                if case .text(let value) = state.value {
+                    let low = value.lowercased()
+                    let ok = (metric == "mem.pressure" && inWordSet(low, "normal warning critical"))
+                        || (metric == "battery.state" && inWordSet(low, "battery charging ac"))
+                    if !ok {
+                        throw Problem(message: L("状态 %@ 的条件值无效。", trimmedName))
+                    }
+                }
+            }
+            if let st = state.style {
+                try check(RunnerStyle(rawValue: st) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
+            }
+            if let col = state.color {
+                try check(col.lowercased() == "system" || isValidHexColor(col), "动态图标颜色须为 system 或 #RRGGBB 十六进制色值。")
+            }
+            if let sm = state.speedMetric, !sm.isEmpty {
+                try check(isKnownMetric(sm), "动态图标驱动指标无效。")
+            }
+            if state.minValue != nil || state.maxValue != nil {
+                let effectiveMetric = (state.speedMetric?.isEmpty == false) ? state.speedMetric! : m.runner.metric
+                let scale = MenuBarRunner.metricScale(for: effectiveMetric)
+                let lo = state.minValue ?? (effectiveMetric == m.runner.metric ? (m.runner.minValue ?? scale.defaultMin) : scale.defaultMin)
+                let hi = state.maxValue ?? (effectiveMetric == m.runner.metric ? (m.runner.maxValue ?? scale.defaultMax) : scale.defaultMax)
+                try check(lo.isFinite && hi.isFinite && lo != hi, "动态图标的起步与满速阈值须为不相等的有效数字。")
+            }
+            try check(state.minSpeed.map { (0.2...20).contains($0) } ?? true, "动态图标初始速度须在 0.2 至 20 fps 之间。")
+            try check(state.maxSpeed.map { (0.2...20).contains($0) } ?? true, "动态图标最终速度须在 0.2 至 20 fps 之间。")
+        }
         for item in m.items {
             try check(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), "菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。")
             try check(item.fontSize.map { (6...16).contains($0) } ?? true, "项目字号须为 6 至 16 点。")
@@ -374,6 +559,12 @@ final class ConfigFile {
             if let u = item.unit, !MetricFormat.unitChoices(for: item.metric).contains(u) {
                 throw Problem(message: L("%@ 的显示单位无效。", MetricFormat.label(item.metric).name))
             }
+        }
+        for preset in m.presets ?? [] {
+            try check(!preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "自定义预设需要非空名称。")
+            try check(inWordSet(preset.layout, "stacked single"), "请选择双行或单行布局。")
+            try check(!preset.font.name.isEmpty && (6...16).contains(preset.font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
+            try check((0...24).contains(preset.leftPadding) && (0...24).contains(preset.rightPadding) && (0...24).contains(preset.itemSpacing), "菜单栏间距须为 0 至 24 之间的整数点。")
         }
         for (metric, threshold) in m.thresholds {
             if !(threshold.warn <= threshold.crit && threshold.colors.count == 3 && threshold.colors.allSatisfy({ $0.map(isValidHexColor) ?? true })) {
@@ -403,13 +594,21 @@ final class ConfigFile {
         }
         check(object, "", "version sampling menubar panel ports alerts hotkey theme language")
         check(object["sampling"], "sampling.", "active onBattery panelOpen idle processes recordWhileLockedOnAC recordWhileLockedOnBattery")
-        check(object["panel"], "panel.", "width cards hiddenCards curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
+        check(object["panel"], "panel.", "width height cards hiddenCards hiddenMetrics curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
         check(object["ports"], "ports.", "defaultSubPage processSort groupProcesses processLimit refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
         let menu = object["menubar"] as? [String: Any]
-        check(menu, "menubar.", "layout font separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle runner")
+        check(menu, "menubar.", "layout font separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle runner presets")
         check(menu?["font"], "menubar.font.", "name size weight")
-        check(menu?["runner"], "menubar.runner.", "enabled style metric position minValue maxValue minSpeed maxSpeed pauseBelowMin customPath template color")
-        for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth graph layout label fontName fontSize fontWeight unit") }
+        check(menu?["runner"], "menubar.runner.", "enabled style metric position minValue maxValue minSpeed maxSpeed pauseBelowMin customPath defaultAnimation activeState states template color")
+        if let runner = menu?["runner"] as? [String: Any], let states = runner["states"] as? [Any] {
+            for state in states {
+                check(state, "menubar.runner.states.", "name enabled trigger metric op value for style customPath animation template color speedMetric minValue maxValue minSpeed maxSpeed pauseBelowMin")
+            }
+        }
+        for preset in menu?["presets"] as? [Any] ?? [] {
+            check(preset, "menubar.presets.", "name layout font separator leftPadding rightPadding itemSpacing hideWhenIdle items runner")
+        }
+        for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth graph gradient pairNetwork layout label fontName fontSize fontWeight unit") }
         for (key, value) in menu?["thresholds"] as? [String: Any] ?? [:] { check(value, "menubar.thresholds." + key + ".", "warn crit colors") }
         for rule in object["alerts"] as? [Any] ?? [] { check(rule, "alerts.", "metric op value for action cooldown notifyRecovery sound") }
     }

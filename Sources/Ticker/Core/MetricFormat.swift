@@ -48,6 +48,10 @@ enum MetricFormat {
     disk.write\tWRITE\t磁盘写入速率\t4.3e6
     battery.pct\tBAT\t电池电量\t84
     battery.watt\tBAT PWR\t电池功率\t-7.2
+    battery.inputPower\tIN PWR\t输入功率\t32.5
+    battery.inputVoltage\tIN V\t输入电压\t20.0
+    battery.inputCurrent\tIN A\t输入电流\t1.62
+    battery.systemLoad\tSYS W\t整机功耗\t8.4
     battery.adapter\tAC W\t充电器功率\t65
     battery.health\tHEALTH\t电池健康度\t91.5
     battery.cycles\tCYCLES\t循环次数\t142
@@ -98,7 +102,8 @@ enum MetricFormat {
     static func unitChoices(for key: String) -> [String] {
         switch key {
         case "cpu.power", "gpu.power", "ane.power": return ["mW", "W"]
-        case "power.total", "battery.watt": return ["W", "mW"]
+        case "power.total", "battery.watt", "battery.inputPower", "battery.systemLoad": return ["W", "mW"]
+        case "battery.inputCurrent": return ["A", "mA"]
         case "cpu.freq", "cpu.freq.e", "cpu.freq.p", "gpu.freq": return ["MHz", "GHz"]
         default: return []
         }
@@ -142,11 +147,17 @@ enum MetricFormat {
             number /= divisor
             unit = units[index]
             digits = abs(value) < 99.95 * divisor ? 1 : 0
-        case "power.total", "battery.watt", "cpu.power", "gpu.power", "ane.power":
-            let native = key == "power.total" || key == "battery.watt" ? "W" : "mW"
+        case "power.total", "battery.watt", "battery.inputPower", "battery.systemLoad", "cpu.power", "gpu.power", "ane.power":
+            let native = (key == "power.total" || key == "battery.watt" || key == "battery.inputPower" || key == "battery.systemLoad") ? "W" : "mW"
             unit = displayUnit ?? native
             if native != unit { number *= unit == "W" ? 0.001 : 1000 }
             digits = unit == "W" ? 2 : 0
+        case "battery.inputVoltage":
+            unit = "V"; digits = 2
+        case "battery.inputCurrent":
+            unit = displayUnit ?? "A"
+            if unit == "mA" { number *= 1000; digits = 0 }
+            else { digits = 2 }
         case "battery.adapter": unit = "W"; digits = 0
         case "battery.maxCap", "battery.designCap": unit = "mAh"; digits = 0
         case "cpu.load1", "cpu.load5", "cpu.load15": unit = ""; digits = 2

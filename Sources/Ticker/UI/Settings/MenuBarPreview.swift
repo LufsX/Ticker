@@ -1,0 +1,363 @@
+import AppKit
+import Combine
+import SwiftUI
+
+// MARK: - Live Menu Bar Preview (Powered by Real MenuDSL + MenuBarRenderer)
+
+private enum PreviewAlertLevel: Equatable {
+    case none, warn, crit
+}
+
+@MainActor
+private final class MenuBarPreviewCache: ObservableObject {
+    private var lastConfig: Config.Menu?
+    private var dsl = MenuDSL(Config.Menu())
+    private var buffer: [MenuBarSegment] = []
+    private var renderer = MenuBarRenderer(Config.Menu())
+    private var lastRGB: UInt32?
+
+    func cachedOutput() -> (renderer: MenuBarRenderer, segments: [MenuBarSegment], runnerRGB: UInt32?, playback: RunnerPreviewPlayback?) {
+        (renderer, buffer, lastRGB, nil)
+    }
+
+    func segments(
+        config: Config.Menu,
+        values: [String: Double],
+        trends: [String: [MetricPoint]],
+        alertLevel: PreviewAlertLevel,
+        previewRunnerState: String?
+    ) -> (renderer: MenuBarRenderer, segments: [MenuBarSegment], runnerRGB: UInt32?, playback: RunnerPreviewPlayback?) {
+        if lastConfig != config {
+            lastConfig = config
+            dsl = MenuDSL(config)
+            renderer = MenuBarRenderer(config)
+        }
+        var mergedValues = values
+        for item in config.items where mergedValues[item.metric] == nil {
+            mergedValues[item.metric] = TickerMeta.previewSamples[item.metric]
+        }
+        if config.runner.enabled && mergedValues[config.runner.metric] == nil {
+            mergedValues[config.runner.metric] = TickerMeta.previewSamples[config.runner.metric]
+        }
+        switch alertLevel {
+        case .none: break
+        case .warn:
+            for (metric, rule) in config.thresholds {
+                mergedValues[metric] = rule.crit > rule.warn
+                    ? rule.warn + (rule.crit - rule.warn) * 0.5
+                    : rule.warn
+            }
+        case .crit:
+            for (metric, rule) in config.thresholds {
+                mergedValues[metric] = rule.crit + max(1, (rule.crit - rule.warn) * 0.25)
+            }
+        }
+        var playback: RunnerPreviewPlayback?
+        if config.runner.enabled {
+            let effectiveState = previewRunnerState ?? config.runner.activeState
+            let resolved: ResolvedRunner
+            if let effectiveState, !effectiveState.isEmpty {
+                resolved = RunnerStateEvaluator.resolvePinned(config: config.runner, stateName: effectiveState)
+            } else {
+                var eval = RunnerStateEvaluator()
+                resolved = eval.evaluate(
+                    config: config.runner, values: mergedValues, idle: false,
+                    hasActiveAlert: alertLevel == .crit, at: 0
+                )
+            }
+            if !renderer.setResolvedRunner(resolved) { renderer.refreshCustomAsset() }
+            let asset = renderer.activeRunnerAsset
+            playback = RunnerPreviewPlayback(
+                runner: resolved, timing: MenuBarRunner.frameTiming(for: resolved, asset: asset),
+                firstFrame: asset?.frames.first.map { ObjectIdentifier($0) },
+                load: MenuBarRunner.evaluateLoad(resolved: resolved, value: mergedValues[resolved.speedMetric]).load
+            )
+        }
+        var activeTrends = trends
+        for item in config.items where item.resolvedGraph == .sparkline {
+            if (activeTrends[item.metric]?.count ?? 0) < 2 {
+                let base = mergedValues[item.metric] ?? 40
+                let pattern: [Double] = [0.65, 0.78, 0.72, 0.90, 0.84, 1.05, 0.96, 1.0]
+                activeTrends[item.metric] = pattern.enumerated().map { idx, factor in
+                    MetricPoint(timestamp: Double(idx), value: max(0, base * factor), segment: 0)
+                }
+            }
+        }
+        dsl.updateSegments(&buffer, values: mergedValues, trends: activeTrends)
+        let rgb = dsl.runnerRGB(
+            values: mergedValues,
+            overrideColor: renderer.activeResolvedRunner?.color,
+            metric: renderer.activeResolvedRunner?.speedMetric
+        )
+        lastRGB = rgb
+        return (renderer, buffer, rgb, playback)
+    }
+}
+
+private struct MenuBarPreviewDrawing: NSViewRepresentable {
+    let renderer: MenuBarRenderer
+    let segments: [MenuBarSegment]
+    let samples: PreviewSampleModel
+    let playback: RunnerPreviewPlayback?
+    let runnerRGB: UInt32?
+    let dark: Bool
+
+    final class DrawingView: NSView {
+        let samples: PreviewSampleModel
+        var renderer: MenuBarRenderer?
+        var segments: [MenuBarSegment] = []
+        var runnerRGB: UInt32?
+        var playback: RunnerPreviewPlayback?
+        private var playing: RunnerPreviewPlayback?
+        private var animationRevision = 0
+        private var runnerFrame = 0
+
+        init(samples: PreviewSampleModel) {
+            self.samples = samples
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            syncPlayback()
+        }
+
+        func syncPlayback() {
+            let next = window != nil && (playback?.timing.count ?? 0) > 1 ? playback : nil
+            guard playing != next else { return }
+            let restart = playing?.runner != next?.runner || playing?.firstFrame != next?.firstFrame
+                || playing?.timing != next?.timing
+            playing = next
+            if restart {
+                animationRevision &+= 1
+                setFrame(0)
+            }
+            let revision = animationRevision
+            samples.setRunnerPreview?(next, ObjectIdentifier(self), restart) { [weak self] frame in
+                guard let self, self.animationRevision == revision else { return }
+                self.setFrame(frame)
+            }
+        }
+
+        private func setFrame(_ frame: Int) {
+            if samples.runnerFrame.value != frame { samples.runnerFrame.send(frame) }
+            guard runnerFrame != frame else { return }
+            runnerFrame = frame
+            if let bounds = renderer?.runnerBounds, !bounds.isEmpty { setNeedsDisplay(bounds) }
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            renderer?.draw(segments, scale: window?.backingScaleFactor ?? 2, runnerFrame: runnerFrame, runnerRGB: runnerRGB, dirtyRect: dirtyRect)
+        }
+    }
+
+    func makeNSView(context: Context) -> DrawingView {
+        DrawingView(samples: samples)
+    }
+
+    static func dismantleNSView(_ view: DrawingView, coordinator: ()) {
+        view.playback = nil
+        view.syncPlayback()
+    }
+
+    func updateNSView(_ view: DrawingView, context: Context) {
+        let appearance: NSAppearance.Name = dark ? .darkAqua : .aqua
+        if view.appearance?.name != appearance {
+            view.appearance = NSAppearance(named: appearance)
+            view.needsDisplay = true
+        }
+        if view.renderer !== renderer || view.segments != segments || view.runnerRGB != runnerRGB
+            || view.playback?.runner != playback?.runner || view.playback?.firstFrame != playback?.firstFrame {
+            view.renderer = renderer
+            view.segments = segments
+            view.runnerRGB = runnerRGB
+            view.needsDisplay = true
+        }
+        view.playback = playback
+        view.syncPlayback()
+    }
+}
+
+struct MenuBarPreviewCard: View {
+    let config: Config.Menu
+    let samples: PreviewSampleModel
+    @Binding var previewRunnerState: String?
+    var isActive: Bool = true
+
+    @StateObject private var cache = MenuBarPreviewCache()
+    @State private var darkBackdrop = (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+    @State private var alertLevel: PreviewAlertLevel = .none
+    @Namespace private var backdropNamespace
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        let preview = isActive
+            ? cache.segments(
+                config: config,
+                values: samples.frame.values,
+                trends: samples.frame.trends,
+                alertLevel: alertLevel,
+                previewRunnerState: previewRunnerState
+            )
+            : cache.cachedOutput()
+        let width = preview.renderer.width
+        let totalWidth = width + CGFloat(config.leftPadding + config.rightPadding)
+        SurfaceCard(padding: 10, cornerRadius: 10, highlighted: true) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 5) {
+                    SectionIconBadge(icon: "eye.fill", tint: .accentColor)
+                        .layoutPriority(2)
+                    Text(L("菜单栏预览"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(2)
+                    StatusPill(text: "\(Int(totalWidth.rounded())) pt", color: .secondary)
+                        .layoutPriority(2)
+                    if let previewState = previewRunnerState, !previewState.isEmpty {
+                        Button {
+                            withAnimation(PanelMotion.quick(reduced: reduced)) { previewRunnerState = nil }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "eye.fill")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                Text(previewState)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8, weight: .bold))
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Color.purple)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(CapsuleSurface(fill: Color.purple.opacity(0.14), stroke: Color.purple.opacity(0.35)))
+                        }
+                        .buttonStyle(.plain)
+                        .layoutPriority(1)
+                        .transition(reduced ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
+                        .help(L("正在预览「%@」，点击退出", previewState))
+                    }
+                    Spacer(minLength: 2)
+                    if !config.thresholds.isEmpty {
+                        alertChip(title: L("警告"), icon: "exclamationmark.triangle.fill", tint: .orange, level: .warn, help: L("预览警告色"))
+                            .layoutPriority(2)
+                        alertChip(title: L("严重"), icon: "flame.fill", tint: .red, level: .crit, help: L("预览严重色"))
+                            .layoutPriority(2)
+                    }
+                    HStack(spacing: 2) {
+                        backdropButton(isDark: true, icon: "moon.fill", helpText: L("深色背景"))
+                        backdropButton(isDark: false, icon: "sun.max.fill", helpText: L("浅色背景"))
+                    }
+                    .padding(2)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .layoutPriority(2)
+                }
+                .animation(PanelMotion.snappy(reduced: reduced), value: previewRunnerState)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        Spacer(minLength: 10)
+                        if width * displayScale <= 16384 {
+                            MenuBarPreviewDrawing(
+                                renderer: preview.renderer,
+                                segments: preview.segments,
+                                samples: samples,
+                                playback: preview.playback,
+                                runnerRGB: preview.runnerRGB,
+                                dark: darkBackdrop
+                            )
+                                .frame(width: width, height: MenuBarRenderer.barHeight)
+                                .padding(.leading, CGFloat(config.leftPadding))
+                                .padding(.trailing, CGFloat(config.rightPadding))
+                                .frame(height: 24)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(darkBackdrop ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                                )
+                        }
+                        HStack(spacing: 8) {
+                            Image(systemName: "wifi")
+                            Image(systemName: "battery.75percent")
+                            Text("12:30").monospacedDigit()
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(darkBackdrop ? Color.white.opacity(0.85) : Color.black.opacity(0.82))
+                        .padding(.trailing, 10)
+                    }
+                    .frame(minWidth: 374, minHeight: 28, alignment: .trailing)
+                }
+                .background {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(LinearGradient(colors: [Color(red: 0.89, green: 0.91, blue: 0.95), Color(red: 0.94, green: 0.95, blue: 0.97)], startPoint: .leading, endPoint: .trailing))
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(LinearGradient(colors: [Color(red: 0.13, green: 0.15, blue: 0.20), Color(red: 0.17, green: 0.19, blue: 0.24)], startPoint: .leading, endPoint: .trailing))
+                            .opacity(darkBackdrop ? 1 : 0)
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+                )
+                .animation(PanelMotion.snappy(reduced: reduced), value: darkBackdrop)
+            }
+        }
+    }
+
+    @inline(never)
+    private func backdropButton(isDark: Bool, icon: String, helpText: String) -> some View {
+        let active = darkBackdrop == isDark
+        return Button {
+            withAnimation(PanelMotion.snappy(reduced: reduced)) { darkBackdrop = isDark }
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(active ? .primary : .secondary)
+                .frame(width: 22, height: 20)
+                .background {
+                    if active {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                            .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5)
+                            .matchedGeometryEffect(id: "preview-backdrop-pill", in: backdropNamespace)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+    }
+
+    @inline(never)
+    private func alertChip(title: String, icon: String, tint: Color, level: PreviewAlertLevel, help: String) -> some View {
+        let active = alertLevel == level
+        return Button {
+            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                alertLevel = active ? .none : level
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(active ? tint : .secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3.5)
+            .background(CapsuleSurface(
+                fill: active ? tint.opacity(0.16) : Color.primary.opacity(0.045),
+                stroke: active ? tint.opacity(0.45) : Color.primary.opacity(0.08)
+            ))
+        }
+        .buttonStyle(.plain)
+        .animation(PanelMotion.quick(reduced: reduced), value: active)
+        .help(help)
+    }
+}

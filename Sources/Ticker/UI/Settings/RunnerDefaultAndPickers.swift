@@ -1,0 +1,431 @@
+import SwiftUI
+
+extension RunnerSettingsSection {
+    // MARK: - Primary Runner Card (Icon + Playback Speed)
+
+    var defaultFallbackCard: some View {
+        let iconDesc = iconSummary(style: store.style, path: store.customPath, animation: store.defaultAnimation.isEmpty ? nil : store.defaultAnimation)
+        let speedDesc = store.isBaseFixedSpeed
+            ? L("固定 %@ fps", cleanFps(store.baseFixedFps))
+            : L("随 %@ 变速", MetricFormat.label(store.metric).caption)
+        let subtitle = "\(iconDesc) · \(speedDesc)"
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                    expandedStateID = nil
+                    defaultExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    iconBadge(
+                        style: store.style,
+                        path: store.customPath,
+                        animation: store.defaultAnimation.isEmpty ? nil : store.defaultAnimation,
+                        template: store.templateOverride,
+                        playing: true
+                    )
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(L("主图标"))
+                                .font(.system(size: 12, weight: .semibold))
+                            StatusPill(text: L("平时"), color: .accentColor)
+                        }
+                        Text(subtitle)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(defaultExpanded ? Color.accentColor : Color.secondary)
+                        .rotationEffect(.degrees(defaultExpanded ? 90 : 0))
+                        .frame(width: 18, height: 22)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            StagedDisclosure(isExpanded: defaultExpanded) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Divider().opacity(0.45).padding(.horizontal, 9)
+                    defaultDrawer
+                        .padding(10)
+                        .background(
+                            UnevenRoundedRectangle(
+                                topLeadingRadius: 0, bottomLeadingRadius: 9,
+                                bottomTrailingRadius: 9, topTrailingRadius: 0,
+                                style: .continuous
+                            )
+                            .fill(Color.primary.opacity(0.025))
+                        )
+                }
+            }
+        }
+        .cardSurface(
+            radius: 9,
+            fill: defaultExpanded ? Color(nsColor: .controlBackgroundColor).opacity(0.95) : Color.accentColor.opacity(0.045),
+            stroke: defaultExpanded ? Color.accentColor.opacity(0.48) : Color.accentColor.opacity(0.22),
+            lineWidth: 0.9
+        )
+    }
+
+    private var defaultDrawer: some View {
+        let isCustom = store.style == RunnerStyle.custom.rawValue
+        let pack = store.basePetPack
+        let scale = MenuBarRunner.metricScale(for: store.metric)
+        let isFixedSpeed = store.isBaseFixedSpeed
+        let currentAsset = store.customPath.flatMap { p in library.first(where: { $0.storedPath == p }) }
+        let monochromeFallback = currentAsset?.isMonochrome
+            ?? MenuBarRunner.cachedCustom(path: store.customPath, animation: store.defaultAnimation, thumbnailOnly: true)?.isMonochrome
+
+        return VStack(alignment: .leading, spacing: 10) {
+            editorGroup(title: L("图标与素材"), icon: "face.smiling") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ChoiceChipStrip(
+                        choices: [("builtin", L("内置图标")), ("asset", L("素材 / 宠物包"))],
+                        selection: Binding(
+                            get: { isCustom ? "asset" : "builtin" },
+                            set: { picked in
+                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                    if picked == "builtin" {
+                                        if store.style == RunnerStyle.custom.rawValue { store.setBaseStyle(RunnerStyle.cat.rawValue) }
+                                    } else {
+                                        store.setBaseStyle(RunnerStyle.custom.rawValue)
+                                        if store.customPath == nil, let first = library.first {
+                                            store.setBaseAsset(first.storedPath, template: first.isMonochrome)
+                                        }
+                                    }
+                                }
+                            }
+                        ),
+                        compact: true
+                    )
+
+                    if !isCustom {
+                        builtinStyleTiles(selected: store.style) { store.setBaseStyle($0) }
+                    } else {
+                        visualAssetPicker(
+                            selectedPath: store.customPath,
+                            onSelect: { store.setBaseAsset($0.storedPath, template: $0.isMonochrome) },
+                            onImport: { openImportPanel(forStateIndex: nil) }
+                        )
+                        if let pack {
+                            petActionSelector(
+                                pack: pack,
+                                selected: store.defaultAnimation,
+                                onSelect: { store.setBaseAnimation($0) }
+                            )
+                        }
+                        if pack == nil || store.templateOverride != nil || monochromeFallback == true,
+                           let mono = monochromeFallback {
+                            SwitchRow(
+                                title: L("自适应单色模板"),
+                                detail: L("单色剪影随深浅色与告警色自动着色"),
+                                isOn: Binding(
+                                    get: { store.templateOverride ?? mono },
+                                    set: { store.setBaseTemplate($0) }
+                                ),
+                                mini: true
+                            )
+                        }
+                    }
+                }
+            }
+
+            editorGroup(title: L("播放速度"), icon: "speedometer") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ChoiceChipStrip(
+                        choices: [("metric", L("随指标变速")), ("fixed", L("固定速度"))],
+                        selection: Binding(
+                            get: { isFixedSpeed ? "fixed" : "metric" },
+                            set: { mode in
+                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                    if mode == "fixed" {
+                                        store.setBaseFixedSpeed(store.baseFixedFps)
+                                    } else {
+                                        store.setBaseVariableSpeed()
+                                    }
+                                }
+                            }
+                        ),
+                        compact: true,
+                        animate: true
+                    )
+
+                    if isFixedSpeed {
+                        let fpsBinding = Binding<Double>(
+                            get: { store.baseFixedFps },
+                            set: { store.setBaseFixedSpeed($0) }
+                        )
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                SmoothSlider(value: fpsBinding, range: 0.5...15, step: 0.5)
+                                Text("\(cleanFps(fpsBinding.wrappedValue)) fps")
+                                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                    .frame(width: 48, alignment: .trailing)
+                            }
+                            Text(L("恒定速度循环播放，不随系统负载变化"))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        metricSpeedFields(
+                            selection: Binding(get: { store.metric }, set: { store.setBaseMetric($0) }), scale: scale
+                        ) { key, uiScale in
+                            baseNumBinding("menubar.runner.\(key)", uiScale: uiScale)
+                        }
+                        SwitchRow(
+                            title: L("低于起步时暂停"),
+                            detail: L("低于起步阈值时静止待命，减少空闲唤醒"),
+                            isOn: Binding(get: { store.pauseBelowMin }, set: { store.setBasePauseBelowMin($0) }),
+                            mini: true
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+
+    // MARK: - Shared Visual Building Blocks
+
+    func editorGroup<Content: View>(title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            content()
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(radius: 7.5, fill: Color(nsColor: .controlBackgroundColor).opacity(0.64), stroke: Color.primary.opacity(0.08))
+    }
+
+    @inline(never)
+    func builtinStyleTiles(selected: String, onSelect: @escaping (String) -> Void) -> some View {
+        let builtins = RunnerStyle.allCases.filter { $0 != .custom }
+        return HStack(spacing: 5) {
+            ForEach(builtins) { item in
+                let active = selected == item.rawValue
+                Button {
+                    withAnimation(PanelMotion.quick(reduced: reduced)) { onSelect(item.rawValue) }
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: item.symbol)
+                            .font(.system(size: 13))
+                            .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                        Text(item.title)
+                            .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                            .foregroundStyle(active ? .primary : .secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .cardSurface(
+                        radius: 8,
+                        fill: active ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04),
+                        stroke: active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
+                        lineWidth: active ? 1.25 : 0.75
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @inline(never)
+    func visualAssetPicker(
+        selectedPath: String?,
+        onSelect: @escaping (MenuBarRunner.LibraryEntry) -> Void,
+        onImport: @escaping () -> Void
+    ) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(library) { item in
+                    let active = selectedPath == item.storedPath
+                    Button {
+                        withAnimation(PanelMotion.quick(reduced: reduced)) { onSelect(item) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            RunnerAssetThumb(image: item.thumb, template: item.isMonochrome)
+                                .frame(width: 20, height: 18)
+                            VStack(alignment: .leading, spacing: 0.5) {
+                                Text(item.displayName)
+                                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                                    .lineLimit(1)
+                                if item.isPetPack {
+                                    Text(L("宠物包"))
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(active ? Color.purple : .secondary)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .cardSurface(
+                            radius: 7,
+                            fill: active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.045),
+                            stroke: active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
+                            lineWidth: active ? 1.1 : 0.6
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button(action: onImport) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(L("导入…"))
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .cardSurface(
+                        radius: 7,
+                        fill: Color.accentColor.opacity(0.08),
+                        stroke: Color.accentColor.opacity(0.32),
+                        lineWidth: 0.8
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @inline(never)
+    func petActionSelector(pack: PetPackManifest, selected: String, onSelect: @escaping (String) -> Void) -> some View {
+        let states = PetPack.orderedStates(in: pack)
+        let extraAnims = PetPack.orderedAnimations(in: pack).filter { !states.contains($0) }
+        let quickStates = Array(states.prefix(7))
+        let overflowStates = Array(states.dropFirst(7))
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Text(L("宠物动作"))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                if !selected.isEmpty {
+                    StatusPill(text: selected, color: .purple)
+                }
+                Spacer(minLength: 0)
+                if !overflowStates.isEmpty || !extraAnims.isEmpty {
+                    Picker(L("更多动作"), selection: Binding(
+                        get: { selected },
+                        set: { onSelect($0) }
+                    )) {
+                        Text(L("默认 (idle)")).tag("")
+                        let nonIdleStates = states.filter { $0 != "idle" }
+                        if !nonIdleStates.isEmpty {
+                            Divider()
+                            ForEach(nonIdleStates, id: \.self) { st in
+                                let lbl = PetPack.stateLabel(st)
+                                Text(lbl == st ? st : "\(lbl) (\(st))").tag(st)
+                            }
+                        }
+                        if !extraAnims.isEmpty {
+                            Divider()
+                            ForEach(extraAnims, id: \.self) { anim in
+                                let lbl = PetPack.stateLabel(anim)
+                                Text(lbl == anim ? anim : "\(lbl) (\(anim))").tag(anim)
+                            }
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 145)
+                }
+            }
+
+            FlowChipRow(spacing: 4) {
+                ForEach(quickStates, id: \.self) { st in
+                    let isSelected = (selected.isEmpty && st == "idle") || selected == st
+                    let title = PetPack.stateLabel(st)
+                    FilterChipButton(title: title, active: isSelected, compact: true) {
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            onSelect(st == "idle" ? "" : st)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @inline(never)
+    func iconBadge(style: String, path: String?, animation: String?, template: Bool?, playing: Bool = false) -> some View {
+        AsyncRunnerIconBadge(
+            style: style,
+            path: path,
+            animation: animation,
+            template: template,
+            playing: playing,
+            frameUpdates: previewSamples.runnerFrame
+        )
+    }
+
+    @inline(never)
+    @ViewBuilder
+    func metricSpeedFields(
+        selection: Binding<String>, scale: RunnerMetricScale,
+        numberBinding: (String, Double) -> Binding<String>
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(L("指标")).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
+            CategorizedMetricPicker(label: L("绑定指标"), selection: selection, includeCores: true)
+                .labelsHidden()
+            Spacer(minLength: 0)
+        }
+        dualNumberRow(
+            title: L("阈值"), lowLabel: L("起步"), highLabel: L("满速"),
+            lowText: numberBinding("minValue", scale.uiScale),
+            highText: numberBinding("maxValue", scale.uiScale),
+            lowPlaceholder: formatScaled(scale.defaultMin, uiScale: scale.uiScale),
+            highPlaceholder: formatScaled(scale.defaultMax, uiScale: scale.uiScale),
+            unit: scale.uiUnit
+        )
+        dualNumberRow(
+            title: L("速度"), lowLabel: L("最慢"), highLabel: L("最快"),
+            lowText: numberBinding("minSpeed", 1),
+            highText: numberBinding("maxSpeed", 1),
+            lowPlaceholder: cleanFps(MenuBarRunner.defaultMinSpeed),
+            highPlaceholder: cleanFps(MenuBarRunner.defaultMaxSpeed),
+            unit: "fps"
+        )
+    }
+
+    @inline(never)
+    private func dualNumberRow(
+        title: String, lowLabel: String, highLabel: String,
+        lowText: Binding<String>, highText: Binding<String>,
+        lowPlaceholder: String, highPlaceholder: String, unit: String
+    ) -> some View {
+        HStack(spacing: 5) {
+            Text(title).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
+            Text(lowLabel).font(.system(size: 10.5)).foregroundStyle(.tertiary)
+            TextField(lowPlaceholder, text: lowText)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 48)
+                .monospacedDigit()
+            Text("–").foregroundStyle(.tertiary)
+            Text(highLabel).font(.system(size: 10.5)).foregroundStyle(.tertiary)
+            TextField(highPlaceholder, text: highText)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 48)
+                .monospacedDigit()
+            if !unit.isEmpty {
+                Text(unit).font(.caption2).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+}

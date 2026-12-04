@@ -1,5 +1,6 @@
 import Combine
 import AppKit
+import Observation
 import SwiftUI
 
 enum PanelPage: String, CaseIterable, Identifiable {
@@ -47,10 +48,11 @@ enum PanelPage: String, CaseIterable, Identifiable {
     }
 }
 
-@MainActor
-final class PreviewSampleModel: ObservableObject {
-    @Published var frame: (values: [String: Double], trends: [String: [MetricPoint]]) = ([:], [:])
+@MainActor @Observable
+final class PreviewSampleModel {
+    var frame: (values: [String: Double], trends: [String: [MetricPoint]]) = ([:], [:])
     let runnerFrame = CurrentValueSubject<Int, Never>(0)
+    @ObservationIgnored var setRunnerPreview: ((RunnerPreviewPlayback?, ObjectIdentifier, Bool, @escaping (Int) -> Void) -> Void)?
 }
 
 @MainActor
@@ -61,16 +63,21 @@ final class PanelShellModel: ObservableObject {
     @Published var keyboardTriggered = false
     @Published var historyOriginMetric: String?
     @Published var width: CGFloat = Config.Panel().width
+    @Published var height: CGFloat = Config.Panel().height
     @Published var cards: [String] = Config.Panel().cards
+    @Published var hiddenMetrics: Set<String> = []
     @Published var screenSize: CGSize = CGSize(width: 1280, height: 800)
     @Published var issue: String?
+    @Published var colorScheme: ColorScheme = StatusItem.isDarkTheme("system") ? .dark : .light
 
     /// All four pages share one unified size so switching tabs NEVER triggers
     /// NSPopover window resizing, backdrop blur reallocation, or content reflow.
     var preferredSize: CGSize {
         let minWidth: CGFloat = 420
+        let minHeight: CGFloat = 360
         let w = min(max(minWidth, width), max(minWidth, screenSize.width - 28))
-        let h = min(540, max(360, screenSize.height - 44))
+        let maxHeight = max(minHeight, screenSize.height - 44)
+        let h = min(max(minHeight, height), maxHeight)
         return CGSize(width: w, height: h)
     }
 }
@@ -90,6 +97,7 @@ private struct PanelShellView: View {
     let onReturnFromHistory: () -> Void
     let onReleasePage: (PanelPage) -> Void
     let onRecordingHotkey: (Bool) -> Void
+    let onPreviewTheme: (String) -> Void
     let onClearHistoryCache: () async throws -> Void
     let onSaved: () -> Void
 
@@ -97,8 +105,10 @@ private struct PanelShellView: View {
     @State private var hoveredTab: PanelPage?
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isLight = shell.colorScheme == .light
         VStack(spacing: 0) {
             headerBar
             Divider().opacity(0.6)
@@ -116,6 +126,9 @@ private struct PanelShellView: View {
         }
         .id(l10n.revision)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(isLight ? 0.42 : 0.22))
+        .environment(\.colorScheme, shell.colorScheme)
+        .preferredColorScheme(shell.colorScheme)
         .focusEffectDisabled()
     }
 
@@ -220,6 +233,7 @@ private struct PanelShellView: View {
             return AnyView(MetricsPanel(
                 model: metrics,
                 cards: shell.cards,
+                hiddenMetrics: shell.hiddenMetrics,
                 matchedMetric: shell.historyOriginMetric,
                 metricNamespace: tabNamespace,
                 onInspectMetric: onOpenHistoryMetric,
@@ -245,6 +259,7 @@ private struct PanelShellView: View {
                 draft: settings,
                 previewSamples: previewSamples,
                 onRecordingHotkey: onRecordingHotkey,
+                onPreviewTheme: onPreviewTheme,
                 onClearHistoryCache: onClearHistoryCache,
                 onSaved: onSaved
             ))
@@ -261,7 +276,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         super.init()
         metrics.onCollapsedChange = { [weak self] in
             guard let self else { return }
-            self.onOverviewTrendKeys?(self.metrics.activeTrendKeys(for: self.shell.cards))
+            self.onOverviewTrendKeys?(self.metrics.activeTrendKeys(for: self.shell.cards, hiddenMetrics: self.shell.hiddenMetrics))
         }
     }
 
@@ -300,26 +315,30 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }()
     private var host: NSHostingController<PanelShellView>?
 
-    private var runnerEnabled = false
     private var defaultActivitySubPage: ActivitySubPage = .ports
+    private var activeTheme = "system"
 
     func configure(_ config: Config, issue: String?) {
-        runnerEnabled = config.menubar.runner.enabled
         defaultActivitySubPage = ActivitySubPage(rawValue: config.ports.defaultSubPage) ?? .ports
+        activeTheme = config.theme
         let supported = Set(Config.Panel().cards + ["swap"])
         var seen = Set<String>()
         let selection = config.panel.cards.filter {
             supported.contains($0) && !config.panel.hiddenCards.contains($0) && seen.insert($0).inserted
         }
         shell.width = config.panel.width
+        shell.height = config.panel.height
         shell.cards = selection
-        onOverviewTrendKeys?(metrics.activeTrendKeys(for: selection))
+        shell.hiddenMetrics = Set(config.panel.hiddenMetrics)
+        let nextScheme: ColorScheme = StatusItem.isDarkTheme(config.theme) ? .dark : .light
+        let nextAppearance = StatusItem.resolvedThemeAppearance(for: config.theme)
+        onOverviewTrendKeys?(metrics.activeTrendKeys(for: selection, hiddenMetrics: shell.hiddenMetrics))
         closeOnClickOutside = config.panel.closeOnClickOutside
         autoCloseIdleSeconds = config.panel.autoCloseIdleSeconds
         popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
-        // A status-item popover follows its anchor by default. Apply the app override
-        // at the popover so AppKit and the hosted SwiftUI content inherit it together.
-        popover.appearance = NSApp.appearance
+        // Apply Ticker's explicit theme appearance with a smooth crossfade when already visible,
+        // and never inherit a dark menu bar wallpaper when Light or System Light mode is active.
+        applyThemeAppearance(nextAppearance, colorScheme: nextScheme)
         history.configure(HistoryWindows.bounded(config.panel.curveWindow))
         ports.configure(config.ports)
         processes.configure(config.ports)
@@ -329,6 +348,61 @@ final class PanelController: NSObject, NSPopoverDelegate {
             updatePopoverSize(animated: true)
             updateIdleMonitor()
             updateOutsideCloseMonitors()
+        }
+    }
+
+    func refreshSystemTheme() {
+        guard activeTheme == "system" else { return }
+        let scheme: ColorScheme = StatusItem.isDarkTheme("system") ? .dark : .light
+        applyThemeAppearance(StatusItem.resolvedThemeAppearance(for: "system"), colorScheme: scheme)
+    }
+
+    private func applyThemeAppearance(_ next: NSAppearance?, colorScheme: ColorScheme) {
+        let previousName = popover.appearance?.bestMatch(from: [.darkAqua, .aqua])
+        let nextName = next?.bestMatch(from: [.darkAqua, .aqua])
+        guard popover.isShown, previousName != nextName,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let contentView = popover.contentViewController?.view.window?.contentView,
+              let rep = contentView.bitmapImageRepForCachingDisplay(in: contentView.bounds) else {
+            popover.appearance = next
+            host?.view.appearance = next
+            shell.colorScheme = colorScheme
+            return
+        }
+        contentView.cacheDisplay(in: contentView.bounds, to: rep)
+        guard let snapshot = rep.cgImage else {
+            popover.appearance = next
+            host?.view.appearance = next
+            shell.colorScheme = colorScheme
+            return
+        }
+        contentView.wantsLayer = true
+        let overlay = CALayer()
+        overlay.frame = contentView.bounds
+        overlay.contents = snapshot
+        overlay.contentsGravity = .resize
+        overlay.zPosition = 1000
+        overlay.opacity = 1
+        contentView.layer?.addSublayer(overlay)
+
+        popover.appearance = next
+        host?.view.appearance = next
+        shell.colorScheme = colorScheme
+        contentView.layoutSubtreeIfNeeded()
+
+        DispatchQueue.main.async {
+            CATransaction.begin()
+            CATransaction.setCompletionBlock {
+                overlay.removeFromSuperlayer()
+            }
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1.0
+            fade.toValue = 0.0
+            fade.duration = 0.28
+            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
+            overlay.opacity = 0
+            overlay.add(fade, forKey: "themeCrossfade")
+            CATransaction.commit()
         }
     }
 
@@ -420,14 +494,6 @@ final class PanelController: NSObject, NSPopoverDelegate {
     func updateLivePreview(values: [String: Double], trends: [String: [MetricPoint]], force: Bool = false) {
         guard force || showing(.settings) else { return }
         previewSamples.frame = (values, trends)
-        if !force && !runnerEnabled {
-            previewSamples.runnerFrame.send((previewSamples.runnerFrame.value + 1) % 60)
-        }
-    }
-
-    func updateRunnerFrame(_ frame: Int) {
-        guard showing(.settings) else { return }
-        previewSamples.runnerFrame.send(frame)
     }
 
     func showing(_ target: PanelPage) -> Bool { popover.isShown && shell.page == target }
@@ -449,6 +515,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
         if let screen = button.window?.screen { shell.screenSize = screen.visibleFrame.size }
         activatePage(shell.page, activity: activity)
         ensureHost()
+        let showTheme = settings.dirty ? (settings.values["theme"] as? String ?? activeTheme) : activeTheme
+        shell.colorScheme = StatusItem.isDarkTheme(showTheme) ? .dark : .light
+        let showAppearance = StatusItem.resolvedThemeAppearance(for: showTheme)
+        popover.appearance = showAppearance
+        host?.view.appearance = showAppearance
         popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
         popover.contentSize = shell.preferredSize
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -504,6 +575,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 guard let self, self.isRecordingHotkey != recording else { return }
                 self.isRecordingHotkey = recording
                 self.onRecordingHotkey?()
+            },
+            onPreviewTheme: { [weak self] theme in
+                guard let self else { return }
+                let scheme: ColorScheme = StatusItem.isDarkTheme(theme) ? .dark : .light
+                self.applyThemeAppearance(StatusItem.resolvedThemeAppearance(for: theme), colorScheme: scheme)
             },
             onClearHistoryCache: onClearHistoryCache,
             onSaved: { [weak self] in self?.onSaved?() }
@@ -580,6 +656,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         case .settings:
             settings.releaseSavedValues()
             previewSamples.frame = ([:], [:])
+            MenuBarRunner.trimCache()
         }
     }
 

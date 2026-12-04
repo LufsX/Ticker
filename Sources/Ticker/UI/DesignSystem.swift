@@ -61,7 +61,7 @@ enum TickerMeta {
         case "thermal": return CardMeta(id: id, title: L("温度与功耗"), subtitle: L("芯片各传感器温度与总计算功耗"), icon: "thermometer.medium", tint: .orange)
         case "fan": return CardMeta(id: id, title: L("风扇"), subtitle: L("转速与目标值（无风扇机型自动隐藏）"), icon: "fan", tint: .mint)
         case "disk": return CardMeta(id: id, title: L("磁盘"), subtitle: L("可用容量（含可释放）与读写速率"), icon: "internaldrive", tint: .gray)
-        case "battery": return CardMeta(id: id, title: L("电池"), subtitle: L("电量百分比与充放电功率"), icon: "battery.75percent", tint: .green)
+        case "battery": return CardMeta(id: id, title: L("电池"), subtitle: L("电量、输入功率、整机功耗与健康度"), icon: "battery.75percent", tint: .green)
         case "bluetooth": return CardMeta(id: id, title: L("蓝牙外设"), subtitle: L("已连接蓝牙设备的电量（无设备时自动隐藏）"), icon: "dot.radiowaves.left.and.right", tint: .blue)
         default: return CardMeta(id: id, title: id, subtitle: "", icon: "square.grid.2x2", tint: .accentColor)
         }
@@ -89,7 +89,7 @@ enum TickerMeta {
             MetricGroup(id: "disk", title: L("磁盘"), icon: "internaldrive",
                         keys: keys("disk.free disk.physicalFree disk.purgeable disk.total disk.io disk.read disk.write")),
             MetricGroup(id: "battery", title: L("电池"), icon: "battery.75percent",
-                        keys: keys("battery.pct battery.watt battery.adapter battery.state battery.health battery.cycles battery.temp battery.time battery.maxCap battery.designCap")),
+                        keys: keys("battery.pct battery.inputPower battery.inputVoltage battery.inputCurrent battery.systemLoad battery.watt battery.adapter battery.state battery.health battery.cycles battery.temp battery.time battery.maxCap battery.designCap")),
             MetricGroup(id: "fan", title: L("风扇"), icon: "fan",
                         keys: keys("fan.rpm fan.target fan.min fan.max")),
         ]
@@ -276,12 +276,18 @@ struct CapsuleSurface: View {
 struct SegmentSurface: View {
     let radius: CGFloat
     var selected = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isLight = colorScheme == .light
         RoundedCardSurface(
             radius: radius,
-            fill: selected ? Color(nsColor: .controlBackgroundColor) : Color.primary.opacity(0.055),
-            stroke: Color.primary.opacity(selected ? 0.09 : 0.06),
+            fill: selected
+                ? Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.88 : 0.85)
+                : (isLight ? Color.black.opacity(0.06) : Color.primary.opacity(0.055)),
+            stroke: isLight
+                ? Color.black.opacity(selected ? 0.11 : 0.07)
+                : Color.primary.opacity(selected ? 0.10 : 0.06),
             lineWidth: 0.5
         )
     }
@@ -306,6 +312,7 @@ struct SurfaceCard: View {
     let cornerRadius: CGFloat
     let highlighted: Bool
     let content: AnyView
+    @Environment(\.colorScheme) private var colorScheme
 
     init<Content: View>(
         padding: CGFloat = 10,
@@ -320,15 +327,17 @@ struct SurfaceCard: View {
     }
 
     var body: some View {
+        let isLight = colorScheme == .light
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.72))
-                    .shadow(color: .black.opacity(0.035), radius: 2, y: 1)
+                shape.fill(Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.76 : 0.62))
+                    .shadow(color: .black.opacity(isLight ? 0.045 : 0.035), radius: 2, y: 1)
                     .overlay(shape.strokeBorder(
-                        highlighted ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.09),
+                        highlighted ? Color.accentColor.opacity(0.46)
+                            : (isLight ? Color.black.opacity(0.09) : Color.white.opacity(0.09)),
                         lineWidth: highlighted ? 1 : 0.75
                     ))
             )

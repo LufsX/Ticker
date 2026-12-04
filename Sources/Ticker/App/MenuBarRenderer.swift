@@ -64,8 +64,16 @@ final class MenuBarRenderer {
     private let separator: String, gap: CGFloat, labelFont: NSFont
     private let runnerConfig: Config.Menu.Runner?
     private let runnerPosition: RunnerPosition
+    private let runnerSlotWidth: CGFloat
+    private var resolvedRunner: ResolvedRunner?
     private var runnerAsset: MenuBarRunner.CustomAsset?
-    private var runnerWidth: CGFloat { runnerAsset?.width ?? MenuBarRunner.width }
+    private var activeRunnerWidth: CGFloat {
+        if resolvedRunner?.style == RunnerStyle.custom.rawValue, let asset = runnerAsset {
+            return asset.width
+        }
+        return MenuBarRunner.width
+    }
+    private var runnerWidth: CGFloat { runnerSlotWidth }
     private let runnerGap: CGFloat = 4
     private let metricsWidth: CGFloat
     var width: CGFloat {
@@ -186,7 +194,7 @@ final class MenuBarRenderer {
             switch graph {
             case .none: graphW = 0
             case .sparkline: graphW = CGFloat((item.sparkWidth ?? 24).rounded())
-            case .bar: graphW = 7
+            case .bar: graphW = 8
             case .ring: graphW = paired ? 11 : (captioned ? 13 : 15)
             }
             return Row(index: i, font: font, sampleWidth: w, graph: graph, graphWidth: graphW, stacked: itemStacked)
@@ -196,7 +204,8 @@ final class MenuBarRenderer {
             let metric = items[i].metric
             let itemStacked = items[i].resolvedStacked(defaultLayout: config.layout)
             let nextStacked = i + 1 < items.count ? items[i+1].resolvedStacked(defaultLayout: config.layout) : false
-            let pair = itemStacked && nextStacked && MetricFormat.isNetworkRate(metric) && i + 1 < items.count
+            let allowPair = (items[i].pairNetwork ?? true) && (i + 1 < items.count ? (items[i+1].pairNetwork ?? true) : true)
+            let pair = allowPair && itemStacked && nextStacked && MetricFormat.isNetworkRate(metric) && i + 1 < items.count
                 && MetricFormat.isNetworkRate(items[i+1].metric) && items[i+1].metric != metric
                 && (items[i].label ?? "").isEmpty && (items[i+1].label ?? "").isEmpty
             let caption = itemStacked && !pair ? (items[i].label ?? MetricFormat.label(metric).caption) : ""
@@ -215,18 +224,41 @@ final class MenuBarRenderer {
         columns = layout
         runnerConfig = config.runner.enabled ? config.runner : nil
         runnerPosition = RunnerPosition(rawValue: config.runner.position) ?? .leading
-        runnerAsset = config.runner.enabled && config.runner.style == RunnerStyle.custom.rawValue
-            ? MenuBarRunner.loadCustom(path: config.runner.customPath) : nil
+        runnerSlotWidth = config.runner.enabled ? MenuBarRunner.slotWidth(for: config.runner) : MenuBarRunner.width
+        let initialResolved = config.runner.enabled
+            ? RunnerStateEvaluator.resolvePinned(config: config.runner, stateName: config.runner.activeState)
+            : nil
+        resolvedRunner = initialResolved
+        runnerAsset = initialResolved.flatMap {
+            $0.style == RunnerStyle.custom.rawValue
+                ? MenuBarRunner.loadCustom(path: $0.customPath, animation: $0.animation)
+                : nil
+        }
         metricsWidth = layout.reduce(0) { $0 + $1.width } + CGFloat(max(0, layout.count - 1)) * gap
     }
 
     var activeRunnerConfig: Config.Menu.Runner? { runnerConfig }
+    var activeResolvedRunner: ResolvedRunner? { resolvedRunner }
     var activeRunnerAsset: MenuBarRunner.CustomAsset? { runnerAsset }
 
     @discardableResult
+    func setResolvedRunner(_ next: ResolvedRunner?) -> Bool {
+        guard runnerConfig != nil else { return false }
+        let target = next ?? runnerConfig.map { ResolvedRunner.base(from: $0) }
+        guard resolvedRunner != target else { return false }
+        resolvedRunner = target
+        runnerAsset = target.flatMap {
+            $0.style == RunnerStyle.custom.rawValue
+                ? MenuBarRunner.loadCustom(path: $0.customPath, animation: $0.animation)
+                : nil
+        }
+        return true
+    }
+
+    @discardableResult
     func refreshCustomAsset() -> Bool {
-        guard let runnerConfig, runnerConfig.style == RunnerStyle.custom.rawValue else { return false }
-        let asset = MenuBarRunner.loadCustom(path: runnerConfig.customPath)
+        guard let resolved = resolvedRunner, resolved.style == RunnerStyle.custom.rawValue else { return false }
+        let asset = MenuBarRunner.loadCustom(path: resolved.customPath, animation: resolved.animation)
         guard asset?.frames.first !== runnerAsset?.frames.first else { return false }
         runnerAsset = asset
         return true
@@ -234,16 +266,61 @@ final class MenuBarRenderer {
 
     var runnerBounds: CGRect {
         guard runnerConfig != nil else { return .zero }
-        return CGRect(x: runnerPosition == .leading ? 0 : width - runnerWidth, y: 2,
-                      width: runnerWidth, height: MenuBarRunner.height)
+        return CGRect(x: runnerPosition == .leading ? 0 : width - runnerWidth, y: 0,
+                      width: runnerWidth, height: Self.barHeight)
+    }
+
+    /// Horizontally centered sprite rect inside the fixed `runnerBounds` slot so switching
+    /// between different states or packs never shifts menu bar text.
+    var activeRunnerDrawBounds: CGRect {
+        let slot = runnerBounds
+        guard !slot.isEmpty else { return .zero }
+        let hasCustom = resolvedRunner?.style == RunnerStyle.custom.rawValue && runnerAsset != nil
+        let spriteW = min(slot.width, activeRunnerWidth)
+        let spriteH = hasCustom ? MenuBarRunner.customHeight : MenuBarRunner.height
+        let x = slot.minX + ((slot.width - spriteW) * 0.5).rounded()
+        let y = ((Self.barHeight - spriteH) * 0.5).rounded()
+        return CGRect(x: x, y: y, width: spriteW, height: spriteH)
+    }
+
+    private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    private static func cgColor(_ rgb: UInt32, alpha: CGFloat = 1) -> CGColor {
+        CGColor(srgbRed: CGFloat(rgb >> 16) / 255,
+                green: CGFloat((rgb >> 8) & 255) / 255,
+                blue: CGFloat(rgb & 255) / 255,
+                alpha: alpha)
+    }
+
+    private static func interpolatedColor(palette: [UInt32], fraction: CGFloat, alpha: CGFloat = 1) -> CGColor {
+        guard palette.count == 3 else {
+            return cgColor(palette.first ?? 0x34C759, alpha: alpha)
+        }
+        let t = min(1, max(0, fraction))
+        let a: UInt32
+        let b: UInt32
+        let u: CGFloat
+        if t < 0.5 {
+            a = palette[0]; b = palette[1]; u = t * 2
+        } else {
+            a = palette[1]; b = palette[2]; u = (t - 0.5) * 2
+        }
+        let r = CGFloat(a >> 16) + (CGFloat(b >> 16) - CGFloat(a >> 16)) * u
+        let g = CGFloat((a >> 8) & 255) + (CGFloat((b >> 8) & 255) - CGFloat((a >> 8) & 255)) * u
+        let bl = CGFloat(a & 255) + (CGFloat(b & 255) - CGFloat(a & 255)) * u
+        return CGColor(srgbRed: r / 255, green: g / 255, blue: bl / 255, alpha: alpha)
+    }
+
+    private static func makeGradient(palette: [UInt32], alpha: CGFloat = 1) -> CGGradient? {
+        guard palette.count == 3 else { return nil }
+        let colors = [cgColor(palette[0], alpha: alpha), cgColor(palette[1], alpha: alpha), cgColor(palette[2], alpha: alpha)] as CFArray
+        let locs: [CGFloat] = [0, 0.5, 1]
+        return CGGradient(colorsSpace: srgbSpace, colors: colors, locations: locs)
     }
 
     private static func setFillRGB(_ rgb: UInt32?, in context: CGContext, alpha: CGFloat = 1) {
         if let rgb {
-            context.setFillColor(CGColor(srgbRed: CGFloat(rgb >> 16) / 255,
-                                         green: CGFloat((rgb >> 8) & 255) / 255,
-                                         blue: CGFloat(rgb & 255) / 255,
-                                         alpha: alpha))
+            context.setFillColor(cgColor(rgb, alpha: alpha))
         } else {
             (alpha < 1 ? NSColor.labelColor.withAlphaComponent(alpha) : NSColor.labelColor).setFill()
         }
@@ -251,10 +328,7 @@ final class MenuBarRenderer {
 
     private static func setStrokeRGB(_ rgb: UInt32?, in context: CGContext, alpha: CGFloat = 1) {
         if let rgb {
-            context.setStrokeColor(CGColor(srgbRed: CGFloat(rgb >> 16) / 255,
-                                           green: CGFloat((rgb >> 8) & 255) / 255,
-                                           blue: CGFloat(rgb & 255) / 255,
-                                           alpha: alpha))
+            context.setStrokeColor(cgColor(rgb, alpha: alpha))
         } else {
             (alpha < 1 ? NSColor.labelColor.withAlphaComponent(alpha) : NSColor.labelColor).setStroke()
         }
@@ -264,11 +338,12 @@ final class MenuBarRenderer {
               dirtyRect: CGRect? = nil, includeRunner: Bool = true) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let bounds = runnerBounds
-        if includeRunner, let runner = runnerConfig, dirtyRect?.intersects(bounds) != false {
+        if includeRunner, let resolved = resolvedRunner, dirtyRect?.intersects(bounds) != false {
             let color = runnerRGB.map {
                 NSColor(srgbRed: CGFloat($0 >> 16) / 255, green: CGFloat(($0 >> 8) & 255) / 255, blue: CGFloat($0 & 255) / 255, alpha: 1)
             } ?? .labelColor
-            MenuBarRunner.draw(config: runner, asset: runnerAsset, frame: runnerFrame, in: context, origin: bounds.origin, color: color)
+            let drawBounds = activeRunnerDrawBounds
+            MenuBarRunner.draw(resolved: resolved, asset: runnerAsset, frame: runnerFrame, in: context, origin: drawBounds.origin, color: color)
             if let dirtyRect {
                 let onlyRunner = runnerPosition == .leading ? dirtyRect.maxX <= bounds.maxX + runnerGap
                     : dirtyRect.minX >= bounds.minX - runnerGap
@@ -313,57 +388,142 @@ final class MenuBarRenderer {
                 let textWidth = col.width - col.leadingInset - row.graphWidth
                 drawText(segment.text, slot: row.index + 1, font: row.font, rgb: segment.rgb, x: textX, midY: midY, room: textWidth, leading: paired)
                 let graphX = textX + textWidth
+                let useGradient = segment.gradient && segment.palette.count == 3
                 switch row.graph {
                 case .none: break
                 case .sparkline:
                     if segment.heights.count >= 2 {
-                        context.saveGState()
-                        context.setLineWidth(1)
-                        Self.setStrokeRGB(segment.rgb, in: context)
+                        let plotH: CGFloat = paired ? 7.0 : (col.caption != nil ? 9.5 : 12.0)
+                        let bottomY = midY - plotH / 2
+                        let topY = midY + plotH / 2
+                        let leftX = graphX + 1.5
+                        let plotW = max(2, row.graphWidth - 3.5)
                         let denom = CGFloat(segment.heights.count - 1)
-                        let yScale: CGFloat = row.stacked ? 0.7 : 1
+                        let strokePath = CGMutablePath()
+                        let fillPath = CGMutablePath()
+                        var lastPt = CGPoint.zero
                         for (i, h) in segment.heights.enumerated() {
-                            let p = CGPoint(x: graphX + 1 + CGFloat(i) * (row.graphWidth - 2) / denom,
-                                            y: midY + CGFloat(h - 5) * yScale)
-                            if i == 0 { context.move(to: p) } else { context.addLine(to: p) }
+                            let frac = CGFloat(min(20, max(0, h))) / 20.0
+                            let p = CGPoint(x: leftX + CGFloat(i) * plotW / denom, y: bottomY + frac * plotH)
+                            if i == 0 {
+                                strokePath.move(to: p)
+                                fillPath.move(to: CGPoint(x: p.x, y: bottomY))
+                                fillPath.addLine(to: p)
+                            } else {
+                                strokePath.addLine(to: p)
+                                fillPath.addLine(to: p)
+                            }
+                            lastPt = p
                         }
-                        context.strokePath()
+                        fillPath.addLine(to: CGPoint(x: lastPt.x, y: bottomY))
+                        fillPath.closeSubpath()
+
+                        let lastFrac = CGFloat(min(20, max(0, segment.heights.last ?? 0))) / 20.0
+
+                        // Subtle area wash under curve for immediate readability
+                        context.saveGState()
+                        context.addPath(fillPath)
+                        context.clip()
+                        if useGradient, let fillGrad = Self.makeGradient(palette: segment.palette, alpha: 0.24) {
+                            context.drawLinearGradient(fillGrad, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
+                        } else {
+                            let baseColor: CGColor = segment.rgb.map { Self.cgColor($0, alpha: 0.16) }
+                                ?? NSColor.labelColor.withAlphaComponent(0.14).cgColor
+                            let clearColor = baseColor.copy(alpha: 0.01) ?? baseColor
+                            if let wash = CGGradient(colorsSpace: Self.srgbSpace, colors: [clearColor, baseColor] as CFArray, locations: [0, 1]) {
+                                context.drawLinearGradient(wash, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
+                            }
+                        }
+                        context.restoreGState()
+
+                        // Crisp sparkline stroke
+                        context.saveGState()
+                        context.setLineWidth(1.2)
+                        context.setLineCap(.round)
+                        context.setLineJoin(.round)
+                        context.addPath(strokePath)
+                        if useGradient, let lineGrad = Self.makeGradient(palette: segment.palette, alpha: 1) {
+                            context.replacePathWithStrokedPath()
+                            context.clip()
+                            context.drawLinearGradient(lineGrad, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
+                        } else {
+                            Self.setStrokeRGB(segment.rgb, in: context)
+                            context.strokePath()
+                        }
+                        context.restoreGState()
+
+                        // Live current-value endpoint dot
+                        let dotR: CGFloat = paired ? 1.15 : 1.45
+                        let dotRect = CGRect(x: lastPt.x - dotR, y: lastPt.y - dotR, width: dotR * 2, height: dotR * 2)
+                        context.saveGState()
+                        if useGradient {
+                            context.setFillColor(Self.interpolatedColor(palette: segment.palette, fraction: lastFrac, alpha: 1))
+                        } else {
+                            Self.setFillRGB(segment.rgb, in: context)
+                        }
+                        context.fillEllipse(in: dotRect)
                         context.restoreGState()
                     }
                 case .bar:
-                    let barW: CGFloat = 3.5
-                    let barH: CGFloat = paired ? 7 : (col.caption != nil ? 10.5 : 13)
+                    let barW: CGFloat = 4.0
+                    let barH: CGFloat = paired ? 7.5 : (col.caption != nil ? 11.0 : 13.5)
                     let radius = barW / 2
                     let rect = CGRect(x: graphX + 2.5, y: midY - barH / 2, width: barW, height: barH)
-                    Self.setFillRGB(segment.rgb, in: context, alpha: 0.22)
+                    Self.setFillRGB(useGradient ? nil : segment.rgb, in: context, alpha: 0.20)
                     context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
                     context.fillPath()
                     let frac = CGFloat(min(100, max(0, segment.level))) / 100
                     let fillH = frac > 0 ? max(barW, barH * frac) : 0
                     if fillH > 0 {
-                        Self.setFillRGB(segment.rgb, in: context)
                         let fillRect = CGRect(x: rect.minX, y: rect.minY, width: barW, height: fillH)
-                        context.addPath(CGPath(roundedRect: fillRect, cornerWidth: radius, cornerHeight: radius, transform: nil))
-                        context.fillPath()
+                        let pill = CGPath(roundedRect: fillRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+                        if useGradient, let grad = Self.makeGradient(palette: segment.palette, alpha: 1) {
+                            context.saveGState()
+                            context.addPath(pill)
+                            context.clip()
+                            context.drawLinearGradient(grad, start: CGPoint(x: rect.midX, y: rect.minY),
+                                                       end: CGPoint(x: rect.midX, y: rect.maxY), options: [])
+                            context.restoreGState()
+                        } else {
+                            Self.setFillRGB(segment.rgb, in: context)
+                            context.addPath(pill)
+                            context.fillPath()
+                        }
                     }
                 case .ring:
-                    let diameter: CGFloat = paired ? 7.5 : (col.caption != nil ? 9.5 : 11.5)
+                    let diameter: CGFloat = paired ? 8.0 : (col.caption != nil ? 10.0 : 12.0)
                     let radius = diameter / 2
                     let center = CGPoint(x: graphX + 2.5 + radius, y: midY)
-                    let lineW: CGFloat = paired ? 1.3 : 1.6
+                    let lineW: CGFloat = paired ? 1.4 : 1.75
+                    let arcR = radius - lineW / 2
                     context.saveGState()
                     context.setLineWidth(lineW)
                     context.setLineCap(.round)
-                    Self.setStrokeRGB(segment.rgb, in: context, alpha: 0.22)
-                    context.addArc(center: center, radius: radius - lineW / 2, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+                    Self.setStrokeRGB(useGradient ? nil : segment.rgb, in: context, alpha: 0.20)
+                    context.addArc(center: center, radius: arcR, startAngle: 0, endAngle: .pi * 2, clockwise: false)
                     context.strokePath()
                     let frac = CGFloat(min(100, max(0, segment.level))) / 100
                     if frac > 0 {
-                        Self.setStrokeRGB(segment.rgb, in: context)
                         let start = CGFloat.pi / 2
-                        context.addArc(center: center, radius: radius - lineW / 2,
-                                       startAngle: start, endAngle: start - .pi * 2 * frac, clockwise: true)
-                        context.strokePath()
+                        if useGradient {
+                            let steps = max(2, Int((frac * 20).rounded(.up)))
+                            let totalSweep = CGFloat.pi * 2 * frac
+                            for s in 0..<steps {
+                                let t0 = CGFloat(s) / CGFloat(steps)
+                                let t1 = CGFloat(s + 1) / CGFloat(steps)
+                                let a0 = start - totalSweep * t0
+                                let a1 = start - totalSweep * t1
+                                let colorFrac = frac * ((t0 + t1) * 0.5)
+                                context.setStrokeColor(Self.interpolatedColor(palette: segment.palette, fraction: colorFrac, alpha: 1))
+                                context.addArc(center: center, radius: arcR, startAngle: a0, endAngle: a1, clockwise: true)
+                                context.strokePath()
+                            }
+                        } else {
+                            Self.setStrokeRGB(segment.rgb, in: context)
+                            context.addArc(center: center, radius: arcR,
+                                           startAngle: start, endAngle: start - .pi * 2 * frac, clockwise: true)
+                            context.strokePath()
+                        }
                     }
                     context.restoreGState()
                 }

@@ -6,7 +6,8 @@ import AppKit
 /// white/translucent selection bezel around the status item on click.
 private final class StatusDrawingView: NSView {
     private struct RunnerCacheKey: Equatable {
-        let config: Config.Menu.Runner
+        let style: String
+        let template: Bool
         let appearance: NSAppearance.Name
         let scale: CGFloat
         let rgb: UInt32?
@@ -22,6 +23,7 @@ private final class StatusDrawingView: NSView {
     var scale: CGFloat = 2
     var onPrimaryClick: (() -> Void)?
     var onContextClick: (() -> Void)?
+    var onAppearanceChange: (() -> Void)?
 
     private let runnerLayer: CALayer = {
         let l = CALayer()
@@ -42,6 +44,11 @@ private final class StatusDrawingView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChange?()
+    }
+
     override func layout() {
         super.layout()
         layoutRunnerLayer()
@@ -52,7 +59,7 @@ private final class StatusDrawingView: NSView {
             if !runnerLayer.isHidden { runnerLayer.isHidden = true }
             return
         }
-        let rb = renderer.runnerBounds
+        let rb = renderer.activeRunnerDrawBounds
         let yBase = (bounds.height - MenuBarRenderer.barHeight) / 2
         let y = (layer?.isGeometryFlipped == true) ? bounds.height - (yBase + rb.maxY) : (yBase + rb.minY)
         let targetFrame = CGRect(x: leftPadding + rb.minX, y: y, width: rb.width, height: rb.height)
@@ -62,7 +69,7 @@ private final class StatusDrawingView: NSView {
     }
 
     func syncRunnerSprites(appearance: NSAppearance) {
-        guard placeholder == nil, let config = renderer.activeRunnerConfig else {
+        guard placeholder == nil, let resolved = renderer.activeResolvedRunner else {
             runnerLayer.isHidden = true
             runnerLayer.contents = nil
             runnerFrames = []
@@ -70,16 +77,18 @@ private final class StatusDrawingView: NSView {
             return
         }
         let asset = renderer.activeRunnerAsset
+        let template = asset.map { resolved.template ?? $0.isMonochrome } ?? true
         let key = RunnerCacheKey(
-            config: config,
+            style: resolved.style,
+            template: template,
             appearance: appearance.name,
             scale: scale,
-            rgb: runnerRGB,
+            rgb: template ? runnerRGB : nil,
             firstAssetFrame: asset?.frames.first.map { ObjectIdentifier($0) }
         )
         if runnerCacheKey != key {
             runnerCacheKey = key
-            runnerFrames = MenuBarRunner.renderFrames(config: config, asset: asset, scale: scale,
+            runnerFrames = MenuBarRunner.renderFrames(resolved: resolved, asset: asset, scale: scale,
                                                       appearance: appearance, rgb: runnerRGB)
             applyRunnerFrame()
         }
@@ -97,7 +106,8 @@ private final class StatusDrawingView: NSView {
             runnerLayer.isHidden = true
             return
         }
-        runnerLayer.contents = runnerFrames[abs(runnerFrame) % runnerFrames.count]
+        let image = runnerFrames[abs(runnerFrame) % runnerFrames.count]
+        if (runnerLayer.contents as AnyObject?) !== image { runnerLayer.contents = image }
         if runnerLayer.isHidden { runnerLayer.isHidden = false }
     }
 
@@ -136,15 +146,22 @@ final class StatusItem: NSObject {
     var onHistory: (() -> Void)?
     var onSettings: (() -> Void)?
     var onToggleRunner: (() -> Void)?
+    var onSelectRunnerState: ((String?) -> Void)?
     var onSelectTheme: ((String) -> Void)?
     var onSelectPreset: ((MenuBarPreset) -> Void)?
+    var onSelectSavedPreset: ((String) -> Void)?
 
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let drawing = StatusDrawingView()
+    private let menuAnchor = NSView(frame: .zero)
     private var dsl = MenuDSL(Config.Menu())
     private var hideWhenIdle = false, idle = false, revealed = false
     private var runnerEnabled = false
+    private var runnerConfig = Config.Menu.Runner()
+    private var savedPresets: [Config.Menu.SavedPreset] = []
+    private var currentMenuConfig = Config.Menu()
+    private var resolvedRunner: ResolvedRunner?
     private var activeTheme = "system"
     private var values: [String: Double] = [:], trends: [String: [MetricPoint]] = [:]
     private var horizontalPadding: CGFloat = 0
@@ -172,6 +189,10 @@ final class StatusItem: NSObject {
             drawing.autoresizingMask = [.width, .height]
             drawing.onPrimaryClick = { [weak self] in self?.openPanel() }
             drawing.onContextClick = { [weak self] in self?.showContextMenu() }
+            drawing.onAppearanceChange = { [weak self] in self?.refresh() }
+            menuAnchor.frame = button.bounds
+            menuAnchor.autoresizingMask = [.width, .height]
+            button.addSubview(menuAnchor)
             button.addSubview(drawing)
         }
         rebuildMenu()
@@ -192,8 +213,77 @@ final class StatusItem: NSObject {
         runnerItem.target = self
         runnerItem.state = runnerEnabled ? .on : .off
 
+        if runnerEnabled {
+            let userStates = runnerConfig.states ?? []
+            let packManifest = runnerConfig.style == RunnerStyle.custom.rawValue
+                ? MenuBarRunner.loadPetManifest(path: runnerConfig.customPath)
+                : nil
+            let packStates = packManifest.map(PetPack.orderedStates(in:)) ?? []
+            if !userStates.isEmpty || !packStates.isEmpty {
+                let stateParent = NSMenuItem(title: L("图标状态"), action: nil, keyEquivalent: "")
+                let stateSub = NSMenu()
+                let pinned = runnerConfig.activeState?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let autoEntry = stateSub.addItem(withTitle: L("自动切换"), action: #selector(selectRunnerState(_:)), keyEquivalent: "")
+                autoEntry.target = self
+                autoEntry.representedObject = ""
+                autoEntry.state = pinned.isEmpty ? .on : .off
+
+                var manualRules: [Config.Menu.Runner.StateRule] = []
+                var autoRules: [Config.Menu.Runner.StateRule] = []
+                var listed = Set<String>()
+                for rule in userStates where listed.insert(rule.name).inserted {
+                    if rule.resolvedTrigger == "manual" { manualRules.append(rule) }
+                    else { autoRules.append(rule) }
+                }
+                if !manualRules.isEmpty {
+                    stateSub.addItem(.separator())
+                    stateSub.addItem(.sectionHeader(title: L("手动状态")))
+                    for rule in manualRules {
+                        let entry = stateSub.addItem(withTitle: rule.name, action: #selector(selectRunnerState(_:)), keyEquivalent: "")
+                        entry.target = self
+                        entry.representedObject = rule.name
+                        entry.state = pinned == rule.name ? .on : .off
+                    }
+                }
+                if !autoRules.isEmpty {
+                    stateSub.addItem(.separator())
+                    stateSub.addItem(.sectionHeader(title: L("固定为已有状态")))
+                    for rule in autoRules {
+                        let entry = stateSub.addItem(withTitle: rule.name, action: #selector(selectRunnerState(_:)), keyEquivalent: "")
+                        entry.target = self
+                        entry.representedObject = rule.name
+                        entry.state = pinned == rule.name ? .on : .off
+                    }
+                }
+                let extraPackStates = packStates.filter { !listed.contains($0) }
+                if !extraPackStates.isEmpty {
+                    stateSub.addItem(.separator())
+                    stateSub.addItem(.sectionHeader(title: L("宠物包动作")))
+                    for state in extraPackStates {
+                        let label = PetPack.stateLabel(state)
+                        let title = label == state ? state : "\(label) (\(state))"
+                        let entry = stateSub.addItem(withTitle: title, action: #selector(selectRunnerState(_:)), keyEquivalent: "")
+                        entry.target = self
+                        entry.representedObject = state
+                        entry.state = pinned == state ? .on : .off
+                    }
+                }
+                stateParent.submenu = stateSub
+                menu.addItem(stateParent)
+            }
+        }
+
         let presetParent = NSMenuItem(title: L("菜单栏预设"), action: nil, keyEquivalent: "")
         let presetSub = NSMenu()
+        if !savedPresets.isEmpty {
+            for saved in savedPresets {
+                let entry = presetSub.addItem(withTitle: saved.name, action: #selector(selectSavedPreset(_:)), keyEquivalent: "")
+                entry.target = self
+                entry.representedObject = saved.name
+                entry.state = matchesSavedPreset(saved) ? .on : .off
+            }
+            presetSub.addItem(.separator())
+        }
         for preset in MenuBarPreset.allCases {
             let entry = presetSub.addItem(withTitle: preset.title, action: #selector(selectPreset(_:)), keyEquivalent: "")
             entry.target = self
@@ -223,12 +313,53 @@ final class StatusItem: NSObject {
         menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
     }
 
+    private func matchesSavedPreset(_ preset: Config.Menu.SavedPreset) -> Bool {
+        guard currentMenuConfig.layout == preset.layout,
+              currentMenuConfig.font == preset.font,
+              currentMenuConfig.separator == preset.separator,
+              currentMenuConfig.leftPadding == preset.leftPadding,
+              currentMenuConfig.rightPadding == preset.rightPadding,
+              currentMenuConfig.itemSpacing == preset.itemSpacing,
+              currentMenuConfig.items == preset.items else { return false }
+        if let h = preset.hideWhenIdle, currentMenuConfig.hideWhenIdle != h { return false }
+        if let r = preset.runner, currentMenuConfig.runner != r { return false }
+        return true
+    }
+
+    static func isDarkTheme(_ theme: String) -> Bool {
+        switch theme {
+        case "dark": return true
+        case "light": return false
+        default:
+            return UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+        }
+    }
+
+    static func resolvedThemeAppearance(for theme: String) -> NSAppearance? {
+        NSAppearance(named: isDarkTheme(theme) ? .darkAqua : .aqua)
+    }
+
     func configure(_ config: Config.Menu, theme: String = "system") {
         dsl = MenuDSL(config)
         hideWhenIdle = config.hideWhenIdle
-        let menuChanged = runnerEnabled != config.runner.enabled || activeTheme != theme
+        let nextPresets = config.presets ?? []
+        let menuChanged = runnerEnabled != config.runner.enabled
+            || runnerConfig.activeState != config.runner.activeState
+            || runnerConfig.states != config.runner.states
+            || runnerConfig.customPath != config.runner.customPath
+            || runnerConfig.style != config.runner.style
+            || savedPresets != nextPresets
+            || currentMenuConfig != config
+            || activeTheme != theme
         runnerEnabled = config.runner.enabled
+        runnerConfig = config.runner
+        savedPresets = nextPresets
+        currentMenuConfig = config
+        resolvedRunner = config.runner.enabled
+            ? RunnerStateEvaluator.resolvePinned(config: config.runner, stateName: config.runner.activeState)
+            : nil
         activeTheme = theme
+        menuAnchor.appearance = Self.resolvedThemeAppearance(for: theme)
         drawing.renderer = MenuBarRenderer(config)
         applySpacing(config)
         environment = nil
@@ -241,10 +372,11 @@ final class StatusItem: NSObject {
         horizontalPadding = CGFloat(config.leftPadding + config.rightPadding)
     }
 
-    func update(values: [String: Double], trends: [String: [MetricPoint]], idle: Bool) {
+    func update(values: [String: Double], trends: [String: [MetricPoint]], idle: Bool, resolvedRunner: ResolvedRunner? = nil) {
         self.values = values; self.trends = trends
         if !idle { revealed = false }
         self.idle = idle
+        if let resolvedRunner { self.resolvedRunner = resolvedRunner }
         refresh()
     }
 
@@ -259,13 +391,20 @@ final class StatusItem: NSObject {
         let scale = button.window?.backingScaleFactor ?? 2
         let env = Environment(appearance: appearance.name, scale: scale)
         let hidden = hideWhenIdle && idle && !revealed
+        let oldWidth = drawing.renderer.width
+        let stateChanged = !hidden && drawing.renderer.setResolvedRunner(resolvedRunner)
         let changed = !hidden && dsl.updateSegments(&drawing.segments, values: values, trends: trends)
-        let nextRunnerRGB = hidden ? nil : dsl.runnerRGB(values: values)
+        let nextRunnerRGB = hidden ? nil : dsl.runnerRGB(
+            values: values,
+            overrideColor: drawing.renderer.activeResolvedRunner?.color,
+            metric: drawing.renderer.activeResolvedRunner?.speedMetric
+        )
         let runnerColorChanged = drawing.runnerRGB != nextRunnerRGB
-        let assetChanged = !hidden && drawing.renderer.activeRunnerConfig?.style == RunnerStyle.custom.rawValue
+        let assetChanged = !hidden && drawing.renderer.activeResolvedRunner?.style == RunnerStyle.custom.rawValue
             && drawing.renderer.activeRunnerAsset == nil && drawing.renderer.refreshCustomAsset()
-        guard assetChanged || changed || runnerColorChanged || environment != env || wasHidden != hidden else { return }
-        let needsTextRedraw = changed || environment != env || wasHidden != hidden
+        let widthChanged = oldWidth != drawing.renderer.width
+        guard stateChanged || assetChanged || changed || runnerColorChanged || environment != env || wasHidden != hidden else { return }
+        let needsTextRedraw = changed || widthChanged || environment != env || wasHidden != hidden
         environment = env
         drawing.scale = scale
         drawing.runnerRGB = nextRunnerRGB
@@ -300,7 +439,9 @@ final class StatusItem: NSObject {
     private func showContextMenu() {
         if let button = item.button {
             button.highlight(false)
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+            menuAnchor.frame = button.bounds
+            menuAnchor.appearance = Self.resolvedThemeAppearance(for: activeTheme)
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: menuAnchor.bounds.height + 4), in: menuAnchor)
         }
     }
 
@@ -318,12 +459,21 @@ final class StatusItem: NSObject {
     @objc private func openHistory() { onHistory?() }
     @objc private func openSettings() { onSettings?() }
     @objc private func toggleRunner() { onToggleRunner?() }
+    @objc private func selectRunnerState(_ sender: NSMenuItem) {
+        let name = (sender.representedObject as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        onSelectRunnerState?(name.isEmpty ? nil : name)
+    }
     @objc private func selectTheme(_ sender: NSMenuItem) {
         if let tag = sender.representedObject as? String { onSelectTheme?(tag) }
     }
     @objc private func selectPreset(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let preset = MenuBarPreset(rawValue: raw) {
             onSelectPreset?(preset)
+        }
+    }
+    @objc private func selectSavedPreset(_ sender: NSMenuItem) {
+        if let name = sender.representedObject as? String, !name.isEmpty {
+            onSelectSavedPreset?(name)
         }
     }
     @objc private func openConfigFile() {

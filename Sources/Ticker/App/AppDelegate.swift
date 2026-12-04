@@ -23,6 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let controller = PanelController { [sampler] in
                 try await sampler.clearPersistedHistory()
             }
+            controller.previewSamples.setRunnerPreview = { [sampler] playback, owner, restart, deliver in
+                sampler.setRunnerPreview(playback, owner: owner, restart: restart, deliver: deliver)
+            }
             controller.onPage = { [weak self] page in
                 guard let self, let panel = self.panel else { return }
                 self.sampler.setPage(page, activity: panel.shell.activitySubPage)
@@ -103,6 +106,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 document["menubar"] = menu
             }
         }
+        item.onSelectRunnerState = { [weak self] stateName in
+            self?.quickMutateConfig { document in
+                var menu = document["menubar"] as? [String: Any] ?? [:]
+                var runner = menu["runner"] as? [String: Any] ?? [:]
+                if let stateName, !stateName.isEmpty {
+                    runner["activeState"] = stateName
+                } else {
+                    runner.removeValue(forKey: "activeState")
+                }
+                menu["runner"] = runner
+                document["menubar"] = menu
+            }
+        }
         item.onSelectTheme = { [weak self] theme in
             self?.quickMutateConfig { $0["theme"] = theme }
         }
@@ -121,6 +137,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 menu["rightPadding"] = layout.rightPadding
                 menu["itemSpacing"] = layout.itemSpacing
                 menu["items"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(layout.items))
+                document["menubar"] = menu
+            }
+        }
+        item.onSelectSavedPreset = { [weak self] name in
+            guard let self, let saved = self.config.menubar.presets?.first(where: { $0.name == name }) else { return }
+            self.quickMutateConfig { document in
+                var menu = document["menubar"] as? [String: Any] ?? [:]
+                menu["layout"] = saved.layout
+                menu["font"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved.font))
+                menu["separator"] = saved.separator
+                menu["leftPadding"] = saved.leftPadding
+                menu["rightPadding"] = saved.rightPadding
+                menu["itemSpacing"] = saved.itemSpacing
+                if let hideWhenIdle = saved.hideWhenIdle {
+                    menu["hideWhenIdle"] = hideWhenIdle
+                }
+                menu["items"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved.items))
+                if let runner = saved.runner {
+                    menu["runner"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(runner))
+                }
                 document["menubar"] = menu
             }
         }
@@ -143,19 +179,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 item.rebuildMenu()
             }
             self.configureHotkey()
-            NSApp.appearance = config.theme == "dark" ? NSAppearance(named: .darkAqua) : config.theme == "light" ? NSAppearance(named: .aqua) : nil
+            // Keep NSApp.appearance unset so the macOS status bar item always adapts to the
+            // wallpaper behind the menu bar; apply Ticker's theme directly to popover & context menu.
+            if NSApp.appearance != nil { NSApp.appearance = nil }
             item.configure(config.menubar, theme: config.theme)
             self.panel?.configure(config, issue: self.issue)
         }
-        sampler.onRunnerFrame = { [weak self] frame in
+        sampler.onRunnerFrame = { frame in
             item.updateRunnerFrame(frame)
-            if self?.panel?.showing(.settings) == true {
-                self?.panel?.updateRunnerFrame(frame)
-            }
         }
         sampler.onAlert = { AlertNotifications.post($0) }
-        sampler.onSample = { [weak self] values, trends, idle, snapshot, history in
-            item.update(values: values, trends: trends, idle: idle)
+        sampler.onSample = { [weak self] values, trends, idle, resolvedRunner, snapshot, history in
+            item.update(values: values, trends: trends, idle: idle, resolvedRunner: resolvedRunner)
             if let history, self?.panel?.showing(.history) == true { self?.panel?.history.update(history) }
             if let snapshot, self?.panel?.showing(.metrics) == true { self?.panel?.metrics.snapshot = snapshot }
             if let panel = self?.panel, panel.showing(.ports) {
@@ -173,6 +208,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let distributed = DistributedNotificationCenter.default()
         observe(distributed, .init("com.apple.screenIsLocked"), "lock", true)
         observe(distributed, .init("com.apple.screenIsUnlocked"), "lock", false)
+        observations.append((distributed, distributed.addObserver(forName: .init("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.panel?.refreshSystemTheme()
+            }
+        }))
         let powerCtx = Unmanaged.passUnretained(self).toOpaque()
         if let src = IOPSNotificationCreateRunLoopSource({ ctx in
             guard let ctx else { return }

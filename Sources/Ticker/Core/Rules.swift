@@ -38,6 +38,10 @@ struct Rules {
     private var previous: [Config.Alert] = []
     private var states: [State] = []
 
+    var hasActiveAlert: Bool {
+        states.contains { if case .fired = $0 { return true } else { return false } }
+    }
+
     mutating func reset() {
         previous = []
         states.removeAll(keepingCapacity: true)
@@ -143,19 +147,35 @@ struct Rules {
     }
 
     private static func matches(_ rule: Config.Alert, sample: Double) -> Bool {
+        matchesMetric(metric: rule.metric, op: rule.op, value: rule.value, sample: sample)
+    }
+
+    static func matchesMetric(metric: String, op: String, value: RuleValue, sample: Double) -> Bool {
         let threshold: Double
-        switch rule.value {
-        case .number(let value): threshold = value
+        switch value {
+        case .number(let number): threshold = number
         case .text(let text):
-            guard rule.metric == "mem.pressure", sample == 1 || sample == 2 || sample == 4 else { return false }
-            switch text.lowercased() {
-            case "normal": threshold = 1
-            case "warning": threshold = 2
-            case "critical": threshold = 4
-            default: return false
+            let low = text.lowercased()
+            if metric == "mem.pressure" {
+                guard sample == 1 || sample == 2 || sample == 4 else { return false }
+                switch low {
+                case "normal": threshold = 1
+                case "warning": threshold = 2
+                case "critical": threshold = 4
+                default: return false
+                }
+            } else if metric == "battery.state" {
+                switch low {
+                case "battery": threshold = 0
+                case "charging": threshold = 1
+                case "ac": threshold = 2
+                default: return false
+                }
+            } else {
+                return false
             }
         }
-        switch rule.op {
+        switch op {
         case ">": return sample > threshold
         case "<": return sample < threshold
         case ">=": return sample >= threshold

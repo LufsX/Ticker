@@ -97,12 +97,36 @@ final class Sampler {
     private var rules = Rules()
     private var trendKeys: [String] = []
     private var runnerConfig = Config.Menu.Runner()
-    private var runnerFrameCount = 5
+    private var runnerStateEvaluator = RunnerStateEvaluator()
+    private var resolvedRunner = ResolvedRunner.base(from: Config.Menu.Runner())
+    private var runnerTiming = MenuBarRunner.FrameTiming(count: 5)
     private var runnerFrame = 0
     private var lastRunnerStep = -Double.infinity
     private var runnerLoad = 0.0
     private var runnerPausedByThreshold = false
     var onRunnerFrame: ((Int) -> Void)?
+
+    private var settingsOpen = false
+    private var previewPlayback: RunnerPreviewPlayback?
+    private var previewFrame = 0
+    private var lastPreviewStep = 0.0
+    private var previewOwner: ObjectIdentifier?
+    private var deliverPreviewFrame: ((Int) -> Void)?
+
+    func setRunnerPreview(_ playback: RunnerPreviewPlayback?, owner: ObjectIdentifier, restart: Bool, deliver: @escaping (Int) -> Void) {
+        queue.async {
+            guard self.settingsOpen else { return }
+            if playback == nil, self.previewOwner != owner { return }
+            self.previewPlayback = playback
+            self.deliverPreviewFrame = playback == nil ? nil : deliver
+            if restart || self.previewOwner != owner {
+                self.previewFrame = 0
+                self.lastPreviewStep = ProcessInfo.processInfo.systemUptime
+            }
+            self.previewOwner = playback == nil ? nil : owner
+            if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick(refreshCadence: false) }
+        }
+    }
     func reloadConfig() {
         queue.async {
             if self.file.reload() {
@@ -138,6 +162,12 @@ final class Sampler {
             self.panelOpen = page == .metrics
             self.historyOpen = page == .history
             self.portsOpen = page == .ports
+            self.settingsOpen = page == .settings
+            if !self.settingsOpen {
+                self.previewPlayback = nil
+                self.previewOwner = nil
+                self.deliverPreviewFrame = nil
+            }
             self.activitySubPage = subPage
             if previous != next {
                 self.portsRefreshPaused = false
@@ -213,7 +243,7 @@ final class Sampler {
         DispatchQueue.main.async { self.onProcesses?(rows, forced) }
     }
     var onConfig: ((Config, String?) -> Void)?
-    var onSample: (([String:Double], [String:[MetricPoint]], Bool, PanelSnapshot?, HistorySnapshot?) -> Void)?
+    var onSample: (([String:Double], [String:[MetricPoint]], Bool, ResolvedRunner?, PanelSnapshot?, HistorySnapshot?) -> Void)?
     var onAlert: ((AlertEvent) -> Void)?
 
     func setPowerNotificationInstalled(_ installed: Bool) {
@@ -300,6 +330,7 @@ final class Sampler {
             lastTick = -.infinity
             segment += 1
             rules.reset()
+            runnerStateEvaluator.reset()
             timer.schedule(deadline: .now())
         }
     }
@@ -312,12 +343,16 @@ final class Sampler {
         }
         let runner = config.menubar.runner
         runnerConfig = runner
-        runnerFrameCount = runner.enabled ? MenuBarRunner.frameCount(for: runner) : 1
-        runnerFrame %= runnerFrameCount
-        if !runner.enabled {
+        runnerStateEvaluator.reset()
+        resolvedRunner = RunnerStateEvaluator.resolvePinned(config: runner, stateName: runner.activeState)
+        if runner.enabled {
+            runnerTiming = MenuBarRunner.frameTiming(for: resolvedRunner)
+        } else {
+            runnerTiming = MenuBarRunner.FrameTiming(count: 1)
             lastRunnerStep = -Double.infinity
             runnerPausedByThreshold = false
         }
+        runnerFrame %= max(1, runnerTiming.count)
         trendKeys = Array(Set(config.menubar.items.compactMap { item in
             item.resolvedGraph == .sparkline || item.displayTemplate.contains("{min}") || item.displayTemplate.contains("{max}") ? item.metric : nil
         }))
@@ -325,7 +360,16 @@ final class Sampler {
         DispatchQueue.main.async { self.onConfig?(config, issue) }
     }
     private var runnerActive: Bool {
-        runnerConfig.enabled && runnerFrameCount > 1 && !runnerPausedByThreshold && !isScreenInactive && !(file.config.menubar.hideWhenIdle && idle)
+        runnerConfig.enabled && runnerTiming.count > 1 && !runnerPausedByThreshold && !isScreenInactive && !(file.config.menubar.hideWhenIdle && idle)
+    }
+    private var runnerStepInterval: Double {
+        runnerTiming.interval(for: resolvedRunner, frame: runnerFrame, load: runnerLoad, onBattery: onBattery, idle: idle)
+    }
+    private var previewStepInterval: Double? {
+        guard !isScreenInactive, let previewPlayback, previewPlayback.timing.count > 1 else { return nil }
+        return previewPlayback.timing.interval(
+            for: previewPlayback.runner, frame: previewFrame, load: previewPlayback.load, onBattery: onBattery, idle: false
+        )
     }
     private func fire() {
         guard !effectivelyPaused else { return }
@@ -342,14 +386,18 @@ final class Sampler {
         if processesScanActive, uptime >= nextProcessScan - 0.005 {
             scanProcesses(now: uptime)
         }
-        if runnerActive {
-            let step = MenuBarRunner.frameInterval(config: runnerConfig, load: runnerLoad, onBattery: onBattery, idle: idle)
-            if uptime >= lastRunnerStep + step - 0.004 {
-                lastRunnerStep = uptime
-                runnerFrame = (runnerFrame + 1) % runnerFrameCount
-                let nextFrame = runnerFrame
-                DispatchQueue.main.async { self.onRunnerFrame?(nextFrame) }
-            }
+        if runnerActive, uptime >= lastRunnerStep + runnerStepInterval - 0.004 {
+            lastRunnerStep = uptime
+            runnerFrame = (runnerFrame + 1) % runnerTiming.count
+            let nextFrame = runnerFrame
+            DispatchQueue.main.async { self.onRunnerFrame?(nextFrame) }
+        }
+        if let playback = previewPlayback, let deliverPreviewFrame, let step = previewStepInterval,
+           uptime >= lastPreviewStep + step - 0.004 {
+            lastPreviewStep = uptime
+            previewFrame = (previewFrame + 1) % playback.timing.count
+            let nextFrame = previewFrame
+            DispatchQueue.main.async { deliverPreviewFrame(nextFrame) }
         }
         scheduleNextTick(refreshCadence: sampleDue)
     }
@@ -378,19 +426,6 @@ final class Sampler {
         }
         let values = providers.sample(at: now, cadence: interval)
         let screenInactive = isScreenInactive
-        if runnerConfig.enabled && !screenInactive {
-            if runnerConfig.style == RunnerStyle.custom.rawValue && runnerFrameCount <= 1 {
-                runnerFrameCount = MenuBarRunner.frameCount(for: runnerConfig)
-            }
-            let eval = MenuBarRunner.evaluateLoad(config: runnerConfig, value: values[runnerConfig.metric])
-            runnerLoad = eval.load
-            let wasPaused = runnerPausedByThreshold
-            runnerPausedByThreshold = eval.paused
-            if eval.paused && !wasPaused && runnerFrame != 0 {
-                runnerFrame = 0
-                DispatchQueue.main.async { self.onRunnerFrame?(0) }
-            }
-        }
         store.record(values, at: now, segment: segment)
         if persistHistory {
             hasUnsavedHistory = true
@@ -399,6 +434,29 @@ final class Sampler {
             }
         }
         let events = rules.evaluate(file.config.alerts, values: values, at: now)
+        if runnerConfig.enabled && !screenInactive {
+            let nextResolved = runnerStateEvaluator.evaluate(
+                config: runnerConfig, values: values, idle: idle,
+                hasActiveAlert: rules.hasActiveAlert, at: now
+            )
+            if nextResolved != resolvedRunner {
+                resolvedRunner = nextResolved
+                runnerTiming = MenuBarRunner.frameTiming(for: nextResolved)
+                runnerFrame = 0
+                lastRunnerStep = ProcessInfo.processInfo.systemUptime
+                DispatchQueue.main.async { self.onRunnerFrame?(0) }
+            } else if runnerTiming.count == 0 {
+                runnerTiming = MenuBarRunner.frameTiming(for: resolvedRunner)
+            }
+            let eval = MenuBarRunner.evaluateLoad(resolved: resolvedRunner, value: values[resolvedRunner.speedMetric])
+            runnerLoad = eval.load
+            let wasPaused = runnerPausedByThreshold
+            runnerPausedByThreshold = eval.paused
+            if eval.paused && !wasPaused && runnerFrame != 0 {
+                runnerFrame = 0
+                DispatchQueue.main.async { self.onRunnerFrame?(0) }
+            }
+        }
         if screenInactive {
             if !events.isEmpty {
                 DispatchQueue.main.async {
@@ -410,8 +468,9 @@ final class Sampler {
         let history = historyOpen ? store.historySnapshot(for: historyMetric, window: historyWindow) : nil
         let snapshot = panelOpen ? store.snapshot(trendKeys: overviewTrendKeys) : nil
         let trends = store.menuTrends(keys: trendKeys), isIdle = idle
+        let activeRunner: ResolvedRunner? = runnerConfig.enabled ? resolvedRunner : nil
         DispatchQueue.main.async {
-            self.onSample?(values, trends, isIdle, snapshot, history)
+            self.onSample?(values, trends, isIdle, activeRunner, snapshot, history)
             for event in events { self.onAlert?(event) }
         }
     }
@@ -428,9 +487,13 @@ final class Sampler {
         }
         var leewayMs = isScreenInactive ? max(250, min(1000, Int((interval * 100).rounded()))) : 100
         if runnerActive && !idle {
-            let step = MenuBarRunner.frameInterval(config: runnerConfig, load: runnerLoad, onBattery: onBattery, idle: idle)
+            let step = runnerStepInterval
             earliest = min(earliest, lastRunnerStep + step)
             leewayMs = max(5, min(50, Int((step * 200).rounded())))
+        }
+        if let step = previewStepInterval {
+            earliest = min(earliest, lastPreviewStep + step)
+            leewayMs = min(leewayMs, max(5, min(50, Int((step * 200).rounded()))))
         }
         timer.schedule(deadline: .now() + max(0, earliest - now), leeway: .milliseconds(leewayMs))
     }
