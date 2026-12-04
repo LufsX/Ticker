@@ -49,7 +49,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 final class L10n: ObservableObject {
     static let shared = L10n()
 
-    private static let lock = NSLock()
+    private static var lock = os_unfair_lock()
     private static var currentResolved: AppLanguage.Resolved = AppLanguage.system.resolved
     private static var activeTable: (lang: AppLanguage.Resolved, map: [String: String])?
 
@@ -57,8 +57,8 @@ final class L10n: ObservableObject {
     @MainActor @Published private(set) var revision: Int = 0
 
     static var resolved: AppLanguage.Resolved {
-        lock.lock()
-        defer { lock.unlock() }
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
         return currentResolved
     }
 
@@ -66,41 +66,38 @@ final class L10n: ObservableObject {
     func setLanguage(_ spec: String) -> Bool {
         let next = AppLanguage(rawValue: spec) ?? .system
         let nextResolved = next.resolved
-        let changed: Bool = Self.lock.withLock {
-            let diff = Self.currentResolved != nextResolved
-            Self.currentResolved = nextResolved
-            if nextResolved == .zhHans {
-                Self.activeTable = nil
-            } else if Self.activeTable?.lang != nextResolved {
-                Self.activeTable = nil
-            }
-            return diff
+        os_unfair_lock_lock(&Self.lock)
+        let changed = Self.currentResolved != nextResolved
+        Self.currentResolved = nextResolved
+        if nextResolved == .zhHans || Self.activeTable?.lang != nextResolved {
+            Self.activeTable = nil
         }
+        os_unfair_lock_unlock(&Self.lock)
         if language != next { language = next }
         if changed { revision &+= 1 }
         return changed
     }
 
     static func string(_ key: String) -> String {
-        lock.lock()
+        os_unfair_lock_lock(&lock)
         let lang = currentResolved
         if lang == .zhHans {
-            lock.unlock()
+            os_unfair_lock_unlock(&lock)
             return key
         }
         if let loaded = activeTable, loaded.lang == lang {
             let result = loaded.map[key] ?? key
-            lock.unlock()
+            os_unfair_lock_unlock(&lock)
             return result
         }
-        lock.unlock()
+        os_unfair_lock_unlock(&lock)
 
         let parsed = parseTranslations(traditional: lang == .zhHant)
-        lock.lock()
+        os_unfair_lock_lock(&lock)
         if currentResolved == lang {
             activeTable = (lang, parsed)
         }
-        lock.unlock()
+        os_unfair_lock_unlock(&lock)
         return parsed[key] ?? key
     }
 
@@ -219,7 +216,7 @@ final class L10n: ObservableObject {
 
     private static func decompressLZMA(_ source: Data) -> Data? {
         guard !source.isEmpty else { return nil }
-        var capacity = max(49_152, source.count * 4)
+        var capacity = max(65_536, source.count * 4)
         for _ in 0..<4 {
             var output = Data(count: capacity)
             let written = source.withUnsafeBytes { src in
@@ -242,7 +239,7 @@ final class L10n: ObservableObject {
 
     private static func parseTranslations(traditional: Bool) -> [String: String] {
         guard let data = loadRawTranslationBytes(), !data.isEmpty else { return [:] }
-        var table = [String: String](minimumCapacity: 540)
+        var table = [String: String](minimumCapacity: traditional ? 740 : 830)
         data.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
             var lineStart = 0

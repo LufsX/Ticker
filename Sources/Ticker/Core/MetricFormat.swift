@@ -81,7 +81,7 @@ enum MetricFormat {
     static var labels: [String: (caption: String, name: String)] { parsedCatalog.labels }
     static var previewSamples: [String: Double] { parsedCatalog.samples }
     static func label(_ key: String) -> (caption: String, name: String) {
-        if let label = labels[key] { return (label.caption, L(label.name)) }
+        if let label = labels[key] { return (label.caption, L10n.string(label.name)) }
         if key.hasPrefix("cpu.core.") {
             let id = key.dropFirst("cpu.core.".count)
             return ("C" + id, L10n.coreName(id))
