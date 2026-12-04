@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import IOKit.ps
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let sampler = Sampler()
@@ -26,7 +27,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, let panel = self.panel else { return }
                 self.sampler.setPage(page, activity: panel.shell.activitySubPage)
                 switch page {
-                case .metrics: panel.metrics.snapshot = self.sampler.store.snapshot()
+                case .metrics:
+                    let keys = panel.metrics.activeTrendKeys(for: panel.shell.cards)
+                    panel.metrics.snapshot = self.sampler.store.snapshot(trendKeys: keys)
                 case .history:
                     self.refreshHistory(in: panel)
                 case .settings:
@@ -34,6 +37,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     panel.updateLivePreview(values: snap.values, trends: snap.recent, force: true)
                 default: break
                 }
+            }
+            controller.onOverviewTrendKeys = { [weak self] keys in
+                self?.sampler.setOverviewTrendKeys(keys)
             }
             controller.onActivitySubPage = { [weak self] subPage in
                 self?.sampler.setPage(.ports, activity: subPage)
@@ -55,7 +61,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.onDidClose = { [weak self] hasUnsavedDraft in
                 guard let self, !hasUnsavedDraft else { return }
                 self.panel = nil
+                self.sampler.setOverviewTrendKeys(nil)
                 DispatchQueue.main.async {
+                    malloc_zone_pressure_relief(nil, 0)
+                }
+                // Reclaim CoreAnimation/AppKit popover window buffers released after the close fade completes.
+                self.sampler.queue.asyncAfter(deadline: .now() + 0.35) {
                     malloc_zone_pressure_relief(nil, 0)
                 }
             }
@@ -73,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private var observations: [(NotificationCenter, NSObjectProtocol)] = []
+    private var powerSourceRunLoopSource: CFRunLoopSource?
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMainMenu()
         let item = StatusItem()
@@ -161,6 +173,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let distributed = DistributedNotificationCenter.default()
         observe(distributed, .init("com.apple.screenIsLocked"), "lock", true)
         observe(distributed, .init("com.apple.screenIsUnlocked"), "lock", false)
+        let powerCtx = Unmanaged.passUnretained(self).toOpaque()
+        if let src = IOPSNotificationCreateRunLoopSource({ ctx in
+            guard let ctx else { return }
+            let delegate = Unmanaged<AppDelegate>.fromOpaque(ctx).takeUnretainedValue()
+            delegate.sampler.notifyPowerSourceChanged()
+        }, powerCtx)?.takeRetainedValue() {
+            powerSourceRunLoopSource = src
+            CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
+            sampler.setPowerNotificationInstalled(true)
+        }
         sampler.start()
         if CommandLine.arguments.contains("--settings") { open(.settings) }
         if CommandLine.arguments.contains("--history") { open(.history) }
@@ -245,6 +267,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observations.append((center, center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.sampler.setPaused(reason, paused) }))
     }
     func applicationWillTerminate(_ notification: Notification) {
+        if let src = powerSourceRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
+            powerSourceRunLoopSource = nil
+        }
         for (center, token) in observations { center.removeObserver(token) }
         sampler.stop()
     }

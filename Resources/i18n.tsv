@@ -578,3 +578,19 @@ GPU 频率	GPU 頻率	GPU Frequency
 双行	雙行	Stacked
 布局样式	版面樣式	Layout
 项目布局须为 single 或 stacked。	項目版面須為 single 或 stacked。	Item layout must be single or stacked.
+不限制		Unlimited
+进程显示数量须为 0（不限制）或 10 至 200 之间。	行程顯示數量須為 0（不限制）或 10 至 200 之間。	Process display limit must be 0 (unlimited) or between 10 and 200.
+列表中最多显示的进程数，选不限制可查看全部	列表中最多顯示的行程數，選不限制可檢視全部	Maximum processes shown; choose Unlimited to view all
+锁屏与息屏记录	鎖屏與息屏記錄	Screen Lock & Display Off
+锁屏或息屏时按空闲频率继续记录历史与告警（系统休眠时始终暂停）	鎖屏或息屏時按閒置頻率繼續記錄歷史與告警（系統休眠時始終暫停）	Keep recording history & alerts at idle cadence while locked or display is off (always pauses during system sleep)
+接电时继续记录	接電時繼續記錄	Record on Power Adapter
+接通电源时锁屏或息屏仍采集数据，适合长时间任务监控	接通電源時鎖屏或息屏仍擷取資料，適合長時間任務監控	Keep sampling while plugged in — ideal for long background jobs
+电池供电时继续记录	電池供電時繼續記錄	Record on Battery
+未接电源时锁屏或息屏仍采集数据，可能略微增加待机耗电	未接電源時鎖屏或息屏仍擷取資料，可能略微增加待機耗電	Keep sampling on battery — may slightly increase standby drain
+动画速度	動畫速度	Animation Speed
+初始		Min
+最终	最終	Max
+初始速度		Initial Speed
+最终速度	最終速度	Max Speed
+动态图标初始速度须在 0.2 至 20 fps 之间。	動態圖示初始速度須在 0.2 至 20 fps 之間。	Runner initial speed must be between 0.2 and 20 fps.
+动态图标最终速度须在 0.2 至 20 fps 之间。	動態圖示最終速度須在 0.2 至 20 fps 之間。	Runner max speed must be between 0.2 and 20 fps.

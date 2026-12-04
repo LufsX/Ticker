@@ -5,6 +5,7 @@ private let overviewExtrasQueue = DispatchQueue(label: "com.ticker.overview-extr
 
 final class PanelModel: ObservableObject {
     private static let collapsedKey = "ticker.panel.collapsedCards"
+    var onCollapsedChange: (() -> Void)?
     @Published var snapshot: PanelSnapshot? {
         didSet {
             if coreKeys.isEmpty, let keys = snapshot?.values.keys {
@@ -27,6 +28,21 @@ final class PanelModel: ObservableObject {
         if collapsedCards.contains(card) { collapsedCards.remove(card) }
         else { collapsedCards.insert(card) }
         UserDefaults.standard.set(Array(collapsedCards), forKey: Self.collapsedKey)
+        onCollapsedChange?()
+    }
+
+    func activeTrendKeys(for cards: [String]) -> [String] {
+        let hasDedicatedSwap = cards.contains("swap")
+        var keys: [String] = []
+        keys.reserveCapacity(13)
+        for card in cards where !collapsedCards.contains(card) {
+            guard let cardTrends = MetricsStore.overviewTrendsByCard[card] else { continue }
+            for k in cardTrends {
+                if card == "memory" && k == "swap.used" && hasDedicatedSwap { continue }
+                keys.append(k)
+            }
+        }
+        return keys
     }
 }
 
@@ -94,22 +110,20 @@ struct MetricsPanel: View {
             ))
         }
         return AnyView(ForEach(cards, id: \.self) { card in
-            cardSection(card)
+            if let view = cardView(card) { view }
         })
     }
 
-    @ViewBuilder
-    private func cardSection(_ card: String) -> some View {
+    @inline(never)
+    private func cardView(_ card: String) -> SurfaceCard? {
         if card == "bluetooth" {
-            if !bluetoothDevices.isEmpty {
-                bluetoothCard(devices: bluetoothDevices)
-            }
-        } else if let reading = headline(for: card) {
-            metricCard(card, value: reading.value, hero: reading.text, heroColor: reading.tint)
+            return bluetoothDevices.isEmpty ? nil : bluetoothCard(devices: bluetoothDevices)
         }
+        guard let reading = headline(for: card) else { return nil }
+        return metricCard(card, value: reading.value, hero: reading.text, heroColor: reading.tint)
     }
 
-    private func bluetoothCard(devices: [BluetoothDeviceBattery]) -> some View {
+    private func bluetoothCard(devices: [BluetoothDeviceBattery]) -> SurfaceCard {
         let meta = TickerMeta.card("bluetooth")
         let collapsed = model.collapsedCards.contains("bluetooth")
         let minPct = devices.map(\.minPercent).min() ?? 100
@@ -168,7 +182,7 @@ struct MetricsPanel: View {
         return (value, text, tint)
     }
 
-    private func metricCard(_ id: String, value: Double?, hero: String?, heroColor: Color) -> some View {
+    private func metricCard(_ id: String, value: Double?, hero: String?, heroColor: Color) -> SurfaceCard {
         let meta = TickerMeta.card(id)
         let collapsed = model.collapsedCards.contains(id)
         return SurfaceCard(padding: 8, cornerRadius: 10) {
@@ -262,7 +276,7 @@ private struct MetricCardRows: View {
                 }
                 metricRow("gpu.usage", label: L("图形占用"), percent: true, tint: heroColor)
                 detailRow("gpu.freq", label: L("GPU 频率"))
-                metricRow("gpu.power", label: L("GPU 功耗"), tint: .purple)
+                metricRow("gpu.power", label: L("GPU 功耗"), tint: .purple, subtle: true)
                 detailRow("ane.power", label: L("神经引擎功耗"))
             })
         case "memory":
@@ -365,7 +379,7 @@ private struct MetricCardRows: View {
                     ("disk.read", "读取速率"),
                     ("disk.write", "写入速率")
                 ])
-                MountedVolumesStrip(tick: Int((snapshot?.timestamp ?? 0) / 5))
+                MountedVolumesStrip(tick: Int((snapshot?.timestamp ?? 0) / 15))
             })
         case "battery":
             return AnyView(Group {
@@ -409,8 +423,9 @@ private struct MetricCardRows: View {
         }
     }
 
+    @inline(never)
     private func metricRow(_ key: String, label: String, percent: Bool = false, tint: Color,
-                           overlayKey: String? = nil, overlayTint: Color = .red) -> some View {
+                           subtle: Bool = false, overlayKey: String? = nil, overlayTint: Color = .red) -> some View {
         InteractiveMetricRow(
             metricKey: key,
             label: label,
@@ -423,16 +438,20 @@ private struct MetricCardRows: View {
             tint: tint,
             isMatched: matchedMetric == key,
             metricNamespace: metricNamespace,
+            subtle: subtle,
             onTap: { onInspectMetric(key) }
         )
+        .equatable()
     }
 
+    @inline(never)
     private func detailRows(_ metrics: [(key: String, label: String)]) -> some View {
         ForEach(metrics, id: \.key) { metric in
             detailRow(metric.key, label: L(metric.label))
         }
     }
 
+    @inline(never)
     @ViewBuilder
     private func detailRow(_ key: String, label: String) -> some View {
         if let value = snapshot?.values[key] {
@@ -449,6 +468,7 @@ private struct MetricCardRows: View {
                 subtle: true,
                 onTap: { onInspectMetric(key) }
             )
+            .equatable()
         }
     }
 
@@ -651,6 +671,8 @@ private struct MountedVolumesStrip: View {
         }
         .onAppear { reload() }
         .onChange(of: tick) { _, _ in reload() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in reload() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in reload() }
     }
 
     private func reload() {
@@ -743,9 +765,11 @@ private struct AllSensorsDisclosure: View {
                             .padding(.horizontal, 4.5)
                             .padding(.vertical, 1)
                             .background(Color.primary.opacity(0.06), in: Capsule())
+                            .transition(reduced ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
                     }
                     Spacer(minLength: 4)
                 }
+                .animation(PanelMotion.quick(reduced: reduced), value: sensors.count)
                 .padding(.vertical, 4)
                 .padding(.horizontal, 6)
                 .background(
@@ -1067,7 +1091,7 @@ private struct MetricCardHeader: View {
     }
 }
 
-private struct InteractiveMetricRow: View {
+private struct InteractiveMetricRow: View, Equatable {
     let metricKey: String
     let label: String
     let value: String?
@@ -1081,6 +1105,28 @@ private struct InteractiveMetricRow: View {
     let metricNamespace: Namespace.ID
     var subtle: Bool = false
     let onTap: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard lhs.metricKey == rhs.metricKey,
+              lhs.label == rhs.label,
+              lhs.value == rhs.value,
+              lhs.percent == rhs.percent,
+              lhs.tint == rhs.tint,
+              lhs.overlayTint == rhs.overlayTint,
+              lhs.isMatched == rhs.isMatched,
+              lhs.subtle == rhs.subtle else { return false }
+        let lhsHasPoints = !(lhs.points?.isEmpty ?? true)
+        let rhsHasPoints = !(rhs.points?.isEmpty ?? true)
+        guard lhsHasPoints == rhsHasPoints else { return false }
+        guard lhsHasPoints else { return true }
+        return lhs.end == rhs.end
+            && lhs.points?.count == rhs.points?.count
+            && lhs.points?.last?.timestamp == rhs.points?.last?.timestamp
+            && lhs.points?.last?.value == rhs.points?.last?.value
+            && lhs.overlayPoints?.count == rhs.overlayPoints?.count
+            && lhs.overlayPoints?.last?.timestamp == rhs.overlayPoints?.last?.timestamp
+            && lhs.overlayPoints?.last?.value == rhs.overlayPoints?.last?.value
+    }
 
     @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced

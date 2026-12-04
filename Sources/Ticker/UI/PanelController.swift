@@ -184,6 +184,7 @@ private struct PanelShellView: View {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(isHovered ? Color.primary.opacity(0.045) : Color.clear)
             )
+            .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -258,10 +259,15 @@ final class PanelController: NSObject, NSPopoverDelegate {
     init(onClearHistoryCache: @escaping () async throws -> Void) {
         self.onClearHistoryCache = onClearHistoryCache
         super.init()
+        metrics.onCollapsedChange = { [weak self] in
+            guard let self else { return }
+            self.onOverviewTrendKeys?(self.metrics.activeTrendKeys(for: self.shell.cards))
+        }
     }
 
     var onPage: ((PanelPage?) -> Void)?
     var onActivitySubPage: ((ActivitySubPage) -> Void)?
+    var onOverviewTrendKeys: (([String]) -> Void)?
     var onSaved: (() -> Void)?
     var onRecordingHotkey: (() -> Void)?
     var onDidClose: ((_ hasUnsavedDraft: Bool) -> Void)?
@@ -307,6 +313,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
         shell.width = config.panel.width
         shell.cards = selection
+        onOverviewTrendKeys?(metrics.activeTrendKeys(for: selection))
         closeOnClickOutside = config.panel.closeOnClickOutside
         autoCloseIdleSeconds = config.panel.autoCloseIdleSeconds
         popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
@@ -566,7 +573,10 @@ final class PanelController: NSObject, NSPopoverDelegate {
         case .ports:
             ports.close()
             processes.close()
-        case .history: history.snapshot = nil
+            ProcessIconCache.shared.clear()
+        case .history:
+            history.snapshot = nil
+            HistoryTextMetrics.clearCache()
         case .settings:
             settings.releaseSavedValues()
             previewSamples.frame = ([:], [:])
@@ -584,6 +594,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         popover.contentViewController = nil
         host = nil
         for p in PanelPage.allCases { releasePage(p) }
+        CATransaction.flush()
         if (openedViaKeyboard || NSWorkspace.shared.isVoiceOverEnabled), let button = anchorButton {
             button.window?.makeFirstResponder(button)
         }

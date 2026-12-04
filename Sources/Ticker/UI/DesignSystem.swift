@@ -49,49 +49,49 @@ struct CardMeta: Identifiable {
 }
 
 enum TickerMeta {
-    static let cards: [CardMeta] = [
-        CardMeta(id: "cpu", title: "CPU", subtitle: "占用率、簇频率、功耗与核心负载", icon: "cpu", tint: .blue),
-        CardMeta(id: "gpu", title: "GPU", subtitle: "图形占用、功耗与神经引擎", icon: "square.grid.3x3.topleft.filled", tint: .purple),
-        CardMeta(id: "memory", title: "内存", subtitle: "已用、固定、压缩内存与压力状态", icon: "memorychip", tint: .teal),
-        CardMeta(id: "swap", title: "交换空间", subtitle: "虚拟内存交换占用", icon: "arrow.left.arrow.right.square", tint: .indigo),
-        CardMeta(id: "network", title: "网络", subtitle: "实时下行与上行速率", icon: "network", tint: .cyan),
-        CardMeta(id: "thermal", title: "温度与功耗", subtitle: "芯片各传感器温度与总计算功耗", icon: "thermometer.medium", tint: .orange),
-        CardMeta(id: "fan", title: "风扇", subtitle: "转速与目标值（无风扇机型自动隐藏）", icon: "fan", tint: .mint),
-        CardMeta(id: "disk", title: "磁盘", subtitle: "可用容量（含可释放）与读写速率", icon: "internaldrive", tint: .gray),
-        CardMeta(id: "battery", title: "电池", subtitle: "电量百分比与充放电功率", icon: "battery.75percent", tint: .green),
-        CardMeta(id: "bluetooth", title: "蓝牙外设", subtitle: "已连接蓝牙设备的电量（无设备时自动隐藏）", icon: "dot.radiowaves.left.and.right", tint: .blue),
-    ]
-
-    static let cardByID: [String: CardMeta] = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+    static let cardIDs = ["cpu", "gpu", "memory", "swap", "network", "thermal", "fan", "disk", "battery", "bluetooth"]
 
     static func card(_ id: String) -> CardMeta {
-        guard let raw = cardByID[id] else {
-            return CardMeta(id: id, title: id, subtitle: "", icon: "square.grid.2x2", tint: .accentColor)
+        switch id {
+        case "cpu": return CardMeta(id: id, title: L("CPU"), subtitle: L("占用率、簇频率、功耗与核心负载"), icon: "cpu", tint: .blue)
+        case "gpu": return CardMeta(id: id, title: L("GPU"), subtitle: L("图形占用、功耗与神经引擎"), icon: "square.grid.3x3.topleft.filled", tint: .purple)
+        case "memory": return CardMeta(id: id, title: L("内存"), subtitle: L("已用、固定、压缩内存与压力状态"), icon: "memorychip", tint: .teal)
+        case "swap": return CardMeta(id: id, title: L("交换空间"), subtitle: L("虚拟内存交换占用"), icon: "arrow.left.arrow.right.square", tint: .indigo)
+        case "network": return CardMeta(id: id, title: L("网络"), subtitle: L("实时下行与上行速率"), icon: "network", tint: .cyan)
+        case "thermal": return CardMeta(id: id, title: L("温度与功耗"), subtitle: L("芯片各传感器温度与总计算功耗"), icon: "thermometer.medium", tint: .orange)
+        case "fan": return CardMeta(id: id, title: L("风扇"), subtitle: L("转速与目标值（无风扇机型自动隐藏）"), icon: "fan", tint: .mint)
+        case "disk": return CardMeta(id: id, title: L("磁盘"), subtitle: L("可用容量（含可释放）与读写速率"), icon: "internaldrive", tint: .gray)
+        case "battery": return CardMeta(id: id, title: L("电池"), subtitle: L("电量百分比与充放电功率"), icon: "battery.75percent", tint: .green)
+        case "bluetooth": return CardMeta(id: id, title: L("蓝牙外设"), subtitle: L("已连接蓝牙设备的电量（无设备时自动隐藏）"), icon: "dot.radiowaves.left.and.right", tint: .blue)
+        default: return CardMeta(id: id, title: id, subtitle: "", icon: "square.grid.2x2", tint: .accentColor)
         }
-        return CardMeta(id: raw.id, title: L(raw.title), subtitle: L(raw.subtitle), icon: raw.icon, tint: raw.tint)
+    }
+
+    private static func keys(_ list: String) -> [String] {
+        list.split(separator: " ").map(String.init)
     }
 
     static func metricGroups(includeCores: Bool = true) -> [MetricGroup] {
-        var cpuKeys = ["cpu.usage", "cpu.user", "cpu.system", "cpu.load1", "cpu.load5", "cpu.load15", "cpu.freq", "cpu.freq.e", "cpu.freq.p", "cpu.power"]
+        var cpuKeys = keys("cpu.usage cpu.user cpu.system cpu.load1 cpu.load5 cpu.load15 cpu.freq cpu.freq.e cpu.freq.p cpu.power")
         if includeCores {
             cpuKeys += (0..<ProcessInfo.processInfo.processorCount).map { "cpu.core.\($0)" }
         }
         return [
             MetricGroup(id: "cpu", title: L("CPU"), icon: "cpu", keys: cpuKeys),
             MetricGroup(id: "gpu", title: L("GPU 与神经引擎"), icon: "square.grid.3x3.topleft.filled",
-                        keys: ["gpu.usage", "gpu.freq", "gpu.power", "ane.power"]),
+                        keys: keys("gpu.usage gpu.freq gpu.power ane.power")),
             MetricGroup(id: "memory", title: L("内存与交换"), icon: "memorychip",
-                        keys: ["mem.pct", "mem.used", "mem.app", "mem.physicalUsed", "mem.wired", "mem.compressed", "mem.total", "mem.pressure", "swap.used", "swap.total"]),
+                        keys: keys("mem.pct mem.used mem.app mem.physicalUsed mem.wired mem.compressed mem.total mem.pressure swap.used swap.total")),
             MetricGroup(id: "network", title: L("网络"), icon: "network",
-                        keys: ["net.down", "net.up", "net.sessionDown", "net.sessionUp"]),
+                        keys: keys("net.down net.up net.sessionDown net.sessionUp")),
             MetricGroup(id: "thermal", title: L("温度与功耗"), icon: "thermometer.medium",
-                        keys: ["temp.cpu", "temp.gpu", "temp.soc", "temp.ane", "power.total"]),
+                        keys: keys("temp.cpu temp.gpu temp.soc temp.ane power.total")),
             MetricGroup(id: "disk", title: L("磁盘"), icon: "internaldrive",
-                        keys: ["disk.free", "disk.physicalFree", "disk.purgeable", "disk.total", "disk.io", "disk.read", "disk.write"]),
+                        keys: keys("disk.free disk.physicalFree disk.purgeable disk.total disk.io disk.read disk.write")),
             MetricGroup(id: "battery", title: L("电池"), icon: "battery.75percent",
-                        keys: ["battery.pct", "battery.watt", "battery.adapter", "battery.state", "battery.health", "battery.cycles", "battery.temp", "battery.time", "battery.maxCap", "battery.designCap"]),
+                        keys: keys("battery.pct battery.watt battery.adapter battery.state battery.health battery.cycles battery.temp battery.time battery.maxCap battery.designCap")),
             MetricGroup(id: "fan", title: L("风扇"), icon: "fan",
-                        keys: ["fan.rpm", "fan.target", "fan.min", "fan.max"]),
+                        keys: keys("fan.rpm fan.target fan.min fan.max")),
         ]
     }
 
@@ -132,18 +132,65 @@ enum TickerMeta {
     }
 
     /// Representative fallback values for live menu bar preview when a metric has no live reading yet.
-    static let previewSamples: [String: Double] = [
-        "cpu.usage": 24, "cpu.user": 18, "cpu.system": 6, "cpu.load1": 2.35, "cpu.load5": 2.15, "cpu.load15": 1.98, "cpu.freq": 2420, "cpu.freq.e": 1380, "cpu.freq.p": 2840, "cpu.power": 3850,
-        "gpu.usage": 18, "gpu.freq": 528, "gpu.power": 1420, "ane.power": 180, "power.total": 6.45,
-        "temp.cpu": 48.2, "temp.gpu": 45.6, "temp.soc": 44.0, "temp.ane": 41.5,
-        "mem.pct": 62, "mem.used": 10.6e9, "mem.app": 6.4e9, "mem.physicalUsed": 11.2e9, "mem.wired": 2.4e9,
-        "mem.compressed": 1.8e9, "mem.total": 16e9, "mem.pressure": 1, "swap.used": 420e6, "swap.total": 2.0e9,
-        "net.up": 148_000, "net.down": 2_450_000, "net.sessionDown": 1.42e9, "net.sessionUp": 268e6,
-        "fan.rpm": 1850, "fan.min": 1200, "fan.max": 5800, "fan.target": 2000,
-        "disk.free": 186.4e9, "disk.physicalFree": 142.0e9, "disk.purgeable": 44.4e9, "disk.total": 494.4e9,
-        "disk.io": 12.5e6, "disk.read": 8.2e6, "disk.write": 4.3e6,
-        "battery.pct": 84, "battery.watt": -7.2, "battery.adapter": 65, "battery.health": 91.5, "battery.cycles": 142, "battery.temp": 30.2, "battery.time": 245, "battery.maxCap": 4010, "battery.designCap": 4382, "battery.state": 0,
-    ]
+    static var previewSamples: [String: Double] { MetricFormat.previewSamples }
+}
+
+func cleanNumberString(_ value: Double) -> String {
+    guard value.isFinite else { return "0" }
+    let rounded = (value * 1000).rounded() / 1000
+    if let intVal = Int(exactly: rounded) { return String(intVal) }
+    return String(rounded)
+}
+
+struct DoubleTextField: View {
+    let placeholder: String
+    @Binding var value: Double
+    var width: CGFloat = 64
+
+    @State private var rawText: String?
+
+    var body: some View {
+        TextField(placeholder, text: Binding(
+            get: {
+                if let rawText, Double(rawText.trimmingCharacters(in: .whitespaces)) == value {
+                    return rawText
+                }
+                return cleanNumberString(value)
+            },
+            set: { next in
+                rawText = next
+                let trimmed = next.trimmingCharacters(in: .whitespaces)
+                if let parsed = Double(trimmed), parsed.isFinite, value != parsed {
+                    value = parsed
+                }
+            }
+        ))
+        .textFieldStyle(.roundedBorder)
+        .frame(width: width)
+        .monospacedDigit()
+    }
+}
+
+struct ChoiceChipStrip: View {
+    let choices: [(id: String, title: String)]
+    @Binding var selection: String
+    var compact: Bool = false
+    var animate: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        HStack(spacing: compact ? 4 : 5) {
+            ForEach(choices, id: \.id) { choice in
+                FilterChipButton(title: choice.title, active: selection == choice.id, compact: compact) {
+                    if animate {
+                        withAnimation(PanelMotion.quick(reduced: reduced)) { selection = choice.id }
+                    } else {
+                        selection = choice.id
+                    }
+                }
+            }
+        }
+    }
 }
 
 // MARK: - Color Hex Helpers
@@ -214,6 +261,17 @@ extension View {
     }
 }
 
+struct CapsuleSurface: View {
+    let fill: Color
+    var stroke: Color = .clear
+    var lineWidth: CGFloat = 0.75
+
+    var body: some View {
+        let shape = Capsule(style: .continuous)
+        shape.fill(fill).overlay(shape.strokeBorder(stroke, lineWidth: lineWidth))
+    }
+}
+
 /// The tab bars and their selection indicators share the same fill and hairline.
 struct SegmentSurface: View {
     let radius: CGFloat
@@ -262,17 +320,18 @@ struct SurfaceCard: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .cardSurface(
-                radius: cornerRadius,
-                fill: Color(nsColor: .controlBackgroundColor).opacity(0.72),
-                stroke: highlighted ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.09),
-                lineWidth: highlighted ? 1 : 0.75
+            .background(
+                shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.72))
+                    .shadow(color: .black.opacity(0.035), radius: 2, y: 1)
+                    .overlay(shape.strokeBorder(
+                        highlighted ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.09),
+                        lineWidth: highlighted ? 1 : 0.75
+                    ))
             )
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .shadow(color: .black.opacity(0.035), radius: 2, y: 1)
     }
 }
 
@@ -382,12 +441,10 @@ struct TickerButtonStyle: ButtonStyle {
                 .foregroundStyle(fg)
                 .padding(.horizontal, mini ? 7 : 8.5)
                 .frame(height: mini ? 19 : 22)
-                .background(RoundedRectangle(cornerRadius: mini ? 5 : 5.5, style: .continuous).fill(bg))
-                .overlay(RoundedRectangle(cornerRadius: mini ? 5 : 5.5, style: .continuous).strokeBorder(stroke, lineWidth: 0.75))
+                .cardSurface(radius: mini ? 5 : 5.5, fill: bg, stroke: stroke)
                 .shadow(color: prominent && isEnabled ? tint.opacity(pressed ? 0.12 : 0.22) : .clear, radius: 1.5, y: 0.5)
                 .scaleEffect(pressed && isEnabled ? 0.97 : 1.0)
-                .animation(.easeOut(duration: 0.12), value: hovered)
-                .animation(.easeOut(duration: 0.08), value: pressed)
+                .animation(.easeOut(duration: pressed ? 0.08 : 0.12), value: (hovered ? 2 : 0) | (pressed ? 1 : 0))
                 .onHover { hovered = $0 }
         }
     }
@@ -431,14 +488,11 @@ struct StatusPill: View {
             .foregroundStyle(filled ? .white : color)
             .padding(.horizontal, 6.5)
             .padding(.vertical, 2)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(filled ? color : color.opacity(0.13))
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(color.opacity(filled ? 0 : 0.24), lineWidth: 0.5)
-            )
+            .background(CapsuleSurface(
+                fill: filled ? color : color.opacity(0.13),
+                stroke: color.opacity(filled ? 0 : 0.24),
+                lineWidth: 0.5
+            ))
     }
 }
 
@@ -466,26 +520,14 @@ struct FilterChipButton: View {
             .foregroundStyle(active ? Color.accentColor : (hovered ? Color.primary : Color.secondary))
             .padding(.horizontal, compact ? 6.5 : 8)
             .padding(.vertical, compact ? 3.5 : 4)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(
-                        active
-                            ? Color.accentColor.opacity(hovered ? 0.19 : 0.14)
-                            : Color.primary.opacity(hovered ? 0.085 : 0.045)
-                    )
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        active ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.14 : 0.08),
-                        lineWidth: 0.75
-                    )
-            )
+            .background(CapsuleSurface(
+                fill: active ? Color.accentColor.opacity(hovered ? 0.19 : 0.14) : Color.primary.opacity(hovered ? 0.085 : 0.045),
+                stroke: active ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.14 : 0.08)
+            ))
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .animation(PanelMotion.quick(reduced: reduced), value: active)
-        .animation(PanelMotion.quick(reduced: reduced), value: hovered)
+        .animation(PanelMotion.quick(reduced: reduced), value: (active ? 2 : 0) | (hovered ? 1 : 0))
     }
 }
 
@@ -851,21 +893,28 @@ struct IssueBanner: View {
     }
 }
 
-struct CategorizedMetricPicker: View {
+struct CategorizedMetricPicker: View, Equatable {
     let label: String
     @Binding var selection: String
     var includeCores: Bool = true
     var allowedKeys: Set<String>? = nil
 
-    private var groups: [MetricGroup] {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.label == rhs.label
+            && lhs.selection == rhs.selection
+            && lhs.includeCores == rhs.includeCores
+            && lhs.allowedKeys == rhs.allowedKeys
+    }
+
+    private func computeGroups() -> [MetricGroup] {
         TickerMeta.metricGroups(includeCores: includeCores).compactMap { group in
             let keys = allowedKeys.map { allowed in group.keys.filter { allowed.contains($0) } } ?? group.keys
             return keys.isEmpty ? nil : MetricGroup(id: group.id, title: group.title, icon: group.icon, keys: keys)
         }
     }
 
-    private var extraKeys: [String] {
-        let known = Set(groups.flatMap(\.keys))
+    private func computeExtraKeys(from resolvedGroups: [MetricGroup]) -> [String] {
+        let known = Set(resolvedGroups.flatMap(\.keys))
         var extras: [String] = []
         if let allowedKeys {
             extras.append(contentsOf: allowedKeys.filter { !known.contains($0) }.sorted())
@@ -877,17 +926,19 @@ struct CategorizedMetricPicker: View {
     }
 
     var body: some View {
+        let resolvedGroups = computeGroups()
+        let extras = computeExtraKeys(from: resolvedGroups)
         Picker(label, selection: $selection) {
-            ForEach(groups) { group in
+            ForEach(resolvedGroups) { group in
                 Section(group.title) {
                     ForEach(group.keys, id: \.self) { key in
                         Text(MetricFormat.label(key).name).tag(key)
                     }
                 }
             }
-            if !extraKeys.isEmpty {
+            if !extras.isEmpty {
                 Section(L("其他")) {
-                    ForEach(extraKeys, id: \.self) { key in
+                    ForEach(extras, id: \.self) { key in
                         Text(MetricFormat.label(key).name).tag(key)
                     }
                 }

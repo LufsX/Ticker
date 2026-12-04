@@ -1,6 +1,33 @@
 import AppKit
 import SwiftUI
 
+fileprivate func syncStableUUIDs(_ current: [UUID], count: Int) -> [UUID] {
+    if current.count == count { return current }
+    if current.count > count { return Array(current.prefix(count)) }
+    return current + (0..<(count - current.count)).map { _ in UUID() }
+}
+
+fileprivate struct EditorIconButton: View {
+    let systemName: String
+    let help: String
+    var disabled = false
+    var destructive = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 10.5))
+                .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : (destructive ? Color.red.opacity(0.8) : Color.secondary))
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(help)
+    }
+}
+
 // MARK: - Menu Bar Items Editor (Drag Reorder + Expandable Style Inspector)
 
 struct MenuBarItemsEditor: View {
@@ -18,13 +45,19 @@ struct MenuBarItemsEditor: View {
     private var rows: [Entry] { value as? [Entry] ?? [] }
 
     private func resolvedIDs(for count: Int) -> [UUID] {
-        if rowIDs.count == count { return rowIDs }
-        if rowIDs.count > count { return Array(rowIDs.prefix(count)) }
-        return rowIDs + (0..<(count - rowIDs.count)).map { _ in UUID() }
+        syncStableUUIDs(rowIDs, count: count)
     }
 
     private func syncIDs(for count: Int) {
-        if rowIDs.count != count { rowIDs = resolvedIDs(for: count) }
+        guard rowIDs.count != count else { return }
+        let next = resolvedIDs(for: count)
+        if rowIDs.isEmpty {
+            rowIDs = next
+        } else {
+            withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                rowIDs = next
+            }
+        }
     }
 
     private func write(_ next: [Entry]) {
@@ -135,15 +168,12 @@ struct MenuBarItemsEditor: View {
                         .zIndex(expandedID == rowID || dropTargetID == rowID ? 2 : 0)
                         .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.96)))
                         .draggable(rowID.uuidString) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "line.3.horizontal")
-                                Text(MetricFormat.label(currentRows[i]["metric"] as? String ?? "").name)
-                            }
-                            .font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-                            .scaleEffect(0.82)
+                            Label(MetricFormat.label(currentRows[i]["metric"] as? String ?? "").name, systemImage: "line.3.horizontal")
+                                .font(.system(size: 12, weight: .medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+                                .scaleEffect(0.82)
                         }
                         .dropDestination(for: String.self) { payloads, _ in
                             dropTargetID = nil
@@ -243,10 +273,10 @@ struct MenuBarItemsEditor: View {
                 .buttonStyle(.plain)
 
                 HStack(spacing: 3) {
-                    iconButton("chevron.up", help: L("上移"), disabled: i == 0) { moveItem(from: i, to: i - 1) }
-                    iconButton("chevron.down", help: L("下移"), disabled: i + 1 == total) { moveItem(from: i, to: i + 1) }
-                    iconButton("doc.on.doc", help: L("复制项目")) { duplicateItem(at: i) }
-                    iconButton("trash", help: L("移除项目"), destructive: true) { removeItem(at: i) }
+                    EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveItem(from: i, to: i - 1) }
+                    EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == total) { moveItem(from: i, to: i + 1) }
+                    EditorIconButton(systemName: "doc.on.doc", help: L("复制项目")) { duplicateItem(at: i) }
+                    EditorIconButton(systemName: "trash", help: L("移除项目"), destructive: true) { removeItem(at: i) }
                     Button {
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
                             expandedID = expanded ? nil : rowID
@@ -270,11 +300,17 @@ struct MenuBarItemsEditor: View {
                     Divider().opacity(0.5).padding(.horizontal, 9)
                     itemInspector(i, row: row)
                         .padding(10)
-                        .background(Color.primary.opacity(0.025))
+                        .background(
+                            UnevenRoundedRectangle(
+                                topLeadingRadius: 0, bottomLeadingRadius: 9,
+                                bottomTrailingRadius: 9, topTrailingRadius: 0,
+                                style: .continuous
+                            )
+                            .fill(Color.primary.opacity(0.025))
+                        )
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .cardSurface(
             radius: 9,
             fill: expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.92) : Color(nsColor: .controlBackgroundColor).opacity(0.6),
@@ -360,22 +396,15 @@ struct MenuBarItemsEditor: View {
 
             VStack(alignment: .leading, spacing: 0) {
                 FormRow(L("布局样式"), width: labelWidth) {
-                    HStack(spacing: 4) {
-                        let choices: [(value: String?, title: String)] = [
-                            (nil, L("跟随全局")),
-                            ("single", L("单行")),
-                            ("stacked", L("双行"))
-                        ]
-                        ForEach(Array(choices.enumerated()), id: \.offset) { _, choice in
-                            let active = (choice.value == nil && customLayout != "single" && customLayout != "stacked")
-                                || (choice.value != nil && customLayout == choice.value)
-                            FilterChipButton(title: choice.title, active: active, compact: true) {
-                                withAnimation(PanelMotion.quick(reduced: reduced)) {
-                                    mutate(at: i) { $0["layout"] = choice.value }
-                                }
-                            }
-                        }
-                    }
+                    ChoiceChipStrip(
+                        choices: [("", L("跟随全局")), ("single", L("单行")), ("stacked", L("双行"))],
+                        selection: Binding(
+                            get: { (customLayout == "single" || customLayout == "stacked") ? (customLayout ?? "") : "" },
+                            set: { picked in mutate(at: i) { $0["layout"] = picked.isEmpty ? nil : picked } }
+                        ),
+                        compact: true,
+                        animate: true
+                    )
                     Spacer(minLength: 0)
                 }
 
@@ -454,7 +483,7 @@ struct MenuBarItemsEditor: View {
                     Text(L("跟随默认")).tag(0.0)
                     ForEach(6...16, id: \.self) { Text("\($0) pt").tag(Double($0)) }
                     if fontSize != 0 && fontSize.rounded() != fontSize {
-                        Text("\(fontSize.formatted()) pt").tag(fontSize)
+                        Text("\(cleanNumberString(fontSize)) pt").tag(fontSize)
                     }
                 }
                 .labelsHidden()
@@ -466,18 +495,21 @@ struct MenuBarItemsEditor: View {
             VStack(alignment: .leading, spacing: 0) {
                 let graph = Self.resolvedGraph(for: row)
                 FormRow(L("微图表"), width: labelWidth) {
-                    HStack(spacing: 4) {
-                        ForEach(MenuBarGraph.allCases) { option in
-                            FilterChipButton(title: option.title, active: graph == option, compact: true) {
-                                withAnimation(PanelMotion.quick(reduced: reduced)) {
-                                    mutate(at: i) { entry in
-                                        entry["graph"] = option == .none ? nil : option.rawValue
-                                        entry["sparkline"] = option == .sparkline
-                                    }
+                    ChoiceChipStrip(
+                        choices: MenuBarGraph.allCases.map { ($0.rawValue, $0.title) },
+                        selection: Binding(
+                            get: { graph.rawValue },
+                            set: { raw in
+                                let option = MenuBarGraph(rawValue: raw) ?? .none
+                                mutate(at: i) { entry in
+                                    entry["graph"] = option == .none ? nil : option.rawValue
+                                    entry["sparkline"] = option == .sparkline
                                 }
                             }
-                        }
-                    }
+                        ),
+                        compact: true,
+                        animate: true
+                    )
                     Spacer(minLength: 0)
                 }
 
@@ -497,19 +529,6 @@ struct MenuBarItemsEditor: View {
                 }
             }
         }
-    }
-
-    private func iconButton(_ systemName: String, help: String, disabled: Bool = false, destructive: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 10.5))
-                .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : (destructive ? Color.red.opacity(0.8) : Color.secondary))
-                .frame(width: 20, height: 20)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .help(help)
     }
 }
 
@@ -609,23 +628,17 @@ struct ThresholdsEditor: View {
             HStack(spacing: 12) {
                 HStack(spacing: 5) {
                     Text(L("警告 ≥")).font(.system(size: 11.5)).foregroundStyle(.orange)
-                    TextField("60", value: Binding(
+                    DoubleTextField(placeholder: "60", value: Binding(
                         get: { warn },
                         set: { v in updateRule(metric) { $0["warn"] = v } }
-                    ), format: .number)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 72)
-                    .monospacedDigit()
+                    ), width: 72)
                 }
                 HStack(spacing: 5) {
                     Text(L("严重 ≥")).font(.system(size: 11.5)).foregroundStyle(.red)
-                    TextField("85", value: Binding(
+                    DoubleTextField(placeholder: "85", value: Binding(
                         get: { crit },
                         set: { v in updateRule(metric) { $0["crit"] = v } }
-                    ), format: .number)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 72)
-                    .monospacedDigit()
+                    ), width: 72)
                 }
                 Spacer()
             }
@@ -650,6 +663,7 @@ struct ThresholdsEditor: View {
         )
     }
 
+    @inline(never)
     private func colorSlot(metric: String, rule: Entry, index: Int, title: String, defaultHex: String) -> some View {
         let colors = rule["colors"] as? [Any] ?? []
         let hex = colors.indices.contains(index) ? colors[index] as? String : nil
@@ -707,7 +721,7 @@ struct PanelCardsEditor: View {
 
     private var orderedCards: [String] {
         let configured = cardsValue as? [String] ?? Config.Panel().cards
-        let allKnown = TickerMeta.cards.map(\.id)
+        let allKnown = TickerMeta.cardIDs
         var seen = Set<String>()
         var result = configured.filter { seen.insert($0).inserted }
         for id in allKnown where seen.insert(id).inserted { result.append(id) }
@@ -785,12 +799,8 @@ struct PanelCardsEditor: View {
                     Spacer(minLength: 4)
 
                     HStack(spacing: 2) {
-                        Button { moveCard(from: i, to: i - 1) } label: {
-                            Image(systemName: "chevron.up").font(.system(size: 10)).frame(width: 20, height: 20)
-                        }.buttonStyle(.plain).disabled(i == 0).foregroundStyle(i == 0 ? .quaternary : .secondary)
-                        Button { moveCard(from: i, to: i + 1) } label: {
-                            Image(systemName: "chevron.down").font(.system(size: 10)).frame(width: 20, height: 20)
-                        }.buttonStyle(.plain).disabled(i + 1 == list.count).foregroundStyle(i + 1 == list.count ? .quaternary : .secondary)
+                        EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveCard(from: i, to: i - 1) }
+                        EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == list.count) { moveCard(from: i, to: i + 1) }
                     }
 
                     Toggle("", isOn: Binding(get: { visible }, set: { setVisible(id, $0) }))
@@ -936,8 +946,7 @@ struct CurveWindowsEditor: View {
                 ForEach(windows, id: \.self) { sec in
                     HStack(spacing: 4) {
                         Text(label(for: sec))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .monospacedDigit()
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                         if windows.count > 1 {
                             Button { remove(sec) } label: {
                                 Image(systemName: "xmark")
@@ -949,8 +958,7 @@ struct CurveWindowsEditor: View {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(Color.accentColor.opacity(0.13), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 0.75))
+                    .background(CapsuleSurface(fill: Color.accentColor.opacity(0.13), stroke: Color.accentColor.opacity(0.32)))
                 }
             }
 
@@ -1029,8 +1037,7 @@ struct ExcludedPortsEditor: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
+                        .background(CapsuleSurface(fill: Color.primary.opacity(0.06), stroke: Color.primary.opacity(0.10)))
                     }
                 }
             }
@@ -1059,9 +1066,7 @@ struct AlertsEditor: View {
     private var rules: [Entry] { value as? [Entry] ?? [] }
 
     private func resolvedIDs(for count: Int) -> [UUID] {
-        if rowIDs.count == count { return rowIDs }
-        if rowIDs.count > count { return Array(rowIDs.prefix(count)) }
-        return rowIDs + (0..<(count - rowIDs.count)).map { _ in UUID() }
+        syncStableUUIDs(rowIDs, count: count)
     }
 
     private func mutate(at i: Int, _ body: (inout Entry) -> Void) {
@@ -1199,19 +1204,13 @@ struct AlertsEditor: View {
                             Text(L("持续时间"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
-                            let dur = row["for"] as? Double ?? 0
-                            TextField("0", value: Binding(
-                                get: { dur },
+                            let durBinding = Binding<Double>(
+                                get: { row["for"] as? Double ?? 0 },
                                 set: { next in mutate(at: i) { $0["for"] = max(0, next) } }
-                            ), format: .number)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 58)
-                            .monospacedDigit()
-                            Stepper("", value: Binding(
-                                get: { dur },
-                                set: { next in mutate(at: i) { $0["for"] = max(0, next) } }
-                            ), in: 0...3600, step: 5)
-                            .labelsHidden()
+                            )
+                            DoubleTextField(placeholder: "0", value: durBinding, width: 58)
+                            Stepper("", value: durBinding, in: 0...3600, step: 5)
+                                .labelsHidden()
                             Text(L("秒（0 表示立即触发）"))
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
@@ -1222,19 +1221,15 @@ struct AlertsEditor: View {
                                 Text(L("冷却"))
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
-                                let cooldown = row["cooldown"] as? Double ?? 0
-                                TextField("0", value: Binding(
-                                    get: { cooldown },
+                                DoubleTextField(placeholder: "0", value: Binding(
+                                    get: { row["cooldown"] as? Double ?? 0 },
                                     set: { next in
                                         mutate(at: i) { entry in
                                             let v = min(86400, max(0, next))
                                             if v > 0 { entry["cooldown"] = v } else { entry.removeValue(forKey: "cooldown") }
                                         }
                                     }
-                                ), format: .number)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 50)
-                                .monospacedDigit()
+                                ), width: 50)
                                 Text(L("秒"))
                                     .font(.caption)
                                     .foregroundStyle(.tertiary)

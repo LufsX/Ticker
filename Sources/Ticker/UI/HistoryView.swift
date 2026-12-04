@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -8,6 +9,7 @@ final class HistoryModel: ObservableObject {
     @Published var window = 60 { didSet { if window != oldValue { onSelection?(metric, window) } } }
     @Published private(set) var windows = HistoryWindows.defaults
     @Published private(set) var keys: [String] = []
+    @Published private(set) var allowedKeySet: Set<String> = []
     @Published var snapshot: HistorySnapshot?
 
     func configure(_ choices: [Int]) {
@@ -18,7 +20,10 @@ final class HistoryModel: ObservableObject {
 
     func update(_ history: HistorySnapshot) {
         guard metric == history.requested, window == history.window else { return }
-        if keys != history.keys { keys = history.keys }
+        if keys != history.keys {
+            keys = history.keys
+            allowedKeySet = Set(history.keys)
+        }
         snapshot = history
         if metric != history.metric { metric = history.metric }
     }
@@ -28,20 +33,37 @@ private func formattedDuration(_ seconds: Int) -> String {
     L10n.duration(seconds)
 }
 
-private enum HistoryTextMetrics {
-    private static let windowAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-    ]
-    private static let axisAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
-    ]
+enum HistoryTextMetrics {
+    private static let windowFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+    private static let axisFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
+    @MainActor private static var windowWidths: [String: CGFloat] = [:]
+    @MainActor private static var axisWidths: [String: CGFloat] = [:]
 
-    static func windowPillWidth(_ text: String) -> CGFloat {
-        ceil((text as NSString).size(withAttributes: windowAttrs).width) + 14
+    @MainActor static func clearCache() {
+        windowWidths.removeAll()
+        axisWidths.removeAll()
     }
 
-    static func axisLabelWidth(_ text: String) -> CGFloat {
-        ceil((text as NSString).size(withAttributes: axisAttrs).width)
+    private static func measure(_ text: String, font: NSFont) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        return ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+    }
+
+    @MainActor static func windowPillWidth(_ text: String) -> CGFloat {
+        if let cached = windowWidths[text] { return cached }
+        let w = measure(text, font: windowFont) + 14
+        if windowWidths.count >= 64 { windowWidths.removeAll(keepingCapacity: true) }
+        windowWidths[text] = w
+        return w
+    }
+
+    @MainActor static func axisLabelWidth(_ text: String) -> CGFloat {
+        if let cached = axisWidths[text] { return cached }
+        let w = measure(text, font: axisFont)
+        if axisWidths.count >= 128 { axisWidths.removeAll(keepingCapacity: true) }
+        axisWidths[text] = w
+        return w
     }
 }
 
@@ -101,8 +123,9 @@ struct HistoryView: View {
                             label: L("指标"),
                             selection: $model.metric,
                             includeCores: true,
-                            allowedKeys: Set(model.keys)
+                            allowedKeys: model.allowedKeySet
                         )
+                        .equatable()
                         .labelsHidden()
                         .frame(maxWidth: barLayout == .inline ? (onReturnToMetrics != nil ? 142 : 172) : 210)
                     }
@@ -145,25 +168,24 @@ struct HistoryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    @ViewBuilder
-    private func windowBar(layout: WindowBarLayout) -> some View {
+    private func windowBar(layout: WindowBarLayout) -> AnyView {
         switch layout {
         case .inline:
-            windowButtons(expand: false)
+            return AnyView(WindowButtonsStrip(windows: model.windows, selection: $model.window, expand: false, namespace: windowNamespace)
                 .padding(2)
                 .background(SegmentSurface(radius: 8))
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize(horizontal: true, vertical: false))
 
         case .fullWidth:
-            windowButtons(expand: true)
+            return AnyView(WindowButtonsStrip(windows: model.windows, selection: $model.window, expand: true, namespace: windowNamespace)
                 .padding(2)
                 .frame(maxWidth: .infinity)
-                .background(SegmentSurface(radius: 8))
+                .background(SegmentSurface(radius: 8)))
 
         case .scrollable:
-            ScrollViewReader { proxy in
+            return AnyView(ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    windowButtons(expand: false)
+                    WindowButtonsStrip(windows: model.windows, selection: $model.window, expand: false, namespace: windowNamespace)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                 }
@@ -183,7 +205,7 @@ struct HistoryView: View {
                 }
             }
             .background(SegmentSurface(radius: 8))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)))
         }
     }
 
@@ -218,13 +240,22 @@ struct HistoryView: View {
         }
     }
 
-    private func windowButtons(expand: Bool) -> some View {
+}
+
+private struct WindowButtonsStrip: View {
+    let windows: [Int]
+    @Binding var selection: Int
+    let expand: Bool
+    let namespace: Namespace.ID
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
         HStack(spacing: 2) {
-            ForEach(model.windows, id: \.self) { seconds in
-                let active = model.window == seconds
+            ForEach(windows, id: \.self) { seconds in
+                let active = selection == seconds
                 Button {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        model.window = seconds
+                        selection = seconds
                     }
                 } label: {
                     Text(formattedDuration(seconds))
@@ -241,7 +272,7 @@ struct HistoryView: View {
                             if active {
                                 SegmentSurface(radius: 6, selected: true)
                                     .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
-                                    .matchedGeometryEffect(id: "history-window-pill", in: windowNamespace)
+                                    .matchedGeometryEffect(id: "history-window-pill", in: namespace)
                             }
                         }
                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -720,11 +751,11 @@ private struct HistoryPlot: View {
                 fitToData: $fitToData,
                 matchedFromOverview: matchedFromOverview,
                 metricNamespace: metricNamespace,
-                chart: GeometryReader { geo in
+                chart: AnyView(GeometryReader { geo in
                     chartCanvas(samples: samples, axis: axis, geom: geom, size: geo.size,
                                 effectiveSpan: effectiveSpan, averageValue: stats.average,
                                 showRecordingStart: !activeFit)
-                }
+                })
             )
             .onChange(of: seconds) { _, _ in fitToData = false }
             .onChange(of: key) { _, _ in fitToData = false }
@@ -1091,7 +1122,7 @@ private struct HistoryPlot: View {
         return out
     }
 
-    private struct InteractivePlot<Chart: View>: View {
+    private struct InteractivePlot: View {
         let snapshot: HistorySnapshot
         let hasAnySpread: Bool
         let last: MetricPoint
@@ -1107,7 +1138,7 @@ private struct HistoryPlot: View {
         @Binding var fitToData: Bool
         let matchedFromOverview: Bool
         let metricNamespace: Namespace.ID
-        let chart: Chart
+        let chart: AnyView
 
         @State private var hoverFraction: CGFloat?
         @Environment(\.accessibilityReduceMotion) private var reduced
@@ -1402,13 +1433,10 @@ private struct HistoryStatTile: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8.5)
         .padding(.vertical, 6.5)
-        .background(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .fill(highlighted ? accent.opacity(0.11) : Color(nsColor: .controlBackgroundColor).opacity(0.72))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .strokeBorder(highlighted ? accent.opacity(0.4) : Color.primary.opacity(0.09), lineWidth: 0.75)
+        .cardSurface(
+            radius: 8.5,
+            fill: highlighted ? accent.opacity(0.11) : Color(nsColor: .controlBackgroundColor).opacity(0.72),
+            stroke: highlighted ? accent.opacity(0.4) : Color.primary.opacity(0.09)
         )
         .animation(PanelMotion.quick(reduced: reduced), value: highlighted)
     }

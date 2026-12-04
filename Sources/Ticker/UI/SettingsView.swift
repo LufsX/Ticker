@@ -175,57 +175,80 @@ enum SamplingPreset: String, CaseIterable, Identifiable {
 
 @MainActor
 final class SettingsDraft: ObservableObject {
-    private static let allFields: [ManagedField] = [
-        ManagedField(id: "theme", label: "外观", kind: .text),
-        ManagedField(id: "language", label: "语言", kind: .text),
-        ManagedField(id: "hotkey", label: "全局快捷键", kind: .text),
-        ManagedField(id: "sampling.active", label: "接电活跃", kind: .number),
-        ManagedField(id: "sampling.onBattery", label: "电池供电", kind: .number),
-        ManagedField(id: "sampling.panelOpen", label: "面板展开", kind: .number),
-        ManagedField(id: "sampling.idle", label: "空闲降频", kind: .number),
-        ManagedField(id: "sampling.processes", label: "进程列表", kind: .number),
-        ManagedField(id: "menubar.font.name", label: "默认字体", kind: .text),
-        ManagedField(id: "menubar.font.weight", label: "默认字重", kind: .text),
-        ManagedField(id: "menubar.font.size", label: "默认字号", kind: .number),
-        ManagedField(id: "menubar.layout", label: "排列方式", kind: .text),
-        ManagedField(id: "menubar.separator", label: "分隔符", kind: .text),
-        ManagedField(id: "menubar.leftPadding", label: "左边距", kind: .number),
-        ManagedField(id: "menubar.rightPadding", label: "右边距", kind: .number),
-        ManagedField(id: "menubar.itemSpacing", label: "项目间距", kind: .number),
-        ManagedField(id: "menubar.hideWhenIdle", label: "空闲时隐藏", kind: .toggle),
-        ManagedField(id: "menubar.runner.enabled", label: "启用动态图标", kind: .toggle),
-        ManagedField(id: "menubar.runner.style", label: "动画样式", kind: .text),
-        ManagedField(id: "menubar.runner.metric", label: "驱动指标", kind: .text),
-        ManagedField(id: "menubar.runner.position", label: "显示位置", kind: .text),
-        ManagedField(id: "menubar.runner.minValue", label: "起步阈值", kind: .optionalNumber),
-        ManagedField(id: "menubar.runner.maxValue", label: "满速阈值", kind: .optionalNumber),
-        ManagedField(id: "menubar.runner.pauseBelowMin", label: "低于起步时暂停", kind: .optionalToggle),
-        ManagedField(id: "menubar.runner.customPath", label: "自定义动画", kind: .optionalText),
-        ManagedField(id: "menubar.runner.template", label: "自适应单色模板", kind: .optionalToggle),
-        ManagedField(id: "menubar.runner.color", label: "图标颜色", kind: .text),
-        ManagedField(id: "menubar.items", label: "显示项目", kind: .collection),
-        ManagedField(id: "menubar.thresholds", label: "阈值与颜色", kind: .collection),
-        ManagedField(id: "panel.width", label: "面板宽度", kind: .number),
-        ManagedField(id: "panel.closeOnClickOutside", label: "点击弹窗外自动关闭", kind: .toggle),
-        ManagedField(id: "panel.autoCloseIdleSeconds", label: "闲置自动关闭时间", kind: .number),
-        ManagedField(id: "panel.cards", label: "卡片顺序", kind: .collection),
-        ManagedField(id: "panel.hiddenCards", label: "隐藏卡片", kind: .collection),
-        ManagedField(id: "panel.curveWindow", label: "曲线窗口", kind: .collection),
-        ManagedField(id: "panel.persistHistory", label: "重启后保留历史", kind: .toggle),
-        ManagedField(id: "ports.defaultSubPage", label: "默认子页", kind: .text),
-        ManagedField(id: "ports.processSort", label: "进程排序", kind: .text),
-        ManagedField(id: "ports.groupProcesses", label: "默认合并同名进程", kind: .toggle),
-        ManagedField(id: "ports.processLimit", label: "进程显示数量", kind: .number),
-        ManagedField(id: "ports.refresh", label: "端口列表", kind: .number),
-        ManagedField(id: "ports.showEstablished", label: "已建立连接", kind: .toggle),
-        ManagedField(id: "ports.showListening", label: "监听与绑定", kind: .toggle),
-        ManagedField(id: "ports.devOnly", label: "仅开发服务", kind: .toggle),
-        ManagedField(id: "ports.transport", label: "协议类型", kind: .text),
-        ManagedField(id: "ports.confirmBeforeKill", label: "结束前确认", kind: .toggle),
-        ManagedField(id: "ports.gracefulFirst", label: "优先优雅退出", kind: .toggle),
-        ManagedField(id: "ports.excludePorts", label: "排除端口", kind: .collection),
-        ManagedField(id: "alerts", label: "告警规则", kind: .collection),
-    ]
+    private static let fieldSpecs = """
+    t:theme:外观
+    t:language:语言
+    t:hotkey:全局快捷键
+    n:sampling.active:接电活跃
+    n:sampling.onBattery:电池供电
+    n:sampling.panelOpen:面板展开
+    n:sampling.idle:空闲降频
+    n:sampling.processes:进程列表
+    b:sampling.recordWhileLockedOnAC:接电时继续记录
+    b:sampling.recordWhileLockedOnBattery:电池供电时继续记录
+    t:menubar.font.name:默认字体
+    t:menubar.font.weight:默认字重
+    n:menubar.font.size:默认字号
+    t:menubar.layout:排列方式
+    t:menubar.separator:分隔符
+    n:menubar.leftPadding:左边距
+    n:menubar.rightPadding:右边距
+    n:menubar.itemSpacing:项目间距
+    b:menubar.hideWhenIdle:空闲时隐藏
+    b:menubar.runner.enabled:启用动态图标
+    t:menubar.runner.style:动画样式
+    t:menubar.runner.metric:驱动指标
+    t:menubar.runner.position:显示位置
+    N:menubar.runner.minValue:起步阈值
+    N:menubar.runner.maxValue:满速阈值
+    N:menubar.runner.minSpeed:初始速度
+    N:menubar.runner.maxSpeed:最终速度
+    B:menubar.runner.pauseBelowMin:低于起步时暂停
+    T:menubar.runner.customPath:自定义动画
+    B:menubar.runner.template:自适应单色模板
+    t:menubar.runner.color:图标颜色
+    c:menubar.items:显示项目
+    c:menubar.thresholds:阈值与颜色
+    n:panel.width:面板宽度
+    b:panel.closeOnClickOutside:点击弹窗外自动关闭
+    n:panel.autoCloseIdleSeconds:闲置自动关闭时间
+    c:panel.cards:卡片顺序
+    c:panel.hiddenCards:隐藏卡片
+    c:panel.curveWindow:曲线窗口
+    b:panel.persistHistory:重启后保留历史
+    t:ports.defaultSubPage:默认子页
+    t:ports.processSort:进程排序
+    b:ports.groupProcesses:默认合并同名进程
+    n:ports.processLimit:进程显示数量
+    n:ports.refresh:端口列表
+    b:ports.showEstablished:已建立连接
+    b:ports.showListening:监听与绑定
+    b:ports.devOnly:仅开发服务
+    t:ports.transport:协议类型
+    b:ports.confirmBeforeKill:结束前确认
+    b:ports.gracefulFirst:优先优雅退出
+    c:ports.excludePorts:排除端口
+    c:alerts:告警规则
+    """
+
+    private static var allFields: [ManagedField] {
+        fieldSpecs.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: ":", maxSplits: 2)
+            guard parts.count == 3 else { return nil }
+            let kind: FieldKind
+            switch parts[0] {
+            case "t": kind = .text
+            case "n": kind = .number
+            case "b": kind = .toggle
+            case "c": kind = .collection
+            case "N": kind = .optionalNumber
+            case "T": kind = .optionalText
+            case "B": kind = .optionalToggle
+            default: return nil
+            }
+            return ManagedField(id: String(parts[1]), label: String(parts[2]), kind: kind)
+        }
+    }
 
     private var baseline: Data?
     private var document = [String: Any]()
@@ -263,6 +286,7 @@ final class SettingsDraft: ObservableObject {
     @Published var runtimeIssue: String?
     @Published var message = ""
     @Published var savedBanner = false
+    @Published private(set) var loadRevision = 0
     @Published var repair = false
     @Published var loaded = false
 
@@ -328,6 +352,7 @@ final class SettingsDraft: ObservableObject {
             values = fields
             savedBanner = false
             loaded = true
+            loadRevision &+= 1
         } catch {
             message = error.localizedDescription
         }
@@ -380,51 +405,42 @@ final class SettingsDraft: ObservableObject {
 
     /// Builds a resilient `Config.Menu` from in-progress edits for real-time preview.
     func previewMenuConfig() -> Config.Menu {
+        func str(_ key: String) -> String? { values[key] as? String }
+        func num(_ key: String) -> Double? {
+            guard let s = str(key), let v = Double(s), v.isFinite else { return nil }
+            return v
+        }
+        func clampPad(_ key: String) -> Int {
+            min(24, max(0, Int(num(key) ?? 1)))
+        }
         var menu = Config.Menu()
-        let layout = values["menubar.layout"] as? String ?? "stacked"
-        menu.layout = ["stacked", "single"].contains(layout) ? layout : "stacked"
-        let fontName = values["menubar.font.name"] as? String ?? "System-Regular"
+        let layout = str("menubar.layout") ?? "stacked"
+        menu.layout = (layout == "single" || layout == "stacked") ? layout : "stacked"
+        let fontName = str("menubar.font.name") ?? "System-Regular"
         menu.font.name = fontName.isEmpty ? "System-Regular" : fontName
-        if let rawWeight = (values["menubar.font.weight"] as? String)?.lowercased(),
-           MenuBarFontWeight(rawValue: rawWeight) != nil {
+        if let rawWeight = str("menubar.font.weight")?.lowercased(), MenuBarFontWeight(rawValue: rawWeight) != nil {
             menu.font.weight = rawWeight
         }
-        if let rawSize = Double(values["menubar.font.size"] as? String ?? ""), rawSize.isFinite {
+        if let rawSize = num("menubar.font.size") {
             menu.font.size = min(16, max(6, rawSize))
         }
-        menu.separator = values["menubar.separator"] as? String ?? " | "
-        menu.leftPadding = min(24, max(0, Int(Double(values["menubar.leftPadding"] as? String ?? "1") ?? 1)))
-        menu.rightPadding = min(24, max(0, Int(Double(values["menubar.rightPadding"] as? String ?? "1") ?? 1)))
-        menu.itemSpacing = min(24, max(0, Int(Double(values["menubar.itemSpacing"] as? String ?? "1") ?? 1)))
-        menu.hideWhenIdle = (values["menubar.hideWhenIdle"] as? String) == "true"
-        menu.runner.enabled = (values["menubar.runner.enabled"] as? String) == "true"
-        if let style = values["menubar.runner.style"] as? String, RunnerStyle(rawValue: style) != nil {
-            menu.runner.style = style
-        }
-        if let metric = values["menubar.runner.metric"] as? String, ConfigFile.isKnownMetric(metric) {
-            menu.runner.metric = metric
-        }
-        if let pos = values["menubar.runner.position"] as? String, RunnerPosition(rawValue: pos) != nil {
-            menu.runner.position = pos
-        }
-        if let minStr = values["menubar.runner.minValue"] as? String, let v = Double(minStr), v.isFinite {
-            menu.runner.minValue = v
-        }
-        if let maxStr = values["menubar.runner.maxValue"] as? String, let v = Double(maxStr), v.isFinite {
-            menu.runner.maxValue = v
-        }
-        if let pauseStr = values["menubar.runner.pauseBelowMin"] as? String {
-            menu.runner.pauseBelowMin = (pauseStr == "true")
-        }
-        if let pathStr = values["menubar.runner.customPath"] as? String, !pathStr.isEmpty {
-            menu.runner.customPath = pathStr
-        }
-        if let tmplStr = values["menubar.runner.template"] as? String {
-            menu.runner.template = (tmplStr == "true")
-        }
-        if let colorStr = (values["menubar.runner.color"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !colorStr.isEmpty {
-            menu.runner.color = colorStr
-        }
+        menu.separator = str("menubar.separator") ?? " | "
+        menu.leftPadding = clampPad("menubar.leftPadding")
+        menu.rightPadding = clampPad("menubar.rightPadding")
+        menu.itemSpacing = clampPad("menubar.itemSpacing")
+        menu.hideWhenIdle = str("menubar.hideWhenIdle") == "true"
+        menu.runner.enabled = str("menubar.runner.enabled") == "true"
+        if let style = str("menubar.runner.style"), RunnerStyle(rawValue: style) != nil { menu.runner.style = style }
+        if let metric = str("menubar.runner.metric"), ConfigFile.isKnownMetric(metric) { menu.runner.metric = metric }
+        if let pos = str("menubar.runner.position"), RunnerPosition(rawValue: pos) != nil { menu.runner.position = pos }
+        menu.runner.minValue = num("menubar.runner.minValue")
+        menu.runner.maxValue = num("menubar.runner.maxValue")
+        if let v = num("menubar.runner.minSpeed"), MenuBarRunner.speedRange.contains(v) { menu.runner.minSpeed = v }
+        if let v = num("menubar.runner.maxSpeed"), MenuBarRunner.speedRange.contains(v) { menu.runner.maxSpeed = v }
+        if let p = str("menubar.runner.pauseBelowMin") { menu.runner.pauseBelowMin = (p == "true") }
+        if let p = str("menubar.runner.customPath"), !p.isEmpty { menu.runner.customPath = p }
+        if let t = str("menubar.runner.template") { menu.runner.template = (t == "true") }
+        if let c = str("menubar.runner.color")?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty { menu.runner.color = c }
 
         if let rawItems = values["menubar.items"] as? [[String: Any]] {
             menu.items = rawItems.compactMap { entry in
@@ -453,7 +469,7 @@ final class SettingsDraft: ObservableObject {
                 let rawColors = entry["colors"] as? [Any] ?? []
                 let colors: [String?] = (0..<3).map { idx in
                     guard rawColors.indices.contains(idx), let hex = rawColors[idx] as? String,
-                          hex.count == 7, hex.first == "#", hex.dropFirst().allSatisfy(\.isHexDigit) else { return nil }
+                          ConfigFile.isValidHexColor(hex) else { return nil }
                     return hex
                 }
                 parsed[metric] = Config.Menu.Threshold(warn: warn, crit: crit, colors: colors)
@@ -610,7 +626,9 @@ struct SettingsView: View {
         }
         .alert(L("放弃未保存的更改并重新载入？"), isPresented: $confirmReload) {
             Button(L("取消"), role: .cancel) {}
-            Button(L("放弃并重载"), role: .destructive) { draft.load() }
+            Button(L("放弃并重载"), role: .destructive) {
+                withAnimation(PanelMotion.snappy(reduced: reduced)) { draft.load() }
+            }
         } message: {
             Text(L("当前编辑中的改动将被丢弃，并恢复为磁盘上的配置。"))
         }
@@ -635,6 +653,7 @@ struct SettingsView: View {
                         categoryContent
                     }
                     .padding(12)
+                    .animation(PanelMotion.snappy(reduced: reduced), value: draft.loadRevision)
                 }
                 .id(category)
                 .transition(slide)
@@ -672,15 +691,13 @@ struct SettingsView: View {
                     .padding(.vertical, 5.5)
                     .background {
                         if selected {
-                            Capsule(style: .continuous)
-                                .fill(Color.accentColor.opacity(0.14))
-                                .overlay(Capsule(style: .continuous).strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.75))
+                            CapsuleSurface(fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.35))
                                 .matchedGeometryEffect(id: "settings-cat-pill", in: categoryNamespace)
                         } else if isHovered {
-                            Capsule(style: .continuous)
-                                .fill(Color.primary.opacity(0.055))
+                            Capsule(style: .continuous).fill(Color.primary.opacity(0.055))
                         }
                     }
+                    .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -715,14 +732,10 @@ struct SettingsView: View {
             }
 
             sectionCard(title: L("语言"), icon: "globe", subtitle: L("界面显示语言，保存后立即生效")) {
-                let lang = stringBinding("language", default: "system")
-                HStack(spacing: 5) {
-                    ForEach(AppLanguage.allCases) { item in
-                        FilterChipButton(title: item.nativeTitle, active: lang.wrappedValue == item.rawValue) {
-                            lang.wrappedValue = item.rawValue
-                        }
-                    }
-                }
+                ChoiceChipStrip(
+                    choices: AppLanguage.allCases.map { ($0.rawValue, $0.nativeTitle) },
+                    selection: stringBinding("language", default: "system")
+                )
             }
 
             SurfaceCard(padding: 11, cornerRadius: 10) {
@@ -736,25 +749,15 @@ struct SettingsView: View {
             sectionCard(title: L("配置文件"), icon: "doc.text", subtitle: ConfigFile.url.path) {
                 HStack(spacing: 5) {
                     ActionButton(title: L("打开 JSON"), icon: "square.and.pencil") {
-                        do {
-                            let url = try ConfigFile.ensureExists()
-                            draft.checkDisk()
+                        withConfigFileURL { url in
                             if !NSWorkspace.shared.open(url) {
                                 NSWorkspace.shared.activateFileViewerSelecting([url])
                             }
-                        } catch {
-                            draft.message = error.localizedDescription
                         }
                     }
 
                     ActionButton(title: L("在访达中显示"), icon: "folder") {
-                        do {
-                            let url = try ConfigFile.ensureExists()
-                            draft.checkDisk()
-                            NSWorkspace.shared.activateFileViewerSelecting([url])
-                        } catch {
-                            draft.message = error.localizedDescription
-                        }
+                        withConfigFileURL { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
                     }
 
                     Spacer(minLength: 4)
@@ -772,13 +775,24 @@ struct SettingsView: View {
         }
     }
 
+    private func withConfigFileURL(_ body: (URL) -> Void) {
+        do {
+            let url = try ConfigFile.ensureExists()
+            draft.checkDisk()
+            body(url)
+        } catch {
+            draft.message = error.localizedDescription
+        }
+    }
+
     private func exportConfigFile() {
         let panel = NSSavePanel()
         panel.title = L("导出配置")
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "ticker-config.json"
         panel.canCreateDirectories = true
-        let saveTo: (URL) -> Void = { url in
+        presentModalPanel(panel) {
+            guard let url = panel.url else { return }
             do {
                 let data = try ConfigFile.contents() ?? ConfigFile.defaults()
                 try data.write(to: url, options: .atomic)
@@ -786,11 +800,6 @@ struct SettingsView: View {
             } catch {
                 draft.message = error.localizedDescription
             }
-        }
-        if let win = NSApp.keyWindow {
-            panel.beginSheetModal(for: win) { if $0 == .OK, let url = panel.url { saveTo(url) } }
-        } else if panel.runModal() == .OK, let url = panel.url {
-            saveTo(url)
         }
     }
 
@@ -801,27 +810,24 @@ struct SettingsView: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        let loadFrom: (URL) -> Void = { url in
+        presentModalPanel(panel) {
+            guard let url = panel.url else { return }
             do {
                 let data = try Data(contentsOf: url)
                 let current = try ConfigFile.contents()
                 var message = L("已导入配置并生效")
                 do { try ConfigFile.save(data, replacing: current) }
                 catch let displaced as ConfigFile.Displaced { message = displaced.localizedDescription }
-                draft.load()
+                withAnimation(PanelMotion.snappy(reduced: reduced)) { draft.load() }
                 onSaved()
                 draft.message = message
             } catch {
                 draft.message = L("导入失败：%@", error.localizedDescription)
             }
         }
-        if let win = NSApp.keyWindow {
-            panel.beginSheetModal(for: win) { if $0 == .OK, let url = panel.url { loadFrom(url) } }
-        } else if panel.runModal() == .OK, let url = panel.url {
-            loadFrom(url)
-        }
     }
 
+    @inline(never)
     private func themeOption(_ tag: String, title: String, icon: String) -> some View {
         let current = draft.values["theme"] as? String ?? "system"
         let active = current == tag
@@ -878,26 +884,20 @@ struct SettingsView: View {
             sectionCard(title: L("排版"), icon: "textformat.size") {
                 VStack(alignment: .leading, spacing: 9) {
                     FormRow(L("排列方式"), width: labelWidth, primary: true) {
-                        let layout = stringBinding("menubar.layout", default: "stacked")
-                        HStack(spacing: 5) {
-                            FilterChipButton(title: L("双行标签"), active: layout.wrappedValue == "stacked") {
-                                layout.wrappedValue = "stacked"
-                            }
-                            FilterChipButton(title: L("单行紧凑"), active: layout.wrappedValue == "single") {
-                                layout.wrappedValue = "single"
-                            }
-                        }
+                        ChoiceChipStrip(
+                            choices: [("stacked", L("双行标签")), ("single", L("单行紧凑"))],
+                            selection: stringBinding("menubar.layout", default: "stacked")
+                        )
                         Spacer()
                     }
 
                     FormRow(L("分隔符"), width: labelWidth, primary: true) {
                         let sep = stringBinding("menubar.separator", default: " | ")
                         HStack(spacing: 5) {
-                            ForEach([(" | ", L("竖线 │")), (" · ", L("圆点 ·")), (" ", L("空格")), ("", L("无"))], id: \.0) { val, title in
-                                FilterChipButton(title: title, active: sep.wrappedValue == val) {
-                                    sep.wrappedValue = val
-                                }
-                            }
+                            ChoiceChipStrip(
+                                choices: [(" | ", L("竖线 │")), (" · ", L("圆点 ·")), (" ", L("空格")), ("", L("无"))],
+                                selection: sep
+                            )
                             if ![" | ", " · ", " ", ""].contains(sep.wrappedValue) {
                                 StatusPill(text: L("自定义「%@」", sep.wrappedValue), color: .accentColor)
                             }
@@ -930,7 +930,7 @@ struct SettingsView: View {
                     FormRow(L("默认字号"), width: labelWidth, primary: true) {
                         let sizeBinding = doubleBinding("menubar.font.size", default: 11)
                         SmoothSlider(value: sizeBinding, range: 6...16, step: 0.5)
-                        Text("\(sizeBinding.wrappedValue.formatted()) pt")
+                        Text("\(cleanNumberString(sizeBinding.wrappedValue)) pt")
                             .font(.system(size: 11.5).monospacedDigit())
                             .frame(width: 40, alignment: .trailing)
                     }
@@ -961,6 +961,7 @@ struct SettingsView: View {
         }
     }
 
+    @inline(never)
     private func spacingSlider(_ title: String, key: String) -> some View {
         let val = intBinding(key, default: 1)
         return VStack(alignment: .leading, spacing: 3) {
@@ -1001,13 +1002,13 @@ struct SettingsView: View {
 
                     StagedDisclosure(isExpanded: idleEnabled) {
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 5) {
-                                ForEach([15, 30, 60, 180, 300], id: \.self) { sec in
-                                    FilterChipButton(title: L10n.duration(sec), active: abs(idleSec.wrappedValue - Double(sec)) < 0.5) {
-                                        idleSec.wrappedValue = Double(sec)
-                                    }
-                                }
-                            }
+                            ChoiceChipStrip(
+                                choices: [15, 30, 60, 180, 300].map { (String($0), L10n.duration($0)) },
+                                selection: Binding(
+                                    get: { String(Int(idleSec.wrappedValue.rounded())) },
+                                    set: { if let v = Double($0) { idleSec.wrappedValue = v } }
+                                )
+                            )
                             HStack(spacing: 6) {
                                 Text(L("自定义")).font(.caption).foregroundStyle(.secondary)
                                 TextField("60", text: stringBinding("panel.autoCloseIdleSeconds", default: "60"))
@@ -1038,13 +1039,13 @@ struct SettingsView: View {
                             .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .frame(width: 48, alignment: .trailing)
                     }
-                    HStack(spacing: 6) {
-                        ForEach([(420.0, L("标准 420")), (480.0, L("舒适 480")), (540.0, L("宽屏 540"))], id: \.0) { w, title in
-                            FilterChipButton(title: title, active: abs(max(420, widthVal.wrappedValue) - w) < 1) {
-                                widthVal.wrappedValue = w
-                            }
-                        }
-                    }
+                    ChoiceChipStrip(
+                        choices: [("420", L("标准 420")), ("480", L("舒适 480")), ("540", L("宽屏 540"))],
+                        selection: Binding(
+                            get: { String(Int(max(420, widthVal.wrappedValue).rounded())) },
+                            set: { if let v = Double($0) { widthVal.wrappedValue = v } }
+                        )
+                    )
                 }
             }
 
@@ -1098,6 +1099,22 @@ struct SettingsView: View {
                 }
             }
 
+            sectionCard(title: L("锁屏与息屏记录"), icon: "lock.shield", subtitle: L("锁屏或息屏时按空闲频率继续记录历史与告警（系统休眠时始终暂停）")) {
+                VStack(alignment: .leading, spacing: 9) {
+                    toggleRow(
+                        L("接电时继续记录"),
+                        detail: L("接通电源时锁屏或息屏仍采集数据，适合长时间任务监控"),
+                        key: "sampling.recordWhileLockedOnAC"
+                    )
+                    Divider().opacity(0.45)
+                    toggleRow(
+                        L("电池供电时继续记录"),
+                        detail: L("未接电源时锁屏或息屏仍采集数据，可能略微增加待机耗电"),
+                        key: "sampling.recordWhileLockedOnBattery"
+                    )
+                }
+            }
+
             sectionCard(title: L("活动页按需刷新"), icon: "waveform.path.ecg", subtitle: L("仅当前子页可见时扫描，收起即停")) {
                 VStack(alignment: .leading, spacing: 9) {
                     samplingRow(
@@ -1119,6 +1136,7 @@ struct SettingsView: View {
         }
     }
 
+    @inline(never)
     private func samplingRow(
         _ title: String, detail: String, key: String, fallback: Double,
         intervals: ClosedRange<Double> = Config.Sampling.intervals
@@ -1145,15 +1163,12 @@ struct SettingsView: View {
 
     // MARK: Activity Tab
 
+    @inline(never)
     private func activityOptions(_ title: String, selection: Binding<String>, choices: [(id: String, label: String)]) -> some View {
         HStack {
             Text(title).font(.system(size: 12))
             Spacer()
-            ForEach(choices, id: \.id) { choice in
-                FilterChipButton(title: choice.label, active: choice.id == selection.wrappedValue) {
-                    selection.wrappedValue = choice.id
-                }
-            }
+            ChoiceChipStrip(choices: choices.map { ($0.id, $0.label) }, selection: selection)
         }
     }
 
@@ -1167,18 +1182,28 @@ struct SettingsView: View {
                     activityOptions(L("进程排序"), selection: stringBinding("ports.processSort", default: "cpu"),
                                     choices: ProcessSort.allCases.map { ($0.rawValue, $0.title) })
                     toggleRow(L("默认合并同名进程"), detail: L("同名多实例合并为一行"), key: "ports.groupProcesses")
-                    HStack {
+                    VStack(alignment: .leading, spacing: 6) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(L("进程显示数量")).font(.system(size: 12, weight: .medium))
-                            Text(L("列表中最多显示的进程数")).font(.caption).foregroundStyle(.secondary)
+                            Text(L("列表中最多显示的进程数，选不限制可查看全部")).font(.caption).foregroundStyle(.secondary)
                         }
-                        Spacer()
                         let limit = intBinding("ports.processLimit", default: 40)
-                        Text("\(limit.wrappedValue)")
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .frame(minWidth: 32, alignment: .trailing)
-                        Stepper("", value: limit, in: 10...200, step: 10)
-                            .labelsHidden()
+                        let presets: [(String, String)] = [("20", "20"), ("40", "40"), ("80", "80"), ("150", "150"), ("0", L("不限制"))]
+                        HStack(spacing: 4) {
+                            ChoiceChipStrip(
+                                choices: presets,
+                                selection: Binding(
+                                    get: { String(limit.wrappedValue) },
+                                    set: { if let v = Int($0) { limit.wrappedValue = v } }
+                                ),
+                                compact: true,
+                                animate: true
+                            )
+                            if !presets.contains(where: { $0.0 == String(limit.wrappedValue) }) {
+                                StatusPill(text: "\(limit.wrappedValue)", color: .accentColor)
+                            }
+                            Spacer(minLength: 0)
+                        }
                     }
                 }
             }
@@ -1189,18 +1214,8 @@ struct SettingsView: View {
                     toggleRow(L("已建立连接"), key: "ports.showEstablished")
                     toggleRow(L("仅开发服务"), detail: L("保留开发服务与自定义端口，过滤系统及临时回环端口"), key: "ports.devOnly")
                     Divider().opacity(0.45)
-                    HStack {
-                        Text(L("协议类型")).font(.system(size: 12))
-                        Spacer()
-                        let proto = stringBinding("ports.transport", default: "all")
-                        HStack(spacing: 5) {
-                            ForEach([("all", L("全部")), ("tcp", L("仅 TCP")), ("udp", L("仅 UDP"))], id: \.0) { val, title in
-                                FilterChipButton(title: title, active: proto.wrappedValue == val) {
-                                    proto.wrappedValue = val
-                                }
-                            }
-                        }
-                    }
+                    activityOptions(L("协议类型"), selection: stringBinding("ports.transport", default: "all"),
+                                    choices: [("all", L("全部")), ("tcp", L("仅 TCP")), ("udp", L("仅 UDP"))])
                 }
             }
 
@@ -1257,13 +1272,19 @@ struct SettingsView: View {
             statusIndicator(errorText: errorText)
             Spacer(minLength: 6)
             Button(L("还原")) {
-                if draft.dirty { confirmReload = true } else { draft.load() }
+                if draft.dirty {
+                    confirmReload = true
+                } else {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) { draft.load() }
+                }
             }
             .buttonStyle(TickerButtonStyle())
             .disabled(!draft.loaded)
 
             Button {
-                if draft.save() { onSaved() }
+                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                    if draft.save() { onSaved() }
+                }
             } label: {
                 Text(draft.repair ? L("恢复默认") : L("保存"))
             }
@@ -1279,43 +1300,30 @@ struct SettingsView: View {
 
     @ViewBuilder
     private func statusIndicator(errorText: String) -> some View {
-        let transition: AnyTransition = reduced
-            ? .opacity
-            : .opacity.combined(with: .scale(scale: 0.92, anchor: .leading))
-        if !errorText.isEmpty {
+        let state: (icon: String?, text: String, color: Color)? = {
+            if !errorText.isEmpty { return ("exclamationmark.triangle.fill", errorText, .orange) }
+            if draft.dirty { return (nil, L("未保存（⌘S）"), .secondary) }
+            if draft.savedBanner { return ("checkmark.circle.fill", L("已保存"), .green) }
+            return nil
+        }()
+        if let state {
             HStack(spacing: 5) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.orange)
-                Text(errorText)
+                if let icon = state.icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 11))
+                        .foregroundStyle(state.color)
+                } else {
+                    Circle().fill(Color.orange).frame(width: 6, height: 6)
+                }
+                Text(state.text)
                     .font(.caption)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(!errorText.isEmpty ? .primary : state.color)
                     .lineLimit(2)
-                    .textSelection(.enabled)
             }
-            .transition(transition)
-        } else if draft.dirty {
-            HStack(spacing: 5) {
-                Circle().fill(Color.orange).frame(width: 6, height: 6)
-                Text(L("未保存（⌘S）"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .transition(transition)
-        } else if draft.savedBanner {
-            HStack(spacing: 5) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.green)
-                Text(L("已保存"))
-                    .font(.caption)
-                    .foregroundStyle(.green)
-            }
-            .transition(transition)
+            .transition(reduced ? .opacity : .opacity.combined(with: .scale(scale: 0.92, anchor: .leading)))
         }
     }
 
-    @inline(__always)
     private func sectionCard<Content: View>(
         title: String,
         icon: String,
@@ -1414,6 +1422,7 @@ private struct PresetTileButton: View {
     var active: Bool = false
     let action: () -> Void
     @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         Button(action: action) {
@@ -1446,6 +1455,8 @@ private struct PresetTileButton: View {
                     ? Color.accentColor.opacity(0.48)
                     : (hovered ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08))
             )
+            .animation(PanelMotion.quick(reduced: reduced), value: hovered)
+            .animation(PanelMotion.quick(reduced: reduced), value: active)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1456,6 +1467,7 @@ private struct PresetTileButton: View {
 private struct LoginItemSetting: View {
     @State private var status: SMAppService.Status = .notRegistered
     @State private var error: String?
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var isRegistered: Bool {
         status == .enabled || status == .requiresApproval
@@ -1486,11 +1498,15 @@ private struct LoginItemSetting: View {
                     Button(L("打开登录项"), action: SMAppService.openSystemSettingsLoginItems)
                         .buttonStyle(TickerButtonStyle(mini: true))
                 }
+                .transition(.opacity)
             }
             if let error {
                 Text(error).font(.caption).foregroundStyle(.orange)
+                    .transition(.opacity)
             }
         }
+        .animation(PanelMotion.snappy(reduced: reduced), value: status)
+        .animation(PanelMotion.snappy(reduced: reduced), value: error)
         .onAppear(perform: refreshStatus)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshStatus()
@@ -1604,7 +1620,34 @@ private struct RunnerSettingsSection: View {
                         Spacer(minLength: 0)
                     }
 
-                    RunnerSpeedThresholds(draft: draft, metric: metric, labelWidth: labelWidth)
+                    RunnerDualFieldRow(
+                        draft: draft,
+                        rowTitle: L("速度阈值"),
+                        labelWidth: labelWidth,
+                        lowLabel: L("起步"),
+                        lowKey: "menubar.runner.minValue",
+                        lowDefault: MenuBarRunner.metricScale(for: metric).defaultMin,
+                        highLabel: L("满速"),
+                        highKey: "menubar.runner.maxValue",
+                        highDefault: MenuBarRunner.metricScale(for: metric).defaultMax,
+                        uiScale: MenuBarRunner.metricScale(for: metric).uiScale,
+                        unit: MenuBarRunner.metricScale(for: metric).uiUnit,
+                        precision: 100
+                    )
+                    RunnerDualFieldRow(
+                        draft: draft,
+                        rowTitle: L("动画速度"),
+                        labelWidth: labelWidth,
+                        lowLabel: L("初始"),
+                        lowKey: "menubar.runner.minSpeed",
+                        lowDefault: MenuBarRunner.defaultMinSpeed,
+                        highLabel: L("最终"),
+                        highKey: "menubar.runner.maxSpeed",
+                        highDefault: MenuBarRunner.defaultMaxSpeed,
+                        uiScale: 1,
+                        unit: "fps",
+                        precision: 10
+                    )
 
                     SwitchRow(
                         title: L("低于起步时暂停"),
@@ -1619,25 +1662,26 @@ private struct RunnerSettingsSection: View {
                     if supportsTint {
                         VStack(alignment: .leading, spacing: 0) {
                             FormRow(L("图标颜色"), width: labelWidth, primary: true) {
-                                HStack(spacing: 5) {
-                                    FilterChipButton(title: L("跟随阈值"), active: colorMode == "threshold", compact: true) {
-                                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                            draft.values.removeValue(forKey: "menubar.runner.color")
-                                        }
-                                    }
-                                    FilterChipButton(title: L("跟随系统"), active: colorMode == "system", compact: true) {
-                                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                            draft.values["menubar.runner.color"] = "system"
-                                        }
-                                    }
-                                    FilterChipButton(title: L("自定义"), active: isCustomColor, compact: true) {
-                                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                            if !isCustomColor {
-                                                draft.values["menubar.runner.color"] = "#0A84FF"
+                                ChoiceChipStrip(
+                                    choices: [
+                                        ("threshold", L("跟随阈值")),
+                                        ("system", L("跟随系统")),
+                                        ("custom", L("自定义"))
+                                    ],
+                                    selection: Binding(
+                                        get: { colorMode },
+                                        set: { picked in
+                                            withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                                switch picked {
+                                                case "threshold": draft.values.removeValue(forKey: "menubar.runner.color")
+                                                case "system": draft.values["menubar.runner.color"] = "system"
+                                                default: if !isCustomColor { draft.values["menubar.runner.color"] = "#0A84FF" }
+                                                }
                                             }
                                         }
-                                    }
-                                }
+                                    ),
+                                    compact: true
+                                )
                                 Spacer(minLength: 0)
                             }
 
@@ -1654,13 +1698,13 @@ private struct RunnerSettingsSection: View {
                     }
 
                     FormRow(L("显示位置"), width: labelWidth, primary: true) {
-                        HStack(spacing: 5) {
-                            ForEach(RunnerPosition.allCases) { pos in
-                                FilterChipButton(title: pos.title, active: position == pos.rawValue) {
-                                    draft.values["menubar.runner.position"] = pos.rawValue
-                                }
-                            }
-                        }
+                        ChoiceChipStrip(
+                            choices: RunnerPosition.allCases.map { ($0.rawValue, $0.title) },
+                            selection: Binding(
+                                get: { position },
+                                set: { draft.values["menubar.runner.position"] = $0 }
+                            )
+                        )
                         Spacer(minLength: 0)
                     }
                 }
@@ -1673,33 +1717,43 @@ private struct RunnerSettingsSection: View {
     }
 }
 
-private struct RunnerSpeedThresholds: View {
+private struct RunnerDualFieldRow: View {
     @ObservedObject var draft: SettingsDraft
-    let metric: String
+    let rowTitle: String
     let labelWidth: CGFloat
+    let lowLabel: String
+    let lowKey: String
+    let lowDefault: Double
+    let highLabel: String
+    let highKey: String
+    let highDefault: Double
+    let uiScale: Double
+    let unit: String
+    let precision: Double
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
-    private func formattedScaled(_ raw: Double, scale: RunnerMetricScale) -> String {
-        let v = raw / scale.uiScale
-        let rounded = (v * 100).rounded() / 100
+    private func formatted(_ raw: Double) -> String {
+        let v = raw / uiScale
+        let rounded = (v * precision).rounded() / precision
         if let integer = Int(exactly: rounded) { return String(integer) }
         return String(rounded.isFinite ? rounded : v)
     }
 
-    private func thresholdBinding(_ key: String, fallback: Double, scale: RunnerMetricScale) -> Binding<String> {
+    private func fieldBinding(_ key: String, fallback: Double) -> Binding<String> {
         Binding(
             get: {
                 if let str = draft.values[key] as? String, let raw = Double(str), raw.isFinite {
-                    return formattedScaled(raw, scale: scale)
+                    return formatted(raw)
                 }
-                return formattedScaled(fallback, scale: scale)
+                return formatted(fallback)
             },
             set: { text in
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 var next = draft.values
                 if trimmed.isEmpty {
                     next.removeValue(forKey: key)
-                } else if let displayVal = Double(trimmed), displayVal.isFinite {
-                    let rawVal = displayVal * scale.uiScale
+                } else if uiScale != 1, let displayVal = Double(trimmed), displayVal.isFinite {
+                    let rawVal = displayVal * uiScale
                     next[key] = Int(exactly: rawVal).map(String.init) ?? String(rawVal)
                 } else {
                     next[key] = trimmed
@@ -1709,42 +1763,43 @@ private struct RunnerSpeedThresholds: View {
         )
     }
 
-    private var hasCustomThresholds: Bool {
-        draft.values["menubar.runner.minValue"] != nil || draft.values["menubar.runner.maxValue"] != nil
+    private var hasCustom: Bool {
+        draft.values[lowKey] != nil || draft.values[highKey] != nil
     }
 
     var body: some View {
-        let scale = MenuBarRunner.metricScale(for: metric)
-        FormRow(L("速度阈值"), width: labelWidth, primary: true) {
+        FormRow(rowTitle, width: labelWidth, primary: true) {
             HStack(spacing: 5) {
-                Text(L("起步")).font(.system(size: 11)).foregroundStyle(.secondary)
-                TextField(formattedScaled(scale.defaultMin, scale: scale),
-                          text: thresholdBinding("menubar.runner.minValue", fallback: scale.defaultMin, scale: scale))
+                Text(lowLabel).font(.system(size: 11)).foregroundStyle(.secondary)
+                TextField(formatted(lowDefault), text: fieldBinding(lowKey, fallback: lowDefault))
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 56)
                     .monospacedDigit()
                 Text("–").foregroundStyle(.tertiary)
-                Text(L("满速")).font(.system(size: 11)).foregroundStyle(.secondary)
-                TextField(formattedScaled(scale.defaultMax, scale: scale),
-                          text: thresholdBinding("menubar.runner.maxValue", fallback: scale.defaultMax, scale: scale))
+                Text(highLabel).font(.system(size: 11)).foregroundStyle(.secondary)
+                TextField(formatted(highDefault), text: fieldBinding(highKey, fallback: highDefault))
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 56)
                     .monospacedDigit()
-                if !scale.uiUnit.isEmpty {
-                    Text(scale.uiUnit).font(.caption).foregroundStyle(.secondary)
+                if !unit.isEmpty {
+                    Text(unit).font(.caption).foregroundStyle(.secondary)
                 }
-                if hasCustomThresholds {
+                if hasCustom {
                     Button(L("默认")) {
-                        var next = draft.values
-                        next.removeValue(forKey: "menubar.runner.minValue")
-                        next.removeValue(forKey: "menubar.runner.maxValue")
-                        draft.values = next
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            var next = draft.values
+                            next.removeValue(forKey: lowKey)
+                            next.removeValue(forKey: highKey)
+                            draft.values = next
+                        }
                     }
                     .buttonStyle(.plain)
                     .font(.caption)
                     .foregroundStyle(Color.accentColor)
+                    .transition(.opacity)
                 }
             }
+            .animation(PanelMotion.quick(reduced: reduced), value: hasCustom)
             Spacer(minLength: 0)
         }
     }
@@ -2064,16 +2119,19 @@ private struct CustomRunnerEditor: View {
         if let apng = UTType(filenameExtension: "apng") { types.append(apng) }
         panel.allowedContentTypes = types
 
-        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, !panel.urls.isEmpty else { return }
-            startImport(panel.urls)
+        presentModalPanel(panel) {
+            if !panel.urls.isEmpty { startImport(panel.urls) }
         }
+    }
+}
 
-        if let window = NSApp.keyWindow {
-            panel.beginSheetModal(for: window, completionHandler: handleResponse)
-        } else {
-            handleResponse(panel.runModal())
-        }
+@MainActor
+@inline(never)
+private func presentModalPanel(_ panel: NSSavePanel, onOK: @escaping () -> Void) {
+    if let window = NSApp.keyWindow {
+        panel.beginSheetModal(for: window) { if $0 == .OK { onOK() } }
+    } else if panel.runModal() == .OK {
+        onOK()
     }
 }
 
@@ -2249,30 +2307,8 @@ private struct MenuBarPreviewCard: View {
                         alertChip(title: L("严重"), icon: "flame.fill", tint: .red, level: .crit, help: L("预览严重色"))
                     }
                     HStack(spacing: 2) {
-                        ForEach([(true, "moon.fill", L("深色背景")), (false, "sun.max.fill", L("浅色背景"))], id: \.0) { isDark, icon, helpText in
-                            let active = darkBackdrop == isDark
-                            Button {
-                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                    darkBackdrop = isDark
-                                }
-                            } label: {
-                                Image(systemName: icon)
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(active ? .primary : .secondary)
-                                    .frame(width: 22, height: 20)
-                                    .background {
-                                        if active {
-                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                .fill(Color(nsColor: .controlBackgroundColor))
-                                                .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5)
-                                                .matchedGeometryEffect(id: "preview-backdrop-pill", in: backdropNamespace)
-                                        }
-                                    }
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help(helpText)
-                        }
+                        backdropButton(isDark: true, icon: "moon.fill", helpText: L("深色背景"))
+                        backdropButton(isDark: false, icon: "sun.max.fill", helpText: L("浅色背景"))
                     }
                     .padding(2)
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -2327,6 +2363,31 @@ private struct MenuBarPreviewCard: View {
         }
     }
 
+    @inline(never)
+    private func backdropButton(isDark: Bool, icon: String, helpText: String) -> some View {
+        let active = darkBackdrop == isDark
+        return Button {
+            withAnimation(PanelMotion.snappy(reduced: reduced)) { darkBackdrop = isDark }
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(active ? .primary : .secondary)
+                .frame(width: 22, height: 20)
+                .background {
+                    if active {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                            .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5)
+                            .matchedGeometryEffect(id: "preview-backdrop-pill", in: backdropNamespace)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+    }
+
+    @inline(never)
     private func alertChip(title: String, icon: String, tint: Color, level: PreviewAlertLevel, help: String) -> some View {
         let active = alertLevel == level
         return Button {
@@ -2345,14 +2406,10 @@ private struct MenuBarPreviewCard: View {
             .foregroundStyle(active ? tint : .secondary)
             .padding(.horizontal, 6)
             .padding(.vertical, 3.5)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(active ? tint.opacity(0.16) : Color.primary.opacity(0.045))
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(active ? tint.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: 0.75)
-            )
+            .background(CapsuleSurface(
+                fill: active ? tint.opacity(0.16) : Color.primary.opacity(0.045),
+                stroke: active ? tint.opacity(0.45) : Color.primary.opacity(0.08)
+            ))
         }
         .buttonStyle(.plain)
         .animation(PanelMotion.quick(reduced: reduced), value: active)
@@ -2368,6 +2425,7 @@ private struct HotkeyRecorderControl: View {
     @State private var recording = false
     @State private var monitor: Any?
     @State private var hint: String?
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var tokens: [String] {
         guard !spec.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
@@ -2437,24 +2495,32 @@ private struct HotkeyRecorderControl: View {
 
                 if !spec.isEmpty {
                     Button {
-                        stopRecording()
-                        spec = ""
-                        hint = nil
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            stopRecording()
+                            spec = ""
+                            hint = nil
+                        }
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .transition(reduced ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
                     .help(L("停用全局快捷键"))
                 }
             }
 
             if let hint {
                 Text(hint).font(.caption).foregroundStyle(.orange)
+                    .transition(.opacity)
             } else if !isValid {
                 Text(L("当前快捷键「%@」格式不受支持，请重新录制。", spec)).font(.caption).foregroundStyle(.red)
+                    .transition(.opacity)
             }
         }
+        .animation(PanelMotion.quick(reduced: reduced), value: recording)
+        .animation(PanelMotion.quick(reduced: reduced), value: spec.isEmpty)
+        .animation(PanelMotion.quick(reduced: reduced), value: hint)
         .onDisappear { stopRecording() }
     }
 
@@ -2473,7 +2539,7 @@ private struct HotkeyRecorderControl: View {
                 hint = L("请至少搭配一个修饰键（⌃ ⌥ ⇧ ⌘）")
                 return nil
             }
-            guard let keyName = Self.keyName(for: event.keyCode) else {
+            guard let keyName = HotKeys.keyName(for: event.keyCode) else {
                 hint = L("此按键暂不支持作为全局快捷键")
                 return nil
             }
@@ -2504,26 +2570,4 @@ private struct HotkeyRecorderControl: View {
         }
         if wasRecording { onRecordingChanged(false) }
     }
-
-    private static let keyNames: [UInt16: String] = [
-        UInt16(kVK_ANSI_A): "a", UInt16(kVK_ANSI_B): "b", UInt16(kVK_ANSI_C): "c", UInt16(kVK_ANSI_D): "d",
-        UInt16(kVK_ANSI_E): "e", UInt16(kVK_ANSI_F): "f", UInt16(kVK_ANSI_G): "g", UInt16(kVK_ANSI_H): "h",
-        UInt16(kVK_ANSI_I): "i", UInt16(kVK_ANSI_J): "j", UInt16(kVK_ANSI_K): "k", UInt16(kVK_ANSI_L): "l",
-        UInt16(kVK_ANSI_M): "m", UInt16(kVK_ANSI_N): "n", UInt16(kVK_ANSI_O): "o", UInt16(kVK_ANSI_P): "p",
-        UInt16(kVK_ANSI_Q): "q", UInt16(kVK_ANSI_R): "r", UInt16(kVK_ANSI_S): "s", UInt16(kVK_ANSI_T): "t",
-        UInt16(kVK_ANSI_U): "u", UInt16(kVK_ANSI_V): "v", UInt16(kVK_ANSI_W): "w", UInt16(kVK_ANSI_X): "x",
-        UInt16(kVK_ANSI_Y): "y", UInt16(kVK_ANSI_Z): "z",
-        UInt16(kVK_ANSI_0): "0", UInt16(kVK_ANSI_1): "1", UInt16(kVK_ANSI_2): "2", UInt16(kVK_ANSI_3): "3",
-        UInt16(kVK_ANSI_4): "4", UInt16(kVK_ANSI_5): "5", UInt16(kVK_ANSI_6): "6", UInt16(kVK_ANSI_7): "7",
-        UInt16(kVK_ANSI_8): "8", UInt16(kVK_ANSI_9): "9",
-        UInt16(kVK_F1): "f1", UInt16(kVK_F2): "f2", UInt16(kVK_F3): "f3", UInt16(kVK_F4): "f4",
-        UInt16(kVK_F5): "f5", UInt16(kVK_F6): "f6", UInt16(kVK_F7): "f7", UInt16(kVK_F8): "f8",
-        UInt16(kVK_F9): "f9", UInt16(kVK_F10): "f10", UInt16(kVK_F11): "f11", UInt16(kVK_F12): "f12",
-        UInt16(kVK_F13): "f13", UInt16(kVK_F14): "f14", UInt16(kVK_F15): "f15", UInt16(kVK_F16): "f16",
-        UInt16(kVK_F17): "f17", UInt16(kVK_F18): "f18", UInt16(kVK_F19): "f19", UInt16(kVK_F20): "f20",
-        UInt16(kVK_Space): "space", UInt16(kVK_Return): "return", UInt16(kVK_Tab): "tab",
-        UInt16(kVK_LeftArrow): "left", UInt16(kVK_RightArrow): "right", UInt16(kVK_UpArrow): "up", UInt16(kVK_DownArrow): "down",
-    ]
-
-    private static func keyName(for code: UInt16) -> String? { keyNames[code] }
 }
