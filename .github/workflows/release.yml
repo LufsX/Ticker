@@ -2,8 +2,14 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "LICENSE"
+      - ".gitignore"
   workflow_dispatch:
     inputs:
       channel:
@@ -25,7 +31,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 jobs:
   build-and-publish:
@@ -41,14 +47,20 @@ jobs:
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_CHANNEL: ${{ inputs.channel }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "push" ]; then
-            CHANNEL="release"
-            TAG="$REF_NAME"
+            if [ "$REF_TYPE" = "tag" ]; then
+              CHANNEL="release"
+              TAG="$REF_NAME"
+            else
+              CHANNEL="nightly"
+              TAG="nightly"
+            fi
           else
             CHANNEL="${INPUT_CHANNEL:-nightly}"
             if [ "$CHANNEL" = "release" ]; then
@@ -130,7 +142,7 @@ jobs:
              \`\`\`sh
              xattr -dr com.apple.quarantine /Applications/Ticker.app
              \`\`\`
-          3. 正常启动即可；支持自定义导入外部动图与宠物包，详见仓库 README。
+          3. 正常启动即可。
           EOF
 
           if [ "$CHANNEL" = "nightly" ]; then

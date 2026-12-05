@@ -1,13 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "*.md"
-      - "LICENSE"
-      - ".gitignore"
   pull_request:
     branches: [main]
     paths-ignore:
@@ -15,6 +8,7 @@ on:
       - "*.md"
       - "LICENSE"
       - ".gitignore"
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -42,7 +36,25 @@ jobs:
       - name: Build and bundle Ticker.app
         run: make bundle
 
-      - name: Verify code signature and CLI version
+      - name: Verify code signature and package archive
+        id: pkg
         run: |
+          set -euo pipefail
           codesign --verify --strict Ticker.app
-          Ticker.app/Contents/MacOS/Ticker --version
+          FULL_VER="$(Ticker.app/Contents/MacOS/Ticker --version)"
+          ZIP_NAME="Ticker-${FULL_VER}-macos-arm64.zip"
+          mkdir -p dist
+          /usr/bin/ditto -c -k --keepParent --sequesterRsrc Ticker.app "dist/${ZIP_NAME}"
+          (cd dist && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          echo "full_ver=${FULL_VER}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ticker-${{ steps.pkg.outputs.full_ver }}-macos-arm64
+          path: |
+            dist/${{ steps.pkg.outputs.zip_name }}
+            dist/SHA256SUMS.txt
+          retention-days: 14
