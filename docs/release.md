@@ -4,7 +4,7 @@
 
 仓库在 `.github/workflows/` 下提供两套工作流（运行于 `macos-15` Apple Silicon 环境）：
 
-- **`ci.yml`**：推送到 `main` 或发起 Pull Request 时自动运行 `make hardware-check`、`make bundle` 与签名校验。
+- **`ci.yml`**：推送到 `main` 或发起 Pull Request 时自动运行 `make bundle` 与签名校验。
 - **`release.yml`**：构建 `Ticker-<fullVersion>-macos-arm64.zip` 与 `SHA256SUMS.txt` 并发布到 GitHub Releases，支持两种触发方式：
   1. **正式版 / 预发布标签**：推送 `v*` 标签（如 `git tag v0.1.0 && git push origin v0.1.0`）自动创建对应 Release（含 `-` 后缀如 `v0.1.0-beta.1` 会自动标记为 Prerelease）。
   2. **手动触发（`workflow_dispatch`）**：可在 GitHub Actions 页面手动选择 `nightly` 或指定 `release` 标签即时发包。
