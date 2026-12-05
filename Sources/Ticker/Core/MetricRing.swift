@@ -1,0 +1,228 @@
+import Foundation
+
+struct MetricPoint {
+    let timestamp: Double
+    let value: Double
+    let min: Double
+    let max: Double
+    var segment = 0  // Changes when sampling resumes after a pause.
+
+    init(timestamp: Double, value: Double, min: Double? = nil, max: Double? = nil, segment: Int = 0) {
+        self.timestamp = timestamp
+        self.value = value
+        self.min = min ?? value
+        self.max = max ?? value
+        self.segment = segment
+    }
+
+    var hasSpread: Bool { max > min }
+}
+
+/// Aggregates observations in occupied time buckets using 8-byte readings (`1/64s` tick offset + `Float` value),
+/// cutting multi-tier history footprint by >50%. Gaps stay empty; `capacity == 0` allocates nothing.
+struct MetricRing {
+    enum Aggregation { case latest, mean, maximum }
+    private static let ticksPerSecond = 64.0
+    private static let invTicksPerSecond = 1.0 / 64.0
+
+    private struct Reading {
+        var ticks: Int32
+        var value: Float
+    }
+    private struct Bounds {
+        var low: Float
+        var high: Float
+    }
+    private var baseTimestamp = 0.0
+    private var slots = ContiguousArray<Reading>()
+    // Materialize min/max envelope bounds only when a bucket actually observes spread.
+    private var bounds = ContiguousArray<Bounds>()
+    // Most rings contain one continuous series. Materialize per-slot IDs on the first gap.
+    private var uniformSegment: Int32 = 0
+    private var segments = ContiguousArray<Int32>()
+    let capacity: Int
+    private var lastBucket = -Double.infinity
+    private var next = 0
+    let seconds: Double
+    private let aggregation: Aggregation
+    private var activeBucketSum = 0.0
+    private var activeBucketMin = 0.0
+    private var activeBucketMax = 0.0
+    private var activeBucketCount = 0
+    private var activeBucketSegment = 0
+
+    init(capacity: Int, seconds: Double, aggregation: Aggregation = .latest) {
+        self.capacity = max(0, capacity)
+        self.seconds = seconds
+        self.aggregation = aggregation
+    }
+
+    mutating func reserveExact(_ count: Int) {
+        guard capacity > 0, count > 0 else { return }
+        let clamped = min(capacity, count)
+        if clamped > slots.capacity { slots.reserveCapacity(clamped) }
+    }
+
+    @inline(__always)
+    private func decodeTimestamp(_ r: Reading) -> Double {
+        baseTimestamp + Double(r.ticks) * Self.invTicksPerSecond
+    }
+
+    private mutating func encodeTicks(_ timestamp: Double) -> Int32 {
+        if slots.isEmpty {
+            baseTimestamp = floor(timestamp)
+        }
+        var scaled = (timestamp - baseTimestamp) * Self.ticksPerSecond
+        if abs(scaled) > 2_000_000_000 {
+            let nextBase = floor(timestamp)
+            for i in slots.indices {
+                let ts = baseTimestamp + Double(slots[i].ticks) * Self.invTicksPerSecond
+                slots[i].ticks = Int32(clamping: Int64(((ts - nextBase) * Self.ticksPerSecond).rounded()))
+            }
+            baseTimestamp = nextBase
+            scaled = (timestamp - baseTimestamp) * Self.ticksPerSecond
+        }
+        return Int32(clamping: Int64(scaled.rounded()))
+    }
+
+    mutating func append(_ point: MetricPoint, averagingSince cutoff: Double = -.infinity) {
+        guard capacity > 0 else { return }
+        let last = next > 0 ? next - 1 : slots.count - 1
+        let bucket = floor(point.timestamp / seconds)
+        let sameBucket = bucket == lastBucket && last >= 0
+        let index = sameBucket ? last : next
+        var storedValue = point.value
+        var lo = point.min, hi = point.max
+        if aggregation != .latest {
+            if sameBucket && decodeTimestamp(slots[last]) >= cutoff && activeBucketSegment == point.segment {
+                let prevVal = Double(slots[last].value)
+                let prevLo = bounds.isEmpty ? prevVal : Double(bounds[last].low)
+                let prevHi = bounds.isEmpty ? prevVal : Double(bounds[last].high)
+                lo = min(lo, prevLo)
+                hi = max(hi, prevHi)
+                activeBucketMin = min(activeBucketMin, point.value)
+                activeBucketMax = max(activeBucketMax, point.value)
+                if aggregation == .mean {
+                    activeBucketSum += point.value
+                    activeBucketCount += 1
+                    // Avoid 1-ULP IEEE-754 division drift on constant metrics so bounds stay unallocated.
+                    storedValue = activeBucketMin == activeBucketMax
+                        ? activeBucketMin
+                        : activeBucketSum / Double(activeBucketCount)
+                } else {
+                    storedValue = max(prevVal, point.value)
+                }
+            } else {
+                activeBucketSum = point.value
+                activeBucketMin = point.value
+                activeBucketMax = point.value
+                activeBucketCount = 1
+                activeBucketSegment = point.segment
+            }
+            lo = min(lo, storedValue)
+            hi = max(hi, storedValue)
+        }
+        let fVal = Float(storedValue)
+        guard fVal.isFinite else { return }
+        let fLo = min(Float(lo).isFinite ? Float(lo) : fVal, fVal)
+        let fHi = max(Float(hi).isFinite ? Float(hi) : fVal, fVal)
+        let needsBounds = aggregation != .latest && (fLo < fVal || fHi > fVal)
+        if needsBounds && bounds.isEmpty {
+            bounds.reserveCapacity(max(slots.capacity, min(capacity, 8)))
+            for existing in slots { bounds.append(Bounds(low: existing.value, high: existing.value)) }
+        }
+        let seg32 = Int32(clamping: point.segment)
+        if slots.isEmpty { uniformSegment = seg32 }
+        if segments.isEmpty && seg32 != uniformSegment {
+            segments.reserveCapacity(max(slots.capacity, min(capacity, 8)))
+            segments.append(contentsOf: repeatElement(uniformSegment, count: slots.count))
+        }
+        let reading = Reading(ticks: encodeTicks(point.timestamp), value: fVal)
+        if index == slots.count {
+            // Grow long windows gradually as they fill. Cap the last growth at the configured ring size.
+            if index == slots.capacity {
+                let initial = seconds <= 1 ? 16 : 8
+                let size = min(capacity, max(initial, index * 2))
+                slots.reserveCapacity(size)
+                if needsBounds || !bounds.isEmpty { bounds.reserveCapacity(size) }
+                if !segments.isEmpty { segments.reserveCapacity(size) }
+            }
+            slots.append(reading)
+            if needsBounds || !bounds.isEmpty { bounds.append(Bounds(low: fLo, high: fHi)) }
+            if !segments.isEmpty { segments.append(seg32) }
+        } else {
+            slots[index] = reading
+            if !bounds.isEmpty { bounds[index] = Bounds(low: fLo, high: fHi) }
+            if !segments.isEmpty { segments[index] = seg32 }
+        }
+        if !sameBucket {
+            lastBucket = bucket
+            next = next + 1 == capacity ? 0 : next + 1
+        }
+    }
+
+    func containsPoints(at now: Double) -> Bool {
+        guard capacity > 0, !slots.isEmpty else { return false }
+        return floor(now / seconds) - lastBucket < Double(capacity)
+    }
+
+    func points(at now: Double, since start: Double? = nil) -> [MetricPoint] {
+        guard capacity > 0, !slots.isEmpty else { return [] }
+        let earliest = max(start ?? -.infinity, (floor(now / seconds) - Double(capacity - 1)) * seconds)
+        let first = slots.count == capacity ? next : 0
+        var low = 0, high = slots.count
+        while low < high {
+            let mid = (low + high) / 2
+            let position = first + mid
+            let index = position < capacity ? position : position - capacity
+            if decodeTimestamp(slots[index]) < earliest { low = mid + 1 }
+            else { high = mid }
+        }
+        var result: [MetricPoint] = []
+        result.reserveCapacity(slots.count - low)
+        var index = first + low
+        if index >= capacity { index -= capacity }
+        for _ in low..<slots.count {
+            let reading = slots[index]
+            let ts = decodeTimestamp(reading)
+            let val = Double(reading.value)
+            let seg = Int(segments.isEmpty ? uniformSegment : segments[index])
+            if bounds.isEmpty {
+                result.append(MetricPoint(timestamp: ts, value: val, segment: seg))
+            } else {
+                let b = bounds[index]
+                result.append(MetricPoint(timestamp: ts, value: val, min: Double(b.low), max: Double(b.high), segment: seg))
+            }
+            index += 1
+            if index == capacity { index = 0 }
+        }
+        return result
+    }
+
+    mutating func seed(from coarse: [MetricPoint], before first: MetricPoint?, now: Double, cutoff: Double = -.infinity) {
+        let boundary = first?.timestamp ?? .infinity
+        let start = (floor(now / seconds) - Double(capacity - 1)) * seconds
+        guard boundary > start + seconds else { return }
+        for point in coarse.prefix(while: { $0.timestamp < boundary }) where point.timestamp >= start {
+            append(point, averagingSince: cutoff)
+        }
+    }
+
+    func resized(to capacity: Int, at now: Double, older: [MetricPoint] = [], cutoff: Double = -.infinity) -> MetricRing {
+        var ring = MetricRing(capacity: capacity, seconds: seconds, aggregation: aggregation)
+        if capacity > 0 {
+            let existing = points(at: now)
+            ring.reserveExact(existing.count + older.count)
+            ring.seed(from: older, before: existing.first, now: now, cutoff: cutoff)
+            for point in existing { ring.append(point, averagingSince: cutoff) }
+            if !existing.isEmpty {
+                ring.activeBucketSum = activeBucketSum
+                ring.activeBucketMin = activeBucketMin
+                ring.activeBucketMax = activeBucketMax
+                ring.activeBucketCount = activeBucketCount
+                ring.activeBucketSegment = activeBucketSegment
+            }
+        }
+        return ring
+    }
+}

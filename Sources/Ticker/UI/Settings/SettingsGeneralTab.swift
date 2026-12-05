@@ -1,0 +1,155 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+extension SettingsView {
+    // MARK: General Tab
+
+    @inline(never)
+    var generalSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionCard(title: L("外观"), icon: "circle.lefthalf.filled") {
+                HStack(spacing: 8) {
+                    themeOption("system", title: L("跟随系统"), icon: "macwindow.on.rectangle")
+                    themeOption("light", title: L("浅色"), icon: "sun.max.fill")
+                    themeOption("dark", title: L("深色"), icon: "moon.stars.fill")
+                }
+            }
+
+            sectionCard(title: L("语言"), icon: "globe", subtitle: L("界面显示语言，保存后立即生效")) {
+                ChoiceChipStrip(
+                    choices: AppLanguage.allCases.map { ($0.rawValue, $0.nativeTitle) },
+                    selection: stringBinding("language", default: "system")
+                )
+            }
+
+            SurfaceCard(padding: 11, cornerRadius: 10) {
+                LoginItemSetting()
+            }
+
+            sectionCard(title: L("全局快捷键"), icon: "command") {
+                HotkeyRecorderControl(spec: stringBinding("hotkey"), onRecordingChanged: onRecordingHotkey)
+            }
+
+            sectionCard(title: L("配置文件"), icon: "doc.text", subtitle: ConfigFile.url.path) {
+                HStack(spacing: 5) {
+                    ActionButton(title: L("打开 JSON"), icon: "square.and.pencil") {
+                        withConfigFileURL { url in
+                            if !NSWorkspace.shared.open(url) {
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            }
+                        }
+                    }
+
+                    ActionButton(title: L("在访达中显示"), icon: "folder") {
+                        withConfigFileURL { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    ActionButton(title: L("导出…"), icon: "square.and.arrow.up", action: exportConfigFile)
+                    ActionButton(title: L("导入…"), icon: "square.and.arrow.down") {
+                        if draft.dirty { confirmImport = true } else { importConfigFile() }
+                    }
+                    .alert(L("放弃未保存的更改并导入配置？"), isPresented: $confirmImport) {
+                        Button(L("取消"), role: .cancel) {}
+                        Button(L("导入…"), role: .destructive, action: importConfigFile)
+                    }
+                }
+            }
+
+            sectionCard(title: L("关于 Ticker"), icon: "info.circle") {
+                AboutAndUpdatesView(
+                    autoCheck: boolBinding("updates.autoCheck"),
+                    autoInstall: boolBinding("updates.autoInstall"),
+                    channel: stringBinding("updates.channel", default: "stable"),
+                    mirror: stringBinding("updates.mirror", default: "direct")
+                )
+            }
+        }
+    }
+
+    private func withConfigFileURL(_ body: (URL) -> Void) {
+        do {
+            let url = try ConfigFile.ensureExists()
+            draft.checkDisk()
+            body(url)
+        } catch {
+            draft.message = error.localizedDescription
+        }
+    }
+
+    private func exportConfigFile() {
+        let panel = NSSavePanel()
+        panel.title = L("导出配置")
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "ticker-config.json"
+        panel.canCreateDirectories = true
+        presentModalPanel(panel) {
+            guard let url = panel.url else { return }
+            do {
+                let data = try ConfigFile.contents() ?? ConfigFile.defaults()
+                try data.write(to: url, options: .atomic)
+                draft.message = L("配置已导出至 %@", url.lastPathComponent)
+            } catch {
+                draft.message = error.localizedDescription
+            }
+        }
+    }
+
+    private func importConfigFile() {
+        let panel = NSOpenPanel()
+        panel.title = L("导入配置")
+        panel.allowedContentTypes = [.json]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        presentModalPanel(panel) {
+            guard let url = panel.url else { return }
+            do {
+                let data = try Data(contentsOf: url)
+                let current = try ConfigFile.contents()
+                var message = L("已导入配置并生效")
+                do { try ConfigFile.save(data, replacing: current) }
+                catch let displaced as ConfigFile.Displaced { message = displaced.localizedDescription }
+                withAnimation(PanelMotion.snappy(reduced: reduced)) { draft.load() }
+                onSaved()
+                draft.message = message
+            } catch {
+                draft.message = L("导入失败：%@", error.localizedDescription)
+            }
+        }
+    }
+
+    @inline(never)
+    private func themeOption(_ tag: String, title: String, icon: String) -> some View {
+        let current = draft.values["theme"] as? String ?? "system"
+        let active = current == tag
+        return Button {
+            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                draft.values["theme"] = tag
+            }
+            onPreviewTheme(tag)
+        } label: {
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 16))
+                    .foregroundStyle(active ? Color.accentColor : .secondary)
+                Text(title)
+                    .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? .primary : .secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .cardSurface(
+                radius: 8,
+                fill: active ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04),
+                stroke: active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
+                lineWidth: active ? 1.25 : 0.75
+            )
+            .animation(PanelMotion.quick(reduced: reduced), value: active)
+        }
+        .buttonStyle(.plain)
+    }
+
+}

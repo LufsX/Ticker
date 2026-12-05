@@ -1,0 +1,423 @@
+import AppKit
+import SwiftUI
+
+enum ProcessIcon {
+    case image(NSImage)
+    case symbol(String, Color)
+    case badge(String, Color, Bool) // text, tint, hexagon
+}
+
+@MainActor
+final class ProcessIconCache {
+    static let shared = ProcessIconCache()
+    static let currentUserName = NSUserName()
+    private static let maxAppIcons = 96
+    private var appIcons: [String: NSImage] = [:]
+    private var appIconOrder: [String] = []
+    private var companionCache: [String: String] = [:]
+    private var cliCache: [String: ProcessIcon] = [:]
+    private var symbolImages: [String: NSImage] = [:]
+
+    func clear() {
+        appIcons.removeAll()
+        appIconOrder.removeAll()
+        companionCache.removeAll()
+        cliCache.removeAll()
+        symbolImages.removeAll()
+    }
+
+    func symbolImage(name: String, tint: Color) -> NSImage? {
+        let key = "\(name)|\(tint.description)"
+        if let cached = symbolImages[key] { return cached }
+        let configuration = NSImage.SymbolConfiguration(paletteColors: [NSColor(tint)])
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration) else { return nil }
+        if symbolImages.count >= 64 { symbolImages.removeAll(keepingCapacity: true) }
+        symbolImages[key] = image
+        return image
+    }
+
+    static func enclosingAppPath(for path: String) -> String? {
+        if let range = path.range(of: ".app/") { return String(path[..<range.lowerBound]) + ".app" }
+        return path.hasSuffix(".app") ? path : nil
+    }
+
+    private func companionAppPath(for lowerName: String) -> String? {
+        if let cached = companionCache[lowerName] { return cached.isEmpty ? nil : cached }
+        let candidates: [String]
+        if lowerName.contains("orb") {
+            candidates = ["/Applications/OrbStack.app"]
+        } else if lowerName.contains("docker") {
+            candidates = ["/Applications/Docker.app", "/Applications/OrbStack.app"]
+        } else if lowerName == "postgres" || lowerName == "postmaster" {
+            candidates = ["/Applications/Postgres.app"]
+        } else {
+            return nil
+        }
+        let found = candidates.first { FileManager.default.fileExists(atPath: $0) }
+        companionCache[lowerName] = found ?? ""
+        return found
+    }
+
+    private static func badge(_ tag: String, _ rgb: UInt32, _ hex: Bool = false) -> ProcessIcon {
+        .badge(tag, Color(.sRGB, red: Double((rgb >> 16) & 0xFF) / 255, green: Double((rgb >> 8) & 0xFF) / 255, blue: Double(rgb & 0xFF) / 255, opacity: 1), hex)
+    }
+
+    private static func cliBadge(for lowerName: String) -> ProcessIcon {
+        if lowerName == "swift" { return .symbol("swift", .orange) }
+        if lowerName.hasPrefix("node-") || tickerInDelimitedSet(lowerName, "node npm pnpm yarn vite vite-node next nuxt esbuild webpack turbopack storybook wrangler workerd") {
+            return badge("JS", 0x389E45, true)
+        }
+        if lowerName == "bun" { return badge("Bn", 0xE08F38) }
+        if tickerInDelimitedSet(lowerName, "deno tsx ts-node") { return badge("TS", 0x3078C7) }
+        if lowerName.hasPrefix("python3.") || tickerInDelimitedSet(lowerName, "python python3 uvicorn gunicorn flask django") {
+            return badge("Py", 0x3878AD)
+        }
+        if tickerInDelimitedSet(lowerName, "go air") { return badge("Go", 0x00ADD9) }
+        if tickerInDelimitedSet(lowerName, "cargo rustc") { return badge("Rs", 0xCF422B) }
+        if tickerInDelimitedSet(lowerName, "ruby rails puma") { return badge("Rb", 0xCC332E) }
+        if tickerInDelimitedSet(lowerName, "php php-fpm") { return badge("Ph", 0x787AB5) }
+        if tickerInDelimitedSet(lowerName, "java gradle mvn") { return badge("Jv", 0xE67000) }
+        if tickerContainsAnyToken(lowerName, "redis mongo sql postgres maria memcache etcd clickhouse") {
+            return .symbol("cylinder.split.1x2.fill", .teal)
+        }
+        if tickerContainsAnyToken(lowerName, "nginx caddy cloudflared ngrok") {
+            return .symbol("globe", .cyan)
+        }
+        if lowerName == "ssh" || lowerName == "sshd" { return .symbol("lock.shield.fill", .orange) }
+        if tickerContainsAnyToken(lowerName, "docker orb colima kubectl") {
+            return .symbol("shippingbox.fill", .blue)
+        }
+        return .symbol("terminal.fill", .secondary)
+    }
+
+    private static func rasterize(_ source: NSImage) -> NSImage {
+        autoreleasepool {
+            let pixels = 36
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pixels,
+                pixelsHigh: pixels,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ) else {
+                source.size = NSSize(width: 18, height: 18)
+                return source
+            }
+            rep.size = NSSize(width: 18, height: 18)
+            NSGraphicsContext.saveGraphicsState()
+            if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+                NSGraphicsContext.current = ctx
+                ctx.imageInterpolation = .high
+                source.draw(in: NSRect(x: 0, y: 0, width: 18, height: 18), from: .zero, operation: .copy, fraction: 1)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            let small = NSImage(size: NSSize(width: 18, height: 18))
+            small.addRepresentation(rep)
+            return small
+        }
+    }
+
+    func icon(name: String, path: String) -> ProcessIcon {
+        if let appBundle = Self.enclosingAppPath(for: path) {
+            return .image(cachedAppIcon(for: appBundle))
+        }
+        let lowerName = name.lowercased()
+        if let cached = cliCache[lowerName] { return cached }
+        if let companion = companionAppPath(for: lowerName) {
+            let resolved = ProcessIcon.image(cachedAppIcon(for: companion))
+            if cliCache.count >= 512 { cliCache.removeAll(keepingCapacity: true) }
+            cliCache[lowerName] = resolved
+            return resolved
+        }
+        let badge = Self.cliBadge(for: lowerName)
+        if cliCache.count >= 512 { cliCache.removeAll(keepingCapacity: true) }
+        cliCache[lowerName] = badge
+        return badge
+    }
+
+    private func cachedAppIcon(for appBundle: String) -> NSImage {
+        if let cached = appIcons[appBundle] { return cached }
+        if appIcons.count >= Self.maxAppIcons {
+            let dropCount = max(1, appIconOrder.count / 4)
+            for key in appIconOrder.prefix(dropCount) { appIcons.removeValue(forKey: key) }
+            appIconOrder.removeFirst(min(dropCount, appIconOrder.count))
+        }
+        // Drain full-resolution IconServices representations immediately after downscaling to 36x36.
+        let image: NSImage = autoreleasepool {
+            Self.rasterize(NSWorkspace.shared.icon(forFile: appBundle))
+        }
+        appIcons[appBundle] = image
+        appIconOrder.append(appBundle)
+        return image
+    }
+}
+
+@inline(never)
+func processIconView(_ icon: ProcessIcon) -> AnyView {
+    switch icon {
+    case .image(let image):
+        return AnyView(Image(nsImage: image)
+            .resizable()
+            .frame(width: 18, height: 18))
+    case .symbol(let name, let tint):
+        return AnyView(Image(systemName: name)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 18, height: 18)
+            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)))
+    case .badge(let label, let tint, let hexagon):
+        return AnyView(ZStack {
+            if hexagon {
+                HexagonShape()
+                    .fill(tint.opacity(0.18))
+                    .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9))
+            } else {
+                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                    .fill(tint.opacity(0.16))
+                    .overlay(RoundedRectangle(cornerRadius: 4.5, style: .continuous).strokeBorder(tint.opacity(0.45), lineWidth: 0.75))
+            }
+            Text(label)
+                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                .foregroundStyle(tint)
+        }
+        .frame(width: 18, height: 18))
+    }
+}
+
+@inline(never)
+func processDetailLine(title: String, value: String, copyKey: String?, copiedField: String?,
+                       reduced: Bool, onCopy: @escaping (String, String) -> Void) -> some View {
+    let copied = copyKey != nil && copiedField == copyKey
+    return HStack(alignment: .top, spacing: 6) {
+        Text(title)
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .frame(width: L10n.resolved == .en ? 68 : 58, alignment: .leading)
+        Text(value)
+            .font(.system(size: 11).monospaced())
+            .foregroundStyle(.primary)
+            .textSelection(.enabled)
+            .lineLimit(2)
+            .truncationMode(.middle)
+        Spacer(minLength: 4)
+        if let copyKey {
+            Button {
+                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                    onCopy(value, copyKey)
+                }
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10))
+                    .foregroundStyle(copied ? .green : .secondary)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(.plain)
+            .animation(PanelMotion.quick(reduced: reduced), value: copied)
+            .help(copied ? L("已复制") : L("复制%@", title))
+        }
+    }
+}
+
+@inline(never)
+func searchFieldBar(placeholder: String, text: Binding<String>, reduced: Bool) -> some View {
+    HStack(spacing: 6) {
+        Image(systemName: "magnifyingglass")
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.secondary)
+        TextField(placeholder, text: text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12))
+        if !text.wrappedValue.isEmpty {
+            Button {
+                withAnimation(PanelMotion.quick(reduced: reduced)) { text.wrappedValue = "" }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .transition(reduced ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+            .help(L("清空搜索"))
+        }
+    }
+    .animation(PanelMotion.quick(reduced: reduced), value: text.wrappedValue.isEmpty)
+    .padding(.horizontal, 9)
+    .padding(.vertical, 6.5)
+    .cardSurface(radius: 8.5, fill: Color(nsColor: .textBackgroundColor).opacity(0.85), stroke: Color.primary.opacity(0.11))
+}
+
+struct ActivityToolbarTrailing: View {
+    let countText: String?
+    @Binding var isPaused: Bool
+    let onRefresh: () -> Void
+
+    @State private var spin = 0.0
+    @State private var pauseHovered = false
+    @State private var refreshHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let countText {
+                Text(countText)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            HStack(spacing: 0) {
+                Button {
+                    withAnimation(PanelMotion.quick(reduced: reduced)) { isPaused.toggle() }
+                } label: {
+                    Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(isPaused ? Color.orange : (pauseHovered ? .primary : .secondary))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 24, height: 22)
+                        .background(
+                            isPaused
+                                ? Color.orange.opacity(pauseHovered ? 0.22 : 0.14)
+                                : (pauseHovered ? Color.primary.opacity(0.06) : Color.clear),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .animation(PanelMotion.quick(reduced: reduced), value: pauseHovered)
+                        .animation(PanelMotion.quick(reduced: reduced), value: isPaused)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { pauseHovered = $0 }
+                .help(isPaused ? L("恢复自动刷新") : L("暂停自动刷新"))
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.1))
+                    .frame(width: 0.75, height: 11)
+
+                Button {
+                    if !reduced {
+                        withAnimation(.easeInOut(duration: 0.45)) { spin += 360 }
+                    }
+                    onRefresh()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(refreshHovered ? .primary : .secondary)
+                        .rotationEffect(.degrees(reduced ? 0 : spin))
+                        .frame(width: 24, height: 22)
+                        .background(
+                            refreshHovered ? Color.primary.opacity(0.06) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .animation(PanelMotion.quick(reduced: reduced), value: refreshHovered)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { refreshHovered = $0 }
+                .help(L("刷新"))
+            }
+            .padding(1.5)
+            .background(SegmentSurface(radius: 7.5))
+        }
+    }
+}
+
+@inline(never)
+func userScopeFooter(text: String, paused: Bool = false, reduced: Bool) -> some View {
+    VStack(spacing: 6) {
+        Divider().opacity(0.45)
+        HStack(spacing: 5) {
+            Image(systemName: "person.crop.circle")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if paused {
+                StatusPill(text: L("已暂停"), color: .orange)
+                    .transition(reduced ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
+            }
+        }
+        .animation(PanelMotion.quick(reduced: reduced), value: paused)
+    }
+    .padding(.horizontal, 10)
+}
+
+@inline(never)
+func processActionBanners(state: Binding<ProcessActionState>, detail: String,
+                          reduced: Bool, onRescan: (() -> Void)?) -> AnyView {
+    let cur = state.wrappedValue
+    guard cur.isBusy || cur.error != nil else { return AnyView(EmptyView()) }
+    return AnyView(
+        VStack(alignment: .leading, spacing: 6) {
+            if let row = cur.confirmation {
+                let color: Color = cur.force ? .red : .orange
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: cur.force ? "bolt.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(color)
+                        Text("\(cur.force ? L("强制结束 (SIGKILL)") : L("请求退出 (SIGTERM)")) \(row.name)")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    Text("PID \(row.pid) · " + detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Spacer()
+                        Button(L("取消")) { state.wrappedValue.confirmation = nil }
+                            .buttonStyle(TickerButtonStyle())
+                        Button(cur.force ? L("强制结束") : L("确认结束"), role: .destructive) {
+                            if state.wrappedValue.confirm() { onRescan?() }
+                        }
+                        .buttonStyle(TickerButtonStyle(prominent: true, tint: color))
+                    }
+                }
+                .padding(10)
+                .cardSurface(radius: 9, fill: color.opacity(0.10), stroke: color.opacity(0.32))
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            if let row = cur.waitingFor {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(L("正在等待 %@（PID %d）退出…", row.name, Int(row.pid)))
+                        .font(.caption)
+                    Spacer()
+                    Button(L("立即强制")) { state.wrappedValue.requestForce() }
+                        .buttonStyle(TickerButtonStyle(destructive: true, mini: true))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .transition(.opacity)
+            }
+
+            if let error = cur.error {
+                HStack(spacing: 6) {
+                    Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                    Text(error).font(.caption).foregroundStyle(.red)
+                    Spacer()
+                    Button(action: { state.wrappedValue.error = nil }) {
+                        Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+        .animation(PanelMotion.snappy(reduced: reduced), value: cur)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    )
+}

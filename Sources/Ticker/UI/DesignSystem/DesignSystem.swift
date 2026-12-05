@@ -1,0 +1,314 @@
+import AppKit
+import SwiftUI
+
+// MARK: - Motion Tokens
+
+enum PanelMotion {
+    static let reduceMotionFade: Animation = .easeOut(duration: 0.15)
+    static let desktopCurve: Animation = .timingCurve(0.32, 0.72, 0, 1, duration: 0.26)
+    static let keyboardCurve: Animation = .timingCurve(0.32, 0.72, 0, 1, duration: 0.17)
+
+    static func snappy(reduced: Bool, keyboard: Bool = false) -> Animation {
+        reduced ? reduceMotionFade : (keyboard ? keyboardCurve : desktopCurve)
+    }
+
+    static func smooth(reduced: Bool) -> Animation {
+        reduced ? reduceMotionFade : .timingCurve(0.32, 0.72, 0, 1, duration: 0.30)
+    }
+
+    static func reorder(reduced: Bool) -> Animation {
+        reduced ? reduceMotionFade : .easeInOut(duration: 0.22)
+    }
+
+    static func quick(reduced: Bool) -> Animation {
+        reduced ? reduceMotionFade : .easeOut(duration: 0.15)
+    }
+
+    static let barDuration = 0.24
+
+    static func transition(reduced: Bool) -> Animation {
+        snappy(reduced: reduced)
+    }
+}
+
+// MARK: - Metadata & Semantics
+
+struct MetricGroup: Identifiable {
+    let id: String
+    let title: String
+    let icon: String
+    let keys: [String]
+}
+
+struct CardMeta: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let icon: String
+    let tint: Color
+}
+
+enum TickerMeta {
+    static let cardIDs = ["cpu", "gpu", "memory", "swap", "network", "thermal", "fan", "disk", "battery", "bluetooth"]
+
+    static func card(_ id: String) -> CardMeta {
+        switch id {
+        case "cpu": return CardMeta(id: id, title: "CPU", subtitle: L("占用率、簇频率、功耗与核心负载"), icon: "cpu", tint: .blue)
+        case "gpu": return CardMeta(id: id, title: "GPU", subtitle: L("图形占用、功耗与神经引擎"), icon: "square.grid.3x3.topleft.filled", tint: .purple)
+        case "memory": return CardMeta(id: id, title: L("内存"), subtitle: L("已用、固定、压缩内存与压力状态"), icon: "memorychip", tint: .teal)
+        case "swap": return CardMeta(id: id, title: L("交换空间"), subtitle: L("虚拟内存交换占用"), icon: "arrow.left.arrow.right.square", tint: .indigo)
+        case "network": return CardMeta(id: id, title: L("网络"), subtitle: L("实时下行与上行速率"), icon: "network", tint: .cyan)
+        case "thermal": return CardMeta(id: id, title: L("温度与功耗"), subtitle: L("芯片各传感器温度与总计算功耗"), icon: "thermometer.medium", tint: .orange)
+        case "fan": return CardMeta(id: id, title: L("风扇"), subtitle: L("转速与目标值（无风扇机型自动隐藏）"), icon: "fan", tint: .mint)
+        case "disk": return CardMeta(id: id, title: L("磁盘"), subtitle: L("可用容量（含可释放）与读写速率"), icon: "internaldrive", tint: .gray)
+        case "battery": return CardMeta(id: id, title: L("电池"), subtitle: L("电量、输入功率、整机功耗与健康度"), icon: "battery.75percent", tint: .green)
+        case "bluetooth": return CardMeta(id: id, title: L("蓝牙外设"), subtitle: L("已连接蓝牙设备的电量（无设备时自动隐藏）"), icon: "dot.radiowaves.left.and.right", tint: .blue)
+        default: return CardMeta(id: id, title: id, subtitle: "", icon: "square.grid.2x2", tint: .accentColor)
+        }
+    }
+
+    private static func keys(_ list: String) -> [String] {
+        list.split(separator: " ").map(String.init)
+    }
+
+    private static let groupCacheLock = NSLock()
+    private static var cachedGroupsLang: AppLanguage.Resolved?
+    private static var cachedGroupsWithCores: [MetricGroup] = []
+    private static var cachedGroupsNoCores: [MetricGroup] = []
+
+    static func metricGroups(includeCores: Bool = true) -> [MetricGroup] {
+        let lang = L10n.resolved
+        groupCacheLock.lock()
+        if cachedGroupsLang == lang {
+            let hit = includeCores ? cachedGroupsWithCores : cachedGroupsNoCores
+            if !hit.isEmpty {
+                groupCacheLock.unlock()
+                return hit
+            }
+        } else {
+            cachedGroupsLang = lang
+            cachedGroupsWithCores = []
+            cachedGroupsNoCores = []
+        }
+        groupCacheLock.unlock()
+
+        var cpuKeys = keys("cpu.usage cpu.user cpu.system cpu.load1 cpu.load5 cpu.load15 cpu.freq cpu.freq.e cpu.freq.p cpu.power")
+        if includeCores {
+            cpuKeys += (0..<ProcessInfo.processInfo.processorCount).map { "cpu.core.\($0)" }
+        }
+        let built = [
+            MetricGroup(id: "cpu", title: "CPU", icon: "cpu", keys: cpuKeys),
+            MetricGroup(id: "gpu", title: L("GPU 与神经引擎"), icon: "square.grid.3x3.topleft.filled",
+                        keys: keys("gpu.usage gpu.freq gpu.power ane.power")),
+            MetricGroup(id: "memory", title: L("内存与交换"), icon: "memorychip",
+                        keys: keys("mem.pct mem.used mem.app mem.physicalUsed mem.wired mem.compressed mem.total mem.pressure swap.used swap.total")),
+            MetricGroup(id: "network", title: L("网络"), icon: "network",
+                        keys: keys("net.down net.up net.sessionDown net.sessionUp")),
+            MetricGroup(id: "thermal", title: L("温度与功耗"), icon: "thermometer.medium",
+                        keys: keys("temp.cpu temp.gpu temp.soc temp.ane power.total")),
+            MetricGroup(id: "disk", title: L("磁盘"), icon: "internaldrive",
+                        keys: keys("disk.free disk.physicalFree disk.purgeable disk.total disk.io disk.read disk.write")),
+            MetricGroup(id: "battery", title: L("电池"), icon: "battery.75percent",
+                        keys: keys("battery.pct battery.inputPower battery.inputVoltage battery.inputCurrent battery.systemLoad battery.watt battery.adapter battery.state battery.health battery.cycles battery.temp battery.time battery.maxCap battery.designCap")),
+            MetricGroup(id: "fan", title: L("风扇"), icon: "fan",
+                        keys: keys("fan.rpm fan.target fan.min fan.max")),
+        ]
+        groupCacheLock.lock()
+        if cachedGroupsLang == lang {
+            if includeCores { cachedGroupsWithCores = built }
+            else { cachedGroupsNoCores = built }
+        }
+        groupCacheLock.unlock()
+        return built
+    }
+
+    static func metricColor(for key: String) -> Color {
+        if key == "cpu.system" { return .red }
+        if key.hasPrefix("cpu.") { return .blue }
+        if key.hasPrefix("gpu.") || key.hasPrefix("ane.") { return .purple }
+        if key.hasPrefix("mem.") { return .teal }
+        if key.hasPrefix("swap.") { return .indigo }
+        if key == "net.down" { return .cyan }
+        if key == "net.up" { return .blue }
+        if key.hasPrefix("temp.") || key == "power.total" { return .orange }
+        if key.hasPrefix("disk.") { return .secondary }
+        if key.hasPrefix("battery.") { return .green }
+        if key.hasPrefix("fan.") { return .mint }
+        return .accentColor
+    }
+
+    static func loadColor(percent: Double, base: Color = .accentColor) -> Color {
+        if percent >= 85 { return .red }
+        if percent >= 65 { return .orange }
+        return base
+    }
+
+    static func temperatureColor(_ celsius: Double) -> Color {
+        if celsius >= 85 { return .red }
+        if celsius >= 70 { return .orange }
+        return .green
+    }
+
+    static func pressureInfo(_ value: Double) -> (label: String, color: Color) {
+        switch value {
+        case 1: return (L("正常"), .green)
+        case 2: return (L("警告"), .orange)
+        case 4: return (L("严重"), .red)
+        default: return (L("未知"), .secondary)
+        }
+    }
+
+    /// Representative fallback values for live menu bar preview when a metric has no live reading yet.
+    static var previewSamples: [String: Double] { MetricFormat.previewSamples }
+}
+
+// MARK: - Color Hex Helpers
+
+extension Color {
+    init?(hex: String) {
+        let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count == 7, cleaned.first == "#",
+              let value = UInt32(cleaned.dropFirst(), radix: 16) else { return nil }
+        self.init(
+            .sRGB,
+            red: Double((value >> 16) & 0xFF) / 255,
+            green: Double((value >> 8) & 0xFF) / 255,
+            blue: Double(value & 0xFF) / 255,
+            opacity: 1
+        )
+    }
+
+    func toHex() -> String? {
+        guard let cg = NSColor(self).usingColorSpace(.sRGB)?.cgColor,
+              let components = cg.components, components.count >= 3 else { return nil }
+        let r = Int((min(max(components[0], 0), 1) * 255).rounded())
+        let g = Int((min(max(components[1], 0), 1) * 255).rounded())
+        let b = Int((min(max(components[2], 0), 1) * 255).rounded())
+        return String(format: "#%02X%02X%02X", r, g, b)
+    }
+}
+
+// MARK: - Font Weight SwiftUI Bridge
+
+extension MenuBarFontWeight {
+    var swiftUIWeight: Font.Weight {
+        switch self {
+        case .light: return .light
+        case .regular: return .regular
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .bold: return .bold
+        case .heavy: return .heavy
+        }
+    }
+}
+
+// MARK: - Reusable Surface & Pill Components
+
+/// Reusable rounded fill + border background that avoids repeating generic shape/overlay trees.
+struct RoundedCardSurface: View {
+    let radius: CGFloat
+    let fill: Color
+    var stroke: Color = .clear
+    var lineWidth: CGFloat = 0.75
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        shape.fill(fill)
+            .overlay(shape.strokeBorder(stroke, lineWidth: lineWidth))
+    }
+}
+
+extension View {
+    func cardSurface(
+        radius: CGFloat = 8,
+        fill: Color = Color.primary.opacity(0.035),
+        stroke: Color = Color.primary.opacity(0.07),
+        lineWidth: CGFloat = 0.75
+    ) -> some View {
+        background(RoundedCardSurface(radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth))
+    }
+}
+
+struct CapsuleSurface: View {
+    let fill: Color
+    var stroke: Color = .clear
+    var lineWidth: CGFloat = 0.75
+
+    var body: some View {
+        let shape = Capsule(style: .continuous)
+        shape.fill(fill).overlay(shape.strokeBorder(stroke, lineWidth: lineWidth))
+    }
+}
+
+/// The tab bars and their selection indicators share the same fill and hairline.
+struct SegmentSurface: View {
+    let radius: CGFloat
+    var selected = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isLight = colorScheme == .light
+        RoundedCardSurface(
+            radius: radius,
+            fill: selected
+                ? Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.88 : 0.85)
+                : (isLight ? Color.black.opacity(0.06) : Color.primary.opacity(0.055)),
+            stroke: isLight
+                ? Color.black.opacity(selected ? 0.11 : 0.07)
+                : Color.primary.opacity(selected ? 0.10 : 0.06),
+            lineWidth: 0.5
+        )
+    }
+}
+
+struct SectionIconBadge: View {
+    let icon: String
+    var tint: Color = .accentColor
+    var size: CGFloat = 20
+
+    var body: some View {
+        Image(systemName: icon)
+            .font(.system(size: size * 0.54, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .cardSurface(radius: size * 0.29, fill: tint.opacity(0.13), stroke: tint.opacity(0.22), lineWidth: 0.5)
+    }
+}
+
+struct SurfaceCard: View {
+    let padding: CGFloat
+    let cornerRadius: CGFloat
+    let highlighted: Bool
+    let content: AnyView
+    @Environment(\.colorScheme) private var colorScheme
+
+    init<Content: View>(
+        padding: CGFloat = 10,
+        cornerRadius: CGFloat = 10,
+        highlighted: Bool = false,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.padding = padding
+        self.cornerRadius = cornerRadius
+        self.highlighted = highlighted
+        self.content = AnyView(content())
+    }
+
+    var body: some View {
+        let isLight = colorScheme == .light
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                shape.fill(Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.76 : 0.62))
+                    .shadow(color: .black.opacity(isLight ? 0.045 : 0.035), radius: 2, y: 1)
+                    .overlay(shape.strokeBorder(
+                        highlighted ? Color.accentColor.opacity(0.46)
+                            : (isLight ? Color.black.opacity(0.09) : Color.white.opacity(0.09)),
+                        lineWidth: highlighted ? 1 : 0.75
+                    ))
+            )
+    }
+}

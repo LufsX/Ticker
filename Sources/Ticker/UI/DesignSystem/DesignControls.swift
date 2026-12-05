@@ -1,0 +1,445 @@
+import AppKit
+import SwiftUI
+
+func cleanNumberString(_ value: Double) -> String {
+    guard value.isFinite else { return "0" }
+    let rounded = (value * 1000).rounded() / 1000
+    if let intVal = Int(exactly: rounded) { return String(intVal) }
+    return String(rounded)
+}
+
+struct DoubleTextField: View {
+    let placeholder: String
+    @Binding var value: Double
+    var width: CGFloat = 64
+
+    @State private var rawText: String?
+
+    var body: some View {
+        TextField(placeholder, text: Binding(
+            get: {
+                if let rawText, Double(rawText.trimmingCharacters(in: .whitespaces)) == value {
+                    return rawText
+                }
+                return cleanNumberString(value)
+            },
+            set: { next in
+                rawText = next
+                let trimmed = next.trimmingCharacters(in: .whitespaces)
+                if let parsed = Double(trimmed), parsed.isFinite, value != parsed {
+                    value = parsed
+                }
+            }
+        ))
+        .textFieldStyle(.roundedBorder)
+        .frame(width: width)
+        .monospacedDigit()
+    }
+}
+
+struct ChoiceChipStrip: View {
+    let choices: [(id: String, title: String)]
+    @Binding var selection: String
+    var compact: Bool = false
+    var animate: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        HStack(spacing: compact ? 4 : 5) {
+            ForEach(choices, id: \.id) { choice in
+                FilterChipButton(title: choice.title, active: selection == choice.id, compact: compact) {
+                    if animate {
+                        withAnimation(PanelMotion.quick(reduced: reduced)) { selection = choice.id }
+                    } else {
+                        selection = choice.id
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct FormRow: View {
+    let label: String
+    let width: CGFloat
+    var spacing: CGFloat = 8
+    var primary: Bool = false
+    let content: AnyView
+
+    init<Content: View>(_ label: String, width: CGFloat, spacing: CGFloat = 8, primary: Bool = false, @ViewBuilder content: () -> Content) {
+        self.label = label
+        self.width = width
+        self.spacing = spacing
+        self.primary = primary
+        self.content = AnyView(content())
+    }
+
+    var body: some View {
+        HStack(spacing: spacing) {
+            Text(label)
+                .font(.system(size: primary ? 12 : 11.5))
+                .foregroundStyle(primary ? Color.primary : Color.secondary)
+                .frame(width: width, alignment: .leading)
+            content
+        }
+    }
+}
+
+struct SwitchRow: View {
+    let title: String
+    var detail: String? = nil
+    @Binding var isOn: Bool
+    var mini: Bool = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: mini ? 8 : 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: mini ? 11.5 : 12))
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(mini ? .caption2 : .caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: mini ? 4 : 8)
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(mini ? .mini : .small)
+                .accessibilityLabel(title)
+        }
+    }
+}
+
+struct TickerButtonStyle: ButtonStyle {
+    var prominent: Bool = false
+    var tint: Color = .accentColor
+    var destructive: Bool = false
+    var mini: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        BodyView(
+            configuration: configuration,
+            prominent: prominent,
+            tint: destructive ? .red : tint,
+            destructive: destructive,
+            mini: mini
+        )
+    }
+
+    private struct BodyView: View {
+        let configuration: Configuration
+        let prominent: Bool
+        let tint: Color
+        let destructive: Bool
+        let mini: Bool
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var hovered = false
+
+        var body: some View {
+            let pressed = configuration.isPressed
+            let fg: Color = {
+                if prominent { return isEnabled ? .white : Color.secondary.opacity(0.6) }
+                if !isEnabled { return Color.secondary.opacity(0.5) }
+                return destructive ? .red : .primary
+            }()
+            let bg: Color = {
+                if prominent {
+                    return isEnabled
+                        ? tint.opacity(pressed ? 0.8 : (hovered ? 0.92 : 1.0))
+                        : Color.primary.opacity(0.065)
+                }
+                if !isEnabled { return Color.primary.opacity(0.04) }
+                if destructive { return Color.red.opacity(pressed ? 0.16 : (hovered ? 0.11 : 0.05)) }
+                return Color(nsColor: .controlBackgroundColor).opacity(pressed ? 0.72 : (hovered ? 0.96 : 0.82))
+            }()
+            let stroke: Color = {
+                if prominent { return isEnabled ? Color.white.opacity(0.18) : Color.primary.opacity(0.08) }
+                if !isEnabled { return Color.primary.opacity(0.06) }
+                if destructive { return Color.red.opacity(hovered ? 0.35 : 0.2) }
+                return Color.primary.opacity(hovered ? 0.2 : 0.12)
+            }()
+
+            configuration.label
+                .font(.system(size: mini ? 10.5 : 11, weight: prominent ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(fg)
+                .padding(.horizontal, mini ? 7 : 8.5)
+                .frame(height: mini ? 19 : 22)
+                .cardSurface(radius: mini ? 5 : 5.5, fill: bg, stroke: stroke)
+                .shadow(color: prominent && isEnabled ? tint.opacity(pressed ? 0.12 : 0.22) : .clear, radius: 1.5, y: 0.5)
+                .scaleEffect(pressed && isEnabled ? 0.97 : 1.0)
+                .animation(.easeOut(duration: pressed ? 0.08 : 0.12), value: (hovered ? 2 : 0) | (pressed ? 1 : 0))
+                .onHover { hovered = $0 }
+        }
+    }
+}
+
+struct ActionButton: View {
+    let title: String
+    var icon: String? = nil
+    var prominent: Bool = false
+    var mini: Bool = false
+    var destructive: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        let role: ButtonRole? = destructive ? .destructive : nil
+        Button(role: role, action: action) { labelView }
+            .buttonStyle(TickerButtonStyle(prominent: prominent, destructive: destructive, mini: mini))
+    }
+
+    @ViewBuilder
+    private var labelView: some View {
+        if let icon {
+            Label(title, systemImage: icon)
+        } else {
+            Text(title)
+        }
+    }
+}
+
+struct CopyActionButton: View {
+    let title: String
+    var copiedTitle: String = L("已复制")
+    var icon: String = "doc.on.doc"
+    var mini: Bool = false
+    let text: () -> String
+
+    @State private var copied = false
+    @State private var resetTask: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: some View {
+        Button(action: performCopy) {
+            HStack(spacing: mini ? 3.5 : 4.5) {
+                Image(systemName: copied ? "checkmark" : icon)
+                    .foregroundStyle(copied ? Color.green : Color.primary)
+                    .contentTransition(.symbolEffect(.replace))
+                Text(copied ? copiedTitle : title)
+                    .contentTransition(.numericText())
+            }
+        }
+        .buttonStyle(TickerButtonStyle(mini: mini))
+        .animation(PanelMotion.quick(reduced: reduced), value: copied)
+        .onDisappear { resetTask?.cancel() }
+    }
+
+    @inline(never)
+    private func performCopy() {
+        let value = text()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        withAnimation(PanelMotion.quick(reduced: reduced)) {
+            copied = true
+        }
+        resetTask?.cancel()
+        resetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                copied = false
+            }
+        }
+    }
+}
+
+struct StatusPill: View {
+    let text: String
+    var color: Color = .secondary
+    var filled: Bool = false
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10, weight: .medium))
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(filled ? .white : color)
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2)
+            .background(CapsuleSurface(
+                fill: filled ? color : color.opacity(0.13),
+                stroke: color.opacity(filled ? 0 : 0.24),
+                lineWidth: 0.5
+            ))
+    }
+}
+
+struct FilterChipButton: View {
+    let title: String
+    var icon: String? = nil
+    let active: Bool
+    var compact: Bool = false
+    let action: () -> Void
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: compact ? 3 : 4) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: compact ? 9.5 : 10, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: compact ? 11 : 11.5, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(active ? Color.accentColor : (hovered ? Color.primary : Color.secondary))
+            .padding(.horizontal, compact ? 6.5 : 8)
+            .padding(.vertical, compact ? 3.5 : 4)
+            .background(CapsuleSurface(
+                fill: active ? Color.accentColor.opacity(hovered ? 0.19 : 0.14) : Color.primary.opacity(hovered ? 0.085 : 0.045),
+                stroke: active ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.14 : 0.08)
+            ))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .animation(PanelMotion.quick(reduced: reduced), value: (active ? 2 : 0) | (hovered ? 1 : 0))
+    }
+}
+
+struct EmptyStateView: View {
+    let icon: String
+    let title: String
+    var detail: String? = nil
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .regular))
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+                .background(Color.primary.opacity(0.05), in: Circle())
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75))
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.82))
+            if let detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .buttonStyle(TickerButtonStyle(prominent: true))
+                    .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+        .padding(.horizontal, 16)
+    }
+}
+
+struct StagedDisclosure: View {
+    let isExpanded: Bool
+    let content: () -> AnyView
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    init<Content: View>(isExpanded: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.isExpanded = isExpanded
+        self.content = { AnyView(content()) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if isExpanded {
+                content()
+                    .transition(
+                        reduced
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .opacity.combined(with: .offset(y: -4)),
+                                removal: .opacity.combined(with: .offset(y: -4))
+                            )
+                    )
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .clipped()
+        .animation(PanelMotion.snappy(reduced: reduced), value: isExpanded)
+    }
+}
+
+struct SmoothSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double = 1
+    @State private var hovered = false
+    @State private var dragging = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        GeometryReader { geo in
+            let span = max(0.0001, range.upperBound - range.lowerBound)
+            let fraction = min(max((value - range.lowerBound) / span, 0), 1)
+            let knob: CGFloat = 12
+            let travel = max(1, geo.size.width - knob)
+            let active = hovered || dragging
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(0.11))
+                    .frame(height: 4)
+                Capsule(style: .continuous)
+                    .fill(Color.accentColor)
+                    .frame(width: max(4, fraction * travel + knob / 2), height: 4)
+                    .animation(dragging || reduced ? nil : PanelMotion.snappy(reduced: false), value: fraction)
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(active ? 0.28 : 0.2), radius: active ? 2 : 1.5, y: 0.5)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5))
+                    .frame(width: knob, height: knob)
+                    .scaleEffect(active && !reduced ? 1.12 : 1.0)
+                    .offset(x: fraction * travel)
+                    .animation(PanelMotion.quick(reduced: reduced), value: active)
+                    .animation(dragging || reduced ? nil : PanelMotion.snappy(reduced: false), value: fraction)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        if !dragging { dragging = true }
+                        let raw = range.lowerBound + min(max(Double((drag.location.x - knob / 2) / travel), 0), 1) * span
+                        let snapped = (raw / step).rounded() * step
+                        value = min(range.upperBound, max(range.lowerBound, snapped))
+                    }
+                    .onEnded { _ in dragging = false }
+            )
+        }
+        .frame(height: 18)
+    }
+}
+
+struct IssueBanner: View {
+    let message: String
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .buttonStyle(TickerButtonStyle(mini: true))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .cardSurface(radius: 8, fill: Color.orange.opacity(0.11), stroke: Color.orange.opacity(0.28))
+    }
+}
