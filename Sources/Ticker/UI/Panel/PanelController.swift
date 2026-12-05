@@ -435,6 +435,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         popover = nil
         host = nil
         settings.releaseSavedValues()
+        metrics.scrollOffset = 0
         for p in PanelPage.allCases { releasePage(p) }
         MenuBarRunner.trimCache(clearThumbnails: true)
         CATransaction.flush()

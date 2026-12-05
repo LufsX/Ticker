@@ -17,6 +17,7 @@
 - Added an **About Ticker** card in Settings to view and copy the app version.
 - Power, charging wattage, and battery temperature now update in real time instead of lagging by tens of seconds.
 - Cards in Settings light up on hover, so it is obvious which one you are editing.
+- Coming back from History or Activity keeps the Overview list where you left it.
 
 ### Experience & Performance
 

@@ -47,6 +47,7 @@ final class PanelModel: ObservableObject {
     }
     @Published var collapsedCards: Set<String>
     private(set) var coreKeys: [String] = []
+    var scrollOffset: CGFloat = 0
 
     init() {
         let saved = UserDefaults.standard.stringArray(forKey: Self.collapsedKey) ?? []
@@ -94,11 +95,12 @@ struct MetricsPanel: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 contentView
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(OverviewScrollKeeper(model: model))
         }
         .font(.system(size: 12))
         .onAppear { refreshBluetoothIfNeeded() }
@@ -175,7 +177,6 @@ struct MetricsPanel: View {
                     .padding(.bottom, 2)
                 }
             }
-            .animation(PanelMotion.snappy(reduced: reduced), value: collapsed)
         }
     }
 
@@ -229,7 +230,6 @@ struct MetricsPanel: View {
                     }
                 }
             }
-            .animation(PanelMotion.snappy(reduced: reduced), value: collapsed)
         }
     }
 
@@ -550,5 +550,142 @@ struct MetricsPanel: View {
             )
             .equatable()
         }
+    }
+}
+
+/// Preserves and restores the exact pixel scroll position of Overview's `NSScrollView`
+/// when navigating into History or Activity and returning, without re-rendering SwiftUI on scroll.
+private struct OverviewScrollKeeper: NSViewRepresentable {
+    let model: PanelModel
+
+    final class ProbeView: NSView {
+        weak var model: PanelModel?
+        private weak var scrollView: NSScrollView?
+        private var boundsObserver: NSObjectProtocol?
+        private var frameObserver: NSObjectProtocol?
+        private var restored = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                attachIfNeeded()
+                attemptRestore()
+            } else {
+                detach()
+            }
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            if superview != nil, window != nil {
+                attachIfNeeded()
+                attemptRestore()
+            }
+        }
+
+        private func attachIfNeeded() {
+            guard scrollView == nil else { return }
+            var cursor = superview
+            while let current = cursor {
+                if let sv = current as? NSScrollView {
+                    scrollView = sv
+                    let clip = sv.contentView
+                    clip.postsBoundsChangedNotifications = true
+                    boundsObserver = NotificationCenter.default.addObserver(
+                        forName: NSView.boundsDidChangeNotification,
+                        object: clip,
+                        queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.recordOffset() }
+                    }
+                    if let doc = sv.documentView {
+                        doc.postsFrameChangedNotifications = true
+                        frameObserver = NotificationCenter.default.addObserver(
+                            forName: NSView.frameDidChangeNotification,
+                            object: doc,
+                            queue: .main
+                        ) { [weak self] _ in
+                            MainActor.assumeIsolated {
+                                guard let self, !self.restored else { return }
+                                self.attemptRestore()
+                            }
+                        }
+                    }
+                    break
+                }
+                cursor = current.superview
+            }
+        }
+
+        func attemptRestore() {
+            guard !restored, let sv = scrollView, let model else { return }
+            let target = model.scrollOffset
+            guard target > 0.5 else {
+                restored = true
+                return
+            }
+            let clip = sv.contentView
+            guard let doc = sv.documentView else { return }
+            let maxY = doc.bounds.height - clip.bounds.height
+            guard maxY > 0 else { return }
+            let clamped = min(target, maxY)
+            // Wait until document layout can actually reach the saved offset (or finish on next runloop tick).
+            if maxY + 1 >= target {
+                applyScroll(clamped, in: sv)
+                restored = true
+            } else {
+                applyScroll(clamped, in: sv)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.restored, let sv = self.scrollView, let model = self.model,
+                          let doc = sv.documentView else { return }
+                    let finalMax = max(0, doc.bounds.height - sv.contentView.bounds.height)
+                    self.applyScroll(min(model.scrollOffset, finalMax), in: sv)
+                    self.restored = true
+                }
+            }
+        }
+
+        private func applyScroll(_ y: CGFloat, in sv: NSScrollView) {
+            let clip = sv.contentView
+            let origin = NSPoint(x: clip.bounds.origin.x, y: y)
+            if abs(clip.bounds.origin.y - y) > 0.5 {
+                clip.scroll(to: origin)
+                sv.reflectScrolledClipView(clip)
+            }
+        }
+
+        private func recordOffset() {
+            guard restored, let sv = scrollView, let model else { return }
+            model.scrollOffset = max(0, sv.contentView.bounds.origin.y)
+        }
+
+        func detach() {
+            if let obs = boundsObserver {
+                NotificationCenter.default.removeObserver(obs)
+                boundsObserver = nil
+            }
+            if let obs = frameObserver {
+                NotificationCenter.default.removeObserver(obs)
+                frameObserver = nil
+            }
+            scrollView = nil
+            restored = false
+        }
+
+        deinit { detach() }
+    }
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView(frame: .zero)
+        view.model = model
+        return view
+    }
+
+    func updateNSView(_ view: ProbeView, context: Context) {
+        view.model = model
+    }
+
+    static func dismantleNSView(_ view: ProbeView, coordinator: ()) {
+        view.detach()
     }
 }
