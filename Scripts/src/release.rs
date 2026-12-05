@@ -20,7 +20,7 @@ fn zip_app(app: &Path, archive: &Path) -> Result<(), String> {
     let _ = fs::remove_file(archive);
     run_checked(
         Command::new("/usr/bin/ditto")
-            .args(["-c", "-k", "--keepParent", "--sequesterRsrc"])
+            .args(["-c", "-k", "--zlibCompressionLevel", "9", "--keepParent", "--sequesterRsrc"])
             .arg(app)
             .arg(archive),
     )

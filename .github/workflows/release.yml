@@ -98,7 +98,7 @@ jobs:
           FULL_VER="$(Ticker.app/Contents/MacOS/Ticker --version)"
           ZIP_NAME="Ticker-${FULL_VER}-macos-arm64.zip"
           mkdir -p dist
-          /usr/bin/ditto -c -k --keepParent --sequesterRsrc Ticker.app "dist/${ZIP_NAME}"
+          /usr/bin/ditto -c -k --zlibCompressionLevel 9 --keepParent --sequesterRsrc Ticker.app "dist/${ZIP_NAME}"
           (cd dist && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
           echo "full_ver=${FULL_VER}" >> "$GITHUB_OUTPUT"
