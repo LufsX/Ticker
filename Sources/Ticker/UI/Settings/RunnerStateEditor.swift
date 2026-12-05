@@ -54,15 +54,16 @@ extension RunnerSettingsSection {
                     }
                     .padding(9)
                     .cardSurface(radius: 8, fill: Color.accentColor.opacity(0.08), stroke: Color.accentColor.opacity(0.28))
+                    .transition(.opacity)
                 }
 
                 if !rows.isEmpty {
+                    let pairedRows = Array(zip(ids, rows.indices))
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(rows.indices, id: \.self) { idx in
-                            let id = ids[idx]
+                        ForEach(pairedRows, id: \.0) { id, idx in
                             stateCard(index: idx, id: id, row: rows[idx], total: rows.count)
-                                .id(id)
                                 .zIndex(expandedStateID == id || dropTargetID == id ? 2 : 0)
+                                .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.97)))
                                 .draggable(id.uuidString) {
                                     settingsDragPill(rows[idx]["name"] as? String ?? "")
                                 }
@@ -89,6 +90,12 @@ extension RunnerSettingsSection {
 
                 quickAddBar
             }
+        }
+        .onAppear {
+            if rowIDs.count != ids.count { rowIDs = ids }
+        }
+        .onChange(of: rows.count) { _, _ in
+            if rowIDs.count != ids.count { rowIDs = ids }
         }
     }
 

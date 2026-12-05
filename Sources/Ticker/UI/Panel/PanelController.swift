@@ -41,13 +41,17 @@ final class PanelController: NSObject, NSPopoverDelegate {
     private var globalClickMonitor: Any?
     private var resignActiveObserver: NSObjectProtocol?
 
-    private lazy var popover: NSPopover = {
-        let popover = NSPopover()
-        popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
-        popover.delegate = self
-        return popover
-    }()
+    private var popover: NSPopover?
     private var host: NSHostingController<PanelShellView>?
+
+    private func ensurePopover() -> NSPopover {
+        if let popover { return popover }
+        let created = NSPopover()
+        created.behavior = closeOnClickOutside ? .transient : .applicationDefined
+        created.delegate = self
+        popover = created
+        return created
+    }
 
     private var defaultActivitySubPage: ActivitySubPage = .ports
     private var activeTheme = "system"
@@ -69,7 +73,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         onOverviewTrendKeys?(metrics.activeTrendKeys(for: selection, hiddenMetrics: shell.hiddenMetrics))
         closeOnClickOutside = config.panel.closeOnClickOutside
         autoCloseIdleSeconds = config.panel.autoCloseIdleSeconds
-        popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
+        popover?.behavior = closeOnClickOutside ? .transient : .applicationDefined
         // Apply Ticker's explicit theme appearance with a smooth crossfade when already visible,
         // and never inherit a dark menu bar wallpaper when Light or System Light mode is active.
         applyThemeAppearance(nextAppearance, colorScheme: nextScheme)
@@ -78,7 +82,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         processes.configure(config.ports)
         setIssue(issue)
         if showing(.settings) { settings.checkDisk() }
-        if popover.isShown {
+        if popover?.isShown == true {
             updatePopoverSize(animated: true)
             updateIdleMonitor()
             updateOutsideCloseMonitors()
@@ -92,20 +96,20 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     private func applyThemeAppearance(_ next: NSAppearance?, colorScheme: ColorScheme) {
-        let previousName = popover.appearance?.bestMatch(from: [.darkAqua, .aqua])
+        let previousName = popover?.appearance?.bestMatch(from: [.darkAqua, .aqua])
         let nextName = next?.bestMatch(from: [.darkAqua, .aqua])
-        guard popover.isShown, previousName != nextName,
+        guard let activePopover = popover, activePopover.isShown, previousName != nextName,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              let contentView = popover.contentViewController?.view.window?.contentView,
+              let contentView = activePopover.contentViewController?.view.window?.contentView,
               let rep = contentView.bitmapImageRepForCachingDisplay(in: contentView.bounds) else {
-            popover.appearance = next
+            popover?.appearance = next
             host?.view.appearance = next
             shell.colorScheme = colorScheme
             return
         }
         contentView.cacheDisplay(in: contentView.bounds, to: rep)
         guard let snapshot = rep.cgImage else {
-            popover.appearance = next
+            activePopover.appearance = next
             host?.view.appearance = next
             shell.colorScheme = colorScheme
             return
@@ -119,7 +123,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         overlay.opacity = 1
         contentView.layer?.addSublayer(overlay)
 
-        popover.appearance = next
+        activePopover.appearance = next
         host?.view.appearance = next
         shell.colorScheme = colorScheme
         contentView.layoutSubtreeIfNeeded()
@@ -150,7 +154,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     func checkIdleAutoClose() {
-        guard popover.isShown, autoCloseIdleSeconds > 0 else { return }
+        guard let activePopover = popover, activePopover.isShown, autoCloseIdleSeconds > 0 else { return }
         if isRecordingHotkey || hasActiveModalOrFilePanel || settings.dirty
             || ports.processAction.isBusy || processes.processAction.isBusy
             || !(host?.view.window?.childWindows?.isEmpty ?? true) {
@@ -158,17 +162,18 @@ final class PanelController: NSObject, NSPopoverDelegate {
             return
         }
         if ProcessInfo.processInfo.systemUptime - lastInteractionAt >= autoCloseIdleSeconds {
-            popover.performClose(nil)
+            activePopover.performClose(nil)
         }
     }
 
     private func updateOutsideCloseMonitors() {
         removeOutsideCloseMonitors()
-        guard popover.isShown, closeOnClickOutside else { return }
+        guard popover?.isShown == true, closeOnClickOutside else { return }
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] _ in
-            guard let self, self.popover.isShown, self.closeOnClickOutside, !self.hasActiveModalOrFilePanel else { return }
+            guard let self, let activePopover = self.popover, activePopover.isShown,
+                  self.closeOnClickOutside, !self.hasActiveModalOrFilePanel else { return }
             let pt = NSEvent.mouseLocation
             if let win = self.host?.view.window {
                 if win.frame.contains(pt) { return }
@@ -181,7 +186,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 let screenRect = btnWin.convertToScreen(rectInWin)
                 if screenRect.contains(pt) { return }
             }
-            self.popover.performClose(nil)
+            activePopover.performClose(nil)
         }
         resignActiveObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification,
@@ -189,8 +194,9 @@ final class PanelController: NSObject, NSPopoverDelegate {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.popover.isShown, self.closeOnClickOutside, !self.hasActiveModalOrFilePanel else { return }
-                self.popover.performClose(nil)
+                guard let self, let activePopover = self.popover, activePopover.isShown,
+                      self.closeOnClickOutside, !self.hasActiveModalOrFilePanel else { return }
+                activePopover.performClose(nil)
             }
         }
     }
@@ -208,7 +214,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     private func updateIdleMonitor() {
         removeIdleMonitor()
-        guard popover.isShown, autoCloseIdleSeconds > 0 else { return }
+        guard popover?.isShown == true, autoCloseIdleSeconds > 0 else { return }
         lastInteractionAt = ProcessInfo.processInfo.systemUptime
         interactionMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown]
@@ -230,16 +236,16 @@ final class PanelController: NSObject, NSPopoverDelegate {
         previewSamples.frame = (values, trends)
     }
 
-    func showing(_ target: PanelPage) -> Bool { popover.isShown && shell.page == target }
+    func showing(_ target: PanelPage) -> Bool { popover?.isShown == true && shell.page == target }
 
     func close() {
-        if popover.isShown { popover.performClose(nil) }
+        if let activePopover = popover, activePopover.isShown { activePopover.performClose(nil) }
     }
 
     func show(relativeTo button: NSStatusBarButton, page target: PanelPage? = nil, byKeyboard: Bool = false,
               activity: ActivitySubPage? = nil) {
-        if popover.isShown {
-            if let target { selectPage(target, viaKeyboard: byKeyboard, activity: activity) } else { popover.performClose(nil) }
+        if let activePopover = popover, activePopover.isShown {
+            if let target { selectPage(target, viaKeyboard: byKeyboard, activity: activity) } else { activePopover.performClose(nil) }
             return
         }
         anchorButton = button
@@ -248,17 +254,18 @@ final class PanelController: NSObject, NSPopoverDelegate {
         shell.historyOriginMetric = nil
         if let screen = button.window?.screen { shell.screenSize = screen.visibleFrame.size }
         activatePage(shell.page, activity: activity)
-        ensureHost()
+        let activePopover = ensurePopover()
+        ensureHost(for: activePopover)
         let showTheme = settings.dirty ? (settings.values["theme"] as? String ?? activeTheme) : activeTheme
         shell.colorScheme = StatusItem.isDarkTheme(showTheme) ? .dark : .light
         let showAppearance = StatusItem.resolvedThemeAppearance(for: showTheme)
-        popover.appearance = showAppearance
+        activePopover.appearance = showAppearance
         host?.view.appearance = showAppearance
-        popover.behavior = closeOnClickOutside ? .transient : .applicationDefined
-        popover.contentSize = shell.preferredSize
-        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        if popover.isShown {
+        activePopover.behavior = closeOnClickOutside ? .transient : .applicationDefined
+        activePopover.contentSize = shell.preferredSize
+        activePopover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        activePopover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if activePopover.isShown {
             NSApp.activate(ignoringOtherApps: true)
             updateIdleMonitor()
             updateOutsideCloseMonitors()
@@ -272,8 +279,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
     }
 
-    private func ensureHost() {
-        guard host == nil else { return }
+    private func ensureHost(for activePopover: NSPopover) {
+        guard host == nil else {
+            if activePopover.contentViewController !== host { activePopover.contentViewController = host }
+            return
+        }
         let root = PanelShellView(
             shell: shell,
             metrics: metrics,
@@ -326,21 +336,21 @@ final class PanelController: NSObject, NSPopoverDelegate {
         controller.preferredContentSize = shell.preferredSize
         controller.view.focusRingType = .none
         host = controller
-        popover.contentViewController = controller
+        activePopover.contentViewController = controller
     }
 
     private func updatePopoverSize(animated: Bool) {
         let target = shell.preferredSize
         host?.preferredContentSize = target
-        guard popover.contentSize != target else { return }
+        guard let activePopover = popover, activePopover.contentSize != target else { return }
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.18
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                popover.contentSize = target
+                activePopover.contentSize = target
             }
         } else {
-            popover.contentSize = target
+            activePopover.contentSize = target
         }
     }
 
@@ -400,7 +410,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
             history.snapshot = nil
             HistoryTextMetrics.clearCache()
         case .settings:
-            settings.releaseSavedValues()
+            if settings.savedBanner { settings.savedBanner = false }
             previewSamples.frame = ([:], [:])
             MenuBarRunner.trimCache(clearThumbnails: true)
         }
@@ -414,8 +424,17 @@ final class PanelController: NSObject, NSPopoverDelegate {
         removeIdleMonitor()
         removeOutsideCloseMonitors()
         onPage?(nil)
-        popover.contentViewController = nil
+        if let host {
+            host.view.window?.makeFirstResponder(nil)
+            host.view.removeFromSuperview()
+        }
+        if let activePopover = popover {
+            activePopover.contentViewController = nil
+            activePopover.delegate = nil
+        }
+        popover = nil
         host = nil
+        settings.releaseSavedValues()
         for p in PanelPage.allCases { releasePage(p) }
         CATransaction.flush()
         if (openedViaKeyboard || NSWorkspace.shared.isVoiceOverEnabled), let button = anchorButton {

@@ -158,11 +158,10 @@ final class L10n: ObservableObject {
         }
     }
 
-    static func resolutionBadge(bucketSeconds: Double, count: Int) -> String {
+    static func resolutionBadge(bucketSeconds: Double) -> String {
         if bucketSeconds >= 3600 { return string("1 小时均值") }
         if bucketSeconds >= 300 { return string("5 分钟均值") }
-        if bucketSeconds >= 10 { return string("10 秒均值") }
-        return format("%d 个采样", [count])
+        return string("10 秒均值")
     }
 
     static func pressureAxisTicks() -> [(Double, String)] {
@@ -237,36 +236,51 @@ final class L10n: ObservableObject {
         return nil
     }
 
-    private static func parseTranslations(traditional: Bool) -> [String: String] {
-        guard let data = loadRawTranslationBytes(), !data.isEmpty else { return [:] }
-        var table = [String: String](minimumCapacity: traditional ? 744 : 830)
-        data.withUnsafeBytes { raw in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            var lineStart = 0
-            let count = bytes.count
-            while lineStart < count {
-                var lineEnd = lineStart
-                while lineEnd < count && bytes[lineEnd] != 0x0A { lineEnd += 1 }
-                var trimEnd = lineEnd
-                if trimEnd > lineStart && bytes[trimEnd - 1] == 0x0D { trimEnd -= 1 }
-                if trimEnd > lineStart {
-                    var firstTab = -1
-                    var lastTab = -1
-                    for i in lineStart..<trimEnd where bytes[i] == 0x09 {
-                        if firstTab < 0 { firstTab = i }
-                        lastTab = i
-                    }
-                    if firstTab > lineStart && lastTab > firstTab {
-                        let valStart = traditional ? (firstTab + 1) : (lastTab + 1)
-                        let valEnd = traditional ? lastTab : trimEnd
-                        if valEnd > valStart {
-                            let key = String(decoding: bytes[lineStart..<firstTab], as: UTF8.self)
-                            let val = String(decoding: bytes[valStart..<valEnd], as: UTF8.self)
-                            table[key] = val
-                        }
+    private static func forEachEntry(
+        in bytes: UnsafeBufferPointer<UInt8>,
+        traditional: Bool,
+        _ visit: (_ keyRange: Range<Int>, _ valRange: Range<Int>) -> Void
+    ) {
+        var lineStart = 0
+        let count = bytes.count
+        while lineStart < count {
+            var lineEnd = lineStart
+            while lineEnd < count && bytes[lineEnd] != 0x0A { lineEnd += 1 }
+            var trimEnd = lineEnd
+            if trimEnd > lineStart && bytes[trimEnd - 1] == 0x0D { trimEnd -= 1 }
+            if trimEnd > lineStart {
+                var firstTab = -1
+                var lastTab = -1
+                for i in lineStart..<trimEnd where bytes[i] == 0x09 {
+                    if firstTab < 0 { firstTab = i }
+                    lastTab = i
+                }
+                if firstTab > lineStart && lastTab > firstTab {
+                    let valStart = traditional ? (firstTab + 1) : (lastTab + 1)
+                    let valEnd = traditional ? lastTab : trimEnd
+                    if valEnd > valStart {
+                        visit(lineStart..<firstTab, valStart..<valEnd)
                     }
                 }
-                lineStart = lineEnd + 1
+            }
+            lineStart = lineEnd + 1
+        }
+    }
+
+    private static func parseTranslations(traditional: Bool) -> [String: String] {
+        guard let data = loadRawTranslationBytes(), !data.isEmpty else { return [:] }
+        var table: [String: String] = [:]
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var entryCount = 0
+            forEachEntry(in: bytes, traditional: traditional) { _, _ in
+                entryCount += 1
+            }
+            table.reserveCapacity(entryCount)
+            forEachEntry(in: bytes, traditional: traditional) { keyRange, valRange in
+                let key = String(decoding: bytes[keyRange], as: UTF8.self)
+                let val = String(decoding: bytes[valRange], as: UTF8.self)
+                table[key] = val
             }
         }
         malloc_zone_pressure_relief(nil, 0)

@@ -337,6 +337,13 @@ struct CategorizedMetricPicker: NSViewRepresentable, Equatable {
         button.configure(label: label, selection: selection, includeCores: includeCores, allowedKeys: allowedKeys)
     }
 
+    static func dismantleNSView(_ button: PopUpControl, coordinator: ()) {
+        button.onSelect = nil
+        button.target = nil
+        button.menu?.delegate = nil
+        button.menu?.removeAllItems()
+    }
+
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: PopUpControl, context: Context) -> CGSize {
         let intrinsic = nsView.intrinsicContentSize
         let natural = min(220, max(82, intrinsic.width))

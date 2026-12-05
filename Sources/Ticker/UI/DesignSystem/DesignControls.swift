@@ -337,6 +337,44 @@ struct EmptyStateView: View {
     }
 }
 
+private struct VerticalRevealLayout: Layout, Animatable {
+    var progress: CGFloat
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let first = subviews.first else { return .zero }
+        let full = first.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: full.width, height: max(0, full.height * progress))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let first = subviews.first else { return }
+        let full = first.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        first.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: full.height)
+        )
+    }
+}
+
+private struct DisclosureTransition: Transition {
+    let reduced: Bool
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let hidden = phase != .identity
+        VerticalRevealLayout(progress: reduced ? 1 : (hidden ? 0 : 1)) {
+            content
+                .opacity(hidden ? 0 : 1)
+                .offset(y: (!reduced && hidden) ? -4 : 0)
+        }
+        .clipped()
+    }
+}
+
 struct StagedDisclosure: View {
     let isExpanded: Bool
     let content: () -> AnyView
@@ -351,14 +389,7 @@ struct StagedDisclosure: View {
         VStack(alignment: .leading, spacing: 0) {
             if isExpanded {
                 content()
-                    .transition(
-                        reduced
-                            ? .opacity
-                            : .asymmetric(
-                                insertion: .opacity.combined(with: .offset(y: -4)),
-                                removal: .opacity.combined(with: .offset(y: -4))
-                            )
-                    )
+                    .transition(DisclosureTransition(reduced: reduced))
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)

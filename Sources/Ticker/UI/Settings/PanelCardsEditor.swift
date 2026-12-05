@@ -167,13 +167,13 @@ struct PanelCardsEditor: View {
 
                     if !params.isEmpty {
                         expandableCardDrawer(isExpanded: expanded, radius: 8, padding: 9) {
-                            AnyView(parameterDrawer(
+                            parameterDrawer(
                                 cardID: id,
                                 params: params,
                                 hiddenMetrics: hiddenMetrics,
                                 hiddenCount: hiddenCount,
                                 cardVisible: visible
-                            ))
+                            )
                         }
                     }
                 }

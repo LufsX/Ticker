@@ -20,7 +20,7 @@ extension HistoryPlot {
         let metricNamespace: Namespace.ID
         let chart: AnyView
 
-        @State private var hoverFraction: CGFloat?
+        @State private var hoverTimestamp: Double?
         @Environment(\.accessibilityReduceMotion) private var reduced
         private var key: String { snapshot.metric }
         private var seconds: Int { snapshot.window }
@@ -28,8 +28,8 @@ extension HistoryPlot {
 
         var body: some View {
             let samples = snapshot.points
-            let hoverPoint = hoverFraction.flatMap { nearestSample(at: $0, samples: samples) }
-            let hoverSecondary = hoverFraction.flatMap { nearestSample(at: $0, samples: snapshot.secondaryPoints) }
+            let hoverPoint = hoverTimestamp.flatMap { sample(nearTimestamp: $0, in: samples) }
+            let hoverSecondary = hoverPoint.flatMap { sample(nearTimestamp: $0.timestamp, in: snapshot.secondaryPoints) }
             let activeSample = hoverPoint ?? last
             let ageSeconds = max(0, Int((snapshot.timestamp - activeSample.timestamp).rounded()))
 
@@ -49,7 +49,7 @@ extension HistoryPlot {
 
                 SurfaceCard(padding: 10, cornerRadius: 10) {
                     VStack(alignment: .leading, spacing: 6) {
-                        plotHeader(sampleCount: samples.count)
+                        plotHeader()
 
                         GeometryReader { geo in
                             let plotWidth = geom.plotWidth(for: geo.size.width)
@@ -112,17 +112,18 @@ extension HistoryPlot {
                                     case .active(let location):
                                         guard location.x >= geom.plotLeft - 6, location.x <= geom.plotLeft + plotWidth + 6,
                                               location.y >= 0, location.y <= plotBottom + 6 else {
-                                            if hoverFraction != nil { hoverFraction = nil }
+                                            if hoverTimestamp != nil { hoverTimestamp = nil }
                                             return
                                         }
                                         let fraction = min(max((location.x - geom.plotLeft) / plotWidth, 0), 1)
-                                        if hoverFraction != fraction { hoverFraction = fraction }
+                                        let nextTs = nearestSample(at: fraction, samples: samples)?.timestamp
+                                        if hoverTimestamp != nextTs { hoverTimestamp = nextTs }
                                     case .ended:
-                                        if hoverFraction != nil { hoverFraction = nil }
+                                        if hoverTimestamp != nil { hoverTimestamp = nil }
                                     }
                                 }
-                                .onChange(of: key) { _, _ in hoverFraction = nil }
-                                .onChange(of: seconds) { _, _ in hoverFraction = nil }
+                                .onChange(of: key) { _, _ in hoverTimestamp = nil }
+                                .onChange(of: seconds) { _, _ in hoverTimestamp = nil }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .frame(minHeight: 196)
@@ -247,8 +248,12 @@ extension HistoryPlot {
         }
 
         private func nearestSample(at fraction: CGFloat, samples: [MetricPoint]) -> MetricPoint? {
-            guard !samples.isEmpty else { return nil }
             let target = snapshot.timestamp - (1 - Double(fraction)) * effectiveSpan
+            return sample(nearTimestamp: target, in: samples)
+        }
+
+        private func sample(nearTimestamp target: Double, in samples: [MetricPoint]) -> MetricPoint? {
+            guard !samples.isEmpty else { return nil }
             let maxSnapSeconds = max(snapshot.bucketSeconds * 1.5, effectiveSpan * 0.06)
 
             // Binary search on monotonically ordered timestamps: O(log N)
@@ -309,7 +314,7 @@ extension HistoryPlot {
         }
 
         @inline(never)
-        private func plotHeader(sampleCount: Int) -> some View {
+        private func plotHeader() -> some View {
             HStack(spacing: 6) {
                 Circle()
                     .fill(tint)
@@ -323,14 +328,14 @@ extension HistoryPlot {
                         isSource: matchedFromOverview && !reduced
                     )
                 if snapshot.bucketSeconds >= 10 {
-                    StatusPill(text: TimeAxisFormat.resolutionBadge(bucketSeconds: snapshot.bucketSeconds, count: sampleCount), color: .secondary)
+                    StatusPill(text: TimeAxisFormat.resolutionBadge(bucketSeconds: snapshot.bucketSeconds), color: .secondary)
                 }
                 Spacer(minLength: 4)
                 if isSparse {
                     Button {
                         withAnimation(PanelMotion.quick(reduced: reduced)) {
                             fitToData.toggle()
-                            hoverFraction = nil
+                            hoverTimestamp = nil
                         }
                     } label: {
                         HStack(spacing: 3) {

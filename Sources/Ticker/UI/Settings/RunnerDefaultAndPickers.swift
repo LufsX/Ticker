@@ -51,7 +51,10 @@ extension RunnerSettingsSection {
             .buttonStyle(.plain)
 
             expandableCardDrawer(isExpanded: defaultExpanded) {
-                AnyView(defaultDrawer)
+                defaultDrawer
+                    .fixedSize(horizontal: false, vertical: true)
+                    .geometryGroup()
+                    .compositingGroup()
             }
         }
         .cardSurface(
@@ -60,6 +63,7 @@ extension RunnerSettingsSection {
             stroke: defaultExpanded ? Color.accentColor.opacity(0.48) : Color.accentColor.opacity(0.22),
             lineWidth: 0.9
         )
+        .animation(PanelMotion.snappy(reduced: reduced), value: defaultExpanded)
     }
 
     @inline(never)
@@ -92,36 +96,43 @@ extension RunnerSettingsSection {
                                 }
                             }
                         ),
-                        compact: true
+                        compact: true,
+                        animate: true
                     )
 
                     if !isCustom {
                         builtinStyleTiles(selected: store.style) { store.setBaseStyle($0) }
+                            .transition(.opacity)
                     } else {
-                        visualAssetPicker(
-                            selectedPath: store.customPath,
-                            onSelect: { store.setBaseAsset($0.storedPath, template: $0.isMonochrome) },
-                            onImport: { openImportPanel(forStateIndex: nil) }
-                        )
-                        if let pack {
-                            petActionSelector(
-                                pack: pack,
-                                selected: store.defaultAnimation,
-                                onSelect: { store.setBaseAnimation($0) }
+                        VStack(alignment: .leading, spacing: 8) {
+                            visualAssetPicker(
+                                selectedPath: store.customPath,
+                                onSelect: { store.setBaseAsset($0.storedPath, template: $0.isMonochrome) },
+                                onImport: { openImportPanel(forStateIndex: nil) }
                             )
+                            if let pack {
+                                petActionSelector(
+                                    pack: pack,
+                                    selected: store.defaultAnimation,
+                                    onSelect: { store.setBaseAnimation($0) }
+                                )
+                                .transition(.opacity)
+                            }
+                            if pack == nil || store.templateOverride != nil || monochromeFallback == true,
+                               let mono = monochromeFallback {
+                                SwitchRow(
+                                    title: L("自适应单色模板"),
+                                    detail: L("单色剪影随深浅色与告警色自动着色"),
+                                    isOn: Binding(
+                                        get: { store.templateOverride ?? mono },
+                                        set: { store.setBaseTemplate($0) }
+                                    ),
+                                    mini: true
+                                )
+                                .transition(.opacity)
+                            }
                         }
-                        if pack == nil || store.templateOverride != nil || monochromeFallback == true,
-                           let mono = monochromeFallback {
-                            SwitchRow(
-                                title: L("自适应单色模板"),
-                                detail: L("单色剪影随深浅色与告警色自动着色"),
-                                isOn: Binding(
-                                    get: { store.templateOverride ?? mono },
-                                    set: { store.setBaseTemplate($0) }
-                                ),
-                                mini: true
-                            )
-                        }
+                        .transition(.opacity)
                     }
                 }
             }
@@ -162,18 +173,22 @@ extension RunnerSettingsSection {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
+                        .transition(.opacity)
                     } else {
-                        metricSpeedFields(
-                            selection: Binding(get: { store.metric }, set: { store.setBaseMetric($0) }), scale: scale
-                        ) { key, uiScale in
-                            baseNumBinding("menubar.runner.\(key)", uiScale: uiScale)
+                        VStack(alignment: .leading, spacing: 8) {
+                            metricSpeedFields(
+                                selection: Binding(get: { store.metric }, set: { store.setBaseMetric($0) }), scale: scale
+                            ) { key, uiScale in
+                                baseNumBinding("menubar.runner.\(key)", uiScale: uiScale)
+                            }
+                            SwitchRow(
+                                title: L("低于起步时暂停"),
+                                detail: L("低于起步阈值时静止待命，减少空闲唤醒"),
+                                isOn: Binding(get: { store.pauseBelowMin }, set: { store.setBasePauseBelowMin($0) }),
+                                mini: true
+                            )
                         }
-                        SwitchRow(
-                            title: L("低于起步时暂停"),
-                            detail: L("低于起步阈值时静止待命，减少空闲唤醒"),
-                            isOn: Binding(get: { store.pauseBelowMin }, set: { store.setBasePauseBelowMin($0) }),
-                            mini: true
-                        )
+                        .transition(.opacity)
                     }
                 }
             }
@@ -207,36 +222,71 @@ extension RunnerSettingsSection {
 
     @inline(never)
     func builtinStyleTiles(selected: String, onSelect: @escaping (String) -> Void) -> some View {
-        let builtins = RunnerStyle.allCases.filter { $0 != .custom }
-        return HStack(spacing: 5) {
-            ForEach(builtins) { item in
-                let active = selected == item.rawValue
-                Button {
-                    withAnimation(PanelMotion.quick(reduced: reduced)) { onSelect(item.rawValue) }
-                } label: {
-                    VStack(spacing: 3) {
-                        if previewAllAnimations {
-                            RunnerAssetThumb(builtinStyle: item, frameUpdates: previewSamples.runnerFrame)
-                                .frame(width: 20, height: 15)
-                        } else {
-                            Image(systemName: item.symbol)
-                                .font(.system(size: 13))
-                                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+        let items = RunnerStyle.allCases.filter { $0 != .custom }
+        let matchedIndex = items.firstIndex(where: { $0.rawValue == selected })
+        let selectedIndex = matchedIndex ?? lastBuiltinIndex
+        let spacing: CGFloat = 5
+
+        return ZStack(alignment: .leading) {
+            GeometryReader { geo in
+                let slotWidth = max(1, (geo.size.width - spacing * CGFloat(items.count - 1)) / CGFloat(items.count))
+                RoundedCardSurface(
+                    radius: 8,
+                    fill: Color.accentColor.opacity(0.13),
+                    stroke: Color.accentColor.opacity(0.55),
+                    lineWidth: 1.25
+                )
+                .frame(width: slotWidth, height: geo.size.height)
+                .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
+                .animation(PanelMotion.snappy(reduced: reduced), value: selectedIndex)
+            }
+
+            HStack(spacing: spacing) {
+                ForEach(items) { item in
+                    let active = selected == item.rawValue
+                    let isHovered = hoveredBuiltin == item.rawValue && !active
+                    Button {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) { onSelect(item.rawValue) }
+                    } label: {
+                        VStack(spacing: 3) {
+                            if previewAllAnimations {
+                                RunnerAssetThumb(builtinStyle: item, frameUpdates: previewSamples.runnerFrame)
+                                    .frame(width: 20, height: 15)
+                            } else {
+                                Image(systemName: item.symbol)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(active ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+                            }
+                            Text(item.title)
+                                .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                                .foregroundStyle(active ? .primary : (isHovered ? Color.primary.opacity(0.85) : .secondary))
                         }
-                        Text(item.title)
-                            .font(.system(size: 10.5, weight: active ? .semibold : .regular))
-                            .foregroundStyle(active ? .primary : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .cardSurface(
+                            radius: 8,
+                            fill: active ? .clear : (isHovered ? Color.primary.opacity(0.075) : Color.primary.opacity(0.04)),
+                            stroke: active ? .clear : (isHovered ? Color.primary.opacity(0.18) : Color.primary.opacity(0.08)),
+                            lineWidth: 0.75
+                        )
+                        .animation(PanelMotion.quick(reduced: reduced), value: active)
+                        .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .cardSurface(
-                        radius: 8,
-                        fill: active ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04),
-                        stroke: active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
-                        lineWidth: active ? 1.25 : 0.75
-                    )
+                    .buttonStyle(.plain)
+                    .onHover { over in
+                        hoveredBuiltin = over ? item.rawValue : (hoveredBuiltin == item.rawValue ? nil : hoveredBuiltin)
+                    }
                 }
-                .buttonStyle(.plain)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear {
+            if let idx = matchedIndex { lastBuiltinIndex = idx }
+        }
+        .onChange(of: selected) { _, next in
+            if let idx = items.firstIndex(where: { $0.rawValue == next }) {
+                lastBuiltinIndex = idx
             }
         }
     }
@@ -248,11 +298,12 @@ extension RunnerSettingsSection {
         onImport: @escaping () -> Void
     ) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            LazyHStack(spacing: 6) {
                 ForEach(library) { item in
                     let active = selectedPath == item.storedPath
+                    let isHovered = hoveredAssetPath == item.storedPath && !active
                     Button {
-                        withAnimation(PanelMotion.quick(reduced: reduced)) { onSelect(item) }
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) { onSelect(item) }
                     } label: {
                         HStack(spacing: 5) {
                             AsyncRunnerIconBadge(
@@ -260,7 +311,7 @@ extension RunnerSettingsSection {
                                 path: item.storedPath,
                                 animation: nil,
                                 template: item.isMonochrome,
-                                playing: previewAllAnimations,
+                                playing: previewAllAnimations && tab == .states,
                                 frameUpdates: previewSamples.runnerFrame,
                                 fallbackImage: item.thumb,
                                 badgeWidth: 20,
@@ -271,6 +322,7 @@ extension RunnerSettingsSection {
                             VStack(alignment: .leading, spacing: 0.5) {
                                 Text(item.displayName)
                                     .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                                    .foregroundStyle(active || isHovered ? .primary : .secondary)
                                     .lineLimit(1)
                                 if item.isPetPack {
                                     Text(L("宠物包"))
@@ -283,12 +335,18 @@ extension RunnerSettingsSection {
                         .padding(.vertical, 5)
                         .cardSurface(
                             radius: 7,
-                            fill: active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.045),
-                            stroke: active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
+                            fill: active ? Color.accentColor.opacity(0.14) : (isHovered ? Color.primary.opacity(0.08) : Color.primary.opacity(0.045)),
+                            stroke: active ? Color.accentColor.opacity(0.55) : (isHovered ? Color.primary.opacity(0.20) : Color.primary.opacity(0.08)),
                             lineWidth: active ? 1.1 : 0.6
                         )
+                        .animation(PanelMotion.quick(reduced: reduced), value: active)
+                        .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .onHover { over in
+                        hoveredAssetPath = over ? item.storedPath : (hoveredAssetPath == item.storedPath ? nil : hoveredAssetPath)
+                    }
                 }
 
                 Button(action: onImport) {
@@ -327,12 +385,17 @@ extension RunnerSettingsSection {
                     .foregroundStyle(.secondary)
                 if !selected.isEmpty {
                     StatusPill(text: selected, color: .purple)
+                        .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.92)))
                 }
                 Spacer(minLength: 0)
                 if !overflowStates.isEmpty || !extraAnims.isEmpty {
                     Picker(L("更多动作"), selection: Binding(
                         get: { selected },
-                        set: { onSelect($0) }
+                        set: { picked in
+                            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                onSelect(picked)
+                            }
+                        }
                     )) {
                         Text(L("默认 (idle)")).tag("")
                         let nonIdleStates = states.filter { $0 != "idle" }

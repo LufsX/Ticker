@@ -21,6 +21,10 @@ struct ProcessRowHeader: NSViewRepresentable {
     func updateNSView(_ button: ProcessHeaderButton, context: Context) {
         button.update(from: self)
     }
+
+    static func dismantleNSView(_ button: ProcessHeaderButton, coordinator: ()) {
+        button.teardown()
+    }
 }
 
 final class ProcessHeaderButton: NSButton {
@@ -305,6 +309,13 @@ final class ProcessHeaderButton: NSButton {
     }
 
     @objc private func press() { presentation?.onPress() }
+
+    func teardown() {
+        presentation = nil
+        target = nil
+        icon = nil
+        symbolImage = nil
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let header = presentation else { return }

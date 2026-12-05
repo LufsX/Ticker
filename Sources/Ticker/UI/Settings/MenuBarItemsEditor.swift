@@ -50,14 +50,13 @@ struct MenuBarItemsEditor: View {
         syncStableUUIDs(rowIDs, count: count)
     }
 
-    private func syncIDs(for count: Int) {
-        guard rowIDs.count != count else { return }
-        let next = resolvedIDs(for: count)
+    private func syncIDs(_ ids: [UUID]) {
+        guard rowIDs.count != ids.count else { return }
         if rowIDs.isEmpty {
-            rowIDs = next
+            rowIDs = ids
         } else {
             withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                rowIDs = next
+                rowIDs = ids
             }
         }
     }
@@ -214,8 +213,8 @@ struct MenuBarItemsEditor: View {
             }
             .padding(.top, 2)
         }
-        .onAppear { syncIDs(for: currentRows.count) }
-        .onChange(of: currentRows.count) { _, newCount in syncIDs(for: newCount) }
+        .onAppear { syncIDs(ids) }
+        .onChange(of: currentRows.count) { _, _ in syncIDs(ids) }
     }
 
     func resolvedStacked(for row: Entry) -> Bool {
@@ -384,7 +383,7 @@ struct MenuBarItemsEditor: View {
             .padding(.vertical, 7)
 
             expandableCardDrawer(isExpanded: expanded) {
-                AnyView(itemInspector(i, row: row))
+                itemInspector(i, row: row)
             }
         }
         .cardSurface(

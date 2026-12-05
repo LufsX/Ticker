@@ -21,6 +21,7 @@ extension MetricsStore {
             try Data().write(to: temporary, options: .withoutOverwriting)
             defer { try? FileManager.default.removeItem(at: temporary) }
             let file = try FileHandle(forWritingTo: temporary)
+            defer { try? file.close() }
             var header = Data(Self.fileMagic)
             appendLE(Self.fileVersion, to: &header)
             appendLE(UInt16(0), to: &header)
@@ -28,20 +29,21 @@ extension MetricsStore {
             appendLE(UInt32(0), to: &header)
             try file.write(contentsOf: header)
             var count: UInt32 = 0
+            var chunk = Data()
             for key in keys {
                 guard let length = UInt16(exactly: key.utf8.count), length > 0 else { continue }
                 let rings = lock.withLock { series[key].map { [$0.recent, $0.history, $0.longTerm, $0.extended] } } ?? []
                 guard rings.contains(where: { $0.containsPoints(at: monotonicNow) }) else { continue }
-                var chunk = Data()
+                chunk.removeAll(keepingCapacity: true)
                 appendLE(length, to: &chunk)
                 chunk.append(contentsOf: key.utf8)
-                var segmentBase: Int?
+                var hasAnyPoints = false
                 for ring in rings {
-                    let points = ring.points(at: monotonicNow, since: clearedAt)
-                    if segmentBase == nil { segmentBase = points.first?.segment }
-                    encodeTier(points, segmentBase: segmentBase ?? 0, wallNow: wallNow, monotonicNow: monotonicNow, to: &chunk)
+                    let indices = ring.pointIndices(at: monotonicNow, since: clearedAt)
+                    if !indices.isEmpty { hasAnyPoints = true }
+                    encodeTier(ring, indices: indices, timeDelta: wallNow - monotonicNow, to: &chunk)
                 }
-                if segmentBase != nil {
+                if hasAnyPoints {
                     try file.write(contentsOf: chunk)
                     count += 1
                 }
@@ -105,7 +107,12 @@ extension MetricsStore {
                 samples.recent.reserveExact(recent.count)
                 for p in recent { samples.recent.append(p) }
                 let historySeed = long.isEmpty ? extended : long
-                samples.history.reserveExact(medium.count + min(64, historySeed.count))
+                let historyBoundary = medium.first?.timestamp ?? .infinity
+                let historyStart = (floor(monotonicNow / 10) - Double(historyCapacity - 1)) * 10
+                let seedHistoryCount = historyBoundary > historyStart + 10
+                    ? historySeed.lazy.filter { $0.timestamp >= historyStart && $0.timestamp < historyBoundary }.count
+                    : 0
+                samples.history.reserveExact(medium.count + seedHistoryCount)
                 samples.history.seed(from: historySeed, before: medium.first, now: monotonicNow)
                 for p in medium { samples.history.append(p) }
                 if longTermCapacity > 0 {
@@ -151,45 +158,40 @@ extension MetricsStore {
         return size.int64Value
     }
 
-    private func encodeTier(_ points: [MetricPoint], segmentBase: Int, wallNow: Double, monotonicNow: Double, to data: inout Data) {
-        appendLE(UInt32(points.count), to: &data)
-        guard !points.isEmpty else { return }
-        let firstSeg = points[0].segment
-        let hasSegments = firstSeg != segmentBase || points.contains { $0.segment != firstSeg }
-        let hasBounds = points.contains { $0.min != $0.value || $0.max != $0.value }
+    private func encodeTier(_ ring: MetricRing, indices: Range<Int>, timeDelta: Double, to data: inout Data) {
+        appendLE(UInt32(indices.count), to: &data)
+        guard !indices.isEmpty else { return }
+        let (segmentBase, hasSegments, hasBounds) = ring.persistenceLayout(in: indices)
         let flags: UInt8 = (hasSegments ? 1 : 0) | (hasBounds ? 2 : 0)
         data.append(flags)
 
-        let pairBytes = points.count * 16
-        let segBytes = hasSegments ? points.count * 4 : 0
-        let boundBytes = hasBounds ? points.count * 16 : 0
+        let pairBytes = indices.count * 16
+        let segBytes = hasSegments ? indices.count * 4 : 0
+        let boundBytes = hasBounds ? indices.count * 16 : 0
         let baseOffset = data.count
         data.count += pairBytes + segBytes + boundBytes
         data.withUnsafeMutableBytes { raw in
             guard let base = raw.baseAddress else { return }
             var offset = baseOffset
-            let timeDelta = wallNow - monotonicNow
-            for p in points {
+            var segOffset = baseOffset + pairBytes
+            var boundOffset = segOffset + segBytes
+            ring.forEachPoint(in: indices) { p in
                 var wallBits = (p.timestamp + timeDelta).bitPattern.littleEndian
                 var valBits = p.value.bitPattern.littleEndian
                 memcpy(base + offset, &wallBits, 8)
                 memcpy(base + offset + 8, &valBits, 8)
                 offset += 16
-            }
-            if hasSegments {
-                for p in points {
+                if hasSegments {
                     var segBits = Int32(clamping: p.segment - segmentBase).littleEndian
-                    memcpy(base + offset, &segBits, 4)
-                    offset += 4
+                    memcpy(base + segOffset, &segBits, 4)
+                    segOffset += 4
                 }
-            }
-            if hasBounds {
-                for p in points {
+                if hasBounds {
                     var loBits = p.min.bitPattern.littleEndian
                     var hiBits = p.max.bitPattern.littleEndian
-                    memcpy(base + offset, &loBits, 8)
-                    memcpy(base + offset + 8, &hiBits, 8)
-                    offset += 16
+                    memcpy(base + boundOffset, &loBits, 8)
+                    memcpy(base + boundOffset + 8, &hiBits, 8)
+                    boundOffset += 16
                 }
             }
         }

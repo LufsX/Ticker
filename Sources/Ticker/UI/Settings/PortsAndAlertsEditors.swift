@@ -109,6 +109,10 @@ struct AlertsEditor: View {
             case "critical": valStr = L("严重")
             default: valStr = text
             }
+        } else if let num = (rawVal as? NSNumber)?.doubleValue {
+            let unit = MetricFormat.parts(metric, 0).1
+            let numText = cleanNumberString(num)
+            valStr = unit.isEmpty ? numText : "\(numText) \(unit)"
         } else {
             let unit = MetricFormat.parts(metric, 0).1
             valStr = "\(rawVal ?? "")\(unit.isEmpty ? "" : " " + unit)"
@@ -213,20 +217,14 @@ struct AlertsEditor: View {
                     .labelsHidden()
                     .pickerStyle(.segmented)
                 } else {
-                    TextField(L("触发值"), text: Binding(
-                        get: {
-                            if let num = row["value"] as? Double {
-                                return num.rounded() == num ? String(Int(num)) : String(num)
-                            }
-                            return String(describing: row["value"] ?? "")
-                        },
-                        set: { text in
-                            mutate(at: i) { $0["value"] = Double(text).map { $0 as Any } ?? text }
-                        }
-                    ))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 78)
-                    .monospacedDigit()
+                    DoubleTextField(
+                        placeholder: L("触发值"),
+                        value: Binding(
+                            get: { (row["value"] as? NSNumber)?.doubleValue ?? 85 },
+                            set: { next in mutate(at: i) { $0["value"] = next } }
+                        ),
+                        width: 78
+                    )
                 }
                 Spacer(minLength: 0)
             }

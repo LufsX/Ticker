@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 
 struct AxisScale {
@@ -258,26 +259,33 @@ struct AxisScale {
 }
 
 enum TimeAxisFormat {
-    static let hms: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f
-    }()
-    static let hm: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f
-    }()
-    static let md: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "M/d"
-        return f
-    }()
-    static let mdHm: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "M/d HH:mm"
-        return f
-    }()
+    private static func localTM(_ unixTime: Double) -> tm {
+        var sec = time_t(clamping: Int64(unixTime.rounded(.down)))
+        var out = tm()
+        localtime_r(&sec, &out)
+        return out
+    }
+
+    private static func twoDigits(_ v: Int32) -> String {
+        let n = max(0, min(99, Int(v)))
+        return n < 10 ? "0\(n)" : String(n)
+    }
+
+    private static func formatHMS(_ t: tm) -> String {
+        "\(twoDigits(t.tm_hour)):\(twoDigits(t.tm_min)):\(twoDigits(t.tm_sec))"
+    }
+
+    private static func formatHM(_ t: tm) -> String {
+        "\(twoDigits(t.tm_hour)):\(twoDigits(t.tm_min))"
+    }
+
+    private static func formatMD(_ t: tm) -> String {
+        "\(t.tm_mon + 1)/\(t.tm_mday)"
+    }
+
+    private static func formatMDHM(_ t: tm) -> String {
+        "\(t.tm_mon + 1)/\(t.tm_mday) \(twoDigits(t.tm_hour)):\(twoDigits(t.tm_min))"
+    }
 
     struct Tick {
         let timestamp: Double
@@ -321,10 +329,9 @@ enum TimeAxisFormat {
             var result: [Tick] = []
             while wallTick <= wallEnd - step * 0.25 {
                 let mono = end - (wallEnd - wallTick)
-                let date = Date(timeIntervalSince1970: wallTick)
-                let comps = calendar.dateComponents([.hour, .minute], from: date)
-                let isMidnight = (comps.hour == 0 && comps.minute == 0)
-                let label = (showDayBoundary && isMidnight) ? md.string(from: date) : hm.string(from: date)
+                let t = localTM(wallTick)
+                let isMidnight = (t.tm_hour == 0 && t.tm_min == 0)
+                let label = (showDayBoundary && isMidnight) ? formatMD(t) : formatHM(t)
                 result.append(Tick(timestamp: mono, label: label, emphasized: showDayBoundary && isMidnight))
                 wallTick += step
             }
@@ -352,8 +359,9 @@ enum TimeAxisFormat {
                 d = prev
             }
             var result = anchors.reversed().map { date -> Tick in
-                let mono = end - (wallEnd - date.timeIntervalSince1970)
-                return Tick(timestamp: mono, label: md.string(from: date), emphasized: true)
+                let wt = date.timeIntervalSince1970
+                let mono = end - (wallEnd - wt)
+                return Tick(timestamp: mono, label: formatMD(localTM(wt)), emphasized: true)
             }
             if let last = result.last, (end - last.timestamp) / span > 0.14 {
                 result.append(Tick(timestamp: end, label: L("现在"), emphasized: false))
@@ -365,7 +373,7 @@ enum TimeAxisFormat {
         while cursor.timeIntervalSince1970 <= wallEnd {
             let wt = cursor.timeIntervalSince1970
             let mono = end - (wallEnd - wt)
-            result.append(Tick(timestamp: mono, label: md.string(from: cursor), emphasized: true))
+            result.append(Tick(timestamp: mono, label: formatMD(localTM(wt)), emphasized: true))
             guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
             cursor = next
         }
@@ -377,34 +385,33 @@ enum TimeAxisFormat {
 
     static func hoverTime(pointTimestamp: Double, snapshot: HistorySnapshot, effectiveSpan: Double) -> String {
         let wallTime = snapshot.wallTimestamp - (snapshot.timestamp - pointTimestamp)
-        let nowDate = Date(timeIntervalSince1970: snapshot.wallTimestamp)
-        let calendar = Calendar.current
+        let nowTM = localTM(snapshot.wallTimestamp)
 
         if snapshot.bucketSeconds >= 300 {
             let bucket = snapshot.bucketSeconds
             let bucketStart = floor(wallTime / bucket) * bucket
             let bucketEnd = min(snapshot.wallTimestamp, bucketStart + bucket)
-            let startDate = Date(timeIntervalSince1970: bucketStart)
-            let endDate = Date(timeIntervalSince1970: bucketEnd)
-            let sameDay = calendar.isDate(startDate, inSameDayAs: nowDate)
-            let range = "\(hm.string(from: startDate))–\(hm.string(from: endDate))"
+            let startTM = localTM(bucketStart)
+            let endTM = localTM(bucketEnd)
+            let sameDay = startTM.tm_year == nowTM.tm_year && startTM.tm_yday == nowTM.tm_yday
+            let range = "\(formatHM(startTM))–\(formatHM(endTM))"
             if sameDay {
                 return effectiveSpan > 86400 ? L10n.todayPrefix(range) : range
             }
-            return "\(md.string(from: startDate)) \(range)"
+            return "\(formatMD(startTM)) \(range)"
         }
 
-        let date = Date(timeIntervalSince1970: wallTime)
+        let pointTM = localTM(wallTime)
         if effectiveSpan <= 3600 {
-            return hms.string(from: date)
+            return formatHMS(pointTM)
         }
-        if calendar.isDate(date, inSameDayAs: nowDate) {
-            return L10n.todayPrefix(hm.string(from: date))
+        if pointTM.tm_year == nowTM.tm_year && pointTM.tm_yday == nowTM.tm_yday {
+            return L10n.todayPrefix(formatHM(pointTM))
         }
-        return mdHm.string(from: date)
+        return formatMDHM(pointTM)
     }
 
-    static func resolutionBadge(bucketSeconds: Double, count: Int) -> String {
-        L10n.resolutionBadge(bucketSeconds: bucketSeconds, count: count)
+    static func resolutionBadge(bucketSeconds: Double) -> String {
+        L10n.resolutionBadge(bucketSeconds: bucketSeconds)
     }
 }

@@ -64,7 +64,7 @@ final class AppUpdater: ObservableObject {
     static let shared = AppUpdater()
     nonisolated static let repo = "LufsX/Ticker"
 
-    struct ReleaseInfo: Equatable {
+    struct ReleaseInfo {
         let version: String
         let htmlURL: URL
         let assetName: String
@@ -74,7 +74,7 @@ final class AppUpdater: ObservableObject {
         let isNightly: Bool
     }
 
-    enum State: Equatable {
+    enum State {
         case idle
         case checking
         case upToDate(version: String)
@@ -101,8 +101,10 @@ final class AppUpdater: ObservableObject {
     private var config = Config.Updates()
     private var nextAutoCheckAt: TimeInterval = .greatestFiniteMagnitude
     private var activeTask: Task<Void, Never>?
+    private var activeTaskID: UUID?
     private var pendingInstall: PendingInstall?
     private var downloadAttempt: UUID?
+    private var cleanedOrphans = false
 
     private init() {}
 
@@ -122,6 +124,10 @@ final class AppUpdater: ObservableObject {
     }
 
     func configure(_ updates: Config.Updates) {
+        if !cleanedOrphans {
+            cleanedOrphans = true
+            Self.cleanupStaleStagingDirectories()
+        }
         let enabledChanged = updates.autoCheck != config.autoCheck
         config = updates
         guard updates.autoCheck else {
@@ -160,6 +166,7 @@ final class AppUpdater: ObservableObject {
     func cancel() {
         activeTask?.cancel()
         activeTask = nil
+        activeTaskID = nil
         downloadAttempt = nil
         if case .downloading(let release, _, _) = state {
             state = .available(release)
@@ -171,8 +178,10 @@ final class AppUpdater: ObservableObject {
     /// Clears stale check results (e.g. when switching release channel) without interrupting active transfers.
     func resetResult() {
         guard !isBusy else { return }
-        if case .readyToRelaunch = state { return }
-        if state != .idle { state = .idle }
+        switch state {
+        case .idle, .readyToRelaunch: return
+        default: state = .idle
+        }
     }
 
     func applyPendingInstallIfReady() {
@@ -229,9 +238,16 @@ final class AppUpdater: ObservableObject {
         activeTask?.cancel()
         clearPendingInstall()
         if !silent { state = .checking }
+        let taskID = UUID()
+        activeTaskID = taskID
         activeTask = Task { [weak self] in
             guard let self else { return }
-            defer { if !Task.isCancelled { self.activeTask = nil } }
+            defer {
+                if self.activeTaskID == taskID {
+                    self.activeTask = nil
+                    self.activeTaskID = nil
+                }
+            }
             do {
                 let release = try await Self.fetchRelease(channel: channel)
                 guard !Task.isCancelled else { return }
@@ -269,11 +285,14 @@ final class AppUpdater: ObservableObject {
         clearPendingInstall()
         downloadAttempt = nil
         state = .downloading(release, mirror: mirror.title, progress: 0)
+        let taskID = UUID()
+        activeTaskID = taskID
         activeTask = Task { [weak self] in
             guard let self else { return }
             defer {
-                if !Task.isCancelled {
+                if self.activeTaskID == taskID {
                     self.activeTask = nil
+                    self.activeTaskID = nil
                     self.downloadAttempt = nil
                 }
             }
@@ -293,8 +312,9 @@ final class AppUpdater: ObservableObject {
                     let label = candidate.title
                     let attempt = UUID()
                     self.downloadAttempt = attempt
-                    let initial = State.downloading(release, mirror: label, progress: 0)
-                    if self.state != initial { self.state = initial }
+                    if case .downloading(_, let curMirror, 0) = self.state, curMirror == label {} else {
+                        self.state = .downloading(release, mirror: label, progress: 0)
+                    }
                     do {
                         try await Self.downloadFile(from: targetURL, to: zipURL, expectedHash: expectedHash) { percent in
                             Task { @MainActor [weak self] in

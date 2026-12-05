@@ -90,15 +90,15 @@ final class ProcessesModel {
     private(set) var displayLimit = 40
 
     private struct GroupBucket {
-        let name: String
-        var first: ProcessRow
-        var extras: [ProcessRow] = []
+        var head: Int
+        var count = 1
     }
 
     @ObservationIgnored private var snapshot: [ProcessRow]?
     @ObservationIgnored private var pathCache: [ProcessRow.ID: String] = [:]
     @ObservationIgnored private var groupIndexByName: [String: Int] = [:]
     @ObservationIgnored private var groupBuckets: [GroupBucket] = []
+    @ObservationIgnored private var previousGroupMember: [Int] = []
     @ObservationIgnored private var rankedScratch: [ProcessRow] = []
     @ObservationIgnored private var lastSampleAt: Double = 0
     @ObservationIgnored private var lastReorderAt: Double = 0
@@ -205,6 +205,7 @@ final class ProcessesModel {
         lastReorderAt = 0
         groupIndexByName.removeAll()
         groupBuckets.removeAll()
+        previousGroupMember.removeAll()
         rankedScratch.removeAll()
         update(nil)
     }
@@ -269,31 +270,36 @@ final class ProcessesModel {
         if groupByName {
             groupIndexByName.removeAll(keepingCapacity: true)
             groupBuckets.removeAll(keepingCapacity: true)
-            if groupBuckets.capacity < min(filtered.count, 128) {
-                groupBuckets.reserveCapacity(min(filtered.count, 128))
-            }
-            for row in filtered {
+            previousGroupMember.removeAll(keepingCapacity: true)
+            previousGroupMember.reserveCapacity(filtered.count)
+            for (index, row) in filtered.enumerated() {
                 if let idx = groupIndexByName[row.name] {
-                    groupBuckets[idx].extras.append(row)
+                    previousGroupMember.append(groupBuckets[idx].head)
+                    groupBuckets[idx].head = index
+                    groupBuckets[idx].count += 1
                 } else {
                     groupIndexByName[row.name] = groupBuckets.count
-                    groupBuckets.append(GroupBucket(name: row.name, first: row))
+                    groupBuckets.append(GroupBucket(head: index))
+                    previousGroupMember.append(-1)
                 }
             }
             var groups: [ProcessDisplayItem] = []
             groups.reserveCapacity(groupBuckets.count)
             let activeGroupID = selection ?? retainedGroupID
             for bucket in groupBuckets {
-                if bucket.extras.isEmpty {
-                    let only = bucket.first
-                    groups.append(ProcessDisplayItem(id: .name(bucket.name), primary: only, memberCount: 1,
-                                                     cpuPercent: only.cpuPercent, memoryBytes: only.memoryBytes, threads: only.threads))
+                let head = filtered[bucket.head]
+                if bucket.count == 1 {
+                    groups.append(ProcessDisplayItem(id: .name(head.name), primary: head, memberCount: 1,
+                                                     cpuPercent: head.cpuPercent, memoryBytes: head.memoryBytes, threads: head.threads))
                 } else {
                     // Rank members only against their own group. Keep the accumulation order
                     // aligned with member rank so the displayed CPU total is identical.
                     rankedScratch.removeAll(keepingCapacity: true)
-                    rankedScratch.append(bucket.first)
-                    rankedScratch.append(contentsOf: bucket.extras)
+                    var index = bucket.head
+                    while index >= 0 {
+                        rankedScratch.append(filtered[index])
+                        index = previousGroupMember[index]
+                    }
                     Self.sortProcessRows(&rankedScratch, byName: false, memoryFirst: memoryFirst)
                     var primary = rankedScratch[0]
                     var cpu = 0.0
@@ -305,14 +311,13 @@ final class ProcessesModel {
                         memory &+= member.memoryBytes
                         threads += member.threads
                     }
-                    let id = ProcessDisplayItem.ID.name(bucket.name)
+                    let id = ProcessDisplayItem.ID.name(head.name)
                     let preview = activeGroupID == id ? Array(rankedScratch.prefix(12)) : []
                     groups.append(ProcessDisplayItem(id: id, primary: primary, memberCount: rankedScratch.count,
                                                      previewMembers: preview, cpuPercent: cpu,
                                                      memoryBytes: memory, threads: threads))
                 }
             }
-            groupBuckets.removeAll(keepingCapacity: true)
             groups.sort {
                 if sort == .name {
                     let order = fastNameCompare($0.name, $1.name)

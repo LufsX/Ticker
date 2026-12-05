@@ -261,6 +261,7 @@ struct AsyncRunnerIconBadge: View {
 
     @State private var loaded: (request: Request, image: CGImage, monochrome: Bool, frames: [CGImage])?
     @State private var inViewport = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private func request(playing: Bool) -> Request? {
         guard style == RunnerStyle.custom.rawValue, let path, !path.isEmpty else { return nil }
@@ -296,8 +297,10 @@ struct AsyncRunnerIconBadge: View {
                 Image(systemName: (RunnerStyle(rawValue: style) ?? .cat).symbol)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
+                    .contentTransition(.symbolEffect(.replace))
             }
         }
+        .animation(PanelMotion.quick(reduced: reduced), value: "\(style):\(path ?? ""):\(animation ?? "")")
         .frame(width: badgeWidth, height: badgeHeight)
         .background {
             if showBackground {

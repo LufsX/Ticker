@@ -117,7 +117,7 @@ extension SettingsView {
                 )
             }
 
-        sectionCard(title: L("阈值配色"), icon: "paintpalette", subtitle: L("按原始单位比较")) {
+        sectionCard(title: L("阈值配色"), icon: "paintpalette", subtitle: L("支持多档色阶、分段切换与平滑渐变")) {
             ThresholdsEditor(value: anyBinding("menubar.thresholds", fallback: [:]))
         }
     }

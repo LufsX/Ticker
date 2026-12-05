@@ -52,6 +52,8 @@ enum PanelPage: String, CaseIterable, Identifiable {
 final class PreviewSampleModel {
     var frame: (values: [String: Double], trends: [String: [MetricPoint]]) = ([:], [:])
     var previewAllAnimations = false
+    // Reuse the last measurement when the settings view is recreated.
+    var headerHeight: CGFloat = 104
     let runnerFrame = CurrentValueSubject<Int, Never>(0)
     @ObservationIgnored var setRunnerPreview: ((RunnerPreviewPlayback?, ObjectIdentifier, Bool, @escaping (Int) -> Void) -> Void)?
 }
@@ -89,7 +91,7 @@ struct PanelShellView: View {
     let ports: PortsModel
     let processes: ProcessesModel
     let history: HistoryModel
-    @ObservedObject var settings: SettingsDraft
+    let settings: SettingsDraft
     let previewSamples: PreviewSampleModel
     let onSelectPage: (PanelPage, Bool) -> Void
     let onSelectActivitySubPage: (ActivitySubPage) -> Void
@@ -105,6 +107,7 @@ struct PanelShellView: View {
 
     @Namespace private var tabNamespace
     @State private var hoveredTab: PanelPage?
+    @State private var settingsDirty: Bool?
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var colorScheme
@@ -113,6 +116,7 @@ struct PanelShellView: View {
         let isLight = shell.colorScheme == .light
         VStack(spacing: 0) {
             headerBar
+                .onReceive(settings.$dirty.removeDuplicates()) { settingsDirty = $0 }
             Divider().opacity(0.6)
             if let issue = shell.issue, !issue.isEmpty, shell.page != .settings {
                 IssueBanner(message: issue, actionTitle: L("查看设置")) {
@@ -171,6 +175,7 @@ struct PanelShellView: View {
     private func headerTabButton(_ item: PanelPage) -> some View {
         let selected = shell.page == item
         let isHovered = hoveredTab == item && !selected
+        let dirty = settingsDirty ?? settings.dirty
         let iconColor: Color = selected ? .accentColor : (isHovered ? .primary : .secondary)
         let titleColor: Color = selected ? .primary : (isHovered ? .primary.opacity(0.85) : .secondary)
         return Button {
@@ -184,14 +189,14 @@ struct PanelShellView: View {
                     .font(.system(size: 12, weight: selected ? .semibold : .medium))
                     .foregroundStyle(titleColor)
                     .lineLimit(1)
-                if item == .settings && settings.dirty {
+                if item == .settings && dirty {
                     Circle()
                         .fill(Color.orange)
                         .frame(width: 5.5, height: 5.5)
                         .transition(reduced ? .opacity : .scale.combined(with: .opacity))
                 }
             }
-            .animation(PanelMotion.snappy(reduced: reduced), value: settings.dirty)
+            .animation(PanelMotion.snappy(reduced: reduced), value: dirty)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
             .padding(.horizontal, 6)

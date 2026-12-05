@@ -12,6 +12,7 @@ struct RunnerSettingsSection: View {
     @State var library: [MenuBarRunner.LibraryEntry] = []
     @State var libraryCount = 0
     @State var libraryRevision = 0
+    @State private var loadedLibraryRevision: Int?
     @State var rowIDs: [UUID] = []
     @State var expandedStateID: UUID?
     @State var defaultExpanded = false
@@ -20,13 +21,18 @@ struct RunnerSettingsSection: View {
     @State var importBusy = false
     @State var dropTargeted = false
     @State var previewAllAnimations = false
-    @Namespace var tabNamespace
+    @State var hoveredTab: RunnerTab?
+    @State var hoveredBuiltin: String?
+    @State var lastBuiltinIndex = 0
+    @State var hoveredAssetPath: String?
     @Environment(\.accessibilityReduceMotion) var reduced
 
     var store: RunnerDraftStore { RunnerDraftStore(draft: draft) }
 
     var body: some View {
         let enabled = store.enabled
+        let libraryRequest = enabled && (tab == .library || (tab == .states && (defaultExpanded || expandedStateID != nil)))
+            ? libraryRevision : nil
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 1.5) {
@@ -69,68 +75,70 @@ struct RunnerSettingsSection: View {
                 let tabSlide: AnyTransition = reduced
                     ? .opacity
                     : .asymmetric(
-                        insertion: .opacity.combined(with: .offset(x: CGFloat(tabDirection) * 14)),
-                        removal: .opacity.combined(with: .offset(x: CGFloat(-tabDirection) * 10))
+                        insertion: .opacity.combined(with: .offset(x: CGFloat(tabDirection) * 12)),
+                        removal: .opacity
                     )
                 VStack(alignment: .leading, spacing: 10) {
                     Divider().opacity(0.45)
                     tabStrip
                     ZStack(alignment: .topLeading) {
-                        tabContent
-                            .id(tab)
+                        let currentTab = tab
+                        tabView(for: currentTab)
+                            .id(currentTab)
                             .transition(tabSlide)
                     }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .clipped()
                     .animation(PanelMotion.snappy(reduced: reduced), value: tab)
                 }
                 .padding(.top, 9)
             }
         }
         .animation(PanelMotion.snappy(reduced: reduced), value: enabled)
+        .animation(PanelMotion.snappy(reduced: reduced), value: tab)
         .onAppear {
-            syncRowIDs(for: store.states.count)
-            libraryCount = MenuBarRunner.libraryCount()
             if store.states.isEmpty { defaultExpanded = true }
         }
-        .onChange(of: store.states.count) { _, count in syncRowIDs(for: count) }
-        .onChange(of: libraryRevision) { _, _ in libraryCount = MenuBarRunner.libraryCount() }
         .onChange(of: previewAllAnimations) { _, on in
             previewSamples.previewAllAnimations = on
-            if !on { MenuBarRunner.trimCache() }
+            MenuBarRunner.setPreviewAllActive(on)
         }
         .onDisappear {
             if previewAllAnimations {
                 previewAllAnimations = false
                 previewSamples.previewAllAnimations = false
-                MenuBarRunner.trimCache()
+                MenuBarRunner.setPreviewAllActive(false)
             }
         }
-        .task(id: (enabled && (tab == .library || defaultExpanded || expandedStateID != nil)) ? "\(store.customPath ?? ""):\(libraryRevision)" : nil) {
-            guard enabled, (tab == .library || defaultExpanded || expandedStateID != nil) else {
-                if !enabled { library = [] }
-                return
+        .task(id: libraryRevision, priority: .utility) {
+            let count = await MenuBarRunner.libraryCount()
+            if !Task.isCancelled, loadedLibraryRevision != libraryRevision { libraryCount = count }
+        }
+        .onChange(of: enabled) { _, on in
+            if !on {
+                library = []
+                loadedLibraryRevision = nil
             }
+        }
+        .task(id: libraryRequest, priority: .utility) {
+            guard let libraryRequest, loadedLibraryRevision != libraryRequest else { return }
             let entries = await MenuBarRunner.listLibrary()
             if !Task.isCancelled {
-                library = entries
-                libraryCount = entries.count
+                loadedLibraryRevision = libraryRequest
+                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                    library = entries
+                    libraryCount = entries.count
+                }
             }
         }
-    }
-
-    private func syncRowIDs(for count: Int) {
-        if rowIDs.count == count { return }
-        if rowIDs.count > count { rowIDs = Array(rowIDs.prefix(count)) }
-        else { rowIDs.append(contentsOf: (0..<(count - rowIDs.count)).map { _ in UUID() }) }
     }
 
     func resolvedRowIDs(for count: Int) -> [UUID] {
-        if rowIDs.count == count { return rowIDs }
-        if rowIDs.count > count { return Array(rowIDs.prefix(count)) }
-        return rowIDs + (0..<(count - rowIDs.count)).map { _ in UUID() }
+        syncStableUUIDs(rowIDs, count: count)
     }
 
-    private var tabContent: AnyView {
-        switch tab {
+    private func tabView(for item: RunnerTab) -> AnyView {
+        switch item {
         case .states: return AnyView(statesTab)
         case .library: return AnyView(libraryTab)
         case .appearance: return AnyView(appearanceTab)
@@ -140,55 +148,75 @@ struct RunnerSettingsSection: View {
     // MARK: - Segmented Tab Strip
 
     private var tabStrip: some View {
-        HStack(spacing: 3) {
-            ForEach(RunnerTab.allCases) { item in
-                let selected = tab == item
-                let badge: Int? = {
-                    switch item {
-                    case .states: return store.states.isEmpty ? nil : store.states.count
-                    case .library:
-                        let count = library.isEmpty ? libraryCount : library.count
-                        return count == 0 ? nil : count
-                    case .appearance: return nil
-                    }
-                }()
-                Button {
-                    tabDirection = item.order >= tab.order ? 1 : -1
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) { tab = item }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                        Text(item.title)
-                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                            .lineLimit(1)
-                        if let badge {
-                            Text("\(badge)")
-                                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                                .padding(.horizontal, 4.5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.08))
-                                )
+        let items = RunnerTab.allCases
+        let selectedIndex = items.firstIndex(of: tab) ?? 0
+        let spacing: CGFloat = 3
+        return ZStack(alignment: .leading) {
+            GeometryReader { geo in
+                let slotWidth = max(1, (geo.size.width - spacing * CGFloat(items.count - 1)) / CGFloat(items.count))
+                SegmentSurface(radius: 6, selected: true)
+                    .shadow(color: .black.opacity(0.07), radius: 1.5, y: 0.5)
+                    .frame(width: slotWidth, height: geo.size.height)
+                    .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
+                    .animation(PanelMotion.snappy(reduced: reduced), value: selectedIndex)
+            }
+
+            HStack(spacing: spacing) {
+                ForEach(items) { item in
+                    let selected = tab == item
+                    let isHovered = hoveredTab == item && !selected
+                    let badge: Int? = {
+                        switch item {
+                        case .states: return store.states.isEmpty ? nil : store.states.count
+                        case .library:
+                            let count = library.isEmpty ? libraryCount : library.count
+                            return count == 0 ? nil : count
+                        case .appearance: return nil
                         }
-                    }
-                    .foregroundStyle(selected ? Color.primary : Color.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
-                    .background {
-                        if selected {
-                            SegmentSurface(radius: 6, selected: true)
-                                .shadow(color: .black.opacity(0.07), radius: 1.5, y: 0.5)
-                                .matchedGeometryEffect(id: "runner-tab-pill", in: tabNamespace)
+                    }()
+                    Button {
+                        guard tab != item else { return }
+                        tabDirection = item.order >= tab.order ? 1 : -1
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) { tab = item }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+                            Text(item.title)
+                                .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? Color.primary : (isHovered ? Color.primary.opacity(0.85) : Color.secondary))
+                                .lineLimit(1)
+                            if let badge {
+                                Text("\(badge)")
+                                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                                    .padding(.horizontal, 4.5)
+                                    .padding(.vertical, 1)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.08))
+                                    )
+                            }
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isHovered ? Color.primary.opacity(0.045) : Color.clear)
+                        )
+                        .animation(PanelMotion.quick(reduced: reduced), value: selected)
+                        .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .onHover { over in
+                        hoveredTab = over ? item : (hoveredTab == item ? nil : hoveredTab)
+                    }
                 }
-                .buttonStyle(.plain)
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(2.5)
         .background(SegmentSurface(radius: 8))
     }
@@ -251,9 +279,10 @@ struct RunnerSettingsSection: View {
                     detail: L("导入动图或宠物包后，可为不同状态分别指定图标与动作")
                 )
             } else {
-                VStack(alignment: .leading, spacing: 6) {
+                LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(library) { item in
                         libraryRow(item)
+                            .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.97)))
                     }
                 }
             }
@@ -322,6 +351,7 @@ struct RunnerSettingsSection: View {
                         importError = nil
                     }
                 }
+                .transition(.opacity)
             }
 
             EditorIconButton(
@@ -332,8 +362,12 @@ struct RunnerSettingsSection: View {
             ) {
                 do {
                     try MenuBarRunner.deleteFromLibrary(item.storedPath)
-                    libraryRevision &+= 1
-                    importError = nil
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                        library.removeAll { $0.storedPath == item.storedPath }
+                        libraryCount = library.count
+                        libraryRevision &+= 1
+                        importError = nil
+                    }
                 } catch {
                     importError = error.localizedDescription
                 }
@@ -346,6 +380,7 @@ struct RunnerSettingsSection: View {
             fill: usage.isDefault ? Color.accentColor.opacity(0.06) : Color(nsColor: .controlBackgroundColor).opacity(0.55),
             stroke: usage.isDefault ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08)
         )
+        .animation(PanelMotion.quick(reduced: reduced), value: usage.isDefault)
     }
 
     // MARK: - Tab 3: Appearance & Position
@@ -361,7 +396,8 @@ struct RunnerSettingsSection: View {
             FormRow(L("显示位置"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
                     choices: RunnerPosition.allCases.map { ($0.rawValue, $0.title) },
-                    selection: Binding(get: { store.position }, set: { store.setPosition($0) })
+                    selection: Binding(get: { store.position }, set: { store.setPosition($0) }),
+                    animate: true
                 )
                 Spacer(minLength: 0)
             }
@@ -395,6 +431,7 @@ struct RunnerSettingsSection: View {
                         }
                         Spacer(minLength: 0)
                     }
+                    .transition(.opacity)
                 }
                 Text(L("仅对内置图标和开启「单色模板」的剪影生效，全彩宠物包保留原色"))
                     .font(.caption2)
@@ -413,7 +450,7 @@ struct RunnerSettingsSection: View {
                         "\(Bundle.main.executablePath ?? "Ticker") --set-state working"
                     }
                 }
-                Text("Ticker --set-state <状态名|auto>")
+                Text(L("Ticker --set-state <状态名|auto>"))
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
@@ -485,7 +522,7 @@ struct RunnerSettingsSection: View {
                 valStr = s == "battery" ? L("电池") : s == "charging" ? L("充电") : s == "ac" ? L("电源") : s
             } else if let n = (row["value"] as? NSNumber)?.doubleValue {
                 let unit = MetricFormat.parts(metric, 0).1
-                let num = n.rounded() == n ? String(Int(n)) : String(n)
+                let num = cleanNumberString(n)
                 valStr = unit.isEmpty ? num : "\(num)\(unit)"
             } else {
                 valStr = String(describing: row["value"] ?? "")

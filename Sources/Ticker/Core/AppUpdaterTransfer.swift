@@ -105,7 +105,7 @@ extension AppUpdater {
     }
 
     private nonisolated static func isHexSHA256(_ s: String) -> Bool {
-        s.count == 64 && s.utf8.allSatisfy {
+        s.utf8.count == 64 && s.utf8.allSatisfy {
             ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) || ($0 >= 65 && $0 <= 70)
         }
     }
@@ -156,13 +156,17 @@ extension AppUpdater {
         var ctx = CC_SHA256_CTX()
         CC_SHA256_Init(&ctx)
         while true {
-            let chunk = try handle.read(upToCount: 65_536) ?? Data()
-            if chunk.isEmpty { break }
-            chunk.withUnsafeBytes { ptr in
-                if let base = ptr.baseAddress {
-                    _ = CC_SHA256_Update(&ctx, base, CC_LONG(ptr.count))
+            let empty = try autoreleasepool { () -> Bool in
+                let chunk = try handle.read(upToCount: 65_536) ?? Data()
+                if chunk.isEmpty { return true }
+                chunk.withUnsafeBytes { ptr in
+                    if let base = ptr.baseAddress {
+                        _ = CC_SHA256_Update(&ctx, base, CC_LONG(ptr.count))
+                    }
                 }
+                return false
             }
+            if empty { break }
         }
         var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
         CC_SHA256_Final(&digest, &ctx)
@@ -345,5 +349,22 @@ extension AppUpdater {
         helper.standardError = FileHandle.nullDevice
         try helper.run()
         NSApp.terminate(nil)
+    }
+
+    nonisolated static func cleanupStaleStagingDirectories() {
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            let tmp = fm.temporaryDirectory
+            guard let entries = try? fm.contentsOfDirectory(
+                at: tmp, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
+            ) else { return }
+            let cutoff = Date().addingTimeInterval(-3600)
+            for url in entries where url.lastPathComponent.hasPrefix("ticker-update-") {
+                let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if mtime < cutoff {
+                    try? fm.removeItem(at: url)
+                }
+            }
+        }
     }
 }

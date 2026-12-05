@@ -62,7 +62,6 @@ struct SettingsView: View {
     @State private var hoveredCategory: SettingsCategory?
     @State private var confirmReload = false
     @State var confirmImport = false
-    @State private var previewHeight: CGFloat = 104
     @Namespace private var categoryNamespace
     @Environment(\.accessibilityReduceMotion) var reduced
     @Environment(\.colorScheme) private var colorScheme
@@ -148,9 +147,9 @@ struct SettingsView: View {
                 // Keep ScrollView at constant full height so NSScrollView NEVER reflows/resizes during tab switches.
                 ZStack(alignment: .topLeading) {
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 10) {
                             if category == .menu {
-                                Color.clear.frame(height: max(0, previewHeight - 10))
+                                Color.clear.frame(height: max(0, previewSamples.headerHeight - 10))
                             }
                             categoryContent
                         }
@@ -194,8 +193,8 @@ struct SettingsView: View {
             }
             .clipped()
             .onPreferenceChange(PreviewHeightKey.self) { next in
-                if next > 20, abs(next - previewHeight) > 0.5 {
-                    previewHeight = next
+                if next > 20, abs(next - previewSamples.headerHeight) > 0.5 {
+                    previewSamples.headerHeight = next
                 }
             }
             .onChange(of: showPreview) { _, visible in
@@ -342,7 +341,7 @@ struct SettingsView: View {
 }
 
 private struct PreviewHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 104
+    static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         let next = nextValue()
         if next > 20 { value = next }

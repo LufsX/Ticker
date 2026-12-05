@@ -98,7 +98,10 @@ extension RunnerSettingsSection {
             .padding(.vertical, 7.5)
 
             expandableCardDrawer(isExpanded: expanded) {
-                AnyView(stateDrawer(index: i, row: row, total: total))
+                stateDrawer(index: i, row: row, total: total)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .geometryGroup()
+                    .compositingGroup()
             }
         }
         .cardSurface(
@@ -108,6 +111,8 @@ extension RunnerSettingsSection {
             lineWidth: dropTargetID == rowID ? 1.5 : 0.75
         )
         .opacity(!store.activeState.isEmpty && store.activeState != name && !expanded ? 0.65 : 1)
+        .animation(PanelMotion.snappy(reduced: reduced), value: expanded)
+        .animation(PanelMotion.quick(reduced: reduced), value: isPreviewing)
     }
 
     private func stateSubtitle(for row: RunnerDraftStore.Entry) -> String {
@@ -193,113 +198,116 @@ extension RunnerSettingsSection {
                     selection: Binding(
                         get: { trigger },
                         set: { picked in
-                            store.mutateState(at: i) { entry in
-                                entry["trigger"] = picked
-                                if picked == "metric" {
-                                    if entry["metric"] == nil { entry["metric"] = "cpu.usage" }
-                                    if entry["op"] == nil { entry["op"] = ">=" }
-                                    if entry["value"] == nil { entry["value"] = 60.0 }
+                            withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                store.mutateState(at: i) { entry in
+                                    entry["trigger"] = picked
+                                    if picked == "metric" {
+                                        if entry["metric"] == nil { entry["metric"] = "cpu.usage" }
+                                        if entry["op"] == nil { entry["op"] = ">=" }
+                                        if entry["value"] == nil { entry["value"] = 60.0 }
+                                    }
                                 }
                             }
                         }
                     ),
-                    compact: true
+                    compact: true,
+                    animate: true
                 )
                 Spacer(minLength: 0)
             }
 
             if trigger == "metric" {
-                HStack(spacing: 5) {
-                    CategorizedMetricPicker(label: L("指标"), selection: Binding(
-                        get: { metric },
-                        set: { next in
-                            store.mutateState(at: i) { entry in
-                                entry["metric"] = next
-                                if next == "mem.pressure" {
-                                    entry["op"] = "=="
-                                    entry["value"] = "critical"
-                                } else if next == "battery.state" {
-                                    entry["op"] = "=="
-                                    entry["value"] = "charging"
-                                } else if entry["value"] is String {
-                                    entry["op"] = ">="
-                                    entry["value"] = 60.0
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 5) {
+                        CategorizedMetricPicker(label: L("指标"), selection: Binding(
+                            get: { metric },
+                            set: { next in
+                                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                    store.mutateState(at: i) { entry in
+                                        entry["metric"] = next
+                                        if next == "mem.pressure" {
+                                            entry["op"] = "=="
+                                            entry["value"] = "critical"
+                                        } else if next == "battery.state" {
+                                            entry["op"] = "=="
+                                            entry["value"] = "charging"
+                                        } else if entry["value"] is String {
+                                            entry["op"] = ">="
+                                            entry["value"] = 60.0
+                                        }
+                                    }
                                 }
                             }
+                        ), includeCores: true)
+                        .labelsHidden()
+                        .frame(maxWidth: 165)
+
+                        Picker(L("条件"), selection: Binding(
+                            get: { row["op"] as? String ?? ">=" },
+                            set: { op in store.mutateState(at: i) { $0["op"] = op } }
+                        )) {
+                            ForEach([">", ">=", "==", "!=", "<=", "<"], id: \.self) { Text($0).tag($0) }
                         }
-                    ), includeCores: true)
-                    .labelsHidden()
-                    .frame(maxWidth: 165)
-
-                    Picker(L("条件"), selection: Binding(
-                        get: { row["op"] as? String ?? ">=" },
-                        set: { op in store.mutateState(at: i) { $0["op"] = op } }
-                    )) {
-                        ForEach([">", ">=", "==", "!=", "<=", "<"], id: \.self) { Text($0).tag($0) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 62)
-
-                    if metric == "mem.pressure" {
-                        ChoiceChipStrip(
-                            choices: [("normal", L("正常")), ("warning", L("警告")), ("critical", L("严重"))],
-                            selection: Binding(
-                                get: { (row["value"] as? String)?.lowercased() ?? "critical" },
-                                set: { v in store.mutateState(at: i) { $0["value"] = v } }
-                            ),
-                            compact: true,
-                            animate: true
-                        )
-                    } else if metric == "battery.state" {
-                        ChoiceChipStrip(
-                            choices: [("battery", L("电池")), ("charging", L("充电")), ("ac", L("电源"))],
-                            selection: Binding(
-                                get: { (row["value"] as? String)?.lowercased() ?? "charging" },
-                                set: { v in store.mutateState(at: i) { $0["value"] = v } }
-                            ),
-                            compact: true,
-                            animate: true
-                        )
-                    } else {
-                        TextField(L("值"), text: Binding(
-                            get: {
-                                if let num = (row["value"] as? NSNumber)?.doubleValue {
-                                    return num.rounded() == num ? String(Int(num)) : String(num)
-                                }
-                                return String(describing: row["value"] ?? "")
-                            },
-                            set: { text in
-                                store.mutateState(at: i) { $0["value"] = Double(text).map { $0 as Any } ?? text }
-                            }
-                        ))
-                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
                         .frame(width: 62)
-                        .monospacedDigit()
-                        let unit = MetricFormat.parts(metric, 0).1
-                        if !unit.isEmpty {
-                            Text(unit).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
 
-                HStack(spacing: 5) {
-                    Text(L("持续")).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
-                    let dur = Binding<Double>(
-                        get: { (row["for"] as? NSNumber)?.doubleValue ?? 0 },
-                        set: { v in store.mutateState(at: i) { if v > 0 { $0["for"] = v } else { $0.removeValue(forKey: "for") } } }
-                    )
-                    DoubleTextField(placeholder: "0", value: dur, width: 48)
-                    Stepper("", value: dur, in: 0...3600, step: 5).labelsHidden()
-                    Text(L("秒（0 表示立即切换）")).font(.caption2).foregroundStyle(.tertiary)
-                    Spacer(minLength: 0)
+                        if metric == "mem.pressure" {
+                            ChoiceChipStrip(
+                                choices: [("normal", L("正常")), ("warning", L("警告")), ("critical", L("严重"))],
+                                selection: Binding(
+                                    get: { (row["value"] as? String)?.lowercased() ?? "critical" },
+                                    set: { v in store.mutateState(at: i) { $0["value"] = v } }
+                                ),
+                                compact: true,
+                                animate: true
+                            )
+                        } else if metric == "battery.state" {
+                            ChoiceChipStrip(
+                                choices: [("battery", L("电池")), ("charging", L("充电")), ("ac", L("电源"))],
+                                selection: Binding(
+                                    get: { (row["value"] as? String)?.lowercased() ?? "charging" },
+                                    set: { v in store.mutateState(at: i) { $0["value"] = v } }
+                                ),
+                                compact: true,
+                                animate: true
+                            )
+                        } else {
+                            DoubleTextField(
+                                placeholder: L("值"),
+                                value: Binding(
+                                    get: { (row["value"] as? NSNumber)?.doubleValue ?? 60 },
+                                    set: { next in store.mutateState(at: i) { $0["value"] = next } }
+                                ),
+                                width: 62
+                            )
+                            let unit = MetricFormat.parts(metric, 0).1
+                            if !unit.isEmpty {
+                                Text(unit).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    HStack(spacing: 5) {
+                        Text(L("持续")).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
+                        let dur = Binding<Double>(
+                            get: { (row["for"] as? NSNumber)?.doubleValue ?? 0 },
+                            set: { v in store.mutateState(at: i) { if v > 0 { $0["for"] = v } else { $0.removeValue(forKey: "for") } } }
+                        )
+                        DoubleTextField(placeholder: "0", value: dur, width: 48)
+                        Stepper("", value: dur, in: 0...3600, step: 5).labelsHidden()
+                        Text(L("秒（0 表示立即切换）")).font(.caption2).foregroundStyle(.tertiary)
+                        Spacer(minLength: 0)
+                    }
                 }
+                .transition(.opacity)
             } else {
                 Text(trigger == "idle" ? L("60 秒无键鼠操作时自动进入此状态")
                      : trigger == "alert" ? L("任意告警规则触发期间自动进入此状态")
                      : L("在状态栏右键「图标状态」或命令行切换启用"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .transition(.opacity)
             }
         }
     }
@@ -361,6 +369,7 @@ extension RunnerSettingsSection {
                         entry.removeValue(forKey: "animation")
                     }
                 }
+                .transition(.opacity)
             } else if sourceMode == "asset" {
                 visualAssetPicker(
                     selectedPath: explicitPath.isEmpty ? store.customPath : explicitPath,
@@ -374,6 +383,7 @@ extension RunnerSettingsSection {
                     },
                     onImport: { openImportPanel(forStateIndex: i) }
                 )
+                .transition(.opacity)
             }
 
             if let pack = effPack {
@@ -387,6 +397,7 @@ extension RunnerSettingsSection {
                         }
                     }
                 )
+                .transition(.opacity)
             }
 
             HStack(spacing: 6) {
@@ -397,17 +408,21 @@ extension RunnerSettingsSection {
                         selection: Binding(
                             get: { tmpl },
                             set: { picked in
-                                store.mutateState(at: i) { entry in
-                                    switch picked {
-                                    case "true": entry["template"] = true
-                                    case "false": entry["template"] = false
-                                    default: entry.removeValue(forKey: "template")
+                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                    store.mutateState(at: i) { entry in
+                                        switch picked {
+                                        case "true": entry["template"] = true
+                                        case "false": entry["template"] = false
+                                        default: entry.removeValue(forKey: "template")
+                                        }
                                     }
                                 }
                             }
                         ),
-                        compact: true
+                        compact: true,
+                        animate: true
                     )
+                    .transition(.opacity)
                 }
                 if effStyle != RunnerStyle.custom.rawValue || (row["template"] as? Bool) != false {
                     ChoiceChipStrip(
@@ -415,17 +430,21 @@ extension RunnerSettingsSection {
                         selection: Binding(
                             get: { colorMode },
                             set: { picked in
-                                store.mutateState(at: i) { entry in
-                                    switch picked {
-                                    case "inherit": entry.removeValue(forKey: "color")
-                                    case "system": entry["color"] = "system"
-                                    default: if colorMode != "custom" { entry["color"] = "#FF9F0A" }
+                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                    store.mutateState(at: i) { entry in
+                                        switch picked {
+                                        case "inherit": entry.removeValue(forKey: "color")
+                                        case "system": entry["color"] = "system"
+                                        default: if colorMode != "custom" { entry["color"] = "#FF9F0A" }
+                                        }
                                     }
                                 }
                             }
                         ),
-                        compact: true
+                        compact: true,
+                        animate: true
                     )
+                    .transition(.opacity)
                 }
                 Spacer(minLength: 0)
             }
@@ -434,6 +453,7 @@ extension RunnerSettingsSection {
                 ThresholdColorField(hex: rawColor ?? "", fallbackHex: "#FF9F0A") { picked in
                     store.mutateState(at: i) { $0["color"] = picked }
                 }
+                .transition(.opacity)
             }
         }
     }
@@ -506,46 +526,51 @@ extension RunnerSettingsSection {
                         .font(.system(size: 11, weight: .medium).monospacedDigit())
                         .frame(width: 48, alignment: .trailing)
                 }
+                .transition(.opacity)
             } else if speedMode == "metric" {
                 let effMetric = hasMetric ? explicitMetric! : store.metric
                 let scale = MenuBarRunner.metricScale(for: effMetric)
 
-                metricSpeedFields(
-                    selection: Binding(
-                        get: { effMetric },
-                        set: { next in
-                            store.mutateState(at: i) { entry in
-                                entry["speedMetric"] = next
-                                entry.removeValue(forKey: "minValue")
-                                entry.removeValue(forKey: "maxValue")
-                            }
-                        }
-                    ),
-                    scale: scale
-                ) { key, uiScale in
-                    dictNumBinding(index: i, key: key, uiScale: uiScale)
-                }
-                HStack(spacing: 6) {
-                    Text(L("低于起步")).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
-                    let pauseTag = (row["pauseBelowMin"] as? Bool).map { $0 ? "true" : "false" } ?? "inherit"
-                    ChoiceChipStrip(
-                        choices: [("inherit", L("默认")), ("true", L("暂停")), ("false", L("继续播放"))],
+                VStack(alignment: .leading, spacing: 7) {
+                    metricSpeedFields(
                         selection: Binding(
-                            get: { pauseTag },
-                            set: { picked in
+                            get: { effMetric },
+                            set: { next in
                                 store.mutateState(at: i) { entry in
-                                    switch picked {
-                                    case "true": entry["pauseBelowMin"] = true
-                                    case "false": entry["pauseBelowMin"] = false
-                                    default: entry.removeValue(forKey: "pauseBelowMin")
-                                    }
+                                    entry["speedMetric"] = next
+                                    entry.removeValue(forKey: "minValue")
+                                    entry.removeValue(forKey: "maxValue")
                                 }
                             }
                         ),
-                        compact: true
-                    )
-                    Spacer(minLength: 0)
+                        scale: scale
+                    ) { key, uiScale in
+                        dictNumBinding(index: i, key: key, uiScale: uiScale)
+                    }
+                    HStack(spacing: 6) {
+                        Text(L("低于起步")).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
+                        let pauseTag = (row["pauseBelowMin"] as? Bool).map { $0 ? "true" : "false" } ?? "inherit"
+                        ChoiceChipStrip(
+                            choices: [("inherit", L("默认")), ("true", L("暂停")), ("false", L("继续播放"))],
+                            selection: Binding(
+                                get: { pauseTag },
+                                set: { picked in
+                                    store.mutateState(at: i) { entry in
+                                        switch picked {
+                                        case "true": entry["pauseBelowMin"] = true
+                                        case "false": entry["pauseBelowMin"] = false
+                                        default: entry.removeValue(forKey: "pauseBelowMin")
+                                        }
+                                    }
+                                }
+                            ),
+                            compact: true,
+                            animate: true
+                        )
+                        Spacer(minLength: 0)
+                    }
                 }
+                .transition(.opacity)
             }
         }
     }

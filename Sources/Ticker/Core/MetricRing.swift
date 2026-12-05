@@ -39,6 +39,8 @@ struct MetricRing {
     private var bounds = ContiguousArray<Bounds>()
     // Most rings contain one continuous series. Materialize per-slot IDs on the first gap.
     private var uniformSegment: Int32 = 0
+    private var coarseSegment: Int32 = 0
+    private var lastSourceSegment: Int = 0
     private var segments = ContiguousArray<Int32>()
     let capacity: Int
     private var lastBucket = -Double.infinity
@@ -91,10 +93,23 @@ struct MetricRing {
         let bucket = floor(point.timestamp / seconds)
         let sameBucket = bucket == lastBucket && last >= 0
         let index = sameBucket ? last : next
+        let effectiveSegment: Int
+        if seconds >= 300 {
+            if slots.isEmpty {
+                coarseSegment = 0
+                lastSourceSegment = point.segment
+            } else if !sameBucket && ((bucket - lastBucket) > 2 || ((bucket - lastBucket) > 1 && point.segment != lastSourceSegment)) {
+                coarseSegment &+= 1
+            }
+            lastSourceSegment = point.segment
+            effectiveSegment = Int(coarseSegment)
+        } else {
+            effectiveSegment = point.segment
+        }
         var storedValue = point.value
         var lo = point.min, hi = point.max
         if aggregation != .latest {
-            if sameBucket && decodeTimestamp(slots[last]) >= cutoff && activeBucketSegment == point.segment {
+            if sameBucket && decodeTimestamp(slots[last]) >= cutoff && activeBucketSegment == effectiveSegment {
                 let prevVal = Double(slots[last].value)
                 let prevLo = bounds.isEmpty ? prevVal : Double(bounds[last].low)
                 let prevHi = bounds.isEmpty ? prevVal : Double(bounds[last].high)
@@ -117,7 +132,7 @@ struct MetricRing {
                 activeBucketMin = point.value
                 activeBucketMax = point.value
                 activeBucketCount = 1
-                activeBucketSegment = point.segment
+                activeBucketSegment = effectiveSegment
             }
             lo = min(lo, storedValue)
             hi = max(hi, storedValue)
@@ -131,7 +146,7 @@ struct MetricRing {
             bounds.reserveCapacity(max(slots.capacity, min(capacity, 8)))
             for existing in slots { bounds.append(Bounds(low: existing.value, high: existing.value)) }
         }
-        let seg32 = Int32(clamping: point.segment)
+        let seg32 = Int32(clamping: effectiveSegment)
         if slots.isEmpty { uniformSegment = seg32 }
         if segments.isEmpty && seg32 != uniformSegment {
             segments.reserveCapacity(max(slots.capacity, min(capacity, 8)))
@@ -166,36 +181,57 @@ struct MetricRing {
         return floor(now / seconds) - lastBucket < Double(capacity)
     }
 
-    func points(at now: Double, since start: Double? = nil) -> [MetricPoint] {
-        guard capacity > 0, !slots.isEmpty else { return [] }
+    func pointIndices(at now: Double, since start: Double? = nil) -> Range<Int> {
+        guard capacity > 0, !slots.isEmpty else { return 0..<0 }
         let earliest = max(start ?? -.infinity, (floor(now / seconds) - Double(capacity - 1)) * seconds)
-        let first = slots.count == capacity ? next : 0
         var low = 0, high = slots.count
         while low < high {
             let mid = (low + high) / 2
-            let position = first + mid
-            let index = position < capacity ? position : position - capacity
-            if decodeTimestamp(slots[index]) < earliest { low = mid + 1 }
+            if decodeTimestamp(slots[slotIndex(for: mid)]) < earliest { low = mid + 1 }
             else { high = mid }
         }
-        var result: [MetricPoint] = []
-        result.reserveCapacity(slots.count - low)
-        var index = first + low
-        if index >= capacity { index -= capacity }
-        for _ in low..<slots.count {
-            let reading = slots[index]
-            let ts = decodeTimestamp(reading)
-            let val = Double(reading.value)
-            let seg = Int(segments.isEmpty ? uniformSegment : segments[index])
-            if bounds.isEmpty {
-                result.append(MetricPoint(timestamp: ts, value: val, segment: seg))
-            } else {
-                let b = bounds[index]
-                result.append(MetricPoint(timestamp: ts, value: val, min: Double(b.low), max: Double(b.high), segment: seg))
-            }
-            index += 1
-            if index == capacity { index = 0 }
+        return low..<slots.count
+    }
+
+    private func slotIndex(for pointIndex: Int) -> Int {
+        let position = pointIndex + (slots.count == capacity ? next : 0)
+        return position < capacity ? position : position - capacity
+    }
+
+    @inline(__always)
+    private func point(at pointIndex: Int) -> MetricPoint {
+        let index = slotIndex(for: pointIndex)
+        let reading = slots[index]
+        let ts = decodeTimestamp(reading)
+        let val = Double(reading.value)
+        let seg = Int(segments.isEmpty ? uniformSegment : segments[index])
+        if bounds.isEmpty { return MetricPoint(timestamp: ts, value: val, segment: seg) }
+        let b = bounds[index]
+        return MetricPoint(timestamp: ts, value: val, min: Double(b.low), max: Double(b.high), segment: seg)
+    }
+
+    func persistenceLayout(in indices: Range<Int>) -> (segmentBase: Int, segments: Bool, bounds: Bool) {
+        let first = slotIndex(for: indices.lowerBound)
+        let segmentBase = segments.isEmpty ? uniformSegment : segments[first]
+        let hasSegments = !segments.isEmpty && indices.contains { segments[slotIndex(for: $0)] != segmentBase }
+        let hasBounds = !bounds.isEmpty && indices.contains {
+            let index = slotIndex(for: $0)
+            let value = slots[index].value
+            return bounds[index].low != value || bounds[index].high != value
         }
+        return (Int(segmentBase), hasSegments, hasBounds)
+    }
+
+    @inline(__always)
+    func forEachPoint(in indices: Range<Int>, _ visit: (MetricPoint) -> Void) {
+        for index in indices { visit(point(at: index)) }
+    }
+
+    func points(at now: Double, since start: Double? = nil) -> [MetricPoint] {
+        let indices = pointIndices(at: now, since: start)
+        var result: [MetricPoint] = []
+        result.reserveCapacity(indices.count)
+        forEachPoint(in: indices) { result.append($0) }
         return result
     }
 
@@ -220,7 +256,7 @@ struct MetricRing {
                 ring.activeBucketMin = activeBucketMin
                 ring.activeBucketMax = activeBucketMax
                 ring.activeBucketCount = activeBucketCount
-                ring.activeBucketSegment = activeBucketSegment
+                ring.lastSourceSegment = lastSourceSegment
             }
         }
         return ring
