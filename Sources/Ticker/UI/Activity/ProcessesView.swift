@@ -33,7 +33,7 @@ struct ProcessesSubView: View {
                 ForEach(ProcessSort.allCases) { option in
                     let active = model.sort == option
                     Button {
-                        withAnimation(PanelMotion.snappy(reduced: reduced)) { model.sort = option }
+                        withAnimation(PanelMotion.tactile(reduced: reduced)) { model.sort = option }
                     } label: {
                         Text(option.title)
                             .font(.system(size: 11, weight: active ? .semibold : .medium))
@@ -182,7 +182,6 @@ private struct ProcessRowCard: View, Equatable {
             fill: Color(nsColor: .controlBackgroundColor).opacity(expanded ? 0.88 : 0.58),
             stroke: expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.08)
         )
-        .animation(PanelMotion.snappy(reduced: reduced), value: expanded)
     }
 
     private var expandedContent: AnyView {

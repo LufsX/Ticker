@@ -58,8 +58,8 @@ final class ProcessHeaderButton: NSButton {
         p.addLine(to: CGPoint(x: -1.9, y: 3.5))
         return p
     }()
-    private static let chevronTiming = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
-    private static let barTiming = CAMediaTimingFunction(name: .easeOut)
+    private static let chevronTiming = PanelMotion.caTimingFunction
+    private static let barTiming = PanelMotion.caTimingFunction
 
     private struct RenderSignature: Equatable {
         let primaryID: ProcessRow.ID
@@ -185,7 +185,8 @@ final class ProcessHeaderButton: NSButton {
         let reduced = presentation?.reduced ?? false
         CATransaction.begin()
         CATransaction.setDisableActions(reduced)
-        CATransaction.setAnimationDuration(0.12)
+        CATransaction.setAnimationDuration(PanelMotion.microDuration)
+        CATransaction.setAnimationTimingFunction(PanelMotion.caMicroTiming)
         hoverLayer.opacity = 0.04
         chevronLayer.opacity = 0.85
         CATransaction.commit()
@@ -195,7 +196,8 @@ final class ProcessHeaderButton: NSButton {
         let reduced = presentation?.reduced ?? false
         CATransaction.begin()
         CATransaction.setDisableActions(reduced)
-        CATransaction.setAnimationDuration(0.12)
+        CATransaction.setAnimationDuration(PanelMotion.microDuration)
+        CATransaction.setAnimationTimingFunction(PanelMotion.caMicroTiming)
         hoverLayer.opacity = 0
         chevronLayer.opacity = 0.55
         CATransaction.commit()
@@ -243,7 +245,7 @@ final class ProcessHeaderButton: NSButton {
             let scale = showBar ? CGFloat(visibleBarPercent) / 100 : 0.001
             CATransaction.begin()
             CATransaction.setDisableActions(!animateBar)
-            CATransaction.setAnimationDuration(0.16)
+            CATransaction.setAnimationDuration(PanelMotion.standardDuration)
             CATransaction.setAnimationTimingFunction(Self.barTiming)
             barLayer.transform = CATransform3DMakeScale(scale, 1, 1)
             barLayer.opacity = showBar ? 1 : 0
@@ -256,7 +258,7 @@ final class ProcessHeaderButton: NSButton {
             let animate = lastExpanded != nil && !identityChanged && window != nil && !header.reduced
             CATransaction.begin()
             CATransaction.setDisableActions(!animate)
-            CATransaction.setAnimationDuration(0.26)
+            CATransaction.setAnimationDuration(PanelMotion.standardDuration)
             CATransaction.setAnimationTimingFunction(Self.chevronTiming)
             chevronLayer.transform = targetTransform
             CATransaction.commit()

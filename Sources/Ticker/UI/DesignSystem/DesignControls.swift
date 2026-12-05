@@ -132,6 +132,7 @@ struct TickerButtonStyle: ButtonStyle {
         let destructive: Bool
         let mini: Bool
         @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.accessibilityReduceMotion) private var reduced
         @State private var hovered = false
 
         var body: some View {
@@ -166,9 +167,8 @@ struct TickerButtonStyle: ButtonStyle {
                 .padding(.horizontal, mini ? 7 : 8.5)
                 .frame(height: mini ? 19 : 22)
                 .cardSurface(radius: mini ? 5 : 5.5, fill: bg, stroke: stroke)
-                .shadow(color: prominent && isEnabled ? tint.opacity(pressed ? 0.12 : 0.22) : .clear, radius: 1.5, y: 0.5)
-                .scaleEffect(pressed && isEnabled ? 0.97 : 1.0)
-                .animation(.easeOut(duration: pressed ? 0.08 : 0.12), value: (hovered ? 2 : 0) | (pressed ? 1 : 0))
+                .scaleEffect(pressed && isEnabled && !reduced ? 0.97 : 1.0)
+                .animation(PanelMotion.micro(reduced: reduced), value: (hovered ? 2 : 0) | (pressed ? 1 : 0))
                 .onHover { hovered = $0 }
         }
     }
@@ -266,6 +266,17 @@ struct StatusPill: View {
     }
 }
 
+struct TactilePressStyle: ButtonStyle {
+    var scale: CGFloat = 0.97
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduced ? scale : 1.0)
+            .animation(PanelMotion.micro(reduced: reduced), value: configuration.isPressed)
+    }
+}
+
 struct FilterChipButton: View {
     let title: String
     var icon: String? = nil
@@ -294,10 +305,10 @@ struct FilterChipButton: View {
                 fill: active ? Color.accentColor.opacity(hovered ? 0.19 : 0.14) : Color.primary.opacity(hovered ? 0.085 : 0.045),
                 stroke: active ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.14 : 0.08)
             ))
+            .animation(PanelMotion.micro(reduced: reduced), value: (active ? 2 : 0) | (hovered ? 1 : 0))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactilePressStyle(scale: 0.965))
         .onHover { hovered = $0 }
-        .animation(PanelMotion.quick(reduced: reduced), value: (active ? 2 : 0) | (hovered ? 1 : 0))
     }
 }
 
@@ -344,15 +355,38 @@ private struct VerticalRevealLayout: Layout, Animatable {
         set { progress = newValue }
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let first = subviews.first else { return .zero }
-        let full = first.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        return CGSize(width: full.width, height: max(0, full.height * progress))
+    struct Cache {
+        var width: CGFloat?
+        var fullSize: CGSize = .zero
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        if progress <= 0 || progress >= 1 {
+            cache.width = nil
+        }
+    }
+
+    private func measuredSize(for subview: LayoutSubview, width: CGFloat?, cache: inout Cache) -> CGSize {
+        if let cachedWidth = cache.width, cachedWidth == width {
+            return cache.fullSize
+        }
+        let full = subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        cache.width = width
+        cache.fullSize = full
+        return full
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        guard let first = subviews.first else { return .zero }
+        let full = measuredSize(for: first, width: proposal.width, cache: &cache)
+        return CGSize(width: full.width, height: max(0, (full.height * progress).rounded()))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard let first = subviews.first else { return }
-        let full = first.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        let full = measuredSize(for: first, width: bounds.width, cache: &cache)
         first.place(
             at: CGPoint(x: bounds.minX, y: bounds.minY),
             anchor: .topLeading,
@@ -369,7 +403,7 @@ private struct DisclosureTransition: Transition {
         VerticalRevealLayout(progress: reduced ? 1 : (hidden ? 0 : 1)) {
             content
                 .opacity(hidden ? 0 : 1)
-                .offset(y: (!reduced && hidden) ? -4 : 0)
+                .offset(y: (!reduced && hidden) ? -6 : 0)
         }
         .clipped()
     }
@@ -394,7 +428,7 @@ struct StagedDisclosure: View {
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .clipped()
-        .animation(PanelMotion.snappy(reduced: reduced), value: isExpanded)
+        .animation(PanelMotion.standard(reduced: reduced), value: isExpanded)
     }
 }
 
@@ -420,16 +454,16 @@ struct SmoothSlider: View {
                 Capsule(style: .continuous)
                     .fill(Color.accentColor)
                     .frame(width: max(4, fraction * travel + knob / 2), height: 4)
-                    .animation(dragging || reduced ? nil : PanelMotion.snappy(reduced: false), value: fraction)
+                    .animation(dragging || reduced ? nil : PanelMotion.tactile(reduced: false), value: fraction)
                 Circle()
                     .fill(Color.white)
                     .shadow(color: .black.opacity(active ? 0.28 : 0.2), radius: active ? 2 : 1.5, y: 0.5)
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5))
                     .frame(width: knob, height: knob)
-                    .scaleEffect(active && !reduced ? 1.12 : 1.0)
+                    .scaleEffect(active && !reduced ? 1.14 : 1.0)
                     .offset(x: fraction * travel)
-                    .animation(PanelMotion.quick(reduced: reduced), value: active)
-                    .animation(dragging || reduced ? nil : PanelMotion.snappy(reduced: false), value: fraction)
+                    .animation(PanelMotion.tactile(reduced: reduced), value: active)
+                    .animation(dragging || reduced ? nil : PanelMotion.tactile(reduced: false), value: fraction)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())

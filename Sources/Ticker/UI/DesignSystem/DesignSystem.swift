@@ -1,33 +1,76 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Motion Tokens
+// MARK: - Motion Tokens (Unified Apple-Native Fluid Spec)
 
 enum PanelMotion {
-    static let reduceMotionFade: Animation = .easeOut(duration: 0.15)
-    static let desktopCurve: Animation = .timingCurve(0.32, 0.72, 0, 1, duration: 0.26)
-    static let keyboardCurve: Animation = .timingCurve(0.32, 0.72, 0, 1, duration: 0.17)
+    // 4 semantic tiers sharing one cohesive deceleration & spring family:
+    // - micro    (0.14s): hover tint, press feedback, copy checkmark, icon color
+    // - tactile  (0.28s spring, subtle settle): tab pills, slider snap, chevrons, swatch pop
+    // - standard (0.26s smooth, zero overshoot): disclosure drawers, list reorder, state changes
+    // - stage    (0.28s smooth): page/category glides, theme crossfade, progress bar interpolation
+    static let microDuration: Double = 0.14
+    static let standardDuration: Double = 0.26
+    static let stageDuration: Double = 0.28
+    static let keyboardDuration: Double = 0.20
+    static let reducedDuration: Double = 0.14
+    static let barDuration: Double = 0.28
 
-    static func snappy(reduced: Bool, keyboard: Bool = false) -> Animation {
-        reduced ? reduceMotionFade : (keyboard ? keyboardCurve : desktopCurve)
+    static let caTimingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.82, 0.25, 1.0)
+    static let caMicroTiming = CAMediaTimingFunction(name: .easeOut)
+
+    static let reduceMotionFade: Animation = .easeOut(duration: reducedDuration)
+    static let microCurve: Animation = .easeOut(duration: microDuration)
+    static let tactileCurve: Animation = .spring(duration: 0.28, bounce: 0.08)
+    static let standardCurve: Animation = .smooth(duration: standardDuration)
+    static let stageCurve: Animation = .smooth(duration: stageDuration)
+    static let keyboardCurve: Animation = .smooth(duration: keyboardDuration)
+    static let spinCurve: Animation = .timingCurve(0.22, 0.85, 0.30, 1.0, duration: 0.42)
+
+    static func micro(reduced: Bool) -> Animation {
+        reduced ? reduceMotionFade : microCurve
     }
 
-    static func smooth(reduced: Bool) -> Animation {
-        reduced ? reduceMotionFade : .timingCurve(0.32, 0.72, 0, 1, duration: 0.30)
+    static func tactile(reduced: Bool, keyboard: Bool = false) -> Animation {
+        reduced ? reduceMotionFade : (keyboard ? keyboardCurve : tactileCurve)
     }
 
-    static func reorder(reduced: Bool) -> Animation {
-        reduced ? reduceMotionFade : .easeInOut(duration: 0.22)
+    static func standard(reduced: Bool, keyboard: Bool = false) -> Animation {
+        reduced ? reduceMotionFade : (keyboard ? keyboardCurve : standardCurve)
     }
 
-    static func quick(reduced: Bool) -> Animation {
-        reduced ? reduceMotionFade : .easeOut(duration: 0.15)
+    static func stage(reduced: Bool, keyboard: Bool = false) -> Animation {
+        reduced ? reduceMotionFade : (keyboard ? keyboardCurve : stageCurve)
     }
 
-    static let barDuration = 0.24
+    static func quick(reduced: Bool) -> Animation { micro(reduced: reduced) }
+    static func snappy(reduced: Bool, keyboard: Bool = false) -> Animation { standard(reduced: reduced, keyboard: keyboard) }
+    static func smooth(reduced: Bool) -> Animation { stage(reduced: reduced) }
+    static func reorder(reduced: Bool) -> Animation { standard(reduced: reduced) }
+    static func transition(reduced: Bool) -> Animation { standard(reduced: reduced) }
 
-    static func transition(reduced: Bool) -> Animation {
-        snappy(reduced: reduced)
+    static func slide(direction: Int, distance: CGFloat = 14, reduced: Bool) -> AnyTransition {
+        guard !reduced else { return .opacity }
+        let lead = CGFloat(direction) * distance
+        let trail = CGFloat(-direction) * (distance * 0.45)
+        return .asymmetric(
+            insertion: .opacity.combined(with: .offset(x: lead)),
+            removal: .opacity.combined(with: .offset(x: trail))
+        )
+    }
+
+    static func card(reduced: Bool) -> AnyTransition {
+        guard !reduced else { return .opacity }
+        return .opacity.combined(with: .offset(y: -4))
+    }
+
+    static func badge(reduced: Bool) -> AnyTransition {
+        reduced ? .opacity : .opacity.combined(with: .scale(scale: 0.90))
+    }
+
+    static func banner(reduced: Bool) -> AnyTransition {
+        guard !reduced else { return .opacity }
+        return .opacity.combined(with: .offset(y: 6))
     }
 }
 
@@ -298,17 +341,21 @@ struct SurfaceCard: View {
     var body: some View {
         let isLight = colorScheme == .light
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let strokeStyle: AnyShapeStyle = highlighted
+            ? AnyShapeStyle(Color.accentColor.opacity(0.46))
+            : AnyShapeStyle(LinearGradient(
+                colors: isLight
+                    ? [Color.black.opacity(0.08), Color.black.opacity(0.12)]
+                    : [Color.white.opacity(0.13), Color.white.opacity(0.06)],
+                startPoint: .top,
+                endPoint: .bottom
+            ))
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                shape.fill(Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.76 : 0.62))
-                    .shadow(color: .black.opacity(isLight ? 0.045 : 0.035), radius: 2, y: 1)
-                    .overlay(shape.strokeBorder(
-                        highlighted ? Color.accentColor.opacity(0.46)
-                            : (isLight ? Color.black.opacity(0.09) : Color.white.opacity(0.09)),
-                        lineWidth: highlighted ? 1 : 0.75
-                    ))
+                shape.fill(Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.78 : 0.62))
+                    .overlay(shape.strokeBorder(strokeStyle, lineWidth: highlighted ? 1 : 0.75))
             )
     }
 }

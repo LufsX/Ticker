@@ -57,7 +57,7 @@ struct MiniProgressBar: NSViewRepresentable {
             CATransaction.begin()
             CATransaction.setDisableActions(!animate)
             CATransaction.setAnimationDuration(PanelMotion.barDuration)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            CATransaction.setAnimationTimingFunction(PanelMotion.caTimingFunction)
             fill.transform = CATransform3DMakeScale(scale, 1, 1)
             fill.opacity = opacity
             fraction = next
@@ -183,7 +183,7 @@ struct SegmentedProgressBar: NSViewRepresentable {
             CATransaction.begin()
             CATransaction.setDisableActions(!animate)
             CATransaction.setAnimationDuration(PanelMotion.barDuration)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            CATransaction.setAnimationTimingFunction(PanelMotion.caTimingFunction)
             applyLayout(nextFractions)
             fractions = nextFractions
             CATransaction.commit()

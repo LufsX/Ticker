@@ -46,6 +46,7 @@ struct MountedVolumesStrip: View {
 struct MountedVolumeRow: View {
     let volume: MountedVolumeInfo
     @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let tint: Color = volume.usedFraction >= 0.90 ? .red : (volume.usedFraction >= 0.80 ? .orange : .secondary)
@@ -78,7 +79,7 @@ struct MountedVolumeRow: View {
                 stroke: Color.primary.opacity(hovered ? 0.11 : 0.06),
                 lineWidth: 0.5
             )
-            .animation(.easeOut(duration: 0.12), value: hovered)
+            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -120,18 +121,18 @@ struct AllSensorsDisclosure: View {
                             .padding(.horizontal, 4.5)
                             .padding(.vertical, 1)
                             .background(Color.primary.opacity(0.06), in: Capsule())
-                            .transition(reduced ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+                            .transition(PanelMotion.badge(reduced: reduced))
                     }
                     Spacer(minLength: 4)
                 }
-                .animation(PanelMotion.quick(reduced: reduced), value: sensors.count)
+                .animation(PanelMotion.micro(reduced: reduced), value: sensors.count)
                 .padding(.vertical, 4)
                 .padding(.horizontal, 6)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
                 )
-                .animation(.easeOut(duration: 0.12), value: hovered)
+                .animation(PanelMotion.micro(reduced: reduced), value: hovered)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -257,7 +258,7 @@ struct ActiveNetworkRow: View {
                                 .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             if info.vpnActive {
                                 StatusPill(text: "VPN", color: .indigo)
-                                    .transition(reduced ? .opacity : .opacity.combined(with: .scale(scale: 0.9)))
+                                    .transition(PanelMotion.badge(reduced: reduced))
                             }
                             Spacer(minLength: 4)
                             Button {

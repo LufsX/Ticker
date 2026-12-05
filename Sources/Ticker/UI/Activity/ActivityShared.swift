@@ -242,7 +242,7 @@ func searchFieldBar(placeholder: String, text: Binding<String>, reduced: Bool) -
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .transition(reduced ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+            .transition(PanelMotion.badge(reduced: reduced))
             .help(L("清空搜索"))
         }
     }
@@ -302,7 +302,7 @@ struct ActivityToolbarTrailing: View {
 
                 Button {
                     if !reduced {
-                        withAnimation(.easeInOut(duration: 0.45)) { spin += 360 }
+                        withAnimation(PanelMotion.spinCurve) { spin += 360 }
                     }
                     onRefresh()
                 } label: {
@@ -343,7 +343,7 @@ func userScopeFooter(text: String, paused: Bool = false, reduced: Bool) -> some 
             Spacer(minLength: 4)
             if paused {
                 StatusPill(text: L("已暂停"), color: .orange)
-                    .transition(reduced ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
+                    .transition(PanelMotion.badge(reduced: reduced))
             }
         }
         .animation(PanelMotion.quick(reduced: reduced), value: paused)
@@ -382,7 +382,7 @@ func processActionBanners(state: Binding<ProcessActionState>, detail: String,
                 }
                 .padding(10)
                 .cardSurface(radius: 9, fill: color.opacity(0.10), stroke: color.opacity(0.32))
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .transition(PanelMotion.banner(reduced: reduced))
             }
 
             if let row = cur.waitingFor {
@@ -415,9 +415,9 @@ func processActionBanners(state: Binding<ProcessActionState>, detail: String,
                 .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
-        .animation(PanelMotion.snappy(reduced: reduced), value: cur)
+        .animation(PanelMotion.standard(reduced: reduced), value: cur)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .transition(PanelMotion.banner(reduced: reduced))
     )
 }

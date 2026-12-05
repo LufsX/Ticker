@@ -127,6 +127,7 @@ struct SummaryMetricRow: View {
     let helpText: String
     let onTap: () -> Void
     @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         Button(action: onTap) {
@@ -156,7 +157,7 @@ struct SummaryMetricRow: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
             )
-            .animation(.easeOut(duration: 0.12), value: hovered)
+            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -179,6 +180,7 @@ struct CardFooterActionRow: View {
     let icon: String
     let action: () -> Void
     @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         Button(action: action) {
@@ -193,7 +195,7 @@ struct CardFooterActionRow: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(hovered ? Color.accentColor.opacity(0.9) : Color.secondary.opacity(0.55))
-                    .offset(x: hovered ? 1.5 : 0)
+                    .offset(x: hovered && !reduced ? 1.5 : 0)
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
@@ -201,7 +203,7 @@ struct CardFooterActionRow: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(hovered ? Color.accentColor.opacity(0.09) : Color.clear)
             )
-            .animation(.easeOut(duration: 0.12), value: hovered)
+            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -216,6 +218,7 @@ struct MetricCardHeader: View {
     let collapsed: Bool
     let toggle: () -> Void
     @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         Button(action: toggle) {
@@ -242,7 +245,7 @@ struct MetricCardHeader: View {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
             )
-            .animation(.easeOut(duration: 0.12), value: hovered)
+            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -346,7 +349,7 @@ struct InteractiveMetricRow: View, Equatable {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
             )
-            .animation(.easeOut(duration: 0.12), value: hovered)
+            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

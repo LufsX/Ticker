@@ -309,13 +309,7 @@ struct PortsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        let dir: CGFloat = subPage == .processes ? 1 : -1
-        let slide: AnyTransition = reduced
-            ? .opacity
-            : .asymmetric(
-                insertion: .opacity.combined(with: .offset(x: dir * 14)),
-                removal: .opacity.combined(with: .offset(x: -dir * 10))
-            )
+        let slide = PanelMotion.slide(direction: subPage == .processes ? 1 : -1, distance: 14, reduced: reduced)
         VStack(alignment: .leading, spacing: 8) {
             subPageSwitcher
                 .padding(.horizontal, 10)
@@ -334,7 +328,7 @@ struct PortsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .clipped()
-            .animation(PanelMotion.snappy(reduced: reduced), value: subPage)
+            .animation(PanelMotion.stage(reduced: reduced), value: subPage)
         }
         .padding(.vertical, 10)
     }
@@ -350,7 +344,7 @@ struct PortsView: View {
                     .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
                     .frame(width: slotWidth, height: geo.size.height)
                     .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
-                    .animation(PanelMotion.snappy(reduced: reduced), value: selectedIndex)
+                    .animation(PanelMotion.tactile(reduced: reduced), value: selectedIndex)
             }
 
             HStack(spacing: spacing) {

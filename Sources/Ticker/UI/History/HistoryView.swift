@@ -215,7 +215,7 @@ struct HistoryView: View {
             ForEach(model.windows, id: \.self) { seconds in
                 let active = model.window == seconds
                 Button {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
                         model.window = seconds
                     }
                 } label: {

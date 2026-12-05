@@ -24,6 +24,7 @@
 - Notifications now play a sound: after the first grant, Ticker asks once more if sound is still off, and falls back to the system alert tone when the system will not play it.
 - Long-window history charts no longer jitter, even when only a few dozen points span 7 or 30 days.
 - Power, voltage, and current metrics now use the correct units in the History chart.
+- Animations across the app share one rhythm, and Reduce Motion is respected everywhere.
 
 ---
 

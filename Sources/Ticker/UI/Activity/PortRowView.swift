@@ -96,14 +96,7 @@ struct PortSubView: View {
             )
             .equatable()
             .zIndex(expanded ? 2 : 0)
-            .transition(
-                reduced
-                    ? .opacity
-                    : .asymmetric(
-                        insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.05)),
-                        removal: .opacity.animation(.easeOut(duration: 0.07))
-                    )
-            )
+            .transition(.opacity)
         })
     }
 }
@@ -251,8 +244,7 @@ private struct PortRowCard: View, Equatable {
             fill: expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.88) : (hovered ? Color(nsColor: .controlBackgroundColor).opacity(0.75) : Color(nsColor: .controlBackgroundColor).opacity(0.58)),
             stroke: expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.13 : 0.08)
         )
-        .animation(PanelMotion.quick(reduced: reduced), value: hovered)
-        .animation(PanelMotion.snappy(reduced: reduced), value: expanded)
+        .animation(PanelMotion.micro(reduced: reduced), value: hovered)
         .onHover { hovered = $0 }
     }
 
