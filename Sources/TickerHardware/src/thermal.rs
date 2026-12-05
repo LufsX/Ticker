@@ -471,6 +471,32 @@ pub unsafe extern "C" fn ticker_thermal_scan_close(handle: *mut core::ffi::c_voi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::ffi::{c_char, c_void};
+
+    unsafe extern "C" {
+        fn sysctlbyname(
+            name: *const c_char,
+            oldp: *mut c_void,
+            oldlenp: *mut usize,
+            newp: *const c_void,
+            newlen: usize,
+        ) -> c_int;
+    }
+
+    fn is_virtual_machine() -> bool {
+        let mut present: c_int = 0;
+        let mut len = size_of::<c_int>();
+        let rc = unsafe {
+            sysctlbyname(
+                c"kern.hv_vmm_present".as_ptr(),
+                from_mut(&mut present).cast(),
+                &mut len,
+                null(),
+                0,
+            )
+        };
+        rc == 0 && len == size_of::<c_int>() && present != 0
+    }
 
     unsafe extern "C" fn count_sensor(
         name: *const u8,
@@ -494,6 +520,14 @@ mod tests {
             ticker_thermal_scan_close(handle);
             count
         };
+        if handle.is_null() && (!cfg!(target_arch = "aarch64") || is_virtual_machine()) {
+            // Virtualized macOS runners (such as GitHub Actions) expose no AppleVendor HID
+            // temperature sensors; verify the null-handle path degrades cleanly.
+            assert_eq!(rc, -1);
+            assert_eq!(seen, 0);
+            return;
+        }
+        assert!(!handle.is_null());
         assert!(rc >= 0);
         assert_eq!(rc, seen);
     }

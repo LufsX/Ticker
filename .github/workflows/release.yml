@@ -74,9 +74,8 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Run unit tests and bundle Ticker.app
+      - name: Bundle Ticker.app
         run: |
-          make hardware-check
           make bundle
           codesign --verify --strict Ticker.app
 

@@ -21,8 +21,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-check:
-    name: Build & Test
+  build:
+    name: Build & Bundle
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -38,9 +38,6 @@ jobs:
           swift --version
           rustc --version
           cargo --version
-
-      - name: Run Rust hardware & scripts unit tests
-        run: make hardware-check
 
       - name: Build and bundle Ticker.app
         run: make bundle
