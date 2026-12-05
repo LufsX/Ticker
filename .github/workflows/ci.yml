@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "LICENSE"
+      - ".gitignore"
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "LICENSE"
+      - ".gitignore"
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-check:
+    name: Build & Test
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Show toolchain versions
+        run: |
+          swift --version
+          rustc --version
+          cargo --version
+
+      - name: Run Rust hardware & scripts unit tests
+        run: make hardware-check
+
+      - name: Build and bundle Ticker.app
+        run: make bundle
+
+      - name: Verify code signature and CLI version
+        run: |
+          codesign --verify --strict Ticker.app
+          Ticker.app/Contents/MacOS/Ticker --version

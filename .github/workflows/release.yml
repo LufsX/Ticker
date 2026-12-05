@@ -1,0 +1,186 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "发布通道：nightly 或 release"
+        required: true
+        default: "nightly"
+        type: choice
+        options:
+          - nightly
+          - release
+      tag:
+        description: "仅当 channel=release 时使用"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Build & Publish
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine release channel
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            CHANNEL="release"
+            TAG="$REF_NAME"
+          else
+            CHANNEL="${INPUT_CHANNEL:-nightly}"
+            if [ "$CHANNEL" = "release" ]; then
+              if [ -z "$INPUT_TAG" ]; then
+                echo "::error::channel=release 时必须填写 tag"
+                exit 1
+              fi
+              TAG="$INPUT_TAG"
+            else
+              TAG="nightly"
+            fi
+          fi
+
+          PRERELEASE="false"
+          if [ "$CHANNEL" = "nightly" ] || [[ "$TAG" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run unit tests and bundle Ticker.app
+        run: |
+          make hardware-check
+          make bundle
+          codesign --verify --strict Ticker.app
+
+      - name: Package distribution archive
+        id: pkg
+        run: |
+          set -euo pipefail
+          FULL_VER="$(Ticker.app/Contents/MacOS/Ticker --version)"
+          ZIP_NAME="Ticker-${FULL_VER}-macos-arm64.zip"
+          mkdir -p dist
+          /usr/bin/ditto -c -k --keepParent --sequesterRsrc Ticker.app "dist/${ZIP_NAME}"
+          (cd dist && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          echo "full_ver=${FULL_VER}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ticker-${{ steps.pkg.outputs.full_ver }}-macos-arm64
+          path: |
+            dist/${{ steps.pkg.outputs.zip_name }}
+            dist/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          FULL_VER: ${{ steps.pkg.outputs.full_ver }}
+          ZIP_NAME: ${{ steps.pkg.outputs.zip_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          SHA256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
+
+          cat > dist/release-notes.md <<EOF
+          ### 构建信息
+
+          - **版本**：\`${FULL_VER}\`
+          - **架构**：macOS 14.0+ · Apple Silicon
+          - **提交**：\`${COMMIT_SHA:0:7}\`（${BUILD_DATE}）
+          - **SHA-256**：\`${SHA256}\`
+
+          ### 安装方法
+
+          1. 下载下方 \`${ZIP_NAME}\` 并解压，将 \`Ticker.app\` 拖入 \`/Applications\`。
+          2. 当前构建使用 **ad-hoc 签名**。首次打开如遇系统拦截，请在终端执行一次：
+             \`\`\`sh
+             xattr -dr com.apple.quarantine /Applications/Ticker.app
+             \`\`\`
+          3. 正常启动即可；支持自定义导入外部动图与宠物包，详见仓库 README。
+          EOF
+
+          if [ "$CHANNEL" = "nightly" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f nightly "${COMMIT_SHA}"
+            git push -f origin refs/tags/nightly
+
+            if gh release view nightly >/dev/null 2>&1; then
+              # 清理上一次 nightly 的旧安装包，保持附件列表整洁
+              OLD_ASSETS="$(gh release view nightly --json assets --jq '.assets[].name')"
+              for asset in $OLD_ASSETS; do
+                gh release delete-asset nightly "$asset" --yes || true
+              done
+              gh release upload nightly "dist/${ZIP_NAME}" dist/SHA256SUMS.txt --clobber
+              gh release edit nightly \
+                --title "Nightly (${FULL_VER})" \
+                --notes-file dist/release-notes.md \
+                --prerelease
+            else
+              gh release create nightly \
+                "dist/${ZIP_NAME}" dist/SHA256SUMS.txt \
+                --title "Nightly (${FULL_VER})" \
+                --notes-file dist/release-notes.md \
+                --prerelease
+            fi
+          else
+            # 正式或带后缀预发布标签（由 push tag 或 workflow_dispatch 触发）
+            if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git tag "${TAG}" "${COMMIT_SHA}"
+              git push origin "refs/tags/${TAG}"
+            fi
+
+            EXTRA_FLAGS=()
+            if [ "$PRERELEASE" = "true" ]; then
+              EXTRA_FLAGS+=(--prerelease)
+            fi
+
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release upload "${TAG}" "dist/${ZIP_NAME}" dist/SHA256SUMS.txt --clobber
+              gh release edit "${TAG}" --notes-file dist/release-notes.md ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
+            else
+              gh release create "${TAG}" \
+                "dist/${ZIP_NAME}" dist/SHA256SUMS.txt \
+                --title "Ticker ${TAG}" \
+                --notes-file dist/release-notes.md \
+                --generate-notes \
+                ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
+            fi
+          fi

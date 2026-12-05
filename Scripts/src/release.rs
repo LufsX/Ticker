@@ -71,7 +71,12 @@ pub fn run(args: &[String]) -> ExitCode {
     let res: Result<(), (String, u8)> = match mode {
         "local" => (|| {
             stage(&root, &app).map_err(|e| (e, 1))?;
-            let local_zip = out.join(format!("Ticker-{version}-local.zip"));
+            let full_ver = plist::read_strings(&app.join("Contents/Info.plist"), &["TickerFullVersion"])
+                .ok()
+                .and_then(|mut m| m.remove("TickerFullVersion"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| version.clone());
+            let local_zip = out.join(format!("Ticker-{full_ver}-local.zip"));
             zip_app(&app, &local_zip).map_err(|e| (e, 1))?;
             println!("Local ad-hoc archive only: {}", local_zip.display());
             Ok(())
