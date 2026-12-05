@@ -28,6 +28,7 @@
 - Animations across the app share one rhythm, and Reduce Motion is respected everywhere.
 - Hidden Overview cards no longer keep collecting trend data, which saves power.
 - Editing Settings redraws only the card you touched, so sliders and text fields keep up with your input.
+- Settings opens faster, and the icon library is only counted when you open it.
 
 ---
 

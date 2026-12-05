@@ -357,7 +357,7 @@ extension MenuBarRunner {
             let d = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             return (d, url)
         }
-        let entries: [LibraryEntry] = dated.sorted { $0.0 > $1.0 }.compactMap { _, url in
+        return dated.sorted { $0.0 > $1.0 }.compactMap { _, url in
             guard !Task.isCancelled else { return nil }
             return autoreleasepool {
                 let name = url.lastPathComponent
@@ -372,8 +372,6 @@ extension MenuBarRunner {
                 )
             }
         }
-        malloc_zone_pressure_relief(nil, 0)
-        return entries
     }
 
     static func deleteFromLibrary(_ storedPath: String) throws {
