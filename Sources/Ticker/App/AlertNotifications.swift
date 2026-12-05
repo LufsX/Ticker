@@ -11,7 +11,11 @@ enum AlertNotifications {
     private final class PresentationDelegate: NSObject, UNUserNotificationCenterDelegate {
         func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-            completionHandler([.banner, .sound])
+            var options: UNNotificationPresentationOptions = [.banner, .list]
+            if notification.request.content.sound != nil {
+                options.insert(.sound)
+            }
+            completionHandler(options)
         }
     }
 
@@ -20,8 +24,19 @@ enum AlertNotifications {
     @MainActor private static var checkingPermission = false
     @MainActor private static var runnerConfig: Config.Menu.Runner?
 
+    @MainActor static func installDelegate() {
+        UNUserNotificationCenter.current().delegate = presentationDelegate
+    }
+
     @MainActor static func configure(runner: Config.Menu.Runner) {
         runnerConfig = runner
+    }
+
+    private static func playFallbackSoundIfNeeded(_ event: AlertEvent, systemSoundEnabled: Bool) {
+        guard event.sound, !systemSoundEnabled else { return }
+        DispatchQueue.main.async {
+            NSSound.beep()
+        }
     }
 
     static func post(_ event: AlertEvent) {
@@ -51,7 +66,7 @@ enum AlertNotifications {
             sem.signal()
         }
 
-        func deliver() {
+        func deliver(soundEnabled: Bool) {
             let (request, tempURL) = makeRequest(for: event, runner: runner)
             lock.lock()
             tempFileToCleanup = tempURL
@@ -61,6 +76,9 @@ enum AlertNotifications {
                 if let error {
                     finish(false, error.localizedDescription)
                 } else {
+                    if event.sound && !soundEnabled {
+                        NSSound.beep()
+                    }
                     finish(true, "ok")
                 }
             }
@@ -69,13 +87,23 @@ enum AlertNotifications {
         center.getNotificationSettings { settings in
             switch settings.authorizationStatus {
             case .authorized, .provisional:
-                deliver()
+                if settings.soundSetting != .enabled {
+                    center.requestAuthorization(options: [.alert, .sound]) { _, _ in
+                        center.getNotificationSettings { refreshed in
+                            deliver(soundEnabled: refreshed.soundSetting == .enabled)
+                        }
+                    }
+                } else {
+                    deliver(soundEnabled: true)
+                }
             case .notDetermined:
                 center.requestAuthorization(options: [.alert, .sound]) { granted, error in
                     if let error {
                         finish(false, error.localizedDescription)
                     } else if granted {
-                        deliver()
+                        center.getNotificationSettings { refreshed in
+                            deliver(soundEnabled: refreshed.soundSetting == .enabled)
+                        }
                     } else {
                         finish(false, L("通知权限未开启，请在系统设置 → 通知中允许 Ticker。"))
                     }
@@ -102,12 +130,12 @@ enum AlertNotifications {
     @MainActor static func sendNow(_ event: AlertEvent) async -> (ok: Bool, message: String) {
         let center = UNUserNotificationCenter.current()
         center.delegate = presentationDelegate
-        let authorized = await requestAuthorization(center: center)
-        guard authorized else {
+        let auth = await requestAuthorization(center: center)
+        guard auth.authorized else {
             return (false, L("通知权限未开启，请在系统设置 → 通知中允许 Ticker。"))
         }
         do {
-            try await deliver(event, runner: resolvedRunnerConfig(), to: center)
+            try await deliver(event, runner: resolvedRunnerConfig(), to: center, systemSoundEnabled: auth.soundEnabled)
             return (true, "ok")
         } catch {
             return (false, error.localizedDescription)
@@ -131,16 +159,26 @@ enum AlertNotifications {
         return (false, L("发送测试通知失败：%@", res.message))
     }
 
-    @MainActor private static func requestAuthorization(center: UNUserNotificationCenter) async -> Bool {
+    @MainActor private static func requestAuthorization(center: UNUserNotificationCenter) async -> (authorized: Bool, soundEnabled: Bool) {
         do {
-            switch await center.notificationSettings().authorizationStatus {
-            case .notDetermined: return try await center.requestAuthorization(options: [.alert, .sound])
-            case .authorized, .provisional: return true
-            default: return false
+            var settings = await center.notificationSettings()
+            switch settings.authorizationStatus {
+            case .notDetermined:
+                let ok = try await center.requestAuthorization(options: [.alert, .sound])
+                settings = await center.notificationSettings()
+                return (ok, settings.soundSetting == .enabled)
+            case .authorized, .provisional:
+                if settings.soundSetting != .enabled {
+                    _ = try? await center.requestAuthorization(options: [.alert, .sound])
+                    settings = await center.notificationSettings()
+                }
+                return (true, settings.soundSetting == .enabled)
+            default:
+                return (false, false)
             }
         } catch {
             NSLog("Ticker notification authorization failed: %@", error.localizedDescription)
-            return false
+            return (false, false)
         }
     }
 
@@ -151,22 +189,23 @@ enum AlertNotifications {
         checkingPermission = true
         let center = UNUserNotificationCenter.current()
         center.delegate = presentationDelegate
-        let authorized = await requestAuthorization(center: center)
+        let auth = await requestAuthorization(center: center)
         let events = pending
         pending.removeAll()
         checkingPermission = false
-        guard authorized else { return }
+        guard auth.authorized else { return }
         let runner = resolvedRunnerConfig()
         for event in events {
-            do { try await deliver(event, runner: runner, to: center) }
+            do { try await deliver(event, runner: runner, to: center, systemSoundEnabled: auth.soundEnabled) }
             catch { NSLog("Ticker notification delivery failed: %@", error.localizedDescription) }
         }
     }
 
-    private static func deliver(_ event: AlertEvent, runner: Config.Menu.Runner, to center: UNUserNotificationCenter) async throws {
+    private static func deliver(_ event: AlertEvent, runner: Config.Menu.Runner, to center: UNUserNotificationCenter, systemSoundEnabled: Bool) async throws {
         let (request, tempURL) = await prepareRequest(for: event, runner: runner)
         defer { if let tempURL { try? FileManager.default.removeItem(at: tempURL) } }
         try await center.add(request)
+        playFallbackSoundIfNeeded(event, systemSoundEnabled: systemSoundEnabled)
     }
 
     @RunnerAssetDecoding

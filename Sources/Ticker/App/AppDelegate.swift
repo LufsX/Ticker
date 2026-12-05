@@ -92,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var observations: [(NotificationCenter, NSObjectProtocol)] = []
     private var powerSourceRunLoopSource: CFRunLoopSource?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AlertNotifications.installDelegate()
         installMainMenu()
         let item = StatusItem()
         statusItem = item
