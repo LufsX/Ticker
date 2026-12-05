@@ -31,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.sampler.setPage(page, activity: panel.shell.activitySubPage)
                 switch page {
                 case .metrics:
-                    let keys = panel.metrics.activeTrendKeys(for: panel.shell.cards)
+                    let keys = panel.metrics.activeTrendKeys(for: panel.shell.cards, hiddenMetrics: panel.shell.hiddenMetrics)
                     panel.metrics.snapshot = self.sampler.store.snapshot(trendKeys: keys)
                 case .history:
                     self.refreshHistory(in: panel)

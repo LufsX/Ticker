@@ -25,6 +25,7 @@
 - Long-window history charts no longer jitter, even when only a few dozen points span 7 or 30 days.
 - Power, voltage, and current metrics now use the correct units in the History chart.
 - Animations across the app share one rhythm, and Reduce Motion is respected everywhere.
+- Hidden Overview cards no longer keep collecting trend data, which saves power.
 
 ---
 
