@@ -8,5 +8,7 @@ Ticker.app.zip
 bench-*.txt
 
 .vscode/
+AGENTS.md
+/private/
 /Sources/TickerHardware/target/
 /Scripts/target/
