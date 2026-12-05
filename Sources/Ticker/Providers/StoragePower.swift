@@ -80,6 +80,8 @@ struct StoragePowerProvider {
 
     init() {}
 
+    var hasBattery: Bool { (services?.battery ?? 0) != 0 }
+
     mutating func resetDelta() {
         previous.removeAll(keepingCapacity: true)
         lastSample = nil

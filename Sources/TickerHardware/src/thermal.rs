@@ -10,6 +10,8 @@ const SMC_SELECTOR: u32 = 2;
 const SMC_READ_KEY: u8 = 5;
 const SMC_KEY_INFO: u8 = 9;
 const SMC_UI8: u32 = u32::from_be_bytes(*b"ui8 ");
+const SMC_UI16: u32 = u32::from_be_bytes(*b"ui16");
+const SMC_SI16: u32 = u32::from_be_bytes(*b"si16");
 const SMC_FPE2: u32 = u32::from_be_bytes(*b"fpe2");
 const SMC_FLOAT: u32 = u32::from_be_bytes(*b"flt ");
 
@@ -283,10 +285,12 @@ impl SmcConnection {
         let [a, b, c, d, ..] = reply.bytes;
         match (key.info.data_type, key.info.size) {
             (SMC_UI8, 1) => f64::from(a),
+            (SMC_UI16, 2) => f64::from(u16::from_le_bytes([a, b])),
+            (SMC_SI16, 2) => f64::from(i16::from_le_bytes([a, b])),
             (SMC_FPE2, 2) => f64::from(u16::from_be_bytes([a, b])) * 0.25,
             (SMC_FLOAT, 4) => {
                 let value = f32::from_ne_bytes([a, b, c, d]);
-                if value.is_finite() && value >= 0.0 {
+                if value.is_finite() {
                     f64::from(value)
                 } else {
                     f64::NAN
@@ -304,15 +308,13 @@ impl Drop for SmcConnection {
     }
 }
 
-struct Fans {
-    smc: SmcConnection,
+struct FanKeys {
     count: c_int,
     keys: [FanKey; 4],
 }
 
-impl Fans {
-    fn open() -> Option<Self> {
-        let smc = SmcConnection::open()?;
+impl FanKeys {
+    fn open(smc: &SmcConnection) -> Option<Self> {
         let num = smc.lookup_key(*b"FNum");
         if num.key == 0 || num.info.data_type != SMC_UI8 {
             return None;
@@ -329,21 +331,115 @@ impl Fans {
                 smc.lookup_key(*b"F0Mx"),
                 smc.lookup_key(*b"F0Tg"),
             ],
-            smc,
         })
+    }
+}
+
+struct PowerKeys {
+    system_load: FanKey,
+    input_power: FanKey,
+    input_voltage: FanKey,
+    input_current: FanKey,
+    batt_voltage: FanKey,
+    batt_current: FanKey,
+    batt_temps: [FanKey; 3],
+}
+
+const POWER_FLAG_CORE: u32 = 1 << 0;
+const POWER_FLAG_INPUT: u32 = 1 << 1;
+const POWER_FLAG_TEMP: u32 = 1 << 2;
+const POWER_FLAG_ALL: u32 = POWER_FLAG_CORE | POWER_FLAG_INPUT | POWER_FLAG_TEMP;
+
+impl PowerKeys {
+    fn open(smc: &SmcConnection) -> Self {
+        Self {
+            system_load: smc.lookup_key(*b"PSTR"),
+            input_power: smc.lookup_key(*b"PDTR"),
+            input_voltage: smc.lookup_key(*b"VD0R"),
+            input_current: smc.lookup_key(*b"ID0R"),
+            batt_voltage: smc.lookup_key(*b"B0AV"),
+            batt_current: smc.lookup_key(*b"B0AC"),
+            batt_temps: [
+                smc.lookup_key(*b"TB0T"),
+                smc.lookup_key(*b"TB1T"),
+                smc.lookup_key(*b"TB2T"),
+            ],
+        }
+    }
+
+    fn read(&self, smc: &SmcConnection, flags: u32, out: &mut [f64; 6]) -> c_int {
+        let mask = if flags == 0 { POWER_FLAG_ALL } else { flags };
+        let mut count = 0;
+        if (mask & POWER_FLAG_CORE) != 0 {
+            let load = smc.read_key(self.system_load);
+            if load.is_finite() && (0.0..=500.0).contains(&load) {
+                out[0] = load;
+                count += 1;
+            }
+            let mv = smc.read_key(self.batt_voltage);
+            let ma = smc.read_key(self.batt_current);
+            if mv.is_finite()
+                && ma.is_finite()
+                && (5_000.0..=25_000.0).contains(&mv)
+                && (-15_000.0..=15_000.0).contains(&ma)
+            {
+                out[1] = (mv * ma) / 1_000_000.0;
+                count += 1;
+            }
+        }
+        if (mask & POWER_FLAG_INPUT) != 0 {
+            let pin = smc.read_key(self.input_power);
+            if pin.is_finite() && (0.0..=500.0).contains(&pin) {
+                out[2] = pin;
+                count += 1;
+            }
+            let vin = smc.read_key(self.input_voltage);
+            if vin.is_finite() && (0.0..=100.0).contains(&vin) {
+                out[3] = vin;
+                count += 1;
+            }
+            let iin = smc.read_key(self.input_current);
+            if iin.is_finite() && (0.0..=50.0).contains(&iin) {
+                out[4] = iin;
+                count += 1;
+            }
+        }
+        if (mask & POWER_FLAG_TEMP) != 0 {
+            let mut tsum = 0.0;
+            let mut tcnt = 0u32;
+            for key in self.batt_temps {
+                let t = smc.read_key(key);
+                if t.is_finite() && (0.0..=100.0).contains(&t) {
+                    tsum += t;
+                    tcnt += 1;
+                }
+            }
+            if tcnt > 0 {
+                out[5] = tsum / f64::from(tcnt);
+                count += 1;
+            }
+        }
+        count
     }
 }
 
 pub struct TickerThermal {
     sensors: Option<Sensors>,
-    fans: Option<Fans>,
+    smc: Option<SmcConnection>,
+    fans: Option<FanKeys>,
+    power: Option<PowerKeys>,
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ticker_thermal_create() -> *mut TickerThermal {
+    let smc = SmcConnection::open();
+    let fans = smc.as_ref().and_then(FanKeys::open);
+    let power = smc.as_ref().map(PowerKeys::open);
     into_handle(TickerThermal {
         sensors: Sensors::open(),
-        fans: Fans::open(),
+        smc,
+        fans,
+        power,
     })
 }
 
@@ -357,10 +453,11 @@ pub unsafe extern "C" fn ticker_thermal_read(handle: *mut TickerThermal, out: *m
         if let Some(sensors) = &handle.sensors {
             sensors.temperatures(&mut values);
         }
-        if let Some(fans) = &handle.fans {
+        if let (Some(smc), Some(fans)) = (&handle.smc, &handle.fans) {
             fan_count = fans.count;
             for i in 0..4 {
-                values[4 + i] = fans.smc.read_key(fans.keys[i]);
+                let v = smc.read_key(fans.keys[i]);
+                values[4 + i] = if v.is_finite() && v >= 0.0 { v } else { f64::NAN };
             }
         }
     }
@@ -368,6 +465,29 @@ pub unsafe extern "C" fn ticker_thermal_read(handle: *mut TickerThermal, out: *m
         unsafe { slice::from_raw_parts_mut(out, 8).copy_from_slice(&values) };
     }
     fan_count
+}
+
+/// Writes real-time AppleSMC power/battery telemetry
+/// `[system_load_w, battery_watt, input_power_w, input_voltage_v, input_current_a, battery_temp_c]`
+/// to `out[0..6]` according to `flags` (`0` = all groups; `1` = core load/watt, `2` = DC-in, `4` = battery temp)
+/// and returns the number of valid readings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_power_read(
+    handle: *mut TickerThermal,
+    flags: u32,
+    out: *mut f64,
+) -> c_int {
+    let mut values = [f64::NAN; 6];
+    let mut count = 0;
+    if let Some(handle) = unsafe { handle.as_ref() }
+        && let (Some(smc), Some(power)) = (&handle.smc, &handle.power)
+    {
+        count = power.read(smc, flags, &mut values);
+    }
+    if !out.is_null() {
+        unsafe { slice::from_raw_parts_mut(out, 6).copy_from_slice(&values) };
+    }
+    count
 }
 
 #[unsafe(no_mangle)]
@@ -530,5 +650,32 @@ mod tests {
         assert!(!handle.is_null());
         assert!(rc >= 0);
         assert_eq!(rc, seen);
+    }
+
+    #[test]
+    fn power_read_succeeds_on_host() {
+        let handle = ticker_thermal_create();
+        assert!(!handle.is_null());
+        let mut out = [f64::NAN; 6];
+        let mut core_out = [f64::NAN; 6];
+        let (count, core_count) = unsafe {
+            let n = ticker_power_read(handle, 0, out.as_mut_ptr());
+            let cn = ticker_power_read(handle, POWER_FLAG_CORE, core_out.as_mut_ptr());
+            ticker_thermal_destroy(handle);
+            (n, cn)
+        };
+        if !cfg!(target_arch = "aarch64") || is_virtual_machine() {
+            assert!(count >= 0);
+            assert!(core_count >= 0);
+            return;
+        }
+        assert!(count > 0, "expected AppleSMC power keys on Apple Silicon host");
+        let finite = out.iter().filter(|v| v.is_finite()).count() as c_int;
+        assert_eq!(count, finite);
+        assert!(core_count > 0 && core_count <= 2);
+        assert!(core_out[2..].iter().all(|v| v.is_nan()));
+        if out[0].is_finite() {
+            assert!((0.0..=500.0).contains(&out[0]));
+        }
     }
 }

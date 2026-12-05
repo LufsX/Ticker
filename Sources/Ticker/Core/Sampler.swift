@@ -15,11 +15,15 @@ final class MetricProviders {
         hardware.reset()
     }
 
-    func sample(at now: Double, cadence: Double = 1) -> [String: Double] {
+    func invalidateStorage() {
+        hardware.invalidateStorage()
+    }
+
+    func sample(at now: Double, cadence: Double = 1, fastPower: Bool = true, fastThermal: Bool = true) -> [String: Double] {
         var values = [String: Double](minimumCapacity: lastCount)
         cpu.sample(into: &values)
         memory.sample(into: &values)
-        hardware.sample(into: &values, at: now, cadence: cadence)
+        hardware.sample(into: &values, at: now, cadence: cadence, fastPower: fastPower, fastThermal: fastThermal)
         network.sample(into: &values)
         lastCount = values.count
         return values
@@ -96,6 +100,8 @@ final class Sampler {
     private var idle = false
     private var rules = Rules()
     private var trendKeys: [String] = []
+    private var configNeedsFastPower = false
+    private var configNeedsFastThermal = false
     private var runnerConfig = Config.Menu.Runner()
     private var runnerStateEvaluator = RunnerStateEvaluator()
     private var resolvedRunner = ResolvedRunner.base(from: Config.Menu.Runner())
@@ -304,8 +310,15 @@ final class Sampler {
         queue.async {
             let previous = self.onBattery
             self.refreshPowerSource(now: self.monotonicNow())
-            if self.onBattery != previous || self.isScreenInactive {
+            let changedSource = self.onBattery != previous
+            if changedSource { self.providers.invalidateStorage() }
+            if changedSource || self.isScreenInactive {
                 self.syncPauseState()
+            }
+            // IOPS also reports ordinary updates while the power source stays the same.
+            if changedSource && !self.effectivelyPaused {
+                self.lastTick = -.infinity
+                self.timer.schedule(deadline: .now())
             }
         }
     }
@@ -356,6 +369,29 @@ final class Sampler {
         trendKeys = Array(Set(config.menubar.items.compactMap { item in
             item.resolvedGraph == .sparkline || item.displayTemplate.contains("{min}") || item.displayTemplate.contains("{max}") ? item.metric : nil
         }))
+        var needsPower = false
+        var needsThermal = false
+        let inspectKey: (String?) -> Void = { key in
+            guard let key else { return }
+            if key == "battery.watt" || key == "battery.systemLoad"
+                || key.hasPrefix("battery.input") {
+                needsPower = true
+            }
+            if key == "battery.temp" || key.hasPrefix("temp.") || key.hasPrefix("fan.") {
+                needsThermal = true
+            }
+        }
+        for item in config.menubar.items { inspectKey(item.metric) }
+        for alert in config.alerts { inspectKey(alert.metric) }
+        if runner.enabled {
+            inspectKey(runner.metric)
+            for state in runner.states ?? [] where state.isEnabled {
+                inspectKey(state.metric)
+                inspectKey(state.speedMetric)
+            }
+        }
+        configNeedsFastPower = needsPower
+        configNeedsFastThermal = needsThermal
         store.configureHistory(windows: config.panel.curveWindow)
         DispatchQueue.main.async { self.onConfig?(config, issue) }
     }
@@ -425,7 +461,13 @@ final class Sampler {
                 return
             }
         }
-        let values = providers.sample(at: now, cadence: interval)
+        let fastPower = panelOpen || settingsOpen
+            || (historyOpen && historyMetric.hasPrefix("battery."))
+            || configNeedsFastPower
+        let fastThermal = panelOpen || settingsOpen
+            || (historyOpen && (historyMetric == "battery.temp" || historyMetric.hasPrefix("temp.") || historyMetric.hasPrefix("fan.")))
+            || configNeedsFastThermal
+        let values = providers.sample(at: now, cadence: interval, fastPower: fastPower, fastThermal: fastThermal)
         let screenInactive = isScreenInactive
         store.record(values, at: now, segment: segment)
         if persistHistory {
