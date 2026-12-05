@@ -821,5 +821,10 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 %@ 解析失败：%@	%@ 解析失敗：%@	Failed to parse %1$@: %2$@
 手动状态	手動狀態	Manual States
 关于 Ticker	關於 Ticker	About Ticker
-原生轻量 macOS 菜单栏系统监视器 · 零第三方依赖	原生輕量 macOS 選單列系統監視器 · 零第三方相依	Native lightweight macOS menu bar monitor · Zero dependencies
+原生轻量 macOS 菜单栏系统监视器	原生輕量 macOS 選單列系統監視器	Native lightweight macOS menu bar monitor
 复制版本号	複製版本號	Copy Version
+预览全部	預覽全部	Preview All
+停止预览	停止預覽	Stop Preview
+同时播放状态规则与素材库中的全部动画	同時播放狀態規則與素材庫中的全部動畫	Animate all states and library assets together
+复制 ID	複製 ID	Copy ID
+复制图标 ID（%@），可用于命令行 --icon 参数	複製圖示 ID（%@），可用於命令列 --icon 參數	Copy icon ID (%@) for CLI --icon flag

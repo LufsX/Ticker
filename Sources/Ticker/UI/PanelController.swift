@@ -51,6 +51,7 @@ enum PanelPage: String, CaseIterable, Identifiable {
 @MainActor @Observable
 final class PreviewSampleModel {
     var frame: (values: [String: Double], trends: [String: [MetricPoint]]) = ([:], [:])
+    var previewAllAnimations = false
     let runnerFrame = CurrentValueSubject<Int, Never>(0)
     @ObservationIgnored var setRunnerPreview: ((RunnerPreviewPlayback?, ObjectIdentifier, Bool, @escaping (Int) -> Void) -> Void)?
 }
@@ -92,6 +93,7 @@ private struct PanelShellView: View {
     let previewSamples: PreviewSampleModel
     let onSelectPage: (PanelPage, Bool) -> Void
     let onSelectActivitySubPage: (ActivitySubPage) -> Void
+    let onReleaseActivitySubPage: (ActivitySubPage) -> Void
     let onOpenProcesses: (ProcessSort) -> Void
     let onOpenHistoryMetric: (String) -> Void
     let onReturnFromHistory: () -> Void
@@ -245,7 +247,8 @@ private struct PanelShellView: View {
                 model: ports,
                 processes: processes,
                 subPage: shell.activitySubPage,
-                onSelectSubPage: onSelectActivitySubPage
+                onSelectSubPage: onSelectActivitySubPage,
+                onReleaseSubPage: onReleaseActivitySubPage
             ))
         case .history:
             return AnyView(HistoryView(
@@ -554,6 +557,9 @@ final class PanelController: NSObject, NSPopoverDelegate {
             onSelectActivitySubPage: { [weak self] subPage in
                 self?.selectActivitySubPage(subPage)
             },
+            onReleaseActivitySubPage: { [weak self] subPage in
+                self?.releaseActivitySubPage(subPage)
+            },
             onOpenProcesses: { [weak self] sort in
                 self?.openProcesses(sort: sort)
             },
@@ -632,10 +638,19 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     func selectActivitySubPage(_ subPage: ActivitySubPage) {
-        guard shell.activitySubPage != subPage else { return }
+        let previous = shell.activitySubPage
+        guard previous != subPage else { return }
         shell.activitySubPage = subPage
-        if showing(.ports) { onActivitySubPage?(subPage) }
-        if subPage == .ports { processes.close() } else { ports.close() }
+        if showing(.ports) {
+            onActivitySubPage?(subPage)
+        } else {
+            releaseActivitySubPage(previous)
+        }
+    }
+
+    private func releaseActivitySubPage(_ subPage: ActivitySubPage) {
+        guard shell.activitySubPage != subPage || !showing(.ports) else { return }
+        if subPage == .ports { ports.close() } else { processes.close() }
     }
 
     func openProcesses(sort: ProcessSort) {

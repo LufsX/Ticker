@@ -510,6 +510,52 @@ struct ActionButton: View {
     }
 }
 
+struct CopyActionButton: View {
+    let title: String
+    var copiedTitle: String = L("已复制")
+    var icon: String = "doc.on.doc"
+    var mini: Bool = false
+    let text: () -> String
+
+    @State private var copied = false
+    @State private var resetTask: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: some View {
+        Button(action: performCopy) {
+            HStack(spacing: mini ? 3.5 : 4.5) {
+                Image(systemName: copied ? "checkmark" : icon)
+                    .foregroundStyle(copied ? Color.green : Color.primary)
+                    .contentTransition(.symbolEffect(.replace))
+                Text(copied ? copiedTitle : title)
+                    .contentTransition(.numericText())
+            }
+        }
+        .buttonStyle(TickerButtonStyle(mini: mini))
+        .animation(PanelMotion.quick(reduced: reduced), value: copied)
+        .onDisappear { resetTask?.cancel() }
+    }
+
+    @inline(never)
+    private func performCopy() {
+        let value = text()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        withAnimation(PanelMotion.quick(reduced: reduced)) {
+            copied = true
+        }
+        resetTask?.cancel()
+        resetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                copied = false
+            }
+        }
+    }
+}
+
 struct StatusPill: View {
     let text: String
     var color: Color = .secondary

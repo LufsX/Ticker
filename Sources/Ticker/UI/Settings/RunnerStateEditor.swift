@@ -305,7 +305,9 @@ extension RunnerSettingsSection {
                     .help(L("拖拽调整优先级"))
 
                 iconBadge(style: effStyle, path: effPath, animation: effAnim,
-                          template: row["template"] as? Bool, playing: expanded || isPreviewing)
+                          template: row["template"] as? Bool,
+                          playing: (previewAllAnimations && tab == .states) || expanded || isPreviewing,
+                          batchPreview: !expanded && !isPreviewing)
 
                 Button {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) {

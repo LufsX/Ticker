@@ -89,6 +89,24 @@ extension MenuBarRunner {
         kCGImageSourceShouldCache: false
     ] as CFDictionary
 
+    /// Notification badges are 256 px. Keep extra resolution for compositing
+    /// without allocating a full bitmap for large continuous-tone photos.
+    static func notificationFrame(at url: URL, preservePixels: Bool = false) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, uncachedSourceOptions) else { return nil }
+        let limit = 512
+        if !preservePixels, let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           max(properties[kCGImagePropertyPixelWidth] as? Int ?? 0,
+               properties[kCGImagePropertyPixelHeight] as? Int ?? 0) > limit {
+            let options = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: limit,
+                kCGImageSourceShouldCacheImmediately: true
+            ] as CFDictionary
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options)
+        }
+        return CGImageSourceCreateImageAtIndex(source, 0, uncachedSourceOptions)
+    }
+
     @inline(never)
     static func logicalWidth(forAspect aspect: CGFloat) -> CGFloat {
         min(maxCustomWidthPt, max(minCustomWidthPt, (customHeight * aspect).rounded()))
@@ -194,7 +212,9 @@ extension MenuBarRunner {
         }
         cacheLock.unlock()
 
-        let loaded = decodeAsset(at: url, animation: animKey.isEmpty ? nil : animKey, thumbnailOnly: thumbnailOnly)
+        let loaded: CustomAsset? = autoreleasepool {
+            decodeAsset(at: url, animation: animKey.isEmpty ? nil : animKey, thumbnailOnly: thumbnailOnly)
+        }
         guard !Task.isCancelled else { return nil }
         cacheLock.lock()
         defer { cacheLock.unlock() }
@@ -229,11 +249,19 @@ extension MenuBarRunner {
     }
 
     @RunnerAssetDecoding
-    static func loadForBadge(path: String, animation: String?, thumbnailOnly: Bool) -> CustomAsset? {
+    static func loadForBadge(path: String, animation: String?, thumbnailOnly: Bool, maximumSpriteWidth: Int?) -> CustomAsset? {
         guard !Task.isCancelled else { return nil }
-        return autoreleasepool {
-            loadCustom(path: path, animation: animation, thumbnailOnly: thumbnailOnly)
+        let asset: CustomAsset? = autoreleasepool {
+            if let maximumSpriteWidth, let url = resolveCustomURL(path),
+               let asset = PetPack.decodeAnimation(at: url, animation: animation, maximumSpriteWidth: maximumSpriteWidth) {
+                return asset
+            }
+            return loadCustom(path: path, animation: animation, thumbnailOnly: thumbnailOnly)
         }
+        if maximumSpriteWidth != nil, (asset?.frames.count ?? 0) > 1 {
+            malloc_zone_pressure_relief(nil, 0)
+        }
+        return asset
     }
 
     struct LibraryEntry: Identifiable {
@@ -244,6 +272,23 @@ extension MenuBarRunner {
         let isPetPack: Bool
         let animationCount: Int
         let thumb: CGImage
+
+        /// Stable CLI identifier accepted by `--notify --icon <id>`.
+        var cliID: String { MenuBarRunner.cliID(forPath: storedPath) }
+    }
+
+    static func cliID(forPath path: String) -> String {
+        let url = URL(fileURLWithPath: path)
+        return url.pathExtension.isEmpty ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
+    }
+
+    static func sortedRunnerURLs() -> [URL] {
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: runnersDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        return sortURLsByName(urls)
     }
 
     private static func sortURLsByName(_ urls: [URL]) -> [URL] {

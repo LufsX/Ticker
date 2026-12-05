@@ -100,67 +100,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.onSettings = { [weak self] in self?.open(.settings) }
         item.onOpen = { [weak self] button, byKeyboard in self?.showPanel(button, byKeyboard: byKeyboard) }
         item.onToggleRunner = { [weak self] in
-            self?.quickMutateConfig { document in
-                var menu = document["menubar"] as? [String: Any] ?? [:]
-                var runner = menu["runner"] as? [String: Any] ?? [:]
-                runner["enabled"] = !(runner["enabled"] as? Bool ?? false)
-                menu["runner"] = runner
-                document["menubar"] = menu
-            }
+            self?.quickMutateConfig { _ = ConfigFile.mutateRunnerEnabled(nil, in: &$0) }
         }
         item.onSelectRunnerState = { [weak self] stateName in
-            self?.quickMutateConfig { document in
-                var menu = document["menubar"] as? [String: Any] ?? [:]
-                var runner = menu["runner"] as? [String: Any] ?? [:]
-                if let stateName, !stateName.isEmpty {
-                    runner["activeState"] = stateName
-                } else {
-                    runner.removeValue(forKey: "activeState")
-                }
-                menu["runner"] = runner
-                document["menubar"] = menu
-            }
+            self?.quickMutateConfig { _ = ConfigFile.mutateRunnerActiveState(stateName, in: &$0) }
         }
         item.onSelectTheme = { [weak self] theme in
             self?.quickMutateConfig { $0["theme"] = theme }
         }
         item.onSelectPreset = { [weak self] preset in
-            self?.quickMutateConfig { document in
-                var menu = document["menubar"] as? [String: Any] ?? [:]
-                let layout = preset.makeMenu()
-                var font = menu["font"] as? [String: Any] ?? [:]
-                font["name"] = layout.font.name
-                font["size"] = layout.font.size
-                font["weight"] = layout.font.weight
-                menu["font"] = font
-                menu["layout"] = layout.layout
-                menu["separator"] = layout.separator
-                menu["leftPadding"] = layout.leftPadding
-                menu["rightPadding"] = layout.rightPadding
-                menu["itemSpacing"] = layout.itemSpacing
-                menu["items"] = try ConfigFile.jsonObject(from: layout.items)
-                document["menubar"] = menu
-            }
+            self?.quickMutateConfig { try ConfigFile.applyBuiltinMenuPreset(preset, in: &$0) }
         }
         item.onSelectSavedPreset = { [weak self] name in
             guard let self, let saved = self.config.menubar.presets?.first(where: { $0.name == name }) else { return }
-            self.quickMutateConfig { document in
-                var menu = document["menubar"] as? [String: Any] ?? [:]
-                menu["layout"] = saved.layout
-                menu["font"] = try ConfigFile.jsonObject(from: saved.font)
-                menu["separator"] = saved.separator
-                menu["leftPadding"] = saved.leftPadding
-                menu["rightPadding"] = saved.rightPadding
-                menu["itemSpacing"] = saved.itemSpacing
-                if let hideWhenIdle = saved.hideWhenIdle {
-                    menu["hideWhenIdle"] = hideWhenIdle
-                }
-                menu["items"] = try ConfigFile.jsonObject(from: saved.items)
-                if let runner = saved.runner {
-                    menu["runner"] = try ConfigFile.jsonObject(from: runner)
-                }
-                document["menubar"] = menu
-            }
+            self.quickMutateConfig { try ConfigFile.applySavedMenuPreset(saved, in: &$0) }
         }
         sampler.onPorts = { [weak self] rows, forced in
             guard let panel = self?.panel, panel.showing(.ports), panel.shell.activitySubPage == .ports else { return }
@@ -185,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // wallpaper behind the menu bar; apply Ticker's theme directly to popover & context menu.
             if NSApp.appearance != nil { NSApp.appearance = nil }
             item.configure(config.menubar, theme: config.theme)
+            AlertNotifications.configure(runner: config.menubar.runner)
             self.panel?.configure(config, issue: self.issue)
         }
         sampler.onRunnerFrame = { frame in
@@ -215,6 +169,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.panel?.refreshSystemTheme()
             }
         }))
+        observations.append((distributed, distributed.addObserver(forName: AlertNotifications.cliNotifyName, object: nil, queue: .main) { note in
+            guard let info = note.userInfo else { return }
+            let title = (info["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let body = (info["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let subtitle = (info["subtitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !title.isEmpty || !body.isEmpty else { return }
+            let sound = (info["sound"] as? Bool) ?? true
+            let action = (info["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let icon = (info["icon"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let attachIcon = (info["attachIcon"] as? Bool) ?? true
+            AlertNotifications.post(AlertEvent(
+                title: title.isEmpty ? "Ticker" : title,
+                body: body,
+                subtitle: subtitle,
+                sound: sound,
+                action: (action?.isEmpty == false) ? action : nil,
+                icon: (icon?.isEmpty == false) ? icon : nil,
+                attachIcon: attachIcon
+            ))
+        }))
+        observations.append((distributed, distributed.addObserver(forName: CLI.openPanelNotification, object: nil, queue: .main) { [weak self] note in
+            let target = ((note.userInfo?["page"] as? String) ?? "").lowercased()
+            MainActor.assumeIsolated {
+                switch target {
+                case "ports": self?.openActivity(.ports)
+                case "processes": self?.openActivity(.processes)
+                case "history": self?.open(.history)
+                case "settings": self?.open(.settings)
+                default: self?.open(.metrics)
+                }
+            }
+        }))
         let powerCtx = Unmanaged.passUnretained(self).toOpaque()
         if let src = IOPSNotificationCreateRunLoopSource({ ctx in
             guard let ctx else { return }
@@ -234,13 +220,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { item.openPanel() }
         }
     }
+    @inline(never)
     @MainActor private func quickMutateConfig(_ mutate: (inout [String: Any]) throws -> Void) {
         do {
-            let baseline = try ConfigFile.contents()
-            var next = try ConfigFile.rawDocument(try baseline ?? ConfigFile.defaults())
-            try mutate(&next)
-            let data = try JSONSerialization.data(withJSONObject: next, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-            do { try ConfigFile.save(data, replacing: baseline) }
+            do { try ConfigFile.updateDocument(mutate) }
             catch let displaced as ConfigFile.Displaced {
                 NSLog("Ticker: %@", displaced.localizedDescription)
             }

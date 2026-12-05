@@ -246,29 +246,39 @@ struct AsyncRunnerIconBadge: View {
     let template: Bool?
     let playing: Bool
     let frameUpdates: CurrentValueSubject<Int, Never>
+    var fallbackImage: CGImage? = nil
+    var badgeWidth: CGFloat = 26
+    var badgeHeight: CGFloat = 22
+    var showBackground: Bool = true
+    var batchPreview = false
 
     private struct Request: Equatable {
         let path: String
         let animation: String?
         let thumbnailOnly: Bool
+        let maximumSpriteWidth: Int?
     }
 
     @State private var loaded: (request: Request, image: CGImage, monochrome: Bool, frames: [CGImage])?
+    @State private var inViewport = false
 
-    private var request: Request? {
+    private func request(playing: Bool) -> Request? {
         guard style == RunnerStyle.custom.rawValue, let path, !path.isEmpty else { return nil }
-        return Request(path: path, animation: animation, thumbnailOnly: !playing)
+        if !playing, fallbackImage != nil { return nil }
+        return Request(path: path, animation: animation, thumbnailOnly: !playing,
+                       maximumSpriteWidth: playing && batchPreview ? Int((badgeWidth - 2) * 2) : nil)
     }
 
     var body: some View {
-        let request = self.request
+        let playing = playing && inViewport
+        let request = request(playing: playing)
         let current = loaded?.request == request ? loaded : nil
         let cached = current == nil ? request.flatMap {
             MenuBarRunner.cachedCustom(path: $0.path, animation: $0.animation, thumbnailOnly: $0.thumbnailOnly)
                 ?? (playing ? MenuBarRunner.cachedCustom(path: $0.path, animation: $0.animation, thumbnailOnly: true) : nil)
         } : nil
         Group {
-            if let first = current?.image ?? cached?.frames.first {
+            if let first = current?.image ?? cached?.frames.first ?? fallbackImage {
                 let frames = playing ? (current?.frames ?? cached?.frames ?? []) : []
                 RunnerAssetThumb(
                     image: first,
@@ -288,15 +298,30 @@ struct AsyncRunnerIconBadge: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(width: 26, height: 22)
-        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .frame(width: badgeWidth, height: badgeHeight)
+        .background {
+            if showBackground {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(0.055))
+            }
+        }
+        .onGeometryChange(for: Bool.self) { geometry in
+            guard let viewport = geometry.bounds(of: .scrollView) else { return true }
+            return viewport.intersects(CGRect(origin: .zero, size: geometry.size))
+        } action: { visible in
+            inViewport = visible
+        }
         .task(id: request, priority: .utility) {
             guard let request else {
                 loaded = nil
                 return
             }
+            if !request.thumbnailOnly || loaded?.request != request {
+                loaded?.frames = []
+            }
             let asset = await MenuBarRunner.loadForBadge(
-                path: request.path, animation: request.animation, thumbnailOnly: request.thumbnailOnly
+                path: request.path, animation: request.animation, thumbnailOnly: request.thumbnailOnly,
+                maximumSpriteWidth: request.maximumSpriteWidth
             )
             guard !Task.isCancelled else { return }
             if let asset, let first = asset.frames.first {
@@ -442,7 +467,7 @@ struct RunnerAssetThumb: NSViewRepresentable {
         guard view.frameUpdates !== frameUpdates else { return }
         view.frameUpdates = frameUpdates
         view.subscription = frameUpdates?.sink { [weak view] index in
-            guard let view, view.window != nil else { return }
+            guard let view, view.window != nil, !view.visibleRect.isEmpty else { return }
             if let builtin = view.builtinStyle {
                 view.showBuiltin(frame: index % max(1, builtin.builtinFrameCount))
             } else if !view.frames.isEmpty {

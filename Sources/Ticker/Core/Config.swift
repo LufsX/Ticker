@@ -346,6 +346,18 @@ final class ConfigFile {
         return object
     }
 
+    @inline(never)
+    static func updateDocument(_ mutate: (inout [String: Any]) throws -> Void) throws {
+        let baseline = try contents()
+        var document = try rawDocument(try baseline ?? defaults())
+        try mutate(&document)
+        let data = try JSONSerialization.data(
+            withJSONObject: document,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        )
+        try save(data, replacing: baseline)
+    }
+
     static func document(_ data: Data, migratingLegacyValues: Bool = true) throws -> [String: Any] {
         func merged(_ base: [String: Any], _ overrides: [String: Any], path: String = "") -> [String: Any] {
             var result = base
@@ -639,6 +651,69 @@ final class ConfigFile {
             } catch { writeError = error }
         }
         if let error = writeError ?? coordinationError { throw error }
+    }
+
+    @inline(never)
+    @discardableResult
+    static func mutateRunnerEnabled(_ target: Bool?, in document: inout [String: Any]) -> Bool {
+        var menu = document["menubar"] as? [String: Any] ?? [:]
+        var runner = menu["runner"] as? [String: Any] ?? [:]
+        let next = target ?? !(runner["enabled"] as? Bool ?? false)
+        runner["enabled"] = next
+        menu["runner"] = runner
+        document["menubar"] = menu
+        return next
+    }
+
+    @inline(never)
+    @discardableResult
+    static func mutateRunnerActiveState(_ rawState: String?, in document: inout [String: Any]) -> String {
+        var menu = document["menubar"] as? [String: Any] ?? [:]
+        var runner = menu["runner"] as? [String: Any] ?? [:]
+        let trimmed = rawState?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty || trimmed.lowercased() == "auto" {
+            runner.removeValue(forKey: "activeState")
+            menu["runner"] = runner
+            document["menubar"] = menu
+            return "auto"
+        }
+        runner["activeState"] = trimmed
+        menu["runner"] = runner
+        document["menubar"] = menu
+        return trimmed
+    }
+
+    @inline(never)
+    static func applyBuiltinMenuPreset(_ preset: MenuBarPreset, in document: inout [String: Any]) throws {
+        var menu = document["menubar"] as? [String: Any] ?? [:]
+        let layout = preset.makeMenu()
+        var font = menu["font"] as? [String: Any] ?? [:]
+        font["name"] = layout.font.name
+        font["size"] = layout.font.size
+        font["weight"] = layout.font.weight
+        menu["font"] = font
+        menu["layout"] = layout.layout
+        menu["separator"] = layout.separator
+        menu["leftPadding"] = layout.leftPadding
+        menu["rightPadding"] = layout.rightPadding
+        menu["itemSpacing"] = layout.itemSpacing
+        menu["items"] = try jsonObject(from: layout.items)
+        document["menubar"] = menu
+    }
+
+    @inline(never)
+    static func applySavedMenuPreset(_ saved: Config.Menu.SavedPreset, in document: inout [String: Any]) throws {
+        var menu = document["menubar"] as? [String: Any] ?? [:]
+        menu["layout"] = saved.layout
+        menu["font"] = try jsonObject(from: saved.font)
+        menu["separator"] = saved.separator
+        menu["leftPadding"] = saved.leftPadding
+        menu["rightPadding"] = saved.rightPadding
+        menu["itemSpacing"] = saved.itemSpacing
+        if let hideWhenIdle = saved.hideWhenIdle { menu["hideWhenIdle"] = hideWhenIdle }
+        menu["items"] = try jsonObject(from: saved.items)
+        if let runner = saved.runner { menu["runner"] = try jsonObject(from: runner) }
+        document["menubar"] = menu
     }
 
     struct Displaced: LocalizedError {

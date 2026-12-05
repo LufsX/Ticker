@@ -366,9 +366,10 @@ final class Sampler {
         runnerTiming.interval(for: resolvedRunner, frame: runnerFrame, load: runnerLoad, onBattery: onBattery, idle: idle)
     }
     private var previewStepInterval: Double? {
-        guard !isScreenInactive, let previewPlayback, previewPlayback.timing.count > 1 else { return nil }
+        guard !isScreenInactive, let previewPlayback, previewPlayback.isAnimated else { return nil }
         return previewPlayback.timing.interval(
-            for: previewPlayback.runner, frame: previewFrame, load: previewPlayback.load, onBattery: onBattery, idle: false
+            for: previewPlayback.runner, frame: previewFrame % max(1, previewPlayback.timing.count),
+            load: previewPlayback.load, onBattery: onBattery, idle: false
         )
     }
     private func fire() {
@@ -395,7 +396,7 @@ final class Sampler {
         if let playback = previewPlayback, let deliverPreviewFrame, let step = previewStepInterval,
            uptime >= lastPreviewStep + step - 0.004 {
             lastPreviewStep = uptime
-            previewFrame = (previewFrame + 1) % playback.timing.count
+            previewFrame = playback.playsBadges ? previewFrame + 1 : (previewFrame + 1) % playback.timing.count
             let nextFrame = previewFrame
             DispatchQueue.main.async { deliverPreviewFrame(nextFrame) }
         }

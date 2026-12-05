@@ -1,7 +1,29 @@
 struct AlertEvent {
     let title: String
     let body: String
+    let subtitle: String
     let sound: Bool
+    let action: String?
+    let icon: String?
+    let attachIcon: Bool
+
+    init(
+        title: String,
+        body: String,
+        subtitle: String = "",
+        sound: Bool,
+        action: String? = nil,
+        icon: String? = nil,
+        attachIcon: Bool = true
+    ) {
+        self.title = title
+        self.body = body
+        self.subtitle = subtitle
+        self.sound = sound
+        self.action = action
+        self.icon = icon
+        self.attachIcon = attachIcon
+    }
 }
 
 struct Rules {
@@ -63,7 +85,8 @@ struct Rules {
                     events.append(AlertEvent(
                         title: L("告警恢复 · %@", name),
                         body: L("%@已恢复正常（当前 %@）", name, current),
-                        sound: false
+                        sound: false,
+                        action: "happy"
                     ))
                 }
                 states[index] = .idle
@@ -128,7 +151,8 @@ struct Rules {
         return AlertEvent(
             title: "Ticker · " + name,
             body: body,
-            sound: rule.sound ?? false
+            sound: rule.sound ?? false,
+            action: "error"
         )
     }
 

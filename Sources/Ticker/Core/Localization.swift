@@ -239,7 +239,7 @@ final class L10n: ObservableObject {
 
     private static func parseTranslations(traditional: Bool) -> [String: String] {
         guard let data = loadRawTranslationBytes(), !data.isEmpty else { return [:] }
-        var table = [String: String](minimumCapacity: traditional ? 740 : 830)
+        var table = [String: String](minimumCapacity: traditional ? 744 : 830)
         data.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
             var lineStart = 0

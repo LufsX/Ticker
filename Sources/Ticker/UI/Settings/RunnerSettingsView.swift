@@ -19,7 +19,7 @@ struct RunnerSettingsSection: View {
     @State var importError: String?
     @State var importBusy = false
     @State var dropTargeted = false
-    @State var copiedCLI = false
+    @State var previewAllAnimations = false
     @Namespace var tabNamespace
     @Environment(\.accessibilityReduceMotion) var reduced
 
@@ -28,18 +28,42 @@ struct RunnerSettingsSection: View {
     var body: some View {
         let enabled = store.enabled
         VStack(alignment: .leading, spacing: 0) {
-            SwitchRow(
-                title: L("启用动态图标"),
-                detail: L("空闲或锁屏时自动降频暂停"),
-                isOn: Binding(
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(L("启用动态图标"))
+                        .font(.system(size: 12, weight: .medium))
+                    Text(L("空闲或锁屏时自动降频暂停"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 6)
+                if enabled {
+                    FilterChipButton(
+                        title: previewAllAnimations ? L("停止预览") : L("预览全部"),
+                        icon: previewAllAnimations ? "pause.fill" : "play.fill",
+                        active: previewAllAnimations,
+                        compact: true
+                    ) {
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            previewAllAnimations.toggle()
+                        }
+                    }
+                    .help(L("同时播放状态规则与素材库中的全部动画"))
+                    .transition(.opacity)
+                }
+                Toggle("", isOn: Binding(
                     get: { enabled },
                     set: { on in
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
                             store.setEnabled(on)
+                            if !on { previewAllAnimations = false }
                         }
                     }
-                )
-            )
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
 
             StagedDisclosure(isExpanded: enabled) {
                 let tabSlide: AnyTransition = reduced
@@ -69,6 +93,17 @@ struct RunnerSettingsSection: View {
         }
         .onChange(of: store.states.count) { _, count in syncRowIDs(for: count) }
         .onChange(of: libraryRevision) { _, _ in libraryCount = MenuBarRunner.libraryCount() }
+        .onChange(of: previewAllAnimations) { _, on in
+            previewSamples.previewAllAnimations = on
+            if !on { MenuBarRunner.trimCache() }
+        }
+        .onDisappear {
+            if previewAllAnimations {
+                previewAllAnimations = false
+                previewSamples.previewAllAnimations = false
+                MenuBarRunner.trimCache()
+            }
+        }
         .task(id: (enabled && (tab == .library || defaultExpanded || expandedStateID != nil)) ? "\(store.customPath ?? ""):\(libraryRevision)" : nil) {
             guard enabled, (tab == .library || defaultExpanded || expandedStateID != nil) else {
                 if !enabled { library = [] }
@@ -231,10 +266,18 @@ struct RunnerSettingsSection: View {
         let inUse = usage.isDefault || usage.stateCount > 0
 
         return HStack(spacing: 9) {
-            RunnerAssetThumb(image: item.thumb, template: item.isMonochrome)
-                .frame(width: 32, height: 26)
-                .padding(.horizontal, 3)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            AsyncRunnerIconBadge(
+                style: RunnerStyle.custom.rawValue,
+                path: item.storedPath,
+                animation: nil,
+                template: item.isMonochrome,
+                playing: previewAllAnimations && tab == .library,
+                frameUpdates: previewSamples.runnerFrame,
+                fallbackImage: item.thumb,
+                badgeWidth: 38,
+                badgeHeight: 26,
+                batchPreview: true
+            )
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
@@ -255,10 +298,22 @@ struct RunnerSettingsSection: View {
                     if !inUse {
                         Text(L("未使用")).font(.caption2).foregroundStyle(.tertiary)
                     }
+                    Text("·")
+                        .font(.caption2)
+                        .foregroundStyle(.quaternary)
+                    Text(item.cliID)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
                 }
             }
 
             Spacer(minLength: 4)
+
+            CopyActionButton(title: L("复制 ID"), mini: true) { item.cliID }
+                .help(L("复制图标 ID（%@），可用于命令行 --icon 参数", item.cliID))
 
             if !usage.isDefault {
                 ActionButton(title: L("设为默认"), mini: true) {
@@ -354,16 +409,9 @@ struct RunnerSettingsSection: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button {
-                        let cmd = "\(Bundle.main.executablePath ?? "Ticker") --set-state working"
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(cmd, forType: .string)
-                        copiedCLI = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedCLI = false }
-                    } label: {
-                        Label(copiedCLI ? L("已复制") : L("复制命令"), systemImage: copiedCLI ? "checkmark" : "doc.on.doc")
+                    CopyActionButton(title: L("复制命令"), mini: true) {
+                        "\(Bundle.main.executablePath ?? "Ticker") --set-state working"
                     }
-                    .buttonStyle(TickerButtonStyle(mini: true))
                 }
                 Text("Ticker --set-state <状态名|auto>")
                     .font(.system(size: 10.5, design: .monospaced))

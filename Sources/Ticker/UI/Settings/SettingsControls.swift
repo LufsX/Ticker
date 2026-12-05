@@ -157,35 +157,21 @@ struct LoginItemSetting: View {
     }
 }
 
-struct AboutTickerRow: View {
-    @State private var copied = false
-
-    var body: some View {
-        let ver = AppVersion.current
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 6) {
-                    Text(ver.display)
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                    StatusPill(text: "AGPL-3.0", color: .secondary)
-                }
-                Text(L("原生轻量 macOS 菜单栏系统监视器 · 零第三方依赖"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 4)
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(ver.display, forType: .string)
-                copied = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
-            } label: {
-                Label(copied ? L("已复制") : L("复制版本号"), systemImage: copied ? "checkmark" : "doc.on.doc")
-            }
-            .buttonStyle(TickerButtonStyle(mini: true))
+@inline(never)
+func aboutTickerRow() -> some View {
+    let ver = AppVersion.current
+    return HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 2.5) {
+            Text(ver.display)
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+            Text(L("原生轻量 macOS 菜单栏系统监视器"))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
+        Spacer(minLength: 4)
+        CopyActionButton(title: L("复制版本号")) { ver.display }
     }
 }
 

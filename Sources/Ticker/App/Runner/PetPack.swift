@@ -418,6 +418,64 @@ enum PetPack {
         return maxW > 0 ? maxW : MenuBarRunner.width
     }
 
+    /// Extracts a crisp full-resolution first frame from a pet pack for notification thumbnails.
+    /// Supports exact names as well as case-insensitive prefix matching on state/animation names
+    /// (including hyphenated segments like `calico-happy` matching `hap`).
+    @inline(never)
+    static func decodeNotificationImage(
+        at directory: URL,
+        animation requested: String?
+    ) -> (image: CGImage, pixelArt: Bool)? {
+        guard let manifest = loadManifest(in: directory),
+              let animName = resolveNotificationAction(requested, in: manifest),
+              let anim = manifest.animations[animName] else { return nil }
+
+        let sheetURL = directory.appendingPathComponent(anim.sheet)
+        if anim.frameW == 0 {
+            if sheetURL.pathExtension.lowercased() == "svg" {
+                guard let nsImg = NSImage(contentsOf: sheetURL),
+                      let cg = nsImg.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+                return (cg, false)
+            }
+            guard let img = MenuBarRunner.notificationFrame(at: sheetURL, preservePixels: manifest.isPixelArt) else { return nil }
+            return (img, manifest.isPixelArt)
+        }
+        guard let firstRef = anim.frames.first, anim.frameW > 0, anim.frameH > 0, anim.cols > 0,
+              let src = CGImageSourceCreateWithURL(sheetURL as CFURL, MenuBarRunner.uncachedSourceOptions),
+              let sheet = CGImageSourceCreateImageAtIndex(src, 0, MenuBarRunner.uncachedSourceOptions) else { return nil }
+        let col = firstRef.i % anim.cols
+        let row = firstRef.i / anim.cols
+        guard firstRef.i >= 0, col < sheet.width / anim.frameW, row < sheet.height / anim.frameH,
+              let cropped = sheet.cropping(to: CGRect(x: col * anim.frameW, y: row * anim.frameH, width: anim.frameW, height: anim.frameH)) else {
+            return nil
+        }
+        return (cropped, manifest.isPixelArt)
+    }
+
+    @inline(never)
+    private static func resolveNotificationAction(_ raw: String?, in manifest: PetPackManifest) -> String? {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty {
+            let needle = trimmed.lowercased()
+            if manifest.animations[trimmed] != nil { return trimmed }
+            if let exactAnim = manifest.animations.keys.first(where: { $0.lowercased() == needle }) { return exactAnim }
+            if let exactState = manifest.states.keys.first(where: { $0.lowercased() == needle }),
+               let resolved = resolveAnimationName(for: exactState, in: manifest) { return resolved }
+            if let st = orderedStates(in: manifest).first(where: { $0.lowercased().hasPrefix(needle) }),
+               let resolved = resolveAnimationName(for: st, in: manifest) { return resolved }
+            let anims = orderedAnimations(in: manifest)
+            if let anim = anims.first(where: { $0.lowercased().hasPrefix(needle) }) { return anim }
+            if let anim = anims.first(where: { $0.lowercased().split(separator: "-").dropFirst().contains { $0.hasPrefix(needle) } }) {
+                return anim
+            }
+        }
+        for candidate in ["notification", "attention", "happy", "idle"]
+            where manifest.animations[candidate] != nil || manifest.states[candidate] != nil {
+            if let resolved = resolveAnimationName(for: candidate, in: manifest) { return resolved }
+        }
+        return resolveAnimationName(for: nil, in: manifest)
+    }
+
     // MARK: - Lazy Animation Decoding
 
     private static let decodedSheetOptions: CFDictionary = [
@@ -428,7 +486,8 @@ enum PetPack {
     static func decodeAnimation(
         at directory: URL,
         animation requested: String?,
-        thumbnailOnly: Bool = false
+        thumbnailOnly: Bool = false,
+        maximumSpriteWidth: Int? = nil
     ) -> MenuBarRunner.CustomAsset? {
         guard let manifest = loadManifest(in: directory),
               let animName = resolveAnimationName(for: requested, in: manifest),
@@ -436,6 +495,7 @@ enum PetPack {
 
         let sheetURL = directory.appendingPathComponent(anim.sheet)
         if anim.frameW == 0 {
+            guard maximumSpriteWidth == nil else { return nil }
             return decodeFileAnimation(at: sheetURL, manifest: manifest, thumbnailOnly: thumbnailOnly)
         }
         guard !anim.frames.isEmpty, anim.frameW > 0, anim.frameH > 0, anim.cols > 0 else { return nil }
@@ -454,10 +514,10 @@ enum PetPack {
         let stage = stageRect(in: manifest)
         let box = anim.box ?? manifest.contentBox
         let logicalWidth = MenuBarRunner.logicalWidth(forAspect: stage.width / max(1, stage.height))
-        let targetH: CGFloat = MenuBarRunner.customHeight * 2 // 44 px (2x Retina for 22 pt menu bar)
-        let maxW: CGFloat = MenuBarRunner.maxCustomWidthPt * 2
-        let dstW = max(Int(MenuBarRunner.minCustomWidthPt * 2), min(Int(maxW), Int((logicalWidth * 2).rounded())))
-        let dstH = Int(targetH)
+        let width = Int(logicalWidth * 2)
+        let dstW = min(width, maximumSpriteWidth ?? width)
+        let dstH = max(1, Int((MenuBarRunner.customHeight * 2 * CGFloat(dstW) / CGFloat(width)).rounded()))
+        let targetH = CGFloat(dstH)
         guard let ctx = MenuBarRunner.makeRGBContext(width: dstW, height: dstH) else { return nil }
         let outputRect = CGRect(x: 0, y: 0, width: dstW, height: dstH)
         let stageScale = min(targetH / max(1, stage.height), CGFloat(dstW) / max(1, stage.width))

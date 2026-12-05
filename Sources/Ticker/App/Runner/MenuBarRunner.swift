@@ -380,6 +380,9 @@ struct RunnerPreviewPlayback: Equatable {
     let timing: MenuBarRunner.FrameTiming
     let firstFrame: ObjectIdentifier?
     var load: Double
+    var playsBadges = false
+
+    var isAnimated: Bool { timing.count > 1 || playsBadges }
 }
 
 /// Shared Core Animation sprite layer host used by both the live menu bar status item

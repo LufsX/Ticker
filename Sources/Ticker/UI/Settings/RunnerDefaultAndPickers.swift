@@ -215,9 +215,14 @@ extension RunnerSettingsSection {
                     withAnimation(PanelMotion.quick(reduced: reduced)) { onSelect(item.rawValue) }
                 } label: {
                     VStack(spacing: 3) {
-                        Image(systemName: item.symbol)
-                            .font(.system(size: 13))
-                            .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                        if previewAllAnimations {
+                            RunnerAssetThumb(builtinStyle: item, frameUpdates: previewSamples.runnerFrame)
+                                .frame(width: 20, height: 15)
+                        } else {
+                            Image(systemName: item.symbol)
+                                .font(.system(size: 13))
+                                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                        }
                         Text(item.title)
                             .font(.system(size: 10.5, weight: active ? .semibold : .regular))
                             .foregroundStyle(active ? .primary : .secondary)
@@ -250,8 +255,19 @@ extension RunnerSettingsSection {
                         withAnimation(PanelMotion.quick(reduced: reduced)) { onSelect(item) }
                     } label: {
                         HStack(spacing: 5) {
-                            RunnerAssetThumb(image: item.thumb, template: item.isMonochrome)
-                                .frame(width: 20, height: 18)
+                            AsyncRunnerIconBadge(
+                                style: RunnerStyle.custom.rawValue,
+                                path: item.storedPath,
+                                animation: nil,
+                                template: item.isMonochrome,
+                                playing: previewAllAnimations,
+                                frameUpdates: previewSamples.runnerFrame,
+                                fallbackImage: item.thumb,
+                                badgeWidth: 20,
+                                badgeHeight: 18,
+                                showBackground: false,
+                                batchPreview: true
+                            )
                             VStack(alignment: .leading, spacing: 0.5) {
                                 Text(item.displayName)
                                     .font(.system(size: 10.5, weight: active ? .semibold : .medium))
@@ -355,14 +371,16 @@ extension RunnerSettingsSection {
     }
 
     @inline(never)
-    func iconBadge(style: String, path: String?, animation: String?, template: Bool?, playing: Bool = false) -> some View {
+    func iconBadge(style: String, path: String?, animation: String?, template: Bool?, playing: Bool = false,
+                   batchPreview: Bool = false) -> some View {
         AsyncRunnerIconBadge(
             style: style,
             path: path,
             animation: animation,
             template: template,
             playing: playing,
-            frameUpdates: previewSamples.runnerFrame
+            frameUpdates: previewSamples.runnerFrame,
+            batchPreview: batchPreview
         )
     }
 

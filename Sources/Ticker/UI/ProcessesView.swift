@@ -99,7 +99,6 @@ final class ProcessesModel: ObservableObject {
     private var groupIndexByName: [String: Int] = [:]
     private var groupBuckets: [GroupBucket] = []
     private var rankedScratch: [ProcessRow] = []
-    private var lastOrderIDs: [ProcessDisplayItem.ID] = []
     private var lastSampleAt: Double = 0
     private var lastReorderAt: Double = 0
     private var retainedGroupID: ProcessDisplayItem.ID?
@@ -203,7 +202,6 @@ final class ProcessesModel: ObservableObject {
         retainedGroupID = nil
         lastSampleAt = 0
         lastReorderAt = 0
-        lastOrderIDs.removeAll()
         groupIndexByName.removeAll()
         groupBuckets.removeAll()
         rankedScratch.removeAll()
@@ -251,7 +249,6 @@ final class ProcessesModel: ObservableObject {
     private func rebuild(userInitiated: Bool = false, sampleInterval: Double = 3.0, now: Double = 0) {
         guard let snapshot else {
             if !items.isEmpty { items = [] }
-            lastOrderIDs.removeAll(keepingCapacity: true)
             return
         }
         let terms = query.split(whereSeparator: \.isWhitespace).map { (text: String($0), pid: Int32($0)) }
@@ -355,14 +352,14 @@ final class ProcessesModel: ObservableObject {
             }
         }
         if !Self.visuallyEqual(items, top, selected: selection ?? retainedGroupID) {
-            let commonCount = min(top.count, lastOrderIDs.count)
+            let commonCount = min(top.count, items.count)
             var firstDiff = commonCount
-            for i in 0..<commonCount where top[i].id != lastOrderIDs[i] {
+            for i in 0..<commonCount where top[i].id != items[i].id {
                 firstDiff = i
                 break
             }
-            if firstDiff < commonCount || top.count != lastOrderIDs.count {
-                if !lastOrderIDs.isEmpty && !top.isEmpty {
+            if firstDiff < commonCount || top.count != items.count {
+                if !items.isEmpty && !top.isEmpty {
                     if userInitiated {
                         orderRevision &+= 1
                     } else if firstDiff < min(5, top.count),
@@ -373,9 +370,6 @@ final class ProcessesModel: ObservableObject {
                         orderRevision &+= 1
                     }
                 }
-                lastOrderIDs.removeAll(keepingCapacity: true)
-                lastOrderIDs.reserveCapacity(top.count)
-                for entry in top { lastOrderIDs.append(entry.id) }
             }
             items = top
         }
@@ -419,20 +413,20 @@ struct ProcessesSubView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                SearchFieldBar(placeholder: L("搜索进程名或 PID"), text: $model.query)
+                searchFieldBar(placeholder: L("搜索进程名或 PID"), text: $model.query, reduced: reduced)
                 toolbar
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
             processList
-            ProcessActionBanners(state: $model.processAction, detail: L("该进程及其占用资源将被终止。"), onRescan: model.onRescan)
-            UserScopeFooter(
+            processActionBanners(state: $model.processAction, detail: L("该进程及其占用资源将被终止。"), reduced: reduced, onRescan: model.onRescan)
+            userScopeFooter(
                 text: (model.sort == .name || model.displayLimit == 0)
                     ? L("仅显示当前用户 %@ 的全部进程", ProcessIconCache.currentUserName)
                     : L("仅显示当前用户 %@ 的前 %d 项进程", ProcessIconCache.currentUserName, model.displayLimit),
-                paused: model.isPaused
+                paused: model.isPaused,
+                reduced: reduced
             )
-            .padding(.horizontal, 10)
         }
         .animation(PanelMotion.snappy(reduced: reduced), value: model.processAction)
     }
@@ -654,10 +648,10 @@ private struct ProcessRowCard: View, Equatable {
             Divider().opacity(0.5).padding(.horizontal, 9)
             VStack(alignment: .leading, spacing: 6) {
                 if !commandLine.isEmpty {
-                    ProcessDetailLine(title: L("启动命令"), value: commandLine, copyKey: "cmd", copiedField: copiedField, onCopy: { model.copy($0, field: $1) })
+                    processDetailLine(title: L("启动命令"), value: commandLine, copyKey: "cmd", copiedField: copiedField, reduced: reduced, onCopy: { model.copy($0, field: $1) })
                 }
-                ProcessDetailLine(title: L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory, copyKey: directory.isEmpty ? nil : "cwd", copiedField: copiedField, onCopy: { model.copy($0, field: $1) })
-                ProcessDetailLine(title: L("可执行文件"), value: path.isEmpty ? L("无法读取") : path, copyKey: path.isEmpty ? nil : "path", copiedField: copiedField, onCopy: { model.copy($0, field: $1) })
+                processDetailLine(title: L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory, copyKey: directory.isEmpty ? nil : "cwd", copiedField: copiedField, reduced: reduced, onCopy: { model.copy($0, field: $1) })
+                processDetailLine(title: L("可执行文件"), value: path.isEmpty ? L("无法读取") : path, copyKey: path.isEmpty ? nil : "path", copiedField: copiedField, reduced: reduced, onCopy: { model.copy($0, field: $1) })
 
                 HStack(spacing: 6) {
                     if !path.isEmpty {
@@ -738,6 +732,7 @@ private final class ProcessHeaderButton: NSButton {
         return p
     }()
     private static let chevronTiming = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
+    private static let barTiming = CAMediaTimingFunction(name: .easeOut)
 
     private struct RenderSignature: Equatable {
         let primaryID: ProcessRow.ID
@@ -768,7 +763,6 @@ private final class ProcessHeaderButton: NSButton {
     private var meta = ""
     private var cpu = ""
     private var memory = ""
-    private var hovered = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -777,6 +771,11 @@ private final class ProcessHeaderButton: NSButton {
         target = self
         action = #selector(press)
         focusRingType = .default
+        addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self
+        ))
 
         layer?.masksToBounds = true
         layer?.cornerRadius = 9
@@ -849,18 +848,7 @@ private final class ProcessHeaderButton: NSButton {
         }
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self
-        ))
-    }
-
     override func mouseEntered(with event: NSEvent) {
-        hovered = true
         let reduced = presentation?.reduced ?? false
         CATransaction.begin()
         CATransaction.setDisableActions(reduced)
@@ -871,7 +859,6 @@ private final class ProcessHeaderButton: NSButton {
     }
 
     override func mouseExited(with event: NSEvent) {
-        hovered = false
         let reduced = presentation?.reduced ?? false
         CATransaction.begin()
         CATransaction.setDisableActions(reduced)
@@ -923,7 +910,7 @@ private final class ProcessHeaderButton: NSButton {
             CATransaction.begin()
             CATransaction.setDisableActions(!animateBar)
             CATransaction.setAnimationDuration(0.16)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            CATransaction.setAnimationTimingFunction(Self.barTiming)
             barLayer.transform = CATransform3DMakeScale(scale, 1, 1)
             barLayer.opacity = showBar ? 1 : 0
             CATransaction.commit()
@@ -981,10 +968,9 @@ private final class ProcessHeaderButton: NSButton {
         let memoryFirst = header.sort == .memory
         let primaryText = memoryFirst ? memory : cpu
         let secondaryText = memoryFirst ? "\(cpu) CPU" : memory
-        let metricColW = max(
-            (primaryText as NSString).size(withAttributes: Self.primaryMeasureAttrs).width,
-            (secondaryText as NSString).size(withAttributes: Self.secondaryMeasureAttrs).width
-        )
+        let primaryWidth = (primaryText as NSString).size(withAttributes: Self.primaryMeasureAttrs).width
+        let secondaryWidth = (secondaryText as NSString).size(withAttributes: Self.secondaryMeasureAttrs).width
+        let metricColW = max(primaryWidth, secondaryWidth)
         let titleMaxWidth = max(0, metricRight - metricColW - 12 - labelX)
 
         if isHighlighted {
@@ -1020,16 +1006,14 @@ private final class ProcessHeaderButton: NSButton {
         let secondaryColor: NSColor = memoryFirst ? cpuColor : .secondaryLabelColor
 
         drawText(primaryText, font: Self.primaryMetricFont, color: primaryColor,
-                 at: NSPoint(x: metricRight, y: 6.5), trailing: true)
+                 at: NSPoint(x: metricRight - primaryWidth, y: 6.5))
         drawText(secondaryText, font: Self.secondaryMetricFont, color: secondaryColor,
-                 at: NSPoint(x: metricRight, y: 24.5), trailing: true)
+                 at: NSPoint(x: metricRight - secondaryWidth, y: 24.5))
     }
 
-    private func drawText(_ text: String, font: NSFont, color: NSColor, at point: NSPoint, trailing: Bool = false) {
+    private func drawText(_ text: String, font: NSFont, color: NSColor, at point: NSPoint) {
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-        let value = text as NSString
-        let x = trailing ? point.x - value.size(withAttributes: attributes).width : point.x
-        value.draw(at: NSPoint(x: x, y: point.y), withAttributes: attributes)
+        (text as NSString).draw(at: point, withAttributes: attributes)
     }
 
     private func drawIcon(_ icon: ProcessIcon, in rect: NSRect) {

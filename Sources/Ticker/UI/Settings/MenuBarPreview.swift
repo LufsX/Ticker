@@ -149,7 +149,7 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
         }
 
         func syncPlayback() {
-            let next = window != nil && (playback?.timing.count ?? 0) > 1 ? playback : nil
+            let next = window != nil && playback?.isAnimated == true ? playback : nil
             guard playing != next else { return }
             let restart = playing?.runner != next?.runner || playing?.firstFrame != next?.firstFrame
                 || playing?.timing != next?.timing
@@ -297,7 +297,11 @@ struct MenuBarPreviewCard: View {
                                 renderer: preview.renderer,
                                 segments: preview.segments,
                                 samples: samples,
-                                playback: preview.playback,
+                                playback: preview.playback.map {
+                                    var playback = $0
+                                    playback.playsBadges = samples.previewAllAnimations
+                                    return playback
+                                },
                                 runnerRGB: preview.runnerRGB,
                                 dark: darkBackdrop
                             )

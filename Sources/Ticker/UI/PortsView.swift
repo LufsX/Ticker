@@ -158,113 +158,98 @@ final class ProcessIconCache {
     }
 }
 
-struct ProcessIconView: View {
-    let icon: ProcessIcon
-
-    var body: some View {
-        switch icon {
-        case .image(let image):
-            Image(nsImage: image)
-                .resizable()
-                .frame(width: 18, height: 18)
-        case .symbol(let name, let tint):
-            Image(systemName: name)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 18, height: 18)
-                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-        case .badge(let label, let tint, let hexagon):
-            ZStack {
-                if hexagon {
-                    HexagonShape()
-                        .fill(tint.opacity(0.18))
-                        .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9))
-                } else {
-                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                        .fill(tint.opacity(0.16))
-                        .overlay(RoundedRectangle(cornerRadius: 4.5, style: .continuous).strokeBorder(tint.opacity(0.45), lineWidth: 0.75))
-                }
-                Text(label)
-                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(tint)
-            }
+@inline(never)
+func processIconView(_ icon: ProcessIcon) -> AnyView {
+    switch icon {
+    case .image(let image):
+        return AnyView(Image(nsImage: image)
+            .resizable()
+            .frame(width: 18, height: 18))
+    case .symbol(let name, let tint):
+        return AnyView(Image(systemName: name)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(tint)
             .frame(width: 18, height: 18)
+            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)))
+    case .badge(let label, let tint, let hexagon):
+        return AnyView(ZStack {
+            if hexagon {
+                HexagonShape()
+                    .fill(tint.opacity(0.18))
+                    .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9))
+            } else {
+                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                    .fill(tint.opacity(0.16))
+                    .overlay(RoundedRectangle(cornerRadius: 4.5, style: .continuous).strokeBorder(tint.opacity(0.45), lineWidth: 0.75))
+            }
+            Text(label)
+                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                .foregroundStyle(tint)
+        }
+        .frame(width: 18, height: 18))
+    }
+}
+
+@inline(never)
+func processDetailLine(title: String, value: String, copyKey: String?, copiedField: String?,
+                       reduced: Bool, onCopy: @escaping (String, String) -> Void) -> some View {
+    let copied = copyKey != nil && copiedField == copyKey
+    return HStack(alignment: .top, spacing: 6) {
+        Text(title)
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .frame(width: L10n.resolved == .en ? 68 : 58, alignment: .leading)
+        Text(value)
+            .font(.system(size: 11).monospaced())
+            .foregroundStyle(.primary)
+            .textSelection(.enabled)
+            .lineLimit(2)
+            .truncationMode(.middle)
+        Spacer(minLength: 4)
+        if let copyKey {
+            Button {
+                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                    onCopy(value, copyKey)
+                }
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10))
+                    .foregroundStyle(copied ? .green : .secondary)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(.plain)
+            .animation(PanelMotion.quick(reduced: reduced), value: copied)
+            .help(copied ? L("已复制") : L("复制%@", title))
         }
     }
 }
 
-struct ProcessDetailLine: View {
-    let title: String
-    let value: String
-    let copyKey: String?
-    let copiedField: String?
-    let onCopy: (String, String) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    var body: some View {
-        let copied = copyKey != nil && copiedField == copyKey
-        HStack(alignment: .top, spacing: 6) {
-            Text(title)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .frame(width: L10n.resolved == .en ? 68 : 58, alignment: .leading)
-            Text(value)
-                .font(.system(size: 11).monospaced())
-                .foregroundStyle(.primary)
-                .textSelection(.enabled)
-                .lineLimit(2)
-                .truncationMode(.middle)
-            Spacer(minLength: 4)
-            if let copyKey {
-                Button {
-                    withAnimation(PanelMotion.quick(reduced: reduced)) {
-                        onCopy(value, copyKey)
-                    }
-                } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10))
-                        .foregroundStyle(copied ? .green : .secondary)
-                        .contentTransition(.symbolEffect(.replace))
-                }
-                .buttonStyle(.plain)
-                .animation(PanelMotion.quick(reduced: reduced), value: copied)
-                .help(copied ? L("已复制") : L("复制%@", title))
+@inline(never)
+func searchFieldBar(placeholder: String, text: Binding<String>, reduced: Bool) -> some View {
+    HStack(spacing: 6) {
+        Image(systemName: "magnifyingglass")
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.secondary)
+        TextField(placeholder, text: text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12))
+        if !text.wrappedValue.isEmpty {
+            Button {
+                withAnimation(PanelMotion.quick(reduced: reduced)) { text.wrappedValue = "" }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
             }
+            .buttonStyle(.plain)
+            .transition(reduced ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+            .help(L("清空搜索"))
         }
     }
-}
-
-struct SearchFieldBar: View {
-    let placeholder: String
-    @Binding var text: String
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-            TextField(placeholder, text: $text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-            if !text.isEmpty {
-                Button {
-                    withAnimation(PanelMotion.quick(reduced: reduced)) { text = "" }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .transition(reduced ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
-                .help(L("清空搜索"))
-            }
-        }
-        .animation(PanelMotion.quick(reduced: reduced), value: text.isEmpty)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6.5)
-        .cardSurface(radius: 8.5, fill: Color(nsColor: .textBackgroundColor).opacity(0.85), stroke: Color.primary.opacity(0.11))
-    }
+    .animation(PanelMotion.quick(reduced: reduced), value: text.wrappedValue.isEmpty)
+    .padding(.horizontal, 9)
+    .padding(.vertical, 6.5)
+    .cardSurface(radius: 8.5, fill: Color(nsColor: .textBackgroundColor).opacity(0.85), stroke: Color.primary.opacity(0.11))
 }
 
 struct ActivityToolbarTrailing: View {
@@ -343,57 +328,43 @@ struct ActivityToolbarTrailing: View {
     }
 }
 
-struct UserScopeFooter: View {
-    let text: String
-    var paused: Bool = false
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    var body: some View {
-        VStack(spacing: 6) {
-            Divider().opacity(0.45)
-            HStack(spacing: 5) {
-                Image(systemName: "person.crop.circle")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
-                Text(text)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if paused {
-                    StatusPill(text: L("已暂停"), color: .orange)
-                        .transition(reduced ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
-                }
+@inline(never)
+func userScopeFooter(text: String, paused: Bool = false, reduced: Bool) -> some View {
+    VStack(spacing: 6) {
+        Divider().opacity(0.45)
+        HStack(spacing: 5) {
+            Image(systemName: "person.crop.circle")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if paused {
+                StatusPill(text: L("已暂停"), color: .orange)
+                    .transition(reduced ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
             }
-            .animation(PanelMotion.quick(reduced: reduced), value: paused)
         }
+        .animation(PanelMotion.quick(reduced: reduced), value: paused)
     }
+    .padding(.horizontal, 10)
 }
 
-struct ProcessActionBanners: View {
-    @Binding var state: ProcessActionState
-    let detail: String
-    let onRescan: (() -> Void)?
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    var body: some View {
-        if state.isBusy || state.error != nil {
-            banners
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
-    }
-
-    private var banners: some View {
+@inline(never)
+func processActionBanners(state: Binding<ProcessActionState>, detail: String,
+                          reduced: Bool, onRescan: (() -> Void)?) -> AnyView {
+    let cur = state.wrappedValue
+    guard cur.isBusy || cur.error != nil else { return AnyView(EmptyView()) }
+    return AnyView(
         VStack(alignment: .leading, spacing: 6) {
-            if let row = state.confirmation {
-                let color: Color = state.force ? .red : .orange
+            if let row = cur.confirmation {
+                let color: Color = cur.force ? .red : .orange
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
-                        Image(systemName: state.force ? "bolt.circle.fill" : "exclamationmark.triangle.fill")
+                        Image(systemName: cur.force ? "bolt.circle.fill" : "exclamationmark.triangle.fill")
                             .foregroundStyle(color)
-                        Text("\(state.force ? L("强制结束 (SIGKILL)") : L("请求退出 (SIGTERM)")) \(row.name)")
+                        Text("\(cur.force ? L("强制结束 (SIGKILL)") : L("请求退出 (SIGTERM)")) \(row.name)")
                             .font(.system(size: 12, weight: .semibold))
                     }
                     Text("PID \(row.pid) · " + detail)
@@ -401,10 +372,10 @@ struct ProcessActionBanners: View {
                         .foregroundStyle(.secondary)
                     HStack(spacing: 6) {
                         Spacer()
-                        Button(L("取消")) { state.confirmation = nil }
+                        Button(L("取消")) { state.wrappedValue.confirmation = nil }
                             .buttonStyle(TickerButtonStyle())
-                        Button(state.force ? L("强制结束") : L("确认结束"), role: .destructive) {
-                            if state.confirm() { onRescan?() }
+                        Button(cur.force ? L("强制结束") : L("确认结束"), role: .destructive) {
+                            if state.wrappedValue.confirm() { onRescan?() }
                         }
                         .buttonStyle(TickerButtonStyle(prominent: true, tint: color))
                     }
@@ -414,13 +385,13 @@ struct ProcessActionBanners: View {
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            if let row = state.waitingFor {
+            if let row = cur.waitingFor {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(L("正在等待 %@（PID %d）退出…", row.name, Int(row.pid)))
                         .font(.caption)
                     Spacer()
-                    Button(L("立即强制")) { state.requestForce() }
+                    Button(L("立即强制")) { state.wrappedValue.requestForce() }
                         .buttonStyle(TickerButtonStyle(destructive: true, mini: true))
                 }
                 .padding(.horizontal, 10)
@@ -429,12 +400,12 @@ struct ProcessActionBanners: View {
                 .transition(.opacity)
             }
 
-            if let error = state.error {
+            if let error = cur.error {
                 HStack(spacing: 6) {
                     Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
                     Text(error).font(.caption).foregroundStyle(.red)
                     Spacer()
-                    Button(action: { state.error = nil }) {
+                    Button(action: { state.wrappedValue.error = nil }) {
                         Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
@@ -444,8 +415,11 @@ struct ProcessActionBanners: View {
                 .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
-        .animation(PanelMotion.snappy(reduced: reduced), value: state)
-    }
+        .animation(PanelMotion.snappy(reduced: reduced), value: cur)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    )
 }
 
 enum TransportFilter: String {
@@ -662,54 +636,48 @@ final class PortsModel: ObservableObject {
         let filters = self.filters
         let terms = filters.query.lowercased().split(whereSeparator: \.isWhitespace).map { SearchTerm($0, username: username) }
         var protection: [Int32: (start: UInt64, isProtected: Bool)] = [:]
-        var matches = (snapshot ?? []).filter { row in
+        var matches: [PortRow] = []
+        var listenerIndex: [DualStackKey: Int] = [:]
+        for row in snapshot ?? [] {
             let isListener = row.state == "LISTEN" || row.state == "BOUND"
             let isConnected = row.state == "ESTABLISHED" || row.state == "CONNECTED"
             guard (filters.listening && isListener) || (filters.established && isConnected),
-                  !excluded.contains(row.localPort) else { return false }
+                  !excluded.contains(row.localPort) else { continue }
             switch filters.transport {
             case .all: break
-            case .tcp: guard row.transport.hasPrefix("TCP") else { return false }
-            case .udp: guard row.transport.hasPrefix("UDP") else { return false }
+            case .tcp: guard row.transport.hasPrefix("TCP") else { continue }
+            case .udp: guard row.transport.hasPrefix("UDP") else { continue }
             }
-            guard terms.allSatisfy({ $0.matches(row, uid: uid) }) else { return false }
-            guard filters.devOnly else { return true }
-            guard Self.matchesDevService(row, isListener: isListener) else { return false }
-            // Connections share a process identity. This result is only used for this filter pass.
-            if let cached = protection[row.pid], cached.start == row.start { return !cached.isProtected }
-            let protected = Killer.isProtected(pid: row.pid, start: row.start)
-            protection[row.pid] = (row.start, protected)
-            return !protected
-        }
-        // Collapse duplicate dual-stack IPv4+IPv6 listener rows (e.g. 127.0.0.1 + ::1 or 0.0.0.0 + ::),
-        // keeping the IPv4 entry for cleaner scanning.
-        var deduped: [PortRow] = []
-        deduped.reserveCapacity(matches.count)
-        var listenerIndex: [DualStackKey: Int] = [:]
-        for row in matches {
-            let isListener = row.state == "LISTEN" || row.state == "BOUND"
+            guard terms.allSatisfy({ $0.matches(row, uid: uid) }) else { continue }
+            if filters.devOnly {
+                guard Self.matchesDevService(row, isListener: isListener) else { continue }
+                if protection[row.pid]?.start != row.start {
+                    protection[row.pid] = (row.start, Killer.isProtected(pid: row.pid, start: row.start))
+                }
+                if protection[row.pid]?.isProtected == true { continue }
+            }
+            // Preserve order while merging dual-stack listeners, preferring IPv4.
             guard isListener && row.localPort > 0 else {
-                deduped.append(row)
+                matches.append(row)
                 continue
             }
             let scope = Self.bindScope(for: row.localAddress)
             guard scope == "localhost" || scope == "*" else {
-                deduped.append(row)
+                matches.append(row)
                 continue
             }
             let key = DualStackKey(pid: row.pid, start: row.start, localPort: row.localPort,
                                    transport: row.transport, state: row.state, scope: scope)
             if let existingIdx = listenerIndex[key] {
                 // Prefer IPv4 over IPv6 when collapsing identical dual-stack listeners.
-                if deduped[existingIdx].localAddress.contains(":") && !row.localAddress.contains(":") {
-                    deduped[existingIdx] = row
+                if matches[existingIdx].localAddress.contains(":") && !row.localAddress.contains(":") {
+                    matches[existingIdx] = row
                 }
             } else {
-                listenerIndex[key] = deduped.count
-                deduped.append(row)
+                listenerIndex[key] = matches.count
+                matches.append(row)
             }
         }
-        matches = deduped
         if let selection, !matches.contains(where: { $0.id == selection }) { self.selection = nil }
         if visibleRows != matches { visibleRows = matches }
         if matches.isEmpty {
@@ -732,6 +700,9 @@ final class PortsModel: ObservableObject {
         processAction = ProcessActionState()
         selection = nil
         copiedField = nil
+        directory = ""
+        commandLine = ""
+        processRSS = 0
         update(nil)
     }
 
@@ -754,7 +725,8 @@ struct PortsView: View {
     let processes: ProcessesModel
     let subPage: ActivitySubPage
     let onSelectSubPage: (ActivitySubPage) -> Void
-    @Namespace private var subPageNamespace
+    let onReleaseSubPage: (ActivitySubPage) -> Void
+    @State private var hoveredSubPage: ActivitySubPage?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
@@ -762,8 +734,8 @@ struct PortsView: View {
         let slide: AnyTransition = reduced
             ? .opacity
             : .asymmetric(
-                insertion: .opacity.combined(with: .offset(x: dir * 10)),
-                removal: .opacity.combined(with: .offset(x: -dir * 6))
+                insertion: .opacity.combined(with: .offset(x: dir * 14)),
+                removal: .opacity.combined(with: .offset(x: -dir * 10))
             )
         VStack(alignment: .leading, spacing: 8) {
             subPageSwitcher
@@ -773,48 +745,67 @@ struct PortsView: View {
                     ProcessesSubView(model: processes)
                         .id(ActivitySubPage.processes)
                         .transition(slide)
+                        .onDisappear { onReleaseSubPage(.processes) }
                 } else {
                     PortSubView(model: model)
                         .id(ActivitySubPage.ports)
                         .transition(slide)
+                        .onDisappear { onReleaseSubPage(.ports) }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .clipped()
             .animation(PanelMotion.snappy(reduced: reduced), value: subPage)
         }
         .padding(.vertical, 10)
     }
 
     private var subPageSwitcher: some View {
-        HStack(spacing: 2) {
-            ForEach(ActivitySubPage.allCases) { item in
-                let active = subPage == item
-                Button {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+        let items = ActivitySubPage.allCases
+        let selectedIndex = items.firstIndex(of: subPage) ?? 0
+        let spacing: CGFloat = 2
+        return ZStack(alignment: .leading) {
+            GeometryReader { geo in
+                let slotWidth = max(1, (geo.size.width - spacing * CGFloat(items.count - 1)) / CGFloat(items.count))
+                SegmentSurface(radius: 6.5, selected: true)
+                    .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
+                    .frame(width: slotWidth, height: geo.size.height)
+                    .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
+                    .animation(PanelMotion.snappy(reduced: reduced), value: selectedIndex)
+            }
+
+            HStack(spacing: spacing) {
+                ForEach(items) { item in
+                    let active = subPage == item
+                    let isHovered = hoveredSubPage == item && !active
+                    Button {
                         onSelectSubPage(item)
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: item == .ports ? "network" : "cpu")
-                            .font(.system(size: 10.5, weight: active ? .semibold : .regular))
-                        Text(item.title)
-                            .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                    }
-                    .foregroundStyle(active ? .primary : .secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4.5)
-                    .background {
-                        if active {
-                            SegmentSurface(radius: 6.5, selected: true)
-                                .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
-                                .matchedGeometryEffect(id: "activity-subpage-pill", in: subPageNamespace)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: item == .ports ? "network" : "cpu")
+                                .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                                .foregroundStyle(active ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+                            Text(item.title)
+                                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? Color.primary : (isHovered ? Color.primary.opacity(0.85) : Color.secondary))
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .fill(isHovered ? Color.primary.opacity(0.045) : Color.clear)
+                        )
+                        .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .onHover { over in
+                        hoveredSubPage = over ? item : (hoveredSubPage == item ? nil : hoveredSubPage)
+                    }
                 }
-                .buttonStyle(.plain)
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(2)
         .background(SegmentSurface(radius: 8.5))
     }
@@ -828,15 +819,14 @@ private struct PortSubView: View {
     var body: some View {
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                SearchFieldBar(placeholder: L("搜索进程、PID 或 port:3000"), text: $model.filters.query)
+                searchFieldBar(placeholder: L("搜索进程、PID 或 port:3000"), text: $model.filters.query, reduced: reduced)
                 filterToolbar
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
             portList
-            ProcessActionBanners(state: $model.processAction, detail: L("该进程的全部网络连接将被关闭。"), onRescan: model.onRescan)
-            UserScopeFooter(text: L("仅显示当前用户 %@ 的端口", ProcessIconCache.currentUserName), paused: model.isPaused)
-                .padding(.horizontal, 10)
+            processActionBanners(state: $model.processAction, detail: L("该进程的全部网络连接将被关闭。"), reduced: reduced, onRescan: model.onRescan)
+            userScopeFooter(text: L("仅显示当前用户 %@ 的端口", ProcessIconCache.currentUserName), paused: model.isPaused, reduced: reduced)
         }
         .animation(PanelMotion.snappy(reduced: reduced), value: model.processAction)
     }
@@ -971,7 +961,7 @@ private struct PortRowCard: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             Button(action: onToggle) {
                 HStack(spacing: 8) {
-                    ProcessIconView(icon: icon)
+                    processIconView(icon)
 
                     let isListener = row.state == "LISTEN" || row.state == "BOUND"
                     VStack(alignment: .leading, spacing: 1.5) {
@@ -1078,7 +1068,7 @@ private struct PortRowCard: View, Equatable {
     }
 
     private func detailLine(_ title: String, value: String, copyKey: String?) -> some View {
-        ProcessDetailLine(title: title, value: value, copyKey: copyKey, copiedField: copiedField, onCopy: onCopy)
+        processDetailLine(title: title, value: value, copyKey: copyKey, copiedField: copiedField, reduced: reduced, onCopy: onCopy)
     }
 }
 
