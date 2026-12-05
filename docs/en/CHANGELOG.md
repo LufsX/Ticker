@@ -18,6 +18,9 @@
 
 - The Processes tab refreshes with less overhead, keeping scrolling and tab switches smooth.
 - Smoother pet pack loading and tab switching, plus an even smaller app size.
+- Notifications now play a sound: after the first grant, Ticker asks once more if sound is still off, and falls back to the system alert tone when the system will not play it.
+- Long-window history charts no longer jitter, even when only a few dozen points span 7 or 30 days.
+- Power, voltage, and current metrics now use the correct units in the History chart.
 
 ---
 
