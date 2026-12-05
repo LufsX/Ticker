@@ -98,6 +98,7 @@ extension PetPack {
         // File-based theme pack (e.g. Clawd-on-Desk APNG/GIF): read image headers only (no pixel decode)
         // to reserve the widest state's slot width and prevent horizontal menu bar shifting.
         guard let directory else { return MenuBarRunner.width }
+        if let cached = cachedLogicalWidth(in: directory) { return cached }
         let trimRatio = fileVerticalTrimRatio(in: manifest)
         var maxW: CGFloat = 0
         var seen = Set<String>()
@@ -108,7 +109,9 @@ extension PetPack {
                 maxW = max(maxW, w)
             }
         }
-        return maxW > 0 ? maxW : MenuBarRunner.width
+        let resolved = maxW > 0 ? maxW : MenuBarRunner.width
+        storeLogicalWidth(resolved, in: directory)
+        return resolved
     }
 
     /// Extracts a crisp full-resolution first frame from a pet pack for notification thumbnails.

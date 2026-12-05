@@ -82,8 +82,10 @@ enum PetPack {
     static let maxSheetDimension = 4096
     static let maxTimelineFrames = 120
 
-    private static let canonicalStatesList: StaticString =
+    private static let canonicalStates: [String] =
         "idle thinking working executing juggling attention notification error sweeping carrying sleeping waking roam yawning dozing collapsing"
+            .split(separator: " ")
+            .map(String.init)
 
     static func isPetPackDirectory(_ url: URL) -> Bool {
         let fm = FileManager.default
@@ -92,13 +94,17 @@ enum PetPack {
     }
 
     private struct ManifestCacheEntry {
+        let filePath: String
         let mtimeSec: Int
         let mtimeNsec: Int
         let size: off_t
+        let checkedAt: TimeInterval
         let manifest: PetPackManifest?
+        var logicalWidth: CGFloat?
     }
     private static let manifestCacheLock = NSLock()
     private static var manifestCache: [String: ManifestCacheEntry] = [:]
+    private static let statFreshSeconds: TimeInterval = 2.0
 
     static func clearManifestCache() {
         manifestCacheLock.lock()
@@ -106,7 +112,32 @@ enum PetPack {
         manifestCacheLock.unlock()
     }
 
+    static func cachedLogicalWidth(in directory: URL) -> CGFloat? {
+        manifestCacheLock.lock()
+        let w = manifestCache[directory.path]?.logicalWidth
+        manifestCacheLock.unlock()
+        return w
+    }
+
+    static func storeLogicalWidth(_ width: CGFloat, in directory: URL) {
+        manifestCacheLock.lock()
+        if var entry = manifestCache[directory.path] {
+            entry.logicalWidth = width
+            manifestCache[directory.path] = entry
+        }
+        manifestCacheLock.unlock()
+    }
+
     static func loadManifest(in directory: URL) -> PetPackManifest? {
+        let dirKey = directory.path
+        let now = ProcessInfo.processInfo.systemUptime
+        manifestCacheLock.lock()
+        if let hit = manifestCache[dirKey], now - hit.checkedAt < statFreshSeconds {
+            manifestCacheLock.unlock()
+            return hit.manifest
+        }
+        manifestCacheLock.unlock()
+
         let packURL = directory.appendingPathComponent("pack.json")
         let themeURL = directory.appendingPathComponent("theme.json")
         var st = stat()
@@ -119,14 +150,26 @@ enum PetPack {
             activeURL = themeURL
             isPack = false
         } else {
+            manifestCacheLock.lock()
+            if manifestCache.count >= 32 { manifestCache.removeAll(keepingCapacity: true) }
+            manifestCache[dirKey] = ManifestCacheEntry(
+                filePath: "", mtimeSec: 0, mtimeNsec: 0, size: 0,
+                checkedAt: now, manifest: nil, logicalWidth: nil
+            )
+            manifestCacheLock.unlock()
             return nil
         }
-        let key = activeURL.path
+        let filePath = activeURL.path
         manifestCacheLock.lock()
-        if let hit = manifestCache[key],
+        if let hit = manifestCache[dirKey],
+           hit.filePath == filePath,
            hit.mtimeSec == st.st_mtimespec.tv_sec,
            hit.mtimeNsec == st.st_mtimespec.tv_nsec,
            hit.size == st.st_size {
+            manifestCache[dirKey] = ManifestCacheEntry(
+                filePath: hit.filePath, mtimeSec: hit.mtimeSec, mtimeNsec: hit.mtimeNsec, size: hit.size,
+                checkedAt: now, manifest: hit.manifest, logicalWidth: hit.logicalWidth
+            )
             manifestCacheLock.unlock()
             return hit.manifest
         }
@@ -145,12 +188,15 @@ enum PetPack {
             }
         }
         manifestCacheLock.lock()
-        if manifestCache.count >= 24 { manifestCache.removeAll(keepingCapacity: true) }
-        manifestCache[key] = ManifestCacheEntry(
+        if manifestCache.count >= 32 { manifestCache.removeAll(keepingCapacity: true) }
+        manifestCache[dirKey] = ManifestCacheEntry(
+            filePath: filePath,
             mtimeSec: st.st_mtimespec.tv_sec,
             mtimeNsec: st.st_mtimespec.tv_nsec,
             size: st.st_size,
-            manifest: decoded
+            checkedAt: now,
+            manifest: decoded,
+            logicalWidth: nil
         )
         manifestCacheLock.unlock()
         return decoded
@@ -159,8 +205,7 @@ enum PetPack {
     static func orderedStates(in manifest: PetPackManifest) -> [String] {
         var result: [String] = []
         var seen = Set<String>()
-        for sub in String(describing: canonicalStatesList).split(separator: " ") {
-            let state = String(sub)
+        for state in canonicalStates {
             if manifest.states[state]?.isEmpty == false {
                 result.append(state)
                 seen.insert(state)
@@ -272,14 +317,24 @@ enum PetPack {
     专注中 focus
     """
 
+    private static let stateAliasMap: [String: String] = {
+        var map: [String: String] = [:]
+        for line in stateAliases.split(separator: "\n") {
+            let words = line.split(separator: " ")
+            guard let label = words.first else { continue }
+            let canonical = String(label)
+            for alias in words.dropFirst() {
+                map[String(alias)] = canonical
+            }
+        }
+        return map
+    }()
+
     static func stateLabel(_ name: String) -> String {
         let lower = name.lowercased()
         guard !lower.isEmpty else { return name }
-        for line in stateAliases.split(separator: "\n") {
-            let words = line.split(separator: " ")
-            if words.dropFirst().contains(where: { $0 == lower }) {
-                return L10n.string(String(words[0]))
-            }
+        if let key = stateAliasMap[lower] {
+            return L10n.string(key)
         }
         return name
     }

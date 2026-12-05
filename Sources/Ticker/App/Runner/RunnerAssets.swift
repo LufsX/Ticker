@@ -62,6 +62,7 @@ extension MenuBarRunner {
         let mtimeSec: Int
         let mtimeNsec: Int
         let size: off_t
+        let maxWidth: Int
     }
 
     struct CacheEntry {
@@ -90,8 +91,6 @@ extension MenuBarRunner {
 
     static func loadPetManifest(path: String?) -> PetPackManifest? {
         guard let url = resolveCustomURL(path) else { return nil }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { return nil }
         return PetPack.loadManifest(in: url)
     }
 
@@ -192,23 +191,27 @@ extension MenuBarRunner {
         let animKey = animation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         cacheLock.lock()
         defer { cacheLock.unlock() }
-        if let hit = cache.first(where: { $0.key.path == resolvedPath && $0.key.animation == animKey && $0.thumbnailOnly == thumbnailOnly }) {
+        if let hit = cache.first(where: { $0.key.path == resolvedPath && $0.key.animation == animKey && $0.key.maxWidth == 0 && $0.thumbnailOnly == thumbnailOnly }) {
             return hit.asset
         }
         if thumbnailOnly, let hit = cache.first(where: { $0.key.path == resolvedPath && $0.key.animation == animKey && !$0.thumbnailOnly }) {
             return hit.asset
         }
+        if !thumbnailOnly, let hit = cache.first(where: { $0.key.path == resolvedPath && $0.key.animation == animKey && !$0.thumbnailOnly }) {
+            return hit.asset
+        }
         return nil
     }
 
-    static func loadCustom(path: String?, animation: String? = nil, thumbnailOnly: Bool = false) -> CustomAsset? {
+    static func loadCustom(path: String?, animation: String? = nil, thumbnailOnly: Bool = false, maximumSpriteWidth: Int? = nil) -> CustomAsset? {
         guard let url = resolveCustomURL(path) else { return nil }
         let resolvedPath = url.path
         var st = stat()
         guard stat(resolvedPath, &st) == 0 else { return nil }
         let animKey = animation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let maxW = thumbnailOnly ? 0 : (maximumSpriteWidth ?? 0)
         let key = CacheKey(path: resolvedPath, animation: animKey, mtimeSec: st.st_mtimespec.tv_sec,
-                           mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size)
+                           mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size, maxWidth: maxW)
         cacheLock.lock()
         if let idx = cache.firstIndex(where: { $0.key == key && $0.thumbnailOnly == thumbnailOnly }) {
             let hit = cache.remove(at: idx)
@@ -216,26 +219,31 @@ extension MenuBarRunner {
             cacheLock.unlock()
             return hit.asset
         }
-        if thumbnailOnly, let hit = cache.first(where: { $0.key == key && !$0.thumbnailOnly }) {
+        // Reuse an already-decoded full-resolution animation instead of re-decoding a smaller or thumbnail copy.
+        if let hit = cache.first(where: {
+            $0.key.path == key.path && $0.key.animation == key.animation
+                && $0.key.mtimeSec == key.mtimeSec && $0.key.mtimeNsec == key.mtimeNsec && $0.key.size == key.size
+                && $0.key.maxWidth == 0 && !$0.thumbnailOnly
+        }) {
             cacheLock.unlock()
             return hit.asset
         }
         cacheLock.unlock()
 
         let loaded: CustomAsset? = autoreleasepool {
-            decodeAsset(at: url, animation: animKey.isEmpty ? nil : animKey, thumbnailOnly: thumbnailOnly)
-        }
-        if !thumbnailOnly, (loaded?.frames.count ?? 0) > 1 {
-            malloc_zone_pressure_relief(nil, 0)
+            if maxW > 0, let asset = PetPack.decodeAnimation(at: url, animation: animKey.isEmpty ? nil : animKey, maximumSpriteWidth: maxW) {
+                return asset
+            }
+            return decodeAsset(at: url, animation: animKey.isEmpty ? nil : animKey, thumbnailOnly: thumbnailOnly)
         }
         guard !Task.isCancelled else { return nil }
         cacheLock.lock()
         defer { cacheLock.unlock() }
         if let entry = cache.first(where: { $0.key == key && $0.thumbnailOnly == thumbnailOnly }) { return entry.asset }
         cache.removeAll {
-            $0.key.path == key.path && $0.key.animation == key.animation && $0.key != key
+            $0.key.path == key.path && $0.key.animation == key.animation && $0.key.maxWidth == key.maxWidth && $0.key != key
         }
-        let limit = thumbnailOnly ? 16 : (previewAllExpanded ? 20 : 4)
+        let limit = thumbnailOnly ? 24 : (previewAllExpanded ? 20 : 6)
         if cache.count(where: { $0.thumbnailOnly == thumbnailOnly }) >= limit,
            let oldest = cache.firstIndex(where: { $0.thumbnailOnly == thumbnailOnly }) {
             cache.remove(at: oldest)
@@ -270,17 +278,7 @@ extension MenuBarRunner {
     @RunnerAssetDecoding
     static func loadForBadge(path: String, animation: String?, thumbnailOnly: Bool, maximumSpriteWidth: Int?) -> CustomAsset? {
         guard !Task.isCancelled else { return nil }
-        let asset: CustomAsset? = autoreleasepool {
-            if let maximumSpriteWidth, let url = resolveCustomURL(path),
-               let asset = PetPack.decodeAnimation(at: url, animation: animation, maximumSpriteWidth: maximumSpriteWidth) {
-                return asset
-            }
-            return loadCustom(path: path, animation: animation, thumbnailOnly: thumbnailOnly)
-        }
-        if maximumSpriteWidth != nil, (asset?.frames.count ?? 0) > 1 {
-            malloc_zone_pressure_relief(nil, 0)
-        }
-        return asset
+        return loadCustom(path: path, animation: animation, thumbnailOnly: thumbnailOnly, maximumSpriteWidth: maximumSpriteWidth)
     }
 
     @RunnerAssetDecoding
@@ -331,19 +329,18 @@ extension MenuBarRunner {
 
     static func displayName(forStoredPath storedPath: String?) -> String? {
         guard let url = resolveCustomURL(storedPath) else { return nil }
+        if let manifest = PetPack.loadManifest(in: url) { return manifest.displayName }
+        if let cached = cachedCustom(path: storedPath, thumbnailOnly: true) { return cached.displayName }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return nil }
-        if isDir.boolValue {
-            if let manifest = PetPack.loadManifest(in: url) { return manifest.displayName }
-            if let meta = loadMetadata(in: url), let names = meta.displayName {
-                let key: String
-                switch L10n.resolved {
-                case .zhHans: key = "zh-Hans"
-                case .zhHant: key = "zh-Hant"
-                case .en: key = "en"
-                }
-                if let localized = names[key] ?? names["en"], !localized.isEmpty { return localized }
+        if isDir.boolValue, let meta = loadMetadata(in: url), let names = meta.displayName {
+            let key: String
+            switch L10n.resolved {
+            case .zhHans: key = "zh-Hans"
+            case .zhHant: key = "zh-Hant"
+            case .en: key = "en"
             }
+            if let localized = names[key] ?? names["en"], !localized.isEmpty { return localized }
         }
         return cleanDisplayName(from: url)
     }
@@ -399,5 +396,6 @@ extension MenuBarRunner {
         cacheLock.lock()
         cache.removeAll { $0.key.path == target.path }
         cacheLock.unlock()
+        PetPack.clearManifestCache()
     }
 }

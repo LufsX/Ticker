@@ -239,7 +239,7 @@ extension MenuBarRunner {
 
     static func decodeImageFrames(at url: URL, thumbnailOnly: Bool, trimRatio: CGFloat? = nil) -> ([CGImage], [Double]?) {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, uncachedSourceOptions) else { return ([], nil) }
-        let count = CGImageSourceGetCount(src)
+        let count = thumbnailOnly ? 1 : CGImageSourceGetCount(src)
         let limit = min(count, maxCustomFrames)
         let options = trimRatio.map {
             [
