@@ -162,8 +162,8 @@ final class ConfigFile {
             throw Problem(message: context.codingPath.map { $0.stringValue }.joined(separator: ".") + " — " + context.debugDescription)
         }
         @inline(never)
-        func check(_ condition: Bool, _ key: String) throws {
-            if !condition { throw Problem(message: L10n.string(key)) }
+        func check(_ condition: Bool, _ key: UnsafePointer<CChar>) throws {
+            if !condition { throw Problem(message: L(key)) }
         }
         let s = c.sampling
         let iv = Config.Sampling.intervals
@@ -258,8 +258,27 @@ final class ConfigFile {
             try checkMenuBasics(preset.layout, preset.font, preset.leftPadding, preset.rightPadding, preset.itemSpacing)
         }
         for (metric, threshold) in m.thresholds {
-            if !(threshold.warn <= threshold.crit && threshold.colors.count == 3 && threshold.colors.allSatisfy({ $0.map(isValidHexColor) ?? true })) {
-                throw Problem(message: L("阈值 %@ 需要 warn ≤ crit 及三个颜色（null 或 #RRGGBB）。", metric))
+            if let dir = threshold.direction {
+                try check(inWordSet(dir.lowercased(), "above below"), "阈值方向须为 above 或 below。")
+            }
+            if let mode = threshold.mode {
+                try check(inWordSet(mode.lowercased(), "step smooth"), "阈值过渡模式须为 step 或 smooth。")
+            }
+            if let base = threshold.baseColor, !isValidHexColor(base) {
+                throw Problem(message: L("阈值 %@ 的颜色须为 #RRGGBB 格式。", metric))
+            }
+            if let stops = threshold.stops {
+                guard (1...8).contains(stops.count),
+                      stops.allSatisfy({ $0.value.isFinite && ($0.color.map(isValidHexColor) ?? true) }) else {
+                    throw Problem(message: L("阈值 %@ 须包含 1 至 8 个有效色档（颜色为 null 或 #RRGGBB）。", metric))
+                }
+            } else {
+                let warn = threshold.warn ?? 0
+                let crit = threshold.crit ?? 0
+                let colors = threshold.colors ?? []
+                if !(warn.isFinite && crit.isFinite && warn <= crit && colors.count == 3 && colors.allSatisfy({ $0.map(isValidHexColor) ?? true })) {
+                    throw Problem(message: L("阈值 %@ 需要 warn ≤ crit 及三个颜色（null 或 #RRGGBB）。", metric))
+                }
             }
         }
         for rule in c.alerts {
@@ -301,7 +320,12 @@ final class ConfigFile {
             check(preset, "menubar.presets.", "name layout font separator leftPadding rightPadding itemSpacing hideWhenIdle items runner")
         }
         for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth graph gradient pairNetwork layout label fontName fontSize fontWeight unit") }
-        for (key, value) in menu?["thresholds"] as? [String: Any] ?? [:] { check(value, "menubar.thresholds." + key + ".", "warn crit colors") }
+        for (key, value) in menu?["thresholds"] as? [String: Any] ?? [:] {
+            check(value, "menubar.thresholds." + key + ".", "warn crit colors enabled direction mode baseColor stops")
+            if let stops = (value as? [String: Any])?["stops"] as? [Any] {
+                for stop in stops { check(stop, "menubar.thresholds." + key + ".stops.", "value color") }
+            }
+        }
         for rule in object["alerts"] as? [Any] ?? [] { check(rule, "alerts.", "metric op value for action cooldown notifyRecovery sound") }
     }
 

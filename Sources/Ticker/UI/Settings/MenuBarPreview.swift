@@ -8,17 +8,26 @@ private enum PreviewAlertLevel: Equatable {
     case none, warn, crit
 }
 
+private struct PreviewRunnerAsset: Equatable {
+    let path: String
+    let animation: String?
+}
+
 @MainActor
 private final class MenuBarPreviewCache: ObservableObject {
     private var lastConfig: Config.Menu?
     private var dsl = MenuDSL(Config.Menu())
     private var buffer: [MenuBarSegment] = []
     private var renderer = MenuBarRenderer(Config.Menu())
+    private var runnerWidth = MenuBarRunner.width
     private var lastRGB: UInt32?
 
-    func cachedOutput() -> (renderer: MenuBarRenderer, segments: [MenuBarSegment], runnerRGB: UInt32?, playback: RunnerPreviewPlayback?) {
+    typealias Output = (renderer: MenuBarRenderer, segments: [MenuBarSegment], runnerRGB: UInt32?,
+                        playback: RunnerPreviewPlayback?, assetRequest: PreviewRunnerAsset?)
+
+    func cachedOutput() -> Output {
         renderer.releaseRunnerAsset()
-        return (renderer, buffer, lastRGB, nil)
+        return (renderer, buffer, lastRGB, nil, nil)
     }
 
     func segments(
@@ -26,12 +35,17 @@ private final class MenuBarPreviewCache: ObservableObject {
         values: [String: Double],
         trends: [String: [MetricPoint]],
         alertLevel: PreviewAlertLevel,
-        previewRunnerState: String?
-    ) -> (renderer: MenuBarRenderer, segments: [MenuBarSegment], runnerRGB: UInt32?, playback: RunnerPreviewPlayback?) {
+        previewRunnerState: String?,
+        width: CGFloat,
+        loadedAsset: (request: PreviewRunnerAsset, asset: MenuBarRunner.CustomAsset?)?
+    ) -> Output {
+        if lastConfig != config || runnerWidth != width {
+            runnerWidth = width
+            renderer = MenuBarRenderer(config, previewRunnerWidth: width)
+        }
         if lastConfig != config {
             lastConfig = config
             dsl = MenuDSL(config)
-            renderer = MenuBarRenderer(config)
         }
         var mergedValues = values
         for item in config.items where mergedValues[item.metric] == nil {
@@ -43,17 +57,29 @@ private final class MenuBarPreviewCache: ObservableObject {
         switch alertLevel {
         case .none: break
         case .warn:
-            for (metric, rule) in config.thresholds {
-                mergedValues[metric] = rule.crit > rule.warn
-                    ? rule.warn + (rule.crit - rule.warn) * 0.5
-                    : rule.warn
+            for (metric, rule) in config.thresholds where rule.isEnabled {
+                let stops = rule.resolvedStops
+                guard let first = stops.first else { continue }
+                if stops.count >= 2 {
+                    let mid = stops[stops.count / 2 - 1]
+                    let next = stops[stops.count / 2]
+                    mergedValues[metric] = (mid.value + next.value) * 0.5
+                } else {
+                    mergedValues[metric] = first.value
+                }
             }
         case .crit:
-            for (metric, rule) in config.thresholds {
-                mergedValues[metric] = rule.crit + max(1, (rule.crit - rule.warn) * 0.25)
+            for (metric, rule) in config.thresholds where rule.isEnabled {
+                let stops = rule.resolvedStops
+                guard let last = stops.last else { continue }
+                let span = abs(last.value - (stops.first?.value ?? last.value))
+                let delta = max(1, span * 0.25)
+                let rawCrit = rule.resolvedDirection == .below ? last.value - delta : last.value + delta
+                mergedValues[metric] = metric == "battery.watt" ? rawCrit : max(0, rawCrit)
             }
         }
         var playback: RunnerPreviewPlayback?
+        var assetRequest: PreviewRunnerAsset?
         if config.runner.enabled {
             let effectiveState = previewRunnerState ?? config.runner.activeState
             let resolved: ResolvedRunner
@@ -66,8 +92,17 @@ private final class MenuBarPreviewCache: ObservableObject {
                     hasActiveAlert: alertLevel == .crit, at: 0
                 )
             }
-            if !renderer.setResolvedRunner(resolved) { renderer.refreshCustomAsset() }
-            let asset = renderer.activeRunnerAsset
+            var asset: MenuBarRunner.CustomAsset?
+            if resolved.style == RunnerStyle.custom.rawValue, let path = resolved.customPath, !path.isEmpty {
+                let request = PreviewRunnerAsset(path: path, animation: resolved.animation)
+                assetRequest = request
+                if let loadedAsset, loadedAsset.request == request {
+                    asset = loadedAsset.asset
+                } else {
+                    asset = MenuBarRunner.cachedCustom(path: path, animation: resolved.animation)
+                }
+            }
+            renderer.setPreviewRunner(resolved, asset: asset)
             playback = RunnerPreviewPlayback(
                 runner: resolved, timing: MenuBarRunner.frameTiming(for: resolved, asset: asset),
                 firstFrame: asset?.frames.first.map { ObjectIdentifier($0) },
@@ -91,7 +126,7 @@ private final class MenuBarPreviewCache: ObservableObject {
             metric: renderer.activeResolvedRunner?.speedMetric
         )
         lastRGB = rgb
-        return (renderer, buffer, rgb, playback)
+        return (renderer, buffer, rgb, playback, assetRequest)
     }
 }
 
@@ -220,18 +255,26 @@ struct MenuBarPreviewCard: View {
     @StateObject private var cache = MenuBarPreviewCache()
     @State private var darkBackdrop = (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
     @State private var alertLevel: PreviewAlertLevel = .none
+    @State private var measuredRunnerWidth: (config: Config.Menu.Runner, width: CGFloat)?
+    @State private var loadedRunnerAsset: (request: PreviewRunnerAsset, asset: MenuBarRunner.CustomAsset?)?
     @Namespace private var backdropNamespace
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
+        let widthRequest = isActive && config.runner.enabled ? config.runner : nil
+        let runnerWidth = widthRequest == measuredRunnerWidth?.config
+            ? measuredRunnerWidth?.width ?? MenuBarRunner.width
+            : MenuBarRunner.width
         let preview = isActive
             ? cache.segments(
                 config: config,
                 values: samples.frame.values,
                 trends: samples.frame.trends,
                 alertLevel: alertLevel,
-                previewRunnerState: previewRunnerState
+                previewRunnerState: previewRunnerState,
+                width: runnerWidth,
+                loadedAsset: loadedRunnerAsset
             )
             : cache.cachedOutput()
         let width = preview.renderer.width
@@ -340,6 +383,24 @@ struct MenuBarPreviewCard: View {
                 )
                 .animation(PanelMotion.snappy(reduced: reduced), value: darkBackdrop)
             }
+        }
+        .task(id: widthRequest, priority: .utility) {
+            guard let widthRequest, widthRequest != measuredRunnerWidth?.config else { return }
+            let width = await MenuBarRunner.previewSlotWidth(for: widthRequest)
+            guard !Task.isCancelled else { return }
+            measuredRunnerWidth = (widthRequest, width)
+        }
+        .task(id: preview.assetRequest, priority: .utility) {
+            guard let request = preview.assetRequest else {
+                loadedRunnerAsset = nil
+                return
+            }
+            loadedRunnerAsset = nil
+            let asset = await MenuBarRunner.loadForBadge(
+                path: request.path, animation: request.animation, thumbnailOnly: false, maximumSpriteWidth: nil
+            )
+            guard !Task.isCancelled else { return }
+            loadedRunnerAsset = (request, asset)
         }
     }
 

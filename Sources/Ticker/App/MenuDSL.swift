@@ -13,11 +13,96 @@ struct MenuBarSegment: Hashable {
 struct MenuDSL {
     private enum Token: String { case value = "{v}", unit = "{u}", low = "{min}", high = "{max}" }
     private enum Part { case literal(String), token(Token) }
+    private struct CompiledThreshold {
+        struct Stop {
+            let value: Double
+            let rgb: UInt32?
+        }
+
+        let direction: Config.Menu.Threshold.Direction
+        let mode: Config.Menu.Threshold.BlendMode
+        let baseRGB: UInt32?
+        let stops: [Stop]
+
+        init?(_ rule: Config.Menu.Threshold) {
+            guard rule.isEnabled else { return nil }
+            direction = rule.resolvedDirection
+            mode = rule.resolvedMode
+            baseRGB = MenuDSL.parseHex(rule.resolvedBaseColor)
+            stops = rule.resolvedStops.map { Stop(value: $0.value, rgb: MenuDSL.parseHex($0.color)) }
+        }
+
+        func rgb(for value: Double) -> UInt32? {
+            guard value.isFinite, !stops.isEmpty else { return nil }
+            switch mode {
+            case .step:
+                var matched = baseRGB
+                for stop in stops {
+                    let hit = direction == .above ? (value >= stop.value) : (value <= stop.value)
+                    if hit { matched = stop.rgb } else { break }
+                }
+                return matched
+
+            case .smooth:
+                let first = stops[0]
+                let beforeFirst = direction == .above ? (value < first.value) : (value > first.value)
+                if beforeFirst {
+                    if stops.count == 1, direction == .above, first.value > 0, value > 0,
+                       let c0 = baseRGB, let c1 = first.rgb {
+                        let rawT = min(1, max(0, value / first.value))
+                        let t = (rawT * 16).rounded() / 16
+                        return MenuDSL.lerpRGB(c0, c1, t: t)
+                    }
+                    return baseRGB
+                }
+                if let last = stops.last {
+                    let pastLast = direction == .above ? (value >= last.value) : (value <= last.value)
+                    if pastLast { return last.rgb }
+                }
+                for i in 0..<(stops.count - 1) {
+                    let a = stops[i], b = stops[i + 1]
+                    let inSpan = direction == .above
+                        ? (value >= a.value && value <= b.value)
+                        : (value <= a.value && value >= b.value)
+                    if inSpan {
+                        let denom = b.value - a.value
+                        guard abs(denom) > 1e-9 else { return b.rgb }
+                        let rawT = min(1, max(0, (value - a.value) / denom))
+                        guard let c0 = a.rgb, let c1 = b.rgb else {
+                            return rawT >= 0.5 ? b.rgb : a.rgb
+                        }
+                        let t = (rawT * 16).rounded() / 16
+                        return MenuDSL.lerpRGB(c0, c1, t: t)
+                    }
+                }
+                return stops.last?.rgb
+            }
+        }
+
+        var chartPalette: [UInt32] {
+            var list: [UInt32] = []
+            if let baseRGB { list.append(baseRGB) }
+            for stop in stops {
+                if let c = stop.rgb { list.append(c) }
+            }
+            guard var low = list.first, var high = list.last else { return [] }
+            if direction == .below { swap(&low, &high) }
+            let middle: UInt32
+            if list.count == 2 {
+                middle = MenuDSL.lerpRGB(low, high, t: 0.5)
+            } else {
+                let index = list.count / 2
+                middle = list[direction == .below ? list.count - 1 - index : index]
+            }
+            return [low, middle, high]
+        }
+    }
+
     private struct Item {
         let key: String, parts: [Part], explicitUnit: Bool, implicitRateUnit: Bool, needsRange: Bool
         let stacked: Bool
         let graph: MenuBarGraph, width: Int, gradient: Bool, palette: [UInt32]
-        let threshold: Config.Menu.Threshold?, colors: [UInt32?]
+        let threshold: CompiledThreshold?
         let unit: String?
         var previous: (Double, Double, Double)?
         var text = ""
@@ -55,8 +140,7 @@ struct MenuDSL {
             }
             var segment = MenuBarSegment(text: text)
             if let t = threshold {
-                let band = value >= t.crit ? 2 : value >= t.warn ? 1 : 0
-                if colors.indices.contains(band) { segment.rgb = colors[band] }
+                segment.rgb = t.rgb(for: value)
             }
             segment.gradient = gradient
             if gradient { segment.palette = palette }
@@ -89,17 +173,26 @@ struct MenuDSL {
         key == "battery.pct" || key == "battery.health" || key == "disk.free" || key == "disk.physicalFree"
     }
 
-    private static func gradientPalette(key: String, colors: [UInt32?]) -> [UInt32] {
-        let defaults: [UInt32]
-        if isHigherBetterMetric(key) {
-            defaults = [0xFF453A, 0xFF9F0A, 0x34C759]
-        } else if isThroughputMetric(key) {
-            defaults = [0x5AC8FA, 0x0A84FF, 0xBF5AF2]
-        } else {
-            defaults = [0x34C759, 0xFF9F0A, 0xFF453A]
+    private static func gradientPalette(key: String, threshold: CompiledThreshold?) -> [UInt32] {
+        if let custom = threshold?.chartPalette, custom.count == 3 {
+            return custom
         }
-        guard colors.count == 3 else { return defaults }
-        return (0..<3).map { colors[$0] ?? defaults[$0] }
+        if isHigherBetterMetric(key) {
+            return [0xFF453A, 0xFF9F0A, 0x34C759]
+        } else if isThroughputMetric(key) {
+            return [0x5AC8FA, 0x0A84FF, 0xBF5AF2]
+        } else {
+            return [0x34C759, 0xFF9F0A, 0xFF453A]
+        }
+    }
+
+    private static func lerpRGB(_ c0: UInt32, _ c1: UInt32, t: Double) -> UInt32 {
+        let r0 = Double((c0 >> 16) & 0xFF), g0 = Double((c0 >> 8) & 0xFF), b0 = Double(c0 & 0xFF)
+        let r1 = Double((c1 >> 16) & 0xFF), g1 = Double((c1 >> 8) & 0xFF), b1 = Double(c1 & 0xFF)
+        let r = UInt32((r0 + (r1 - r0) * t).rounded()) & 0xFF
+        let g = UInt32((g0 + (g1 - g0) * t).rounded()) & 0xFF
+        let b = UInt32((b0 + (b1 - b0) * t).rounded()) & 0xFF
+        return (r << 16) | (g << 8) | b
     }
 
     private static func normalizedLevel(key: String, value: Double, values: [String: Double]) -> Int {
@@ -172,10 +265,8 @@ struct MenuDSL {
 
     private var items: [Item]
     private let runnerMetric: String
-    private let runnerThreshold: Config.Menu.Threshold?
-    private let runnerColors: [UInt32?]
     private let runnerColorMode: RunnerColorMode
-    private let thresholdMap: [String: (rule: Config.Menu.Threshold, colors: [UInt32?])]
+    private let thresholdMap: [String: CompiledThreshold]
     private static var logged = Set<String>() // Menu configuration is main-thread confined.
 
     private static func parseHex(_ hex: String?) -> UInt32? {
@@ -183,17 +274,17 @@ struct MenuDSL {
         return UInt32(hex.dropFirst(), radix: 16)
     }
 
-    private static func parseColors(_ threshold: Config.Menu.Threshold?) -> [UInt32?] {
-        threshold?.colors.prefix(3).map(parseHex) ?? []
-    }
-
     init(_ config: Config.Menu) {
         runnerMetric = config.runner.metric
-        runnerThreshold = config.runner.enabled ? config.thresholds[config.runner.metric] : nil
-        runnerColors = Self.parseColors(runnerThreshold)
-        thresholdMap = config.runner.enabled
-            ? config.thresholds.mapValues { (rule: $0, colors: Self.parseColors($0)) }
-            : [:]
+        var compiled: [String: CompiledThreshold] = [:]
+        if config.runner.enabled {
+            compiled = config.thresholds.compactMapValues(CompiledThreshold.init)
+        } else {
+            for item in config.items where compiled[item.metric] == nil {
+                if let rule = config.thresholds[item.metric] { compiled[item.metric] = CompiledThreshold(rule) }
+            }
+        }
+        thresholdMap = config.runner.enabled ? compiled : [:]
         if let raw = config.runner.color?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
             if raw.lowercased() == "system" {
                 runnerColorMode = .system
@@ -220,8 +311,7 @@ struct MenuDSL {
                 } else { literal.append(template[i]); i = template.index(after: i) }
             }
             if !literal.isEmpty { parts.append(.literal(literal)) }
-            let threshold = config.thresholds[key]
-            let colors = Self.parseColors(threshold)
+            let threshold = compiled[key]
             let rate = ["net.down", "net.up", "disk.io", "disk.read", "disk.write"].contains(key)
             let graph = spec.resolvedGraph
             let w = spec.sparkWidth ?? 24
@@ -233,8 +323,8 @@ struct MenuDSL {
                         graph: graph,
                         width: graph == .sparkline ? Int(min(256, max(2, w.isFinite ? w.rounded() : 24))) : 0,
                         gradient: useGradient,
-                        palette: useGradient ? Self.gradientPalette(key: key, colors: colors) : [],
-                        threshold: threshold, colors: colors, unit: spec.unit)
+                        palette: useGradient ? Self.gradientPalette(key: key, threshold: threshold) : [],
+                        threshold: threshold, unit: spec.unit)
         }
     }
 
@@ -248,12 +338,8 @@ struct MenuDSL {
         case .fixed(let rgb): return rgb
         case .threshold:
             let key = (metric?.isEmpty == false) ? metric! : runnerMetric
-            let entry = (key == runnerMetric)
-                ? runnerThreshold.map { ($0, runnerColors) }
-                : thresholdMap[key]
-            guard let (t, colors) = entry, let value = values[key], value.isFinite else { return nil }
-            let band = value >= t.crit ? 2 : value >= t.warn ? 1 : 0
-            return colors.indices.contains(band) ? colors[band] : nil
+            guard let t = thresholdMap[key], let value = values[key] else { return nil }
+            return t.rgb(for: value)
         }
     }
 

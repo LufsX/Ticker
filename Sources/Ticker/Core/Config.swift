@@ -2,11 +2,13 @@ import Foundation
 
 enum RuleValue: Codable, Equatable {
     case number(Double), text(String)
+    @inline(never)
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer()
         if let number = try? value.decode(Double.self) { self = .number(number) }
         else { self = .text(try value.decode(String.self)) }
     }
+    @inline(never)
     func encode(to encoder: Encoder) throws {
         var value = encoder.singleValueContainer()
         switch self {
@@ -111,7 +113,101 @@ struct Config: Codable {
                 return template
             }
         }
-        struct Threshold: Codable, Equatable { var warn: Double, crit: Double, colors: [String?] }
+        struct Threshold: Codable, Equatable {
+            struct Stop: Codable, Equatable {
+                var value: Double
+                var color: String?
+            }
+
+            enum Direction: String, CaseIterable, Identifiable {
+                case above
+                case below
+                var id: String { rawValue }
+            }
+
+            enum BlendMode: String, CaseIterable, Identifiable {
+                case step
+                case smooth
+                var id: String { rawValue }
+            }
+
+            var warn: Double? = nil
+            var crit: Double? = nil
+            var colors: [String?]? = nil
+            var enabled: Bool? = nil
+            var direction: String? = nil // "above" | "below"
+            var mode: String? = nil      // "step" | "smooth"
+            var baseColor: String? = nil
+            var stops: [Stop]? = nil
+
+            init(
+                warn: Double,
+                crit: Double,
+                colors: [String?],
+                enabled: Bool? = nil,
+                direction: String? = nil,
+                mode: String? = nil,
+                baseColor: String? = nil,
+                stops: [Stop]? = nil
+            ) {
+                self.warn = warn
+                self.crit = crit
+                self.colors = colors
+                self.enabled = enabled
+                self.direction = direction
+                self.mode = mode
+                self.baseColor = baseColor
+                self.stops = stops
+            }
+
+            init(
+                enabled: Bool? = nil,
+                direction: String? = nil,
+                mode: String? = nil,
+                baseColor: String? = nil,
+                stops: [Stop]
+            ) {
+                self.enabled = enabled
+                self.direction = direction
+                self.mode = mode
+                self.baseColor = baseColor
+                self.stops = stops
+            }
+
+            var isEnabled: Bool { enabled ?? true }
+            var resolvedDirection: Direction { Direction(rawValue: (direction ?? "above").lowercased()) ?? .above }
+            var resolvedMode: BlendMode { BlendMode(rawValue: (mode ?? "step").lowercased()) ?? .step }
+
+            var resolvedBaseColor: String? {
+                let candidate = (stops?.isEmpty == false) ? baseColor : ((colors?.first ?? nil) ?? baseColor)
+                guard let hex = candidate, ConfigFile.isValidHexColor(hex) else { return nil }
+                return hex
+            }
+
+            /// Stops ordered in trigger progression: ascending for `.above`, descending for `.below`.
+            var resolvedStops: [Stop] {
+                let dir = resolvedDirection
+                let validHex: (String?) -> String? = { hex in
+                    guard let hex, ConfigFile.isValidHexColor(hex) else { return nil }
+                    return hex
+                }
+                let raw: [Stop]
+                if let stops, !stops.isEmpty {
+                    raw = stops.compactMap { s in
+                        guard s.value.isFinite else { return nil }
+                        return Stop(value: s.value, color: validHex(s.color))
+                    }
+                } else {
+                    let list = colors ?? []
+                    let c1 = list.count > 1 ? validHex(list[1]) : nil
+                    let c2 = list.count > 2 ? validHex(list[2]) : nil
+                    let w = warn ?? 60
+                    let cr = max(w, crit ?? 85)
+                    raw = [Stop(value: w, color: c1), Stop(value: cr, color: c2)]
+                }
+                return raw.sorted { dir == .above ? $0.value < $1.value : $0.value > $1.value }
+            }
+        }
         struct Runner: Codable, Equatable {
             struct StateRule: Codable, Equatable {
                 var name: String
@@ -167,6 +263,7 @@ struct Config: Codable {
 
             init() {}
 
+            @inline(never)
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
@@ -208,6 +305,7 @@ struct Config: Codable {
                 self.hideWhenIdle = hideWhenIdle; self.items = items; self.runner = runner
             }
 
+            @inline(never)
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 name = try c.decode(String.self, forKey: .name)
@@ -259,7 +357,7 @@ struct Config: Codable {
             case metric, op, value, duration = "for", action, cooldown, notifyRecovery, sound
         }
     }
-    struct Updates: Codable, Equatable {
+    struct Updates: Codable {
         var autoCheck = false
         var autoInstall = false
         var channel = "stable"

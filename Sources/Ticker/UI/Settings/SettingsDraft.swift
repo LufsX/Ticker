@@ -77,7 +77,7 @@ final class SettingsDraft: ObservableObject {
     c:alerts
     """
 
-    private static var allFields: [ManagedField] {
+    private static let allFields: [ManagedField] = {
         fieldSpecs.split(separator: "\n").compactMap { line in
             let parts = line.split(separator: ":", maxSplits: 2)
             guard parts.count >= 2 else { return nil }
@@ -95,11 +95,12 @@ final class SettingsDraft: ObservableObject {
             let label = parts.count > 2 ? String(parts[2]) : ""
             return ManagedField(id: String(parts[1]), label: label, kind: kind)
         }
-    }
+    }()
 
     private var baseline: Data?
     private var document = [String: Any]()
     private var original = [String: Any]()
+    private var cachedPreviewMenu: Config.Menu?
 
     // Only this draft's unpublished imports are disposable. Saved assets may be referenced by backups.
     private var pendingRunners = Set<String>()
@@ -136,6 +137,7 @@ final class SettingsDraft: ObservableObject {
 
     @Published var values = [String: Any]() {
         didSet {
+            cachedPreviewMenu = nil
             if !pendingRunners.isEmpty {
                 let referenced = referencedRunnerPaths(in: values)
                 let orphaned = pendingRunners.subtracting(referenced)
@@ -181,7 +183,7 @@ final class SettingsDraft: ObservableObject {
                 }
                 message = detail
             } else {
-                load()
+                try load(disk: current)
             }
         } catch {
             message = error.localizedDescription
@@ -190,40 +192,44 @@ final class SettingsDraft: ObservableObject {
 
     func load() {
         do {
-            let disk = try ConfigFile.contents()
-            let data = try disk ?? ConfigFile.defaults()
-            var fields = [String: Any]()
-            do {
-                _ = try ConfigFile.decode(data)
-                let object = try ConfigFile.document(data)
-                for field in Self.allFields {
-                    let value = (object as NSDictionary).value(forKeyPath: field.id)
-                    switch field.kind {
-                    case .collection: fields[field.id] = value
-                    case .toggle: fields[field.id] = (value as? Bool) == true ? "true" : "false"
-                    case .optionalToggle:
-                        if let b = value as? Bool { fields[field.id] = b ? "true" : "false" }
-                    case .number, .optionalNumber: fields[field.id] = (value as? NSNumber)?.stringValue
-                    case .text, .optionalText: fields[field.id] = value as? String
-                    }
-                }
-                document = object
-                repair = false
-                message = ""
-            } catch {
-                fields = [:]
-                repair = true
-                message = L("配置文件无法解析。可一键恢复默认设置，原文件会自动保留为 .bak 备份。")
-            }
-            baseline = disk
-            original = fields
-            values = fields
-            savedBanner = false
-            loaded = true
-            loadRevision &+= 1
+            try load(disk: ConfigFile.contents())
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private func load(disk: Data?) throws {
+        let data = try disk ?? ConfigFile.defaults()
+        var fields = [String: Any]()
+        do {
+            _ = try ConfigFile.decode(data)
+            let object = try ConfigFile.document(data)
+            let lookup = object as NSDictionary
+            for field in Self.allFields {
+                let value = lookup.value(forKeyPath: field.id)
+                switch field.kind {
+                case .collection: fields[field.id] = value
+                case .toggle: fields[field.id] = (value as? Bool) == true ? "true" : "false"
+                case .optionalToggle:
+                    if let b = value as? Bool { fields[field.id] = b ? "true" : "false" }
+                case .number, .optionalNumber: fields[field.id] = (value as? NSNumber)?.stringValue
+                case .text, .optionalText: fields[field.id] = value as? String
+                }
+            }
+            document = object
+            repair = false
+            message = ""
+        } catch {
+            fields = [:]
+            repair = true
+            message = L("配置文件无法解析。可一键恢复默认设置，原文件会自动保留为 .bak 备份。")
+        }
+        baseline = disk
+        original = fields
+        values = fields
+        savedBanner = false
+        loaded = true
+        loadRevision &+= 1
     }
 
     func applyMenuPreset(_ preset: MenuBarPreset) {
@@ -293,20 +299,16 @@ final class SettingsDraft: ObservableObject {
         if let h = entry["hideWhenIdle"] as? Bool { next["menubar.hideWhenIdle"] = h ? "true" : "false" }
         if let items = entry["items"] as? [[String: Any]] { next["menubar.items"] = items }
         if let runner = entry["runner"] as? [String: Any] {
-            let boolKeys = ["enabled", "pauseBelowMin", "template"]
-            let strKeys = ["style", "metric", "position", "customPath", "defaultAnimation", "activeState", "color"]
-            let numKeys = ["minValue", "maxValue", "minSpeed", "maxSpeed"]
-            for k in boolKeys {
-                if let b = runner[k] as? Bool { next["menubar.runner." + k] = b ? "true" : "false" }
-                else { next.removeValue(forKey: "menubar.runner." + k) }
-            }
-            for k in strKeys {
-                if let s = runner[k] as? String, !s.isEmpty { next["menubar.runner." + k] = s }
-                else { next.removeValue(forKey: "menubar.runner." + k) }
-            }
-            for k in numKeys {
-                if let n = (runner[k] as? NSNumber)?.doubleValue { next["menubar.runner." + k] = cleanNumberString(n) }
-                else { next.removeValue(forKey: "menubar.runner." + k) }
+            for spec in "b:enabled b:pauseBelowMin b:template s:style s:metric s:position s:customPath s:defaultAnimation s:activeState s:color n:minValue n:maxValue n:minSpeed n:maxSpeed".split(separator: " ") {
+                let k = String(spec.dropFirst(2))
+                let raw = runner[k]
+                let encoded: String?
+                switch spec.first {
+                case "b": encoded = (raw as? Bool).map { $0 ? "true" : "false" }
+                case "s": encoded = (raw as? String).flatMap { $0.isEmpty ? nil : $0 }
+                default:  encoded = (raw as? NSNumber).map { cleanNumberString($0.doubleValue) }
+                }
+                next["menubar.runner." + k] = encoded
             }
             if let states = runner["states"] as? [[String: Any]], !states.isEmpty {
                 next["menubar.runner.states"] = states
@@ -356,15 +358,27 @@ final class SettingsDraft: ObservableObject {
         }
     }
 
+    @inline(never)
+    private static func jsonData(for object: Any) -> Data? {
+        guard JSONSerialization.isValidJSONObject(object) else { return nil }
+        return try? JSONSerialization.data(withJSONObject: object)
+    }
+
+    private static func decodeFragment<T: Decodable>(_ type: T.Type, from object: Any) -> T? {
+        guard let data = jsonData(for: object) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
     /// Builds a resilient `Config.Menu` from in-progress edits for real-time preview.
     func previewMenuConfig() -> Config.Menu {
+        if let cachedPreviewMenu { return cachedPreviewMenu }
         func str(_ key: String) -> String? { values[key] as? String }
         func num(_ key: String) -> Double? {
             guard let s = str(key), let v = Double(s), v.isFinite else { return nil }
             return v
         }
         func clampPad(_ key: String) -> Int {
-            min(24, max(0, Int(num(key) ?? 1)))
+            Int(min(24, max(0, num(key) ?? 1)))
         }
         var menu = Config.Menu()
         let layout = str("menubar.layout") ?? "stacked"
@@ -395,77 +409,35 @@ final class SettingsDraft: ObservableObject {
         if let a = str("menubar.runner.defaultAnimation"), !a.isEmpty { menu.runner.defaultAnimation = a }
         if let s = str("menubar.runner.activeState"), !s.isEmpty { menu.runner.activeState = s }
         if let rawStates = values["menubar.runner.states"] as? [[String: Any]], !rawStates.isEmpty {
-            menu.runner.states = rawStates.compactMap { entry in
+            let normalizedStates = rawStates.compactMap { entry -> [String: Any]? in
                 guard let name = (entry["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
-                let val: RuleValue?
-                if let n = entry["value"] as? NSNumber {
-                    val = .number(n.doubleValue)
-                } else if let s = entry["value"] as? String {
-                    val = Double(s).map(RuleValue.number) ?? .text(s)
-                } else {
-                    val = nil
+                var normalized = entry
+                normalized["name"] = name
+                if let s = entry["value"] as? String, let n = Double(s), n.isFinite {
+                    normalized["value"] = n
                 }
-                return Config.Menu.Runner.StateRule(
-                    name: name,
-                    enabled: entry["enabled"] as? Bool,
-                    trigger: entry["trigger"] as? String,
-                    metric: entry["metric"] as? String,
-                    op: entry["op"] as? String,
-                    value: val,
-                    duration: (entry["for"] as? NSNumber)?.doubleValue,
-                    style: entry["style"] as? String,
-                    customPath: entry["customPath"] as? String,
-                    animation: entry["animation"] as? String,
-                    template: entry["template"] as? Bool,
-                    color: entry["color"] as? String,
-                    speedMetric: entry["speedMetric"] as? String,
-                    minValue: (entry["minValue"] as? NSNumber)?.doubleValue,
-                    maxValue: (entry["maxValue"] as? NSNumber)?.doubleValue,
-                    minSpeed: (entry["minSpeed"] as? NSNumber)?.doubleValue,
-                    maxSpeed: (entry["maxSpeed"] as? NSNumber)?.doubleValue,
-                    pauseBelowMin: entry["pauseBelowMin"] as? Bool
-                )
+                return normalized
             }
+            menu.runner.states = Self.decodeFragment([Config.Menu.Runner.StateRule].self, from: normalizedStates)
+                ?? normalizedStates.compactMap { Self.decodeFragment(Config.Menu.Runner.StateRule.self, from: $0) }
         }
         if let t = str("menubar.runner.template") { menu.runner.template = (t == "true") }
         if let c = str("menubar.runner.color")?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty { menu.runner.color = c }
 
         if let rawItems = values["menubar.items"] as? [[String: Any]] {
-            menu.items = rawItems.compactMap { entry in
-                guard let metric = entry["metric"] as? String else { return nil }
-                return Config.Menu.Item(
-                    metric: metric,
-                    template: entry["template"] as? String,
-                    sparkline: entry["sparkline"] as? Bool,
-                    sparkWidth: (entry["sparkWidth"] as? NSNumber)?.doubleValue,
-                    graph: entry["graph"] as? String,
-                    gradient: entry["gradient"] as? Bool,
-                    pairNetwork: entry["pairNetwork"] as? Bool,
-                    layout: entry["layout"] as? String,
-                    label: entry["label"] as? String,
-                    fontName: entry["fontName"] as? String,
-                    fontSize: (entry["fontSize"] as? NSNumber)?.doubleValue,
-                    fontWeight: entry["fontWeight"] as? String,
-                    unit: entry["unit"] as? String
-                )
-            }
+            menu.items = Self.decodeFragment([Config.Menu.Item].self, from: rawItems)
+                ?? rawItems.compactMap { Self.decodeFragment(Config.Menu.Item.self, from: $0) }
         }
 
         if let rawRules = values["menubar.thresholds"] as? [String: [String: Any]] {
-            var parsed: [String: Config.Menu.Threshold] = [:]
-            for (metric, entry) in rawRules {
-                let warn = (entry["warn"] as? NSNumber)?.doubleValue ?? 60
-                let crit = max(warn, (entry["crit"] as? NSNumber)?.doubleValue ?? 85)
-                let rawColors = entry["colors"] as? [Any] ?? []
-                let colors: [String?] = (0..<3).map { idx in
-                    guard rawColors.indices.contains(idx), let hex = rawColors[idx] as? String,
-                          ConfigFile.isValidHexColor(hex) else { return nil }
-                    return hex
+            menu.thresholds = Self.decodeFragment([String: Config.Menu.Threshold].self, from: rawRules)
+                ?? rawRules.reduce(into: [:]) { acc, pair in
+                    if let rule = Self.decodeFragment(Config.Menu.Threshold.self, from: pair.value) {
+                        acc[pair.key] = rule
+                    }
                 }
-                parsed[metric] = Config.Menu.Threshold(warn: warn, crit: crit, colors: colors)
-            }
-            menu.thresholds = parsed
         }
+        cachedPreviewMenu = menu
         return menu
     }
 

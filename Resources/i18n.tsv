@@ -150,7 +150,6 @@ SoC 封装	SoC 封裝	SoC Package
 1 小时均值	1 小時均值	1h avg
 5 分钟均值	5 分鐘均值	5m avg
 10 秒均值		10s avg
-%d 个采样	%d 個取樣	%d pts
 完整窗口	完整區間	Full Span
 适配已有	適配已有	Fit Data
 切回完整 %@ 时间轴	切回完整 %@ 時間軸	Return to full %@ timeline
@@ -228,7 +227,7 @@ SoC 封装	SoC 封裝	SoC Package
 显示项目	顯示項目	Items
 拖拽排序，点右侧按钮自定义样式	拖曳排序，點右側按鈕自訂樣式	Drag to reorder; click the slider button to style
 阈值配色	閾值配色	Thresholds
-按原始单位比较	按原始單位比較	Evaluated in native raw units
+支持多档色阶、分段切换与平滑渐变	支援多檔色階、分段切換與平滑漸層	Multi-stop colors with stepped or smooth transitions
 细体	細體	Light
 常规	常規	Regular
 中等		Medium
@@ -269,11 +268,7 @@ SoC 封装	SoC 封裝	SoC Package
 双行布局中，带底部标签最高 12 pt，合并网速最高 10 pt	雙行排版中，帶底部標籤最高 12 pt，合併網速最高 10 pt	In stacked mode: max 12 pt with caption, 10 pt for paired network
 暂无阈值规则	尚無閾值規則	No threshold rules
 添加阈值规则	新增閾值規則	Add Threshold
-原始单位：%@	原始單位：%@	Raw unit: %@
 移除此阈值规则	移除此閾值規則	Remove threshold rule
-警告 ≥		Warn ≥
-严重 ≥	嚴重 ≥	Crit ≥
-警告阈值须小于或等于严重阈值	警告閾值須小於或等於嚴重閾值	Warning threshold must be ≤ critical threshold
 自定义颜色	自訂顏色	Custom
 字体	字體	Font
 跟随默认字体	跟隨預設字體	Inherit Default
@@ -829,7 +824,7 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 复制 ID	複製 ID	Copy ID
 复制图标 ID（%@），可用于命令行 --icon 参数	複製圖示 ID（%@），可用於命令列 --icon 參數	Copy icon ID (%@) for CLI --icon flag
 稳定版	穩定版	Stable
-每夜版	每夜版	Nightly
+每夜版		Nightly
 自动	自動	Auto
 先尝试 GitHub，失败后依次尝试加速镜像	先嘗試 GitHub，失敗後依序嘗試加速鏡像	Try GitHub first, then fall back to mirrors
 优先使用所选镜像下载，失败时自动回退 GitHub	優先使用所選鏡像下載，失敗時自動回退 GitHub	Download via selected mirror first, falling back to GitHub
@@ -848,16 +843,14 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 下载线路设置无效。	下載線路設定無效。	Invalid download mirror setting.
 自动检查更新	自動檢查更新	Check for Updates Automatically
 每天最多检查一次，发现新版时提醒	每天最多檢查一次，發現新版時提醒	Check at most once a day and notify when available
-更新通道	更新通道	Release Channel
+更新通道		Release Channel
 下载线路	下載線路	Download Mirror
 检查更新	檢查更新	Check for Updates
 重新检查	重新檢查	Check Again
 正在检查更新…	正在檢查更新…	Checking for updates…
-已是最新版本	已是最新版本	Up to date
-已是最新	已是最新	Up to date
-发现新版本	發現新版本	Update Available
+已是最新		Up to date
 发现新版本 %@	發現新版本 %@	Update %@ available
-新版	新版	New
+新版		New
 更新并重启	更新並重啟	Update & Relaunch
 前往下载	前往下載	Download Page
 发布页	發布頁	Release Page
@@ -871,3 +864,25 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 关闭面板后将自动重启更新至 %@	關閉面板後將自動重啟更新至 %@	Will update to %@ and relaunch when panel closes
 Ticker 已自动更新	Ticker 已自動更新	Ticker Updated
 已更新至 %@ 并重新启动。	已更新至 %@ 並重新啟動。	Updated to %@ and relaunched.
+经典告警	經典告警	Classic Alert
+四档渐变	四檔漸層	4-Step Smooth
+冷暖温控	冷暖溫控	Thermal Ramp
+极客青紫	極客青紫	Cyber Cyan
+变色条件	變色條件	Trigger
+超过阈值 (≥)	超過閾值 (≥)	Above threshold (≥)
+低于阈值 (≤)	低於閾值 (≤)	Below threshold (≤)
+过渡效果	過渡效果	Transition
+分段切换	分段切換	Stepped
+平滑渐变	平滑漸層	Smooth
+快捷配色		Quick Presets
+默认底色	預設底色	Base Color
+阈值色档 (%d/8)	閾值色檔 (%d/8)	Color Stops (%d/8)
+按数值排序	依數值排序	Sort by Value
+添加色档	新增色檔	Add Stop
+恢复跟随系统	恢復跟隨系統	Reset to System
+移除此色档	移除此色檔	Remove Stop
+阈值方向须为 above 或 below。	閾值方向須為 above 或 below。	Threshold direction must be above or below.
+阈值过渡模式须为 step 或 smooth。	閾值過渡模式須為 step 或 smooth。	Threshold blend mode must be step or smooth.
+阈值 %@ 的颜色须为 #RRGGBB 格式。	閾值 %@ 的顏色須為 #RRGGBB 格式。	Threshold %@ color must use #RRGGBB format.
+阈值 %@ 须包含 1 至 8 个有效色档（颜色为 null 或 #RRGGBB）。	閾值 %@ 須包含 1 至 8 個有效色檔（顏色為 null 或 #RRGGBB）。	Threshold %@ requires 1 to 8 valid stops (color null or #RRGGBB).
+Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker --set-state <state|auto>

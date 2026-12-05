@@ -133,7 +133,7 @@ final class MenuBarRenderer {
         return resolved
     }
 
-    init(_ config: Config.Menu) {
+    init(_ config: Config.Menu, previewRunnerWidth: CGFloat? = nil) {
         let defaultWeight = config.font.resolvedWeight
         let hasGlobalWeight = config.font.weight != nil
         var faces: [(name: String, weight: MenuBarFontWeight, face: String)] = []
@@ -240,13 +240,15 @@ final class MenuBarRenderer {
         columns = layout
         runnerConfig = config.runner.enabled ? config.runner : nil
         runnerPosition = RunnerPosition(rawValue: config.runner.position) ?? .leading
-        runnerSlotWidth = config.runner.enabled ? MenuBarRunner.slotWidth(for: config.runner) : MenuBarRunner.width
+        runnerSlotWidth = config.runner.enabled
+            ? (previewRunnerWidth ?? MenuBarRunner.slotWidth(for: config.runner))
+            : MenuBarRunner.width
         let initialResolved = config.runner.enabled
             ? RunnerStateEvaluator.resolvePinned(config: config.runner, stateName: config.runner.activeState)
             : nil
         resolvedRunner = initialResolved
         runnerAsset = initialResolved.flatMap {
-            $0.style == RunnerStyle.custom.rawValue
+            previewRunnerWidth == nil && $0.style == RunnerStyle.custom.rawValue
                 ? MenuBarRunner.loadCustom(path: $0.customPath, animation: $0.animation)
                 : nil
         }
@@ -259,6 +261,11 @@ final class MenuBarRenderer {
 
     func releaseRunnerAsset() {
         runnerAsset = nil
+    }
+
+    func setPreviewRunner(_ runner: ResolvedRunner, asset: MenuBarRunner.CustomAsset?) {
+        resolvedRunner = runner
+        runnerAsset = asset
     }
 
     @discardableResult

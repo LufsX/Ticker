@@ -6,25 +6,29 @@ import UniformTypeIdentifiers
 extension PetPack {
     // MARK: - Import (dsh-Go pack.json & Codex pet.json)
 
+    @inline(never)
+    private static func fail(_ message: String) throws -> Never {
+        throw MenuBarRunner.ImportProblem(message: message)
+    }
+
+    @inline(never)
+    private static func require(_ ok: Bool, _ key: UnsafePointer<CChar>) throws {
+        if !ok { try fail(L(key)) }
+    }
+
     /// Returns `true` if `sourceFolder` is a dsh-Go or Codex pet pack and was imported to `destination`.
     /// Returns `false` if neither `pack.json` nor `pet.json` is present (so caller can run standard import).
     static func importIfPetPack(from sourceFolder: URL, to destination: URL) throws -> Bool {
         let matches = findManifests(in: sourceFolder)
         // Keep the import precedence for folders containing multiple formats.
         if let files = matches["pack.json"], let url = files.first {
-            guard files.count == 1 else {
-                throw MenuBarRunner.ImportProblem(message: L("宠物包包含多个 %@，请仅保留一个。", "pack.json"))
-            }
+            if files.count != 1 { try fail(L("宠物包包含多个 %@，请仅保留一个。", "pack.json")) }
             try importDSHPack(manifestURL: url, to: destination)
         } else if let files = matches["pet.json"], let url = files.first {
-            guard files.count == 1 else {
-                throw MenuBarRunner.ImportProblem(message: L("宠物包包含多个 %@，请仅保留一个。", "pet.json"))
-            }
+            if files.count != 1 { try fail(L("宠物包包含多个 %@，请仅保留一个。", "pet.json")) }
             try importCodexPack(manifestURL: url, to: destination)
         } else if let files = matches["theme.json"], let url = files.first {
-            guard files.count == 1 else {
-                throw MenuBarRunner.ImportProblem(message: L("宠物包包含多个 %@，请仅保留一个。", "theme.json"))
-            }
+            if files.count != 1 { try fail(L("宠物包包含多个 %@，请仅保留一个。", "theme.json")) }
             try importClawdTheme(manifestURL: url, to: destination)
         } else {
             return false
@@ -82,13 +86,11 @@ extension PetPack {
             let name = entry.lastPathComponent
             if name == "__MACOSX" || name.hasPrefix("._") { continue }
             let vals = try entry.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            if vals.isSymbolicLink == true {
-                throw MenuBarRunner.ImportProblem(message: L("宠物包不允许包含符号链接。"))
-            }
+            try require(vals.isSymbolicLink != true, "宠物包不允许包含符号链接。")
             guard vals.isRegularFile == true else { continue }
             let key = normalizedFileKey(name)
             if !folded.insert(key).inserted {
-                throw MenuBarRunner.ImportProblem(message: L("宠物包内存在重名文件（%@）。", name))
+                try fail(L("宠物包内存在重名文件（%@）。", name))
             }
             exact[name] = entry
         }
@@ -98,17 +100,15 @@ extension PetPack {
     private static func importDSHPack(manifestURL: URL, to destination: URL) throws {
         let fm = FileManager.default
         let data = try Data(contentsOf: manifestURL)
-        guard data.count <= maxPackJSONBytes else {
-            throw MenuBarRunner.ImportProblem(message: L("%@ 文件过大（上限 256 KB）。", "pack.json"))
+        if data.count > maxPackJSONBytes {
+            try fail(L("%@ 文件过大（上限 256 KB）。", "pack.json"))
         }
-        if data.starts(with: [0xEF, 0xBB, 0xBF]) {
-            throw MenuBarRunner.ImportProblem(message: L("pack.json 不能包含 UTF-8 BOM。"))
-        }
+        try require(!data.starts(with: [0xEF, 0xBB, 0xBF]), "pack.json 不能包含 UTF-8 BOM。")
         let manifest: PetPackManifest
         do {
             manifest = try JSONDecoder().decode(PetPackManifest.self, from: data)
         } catch {
-            throw MenuBarRunner.ImportProblem(message: L("%@ 解析失败：%@", "pack.json", error.localizedDescription))
+            try fail(L("%@ 解析失败：%@", "pack.json", error.localizedDescription))
         }
 
         let packDir = manifestURL.deletingLastPathComponent()
@@ -130,87 +130,73 @@ extension PetPack {
 
     @inline(never)
     private static func validateManifest(_ manifest: PetPackManifest, files: [String: URL]) throws -> [String] {
-        guard manifest.schema == 1 else {
-            throw MenuBarRunner.ImportProblem(message: L("不支持该版本的宠物包清单（仅支持 schema 1）。"))
-        }
-        guard !manifest.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw MenuBarRunner.ImportProblem(message: L("pack.json 缺少有效的 id 字段。"))
-        }
-        guard manifest.canvas.w.isFinite && manifest.canvas.w > 0 && manifest.canvas.h.isFinite && manifest.canvas.h > 0 else {
-            throw MenuBarRunner.ImportProblem(message: L("pack.json 的 canvas 尺寸无效。"))
-        }
-        guard manifest.contentBox.w.isFinite && manifest.contentBox.w > 0 && manifest.contentBox.h.isFinite && manifest.contentBox.h > 0 else {
-            throw MenuBarRunner.ImportProblem(message: L("pack.json 的 contentBox 尺寸无效。"))
-        }
-        guard !manifest.animations.isEmpty else {
-            throw MenuBarRunner.ImportProblem(message: L("pack.json 至少需要包含一段动画。"))
-        }
-        guard let idleAnims = manifest.states["idle"], !idleAnims.isEmpty,
-              idleAnims.allSatisfy({ manifest.animations[$0] != nil }) else {
-            throw MenuBarRunner.ImportProblem(message: L("pack.json 必须包含有效的 states.idle 动画映射。"))
-        }
+        try require(manifest.schema == 1, "不支持该版本的宠物包清单（仅支持 schema 1）。")
+        try require(!manifest.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "pack.json 缺少有效的 id 字段。")
+        try require(manifest.canvas.w.isFinite && manifest.canvas.w > 0 && manifest.canvas.h.isFinite && manifest.canvas.h > 0, "pack.json 的 canvas 尺寸无效。")
+        try require(manifest.contentBox.w.isFinite && manifest.contentBox.w > 0 && manifest.contentBox.h.isFinite && manifest.contentBox.h > 0, "pack.json 的 contentBox 尺寸无效。")
+        try require(!manifest.animations.isEmpty, "pack.json 至少需要包含一段动画。")
+        let idleAnims = manifest.states["idle"] ?? []
+        try require(!idleAnims.isEmpty && idleAnims.allSatisfy({ manifest.animations[$0] != nil }), "pack.json 必须包含有效的 states.idle 动画映射。")
 
         var sheetDims: [String: (w: Int, h: Int)] = [:]
         var totalSheetBytes = 0
 
         for (animName, anim) in manifest.animations {
-            guard isValidFlatFilename(anim.sheet, allowedExtensions: "png") else {
-                throw MenuBarRunner.ImportProblem(message: L("动画 %@ 的图集文件名无效（%@）。", animName, anim.sheet))
+            if !isValidFlatFilename(anim.sheet, allowedExtensions: "png") {
+                try fail(L("动画 %@ 的图集文件名无效（%@）。", animName, anim.sheet))
             }
-            guard (1...maxSheetDimension).contains(anim.frameW),
-                  (1...maxSheetDimension).contains(anim.frameH),
-                  (1...maxSheetDimension).contains(anim.cols) else {
-                throw MenuBarRunner.ImportProblem(message: L("动画 %@ 的网格参数（frameW/frameH/cols）无效。", animName))
+            if !(1...maxSheetDimension).contains(anim.frameW)
+                || !(1...maxSheetDimension).contains(anim.frameH)
+                || !(1...maxSheetDimension).contains(anim.cols) {
+                try fail(L("动画 %@ 的网格参数（frameW/frameH/cols）无效。", animName))
             }
-            guard !anim.frames.isEmpty else {
-                throw MenuBarRunner.ImportProblem(message: L("动画 %@ 缺少帧序列。", animName))
+            if anim.frames.isEmpty {
+                try fail(L("动画 %@ 缺少帧序列。", animName))
             }
 
             let dims: (w: Int, h: Int)
             if let cached = sheetDims[anim.sheet] {
                 dims = cached
             } else {
-                guard sheetDims.count < maxSheetCount else {
-                    throw MenuBarRunner.ImportProblem(message: L("宠物包图集数量超过上限（%d 张）。", maxSheetCount))
+                if sheetDims.count >= maxSheetCount {
+                    try fail(L("宠物包图集数量超过上限（%d 张）。", maxSheetCount))
                 }
                 guard let sheetURL = files[anim.sheet] else {
-                    throw MenuBarRunner.ImportProblem(message: L("宠物包缺少图集文件：%@", anim.sheet))
+                    try fail(L("宠物包缺少图集文件：%@", anim.sheet))
                 }
                 let size = (try? sheetURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                guard size > 0, size <= maxSheetBytes else {
-                    throw MenuBarRunner.ImportProblem(message: L("动画资源 %@ 体积超过 8 MB 限制。", anim.sheet))
+                if size <= 0 || size > maxSheetBytes {
+                    try fail(L("动画资源 %@ 体积超过 8 MB 限制。", anim.sheet))
                 }
                 totalSheetBytes += size
-                guard totalSheetBytes <= maxTotalSheetBytes else {
-                    throw MenuBarRunner.ImportProblem(message: L("宠物包资源总大小超过 48 MB 限制。"))
-                }
+                try require(totalSheetBytes <= maxTotalSheetBytes, "宠物包资源总大小超过 48 MB 限制。")
                 guard let src = CGImageSourceCreateWithURL(sheetURL as CFURL, MenuBarRunner.uncachedSourceOptions) else {
-                    throw MenuBarRunner.ImportProblem(message: L("无法读取图集 PNG：%@", anim.sheet))
+                    try fail(L("无法读取图集 PNG：%@", anim.sheet))
                 }
                 if CGImageSourceGetCount(src) != 1 {
-                    throw MenuBarRunner.ImportProblem(message: L("图集 %@ 必须为静态 PNG（不支持 APNG）。", anim.sheet))
+                    try fail(L("图集 %@ 必须为静态 PNG（不支持 APNG）。", anim.sheet))
                 }
                 guard let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
                       let pw = props[kCGImagePropertyPixelWidth] as? Int,
                       let ph = props[kCGImagePropertyPixelHeight] as? Int,
                       pw > 0, ph > 0, pw <= maxSheetDimension, ph <= maxSheetDimension else {
-                    throw MenuBarRunner.ImportProblem(message: L("图集 %@ 尺寸无效或超过 4096px。", anim.sheet))
+                    try fail(L("图集 %@ 尺寸无效或超过 4096px。", anim.sheet))
                 }
                 dims = (pw, ph)
                 sheetDims[anim.sheet] = dims
             }
 
-            guard anim.cols * anim.frameW <= dims.w else {
-                throw MenuBarRunner.ImportProblem(message: L("动画 %@ 的列数超出图集 %@ 宽度。", animName, anim.sheet))
+            if anim.cols * anim.frameW > dims.w {
+                try fail(L("动画 %@ 的列数超出图集 %@ 宽度。", animName, anim.sheet))
             }
             for frame in anim.frames {
-                guard frame.i >= 0, frame.ms >= 1 else {
-                    throw MenuBarRunner.ImportProblem(message: L("动画 %@ 含无效帧索引或时长。", animName))
+                if frame.i < 0 || frame.ms < 1 {
+                    try fail(L("动画 %@ 含无效帧索引或时长。", animName))
                 }
                 let col = frame.i % anim.cols
                 let row = frame.i / anim.cols
                 if (col + 1) * anim.frameW > dims.w || (row + 1) * anim.frameH > dims.h {
-                    throw MenuBarRunner.ImportProblem(message: L("动画 %@ 第 %d 格超出图集 %@ 边界。", animName, frame.i, anim.sheet))
+                    try fail(L("动画 %@ 第 %d 格超出图集 %@ 边界。", animName, frame.i, anim.sheet))
                 }
             }
         }
@@ -239,37 +225,35 @@ extension PetPack {
     private static func importCodexPack(manifestURL: URL, to destination: URL) throws {
         let fm = FileManager.default
         let data = try Data(contentsOf: manifestURL)
-        guard data.count <= maxPackJSONBytes else {
-            throw MenuBarRunner.ImportProblem(message: L("%@ 文件过大（上限 256 KB）。", "pet.json"))
+        if data.count > maxPackJSONBytes {
+            try fail(L("%@ 文件过大（上限 256 KB）。", "pet.json"))
         }
         let codex: [String: Any]
         do {
             codex = try ConfigFile.rawDocument(data)
         } catch {
-            throw MenuBarRunner.ImportProblem(message: L("%@ 解析失败：%@", "pet.json", error.localizedDescription))
+            try fail(L("%@ 解析失败：%@", "pet.json", error.localizedDescription))
         }
         let version: Int
         if let rawV = codex["spriteVersionNumber"], !(rawV is NSNull) {
             guard let parsed = strictInt(rawV) else {
-                throw MenuBarRunner.ImportProblem(message: L("%@ 解析失败：%@", "pet.json", "spriteVersionNumber"))
+                try fail(L("%@ 解析失败：%@", "pet.json", "spriteVersionNumber"))
             }
             version = parsed
         } else {
             version = 1
         }
-        guard version == 1 || version == 2 else {
-            throw MenuBarRunner.ImportProblem(message: L("仅支持 spriteVersionNumber 1 或 2 的 Codex 宠物包。"))
-        }
+        try require(version == 1 || version == 2, "仅支持 spriteVersionNumber 1 或 2 的 Codex 宠物包。")
         let rawSheet = (codex["spritesheetPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let sourceSheetName = rawSheet.isEmpty ? "spritesheet.webp" : rawSheet
-        guard isValidFlatFilename(sourceSheetName, allowedExtensions: "png webp") else {
-            throw MenuBarRunner.ImportProblem(message: L("Codex 宠物图集文件名无效（%@）。", sourceSheetName))
+        if !isValidFlatFilename(sourceSheetName, allowedExtensions: "png webp") {
+            try fail(L("Codex 宠物图集文件名无效（%@）。", sourceSheetName))
         }
 
         let packDir = manifestURL.deletingLastPathComponent()
         let fileMap = try indexFlatFiles(in: packDir)
         guard let sheetURL = fileMap[sourceSheetName] else {
-            throw MenuBarRunner.ImportProblem(message: L("宠物包缺少图集文件：%@", sourceSheetName))
+            try fail(L("宠物包缺少图集文件：%@", sourceSheetName))
         }
         let expectedH = version == 1 ? 1872 : 2288
         let gridW: Int, gridH: Int, cols: Int, rows: Int
@@ -277,31 +261,28 @@ extension PetPack {
             guard let f = rawFrame as? [String: Any],
                   let fw = strictInt(f["width"]), let fh = strictInt(f["height"]),
                   let fc = strictInt(f["columns"]), let fr = strictInt(f["rows"]) else {
-                throw MenuBarRunner.ImportProblem(message: L("Codex 宠物网格尺寸与图集不匹配。"))
+                try fail(L("Codex 宠物网格尺寸与图集不匹配。"))
             }
-            guard version == 1 || (fw == 192 && fh == 208 && fc == 8 && fr == 11) else {
-                throw MenuBarRunner.ImportProblem(message: L("Codex v2 宠物包不支持自定义网格尺寸。"))
-            }
-            guard (1...1536).contains(fw), (1...1536).contains(fc), fw * fc == 1536,
-                  (1...expectedH).contains(fh), (1...expectedH).contains(fr), fh * fr == expectedH else {
-                throw MenuBarRunner.ImportProblem(message: L("Codex 宠物网格尺寸与图集不匹配。"))
-            }
+            try require(version == 1 || (fw == 192 && fh == 208 && fc == 8 && fr == 11), "Codex v2 宠物包不支持自定义网格尺寸。")
+            try require((1...1536).contains(fw) && (1...1536).contains(fc) && fw * fc == 1536
+                        && (1...expectedH).contains(fh) && (1...expectedH).contains(fr) && fh * fr == expectedH,
+                        "Codex 宠物网格尺寸与图集不匹配。")
             gridW = fw; gridH = fh; cols = fc; rows = fr
         } else {
             gridW = 192; gridH = 208; cols = 8; rows = version == 1 ? 9 : 11
         }
         let rawOverrides = codex["animations"] as? [String: Any]
         if version == 2, let rawOverrides, !rawOverrides.isEmpty {
-            throw MenuBarRunner.ImportProblem(message: L("Codex v2 宠物包不支持自定义动画覆盖。"))
+            try fail(L("Codex v2 宠物包不支持自定义动画覆盖。"))
         }
 
         guard let src = CGImageSourceCreateWithURL(sheetURL as CFURL, MenuBarRunner.uncachedSourceOptions),
               CGImageSourceGetCount(src) == 1,
               let cgSheet = CGImageSourceCreateImageAtIndex(src, 0, MenuBarRunner.uncachedSourceOptions) else {
-            throw MenuBarRunner.ImportProblem(message: L("无法读取图集 PNG：%@", sourceSheetName))
+            try fail(L("无法读取图集 PNG：%@", sourceSheetName))
         }
-        guard cgSheet.width == 1536, cgSheet.height == expectedH else {
-            throw MenuBarRunner.ImportProblem(message: L("Codex 图集尺寸应为 1536×%d。", expectedH))
+        if cgSheet.width != 1536 || cgSheet.height != expectedH {
+            try fail(L("Codex 图集尺寸应为 1536×%d。", expectedH))
         }
 
         var tracks: [String: (frames: [PetPackManifest.FrameRef], loop: Bool)] = [
@@ -314,21 +295,21 @@ extension PetPack {
         if let rawOverrides {
             for (key, val) in rawOverrides {
                 guard let ov = val as? [String: Any], let rawList = ov["frames"] as? [Any], !rawList.isEmpty else {
-                    throw MenuBarRunner.ImportProblem(message: L("Codex 动画 %@ 配置无效。", key))
+                    try fail(L("Codex 动画 %@ 配置无效。", key))
                 }
                 let indices = rawList.compactMap(strictInt)
                 let rawFPS = ov["fps"]
                 let fps = rawFPS == nil || rawFPS is NSNull ? 8.0 : (strictDouble(rawFPS) ?? -1)
                 guard indices.count == rawList.count, fps > 0, fps <= 60,
                       let ms = Int(exactly: (1000 / fps).rounded()) else {
-                    throw MenuBarRunner.ImportProblem(message: L("Codex 动画 %@ 配置无效。", key))
+                    try fail(L("Codex 动画 %@ 配置无效。", key))
                 }
                 tracks[key] = (indices.map { .init(i: $0, ms: ms) }, (ov["loop"] as? Bool) ?? true)
             }
         }
         let maxIndex = cols * rows
         for (name, track) in tracks where track.frames.contains(where: { $0.i < 0 || $0.i >= maxIndex }) {
-            throw MenuBarRunner.ImportProblem(message: L("Codex 动画 %@ 帧索引越界。", name))
+            try fail(L("Codex 动画 %@ 帧索引越界。", name))
         }
 
         let targetSheetName = sourceSheetName.lowercased().hasSuffix(".webp")
@@ -386,12 +367,10 @@ extension PetPack {
             let destSheet = destination.appendingPathComponent(targetSheetName)
             if sourceSheetName.lowercased().hasSuffix(".webp") {
                 guard let dest = CGImageDestinationCreateWithURL(destSheet as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-                    throw MenuBarRunner.ImportProblem(message: L("无法写入转换后的 PNG 图集。"))
+                    try fail(L("无法写入转换后的 PNG 图集。"))
                 }
                 CGImageDestinationAddImage(dest, cgSheet, nil)
-                guard CGImageDestinationFinalize(dest) else {
-                    throw MenuBarRunner.ImportProblem(message: L("无法写入转换后的 PNG 图集。"))
-                }
+                try require(CGImageDestinationFinalize(dest), "无法写入转换后的 PNG 图集。")
             } else {
                 try fm.copyItem(at: sheetURL, to: destSheet)
             }
@@ -536,12 +515,12 @@ extension PetPack {
     private static func importClawdTheme(manifestURL: URL, to destination: URL) throws {
         let fm = FileManager.default
         let data = try Data(contentsOf: manifestURL)
-        guard data.count <= maxPackJSONBytes else {
-            throw MenuBarRunner.ImportProblem(message: L("%@ 文件过大（上限 256 KB）。", "theme.json"))
+        if data.count > maxPackJSONBytes {
+            try fail(L("%@ 文件过大（上限 256 KB）。", "theme.json"))
         }
         let themeDir = manifestURL.deletingLastPathComponent()
         guard let manifest = parseClawdThemeManifest(from: data, in: themeDir) else {
-            throw MenuBarRunner.ImportProblem(message: L("theme.json 无效或未找到可用的动画资源。"))
+            try fail(L("theme.json 无效或未找到可用的动画资源。"))
         }
 
         var referencedFiles: [(src: URL, rel: String)] = []
@@ -551,23 +530,17 @@ extension PetPack {
             guard seenRel.insert(anim.sheet).inserted else { continue }
             let src = themeDir.appendingPathComponent(anim.sheet)
             let vals = try src.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-            if vals.isSymbolicLink == true {
-                throw MenuBarRunner.ImportProblem(message: L("宠物包不允许包含符号链接。"))
-            }
+            try require(vals.isSymbolicLink != true, "宠物包不允许包含符号链接。")
             guard vals.isRegularFile == true else { continue }
             let size = vals.fileSize ?? 0
-            guard size > 0, size <= maxSheetBytes else {
-                throw MenuBarRunner.ImportProblem(message: L("动画资源 %@ 体积超过 8 MB 限制。", src.lastPathComponent))
+            if size <= 0 || size > maxSheetBytes {
+                try fail(L("动画资源 %@ 体积超过 8 MB 限制。", src.lastPathComponent))
             }
             totalBytes += size
-            guard totalBytes <= maxTotalSheetBytes else {
-                throw MenuBarRunner.ImportProblem(message: L("宠物包资源总大小超过 48 MB 限制。"))
-            }
+            try require(totalBytes <= maxTotalSheetBytes, "宠物包资源总大小超过 48 MB 限制。")
             referencedFiles.append((src, anim.sheet))
         }
-        guard !referencedFiles.isEmpty else {
-            throw MenuBarRunner.ImportProblem(message: L("未找到可用的主题动画文件。"))
-        }
+        try require(!referencedFiles.isEmpty, "未找到可用的主题动画文件。")
 
         try fm.createDirectory(at: destination, withIntermediateDirectories: false)
         do {

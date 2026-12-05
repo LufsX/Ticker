@@ -6,6 +6,8 @@
 
 ### New Features
 
+- Threshold colors can now be freely added or removed, and each rule can be enabled or disabled independently.
+- Real-time color band preview when editing thresholds, with four preset color schemes available for one-click application.
 - Built-in update checks with **Stable** and **Nightly** channels: check manually from **About & Updates**, get at most one automatic check per day, then download and install on relaunch or quit.
 - New **About & Updates** section that keeps version, commit, and update status in one place.
 - Send notifications from the command line (`--notify`), complete with your animated icon or pet action thumbnail.

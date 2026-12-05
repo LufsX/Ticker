@@ -73,6 +73,16 @@ extension MenuBarRunner {
     static let cacheLock = NSLock()
     // Give previews their own quota so opening the editor cannot evict live animations.
     static var cache: [CacheEntry] = []
+    private static var previewAllExpanded = false
+
+    static func setPreviewAllActive(_ active: Bool) {
+        cacheLock.lock()
+        previewAllExpanded = active
+        cacheLock.unlock()
+        if !active {
+            trimCache(relieveMemory: true)
+        }
+    }
 
     static func isSupportedImageExtension(_ ext: String) -> Bool {
         tickerInDelimitedSet(ext, "png gif webp apng jpg jpeg tiff tif heic bmp")
@@ -215,6 +225,9 @@ extension MenuBarRunner {
         let loaded: CustomAsset? = autoreleasepool {
             decodeAsset(at: url, animation: animKey.isEmpty ? nil : animKey, thumbnailOnly: thumbnailOnly)
         }
+        if !thumbnailOnly, (loaded?.frames.count ?? 0) > 1 {
+            malloc_zone_pressure_relief(nil, 0)
+        }
         guard !Task.isCancelled else { return nil }
         cacheLock.lock()
         defer { cacheLock.unlock() }
@@ -222,7 +235,7 @@ extension MenuBarRunner {
         cache.removeAll {
             $0.key.path == key.path && $0.key.animation == key.animation && $0.key != key
         }
-        let limit = thumbnailOnly ? 16 : 4
+        let limit = thumbnailOnly ? 16 : (previewAllExpanded ? 20 : 4)
         if cache.count(where: { $0.thumbnailOnly == thumbnailOnly }) >= limit,
            let oldest = cache.firstIndex(where: { $0.thumbnailOnly == thumbnailOnly }) {
             cache.remove(at: oldest)
@@ -231,19 +244,25 @@ extension MenuBarRunner {
         return loaded
     }
 
-    static func trimCache(clearThumbnails: Bool = false) {
+    static func trimCache(clearThumbnails: Bool = false, relieveMemory: Bool = false) {
         cacheLock.lock()
+        var evicted = false
         if clearThumbnails {
+            let before = cache.count
             cache.removeAll { $0.thumbnailOnly }
+            if cache.count != before { evicted = true }
         }
         var fullCount = cache.count(where: { !$0.thumbnailOnly })
         while fullCount > 1, let oldest = cache.firstIndex(where: { !$0.thumbnailOnly }) {
             cache.remove(at: oldest)
             fullCount -= 1
+            evicted = true
         }
         cacheLock.unlock()
         if clearThumbnails {
             PetPack.clearManifestCache()
+        }
+        if clearThumbnails || relieveMemory || evicted {
             malloc_zone_pressure_relief(nil, 0)
         }
     }
@@ -262,6 +281,12 @@ extension MenuBarRunner {
             malloc_zone_pressure_relief(nil, 0)
         }
         return asset
+    }
+
+    @RunnerAssetDecoding
+    static func previewSlotWidth(for config: Config.Menu.Runner) -> CGFloat {
+        guard !Task.isCancelled else { return width }
+        return autoreleasepool { slotWidth(for: config) }
     }
 
     struct LibraryEntry: Identifiable {
@@ -297,6 +322,7 @@ extension MenuBarRunner {
         }
     }
 
+    @RunnerAssetDecoding
     static func libraryCount() -> Int {
         ((try? FileManager.default.contentsOfDirectory(
             at: runnersDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]

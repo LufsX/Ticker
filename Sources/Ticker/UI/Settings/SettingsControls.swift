@@ -304,7 +304,7 @@ func presentModalPanel(_ panel: NSSavePanel, onOK: @escaping () -> Void) {
 }
 
 @inline(never)
-func expandableCardDrawer(isExpanded: Bool, radius: CGFloat = 9, padding: CGFloat = 10, content: @escaping () -> AnyView) -> some View {
+private func _expandableCardDrawer(isExpanded: Bool, radius: CGFloat, padding: CGFloat, content: @escaping () -> AnyView) -> StagedDisclosure {
     StagedDisclosure(isExpanded: isExpanded) {
         VStack(alignment: .leading, spacing: 0) {
             Divider().opacity(0.45).padding(.horizontal, 9)
@@ -319,6 +319,18 @@ func expandableCardDrawer(isExpanded: Bool, radius: CGFloat = 9, padding: CGFloa
                     .fill(Color.primary.opacity(0.025))
                 )
         }
+    }
+}
+
+@inline(__always)
+func expandableCardDrawer<Content: View>(
+    isExpanded: Bool,
+    radius: CGFloat = 9,
+    padding: CGFloat = 10,
+    @ViewBuilder content: @escaping () -> Content
+) -> StagedDisclosure {
+    _expandableCardDrawer(isExpanded: isExpanded, radius: radius, padding: padding) {
+        AnyView(content())
     }
 }
 
