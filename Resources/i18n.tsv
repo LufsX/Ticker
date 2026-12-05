@@ -828,3 +828,46 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 同时播放状态规则与素材库中的全部动画	同時播放狀態規則與素材庫中的全部動畫	Animate all states and library assets together
 复制 ID	複製 ID	Copy ID
 复制图标 ID（%@），可用于命令行 --icon 参数	複製圖示 ID（%@），可用於命令列 --icon 參數	Copy icon ID (%@) for CLI --icon flag
+稳定版	穩定版	Stable
+每夜版	每夜版	Nightly
+自动	自動	Auto
+先尝试 GitHub，失败后依次尝试加速镜像	先嘗試 GitHub，失敗後依序嘗試加速鏡像	Try GitHub first, then fall back to mirrors
+优先使用所选镜像下载，失败时自动回退 GitHub	優先使用所選鏡像下載，失敗時自動回退 GitHub	Download via selected mirror first, falling back to GitHub
+发现 Ticker 新版本	發現 Ticker 新版本	Ticker Update Available
+新版本 %@ 已发布，可在「设置 → 通用」一键更新。	新版本 %@ 已發布，可在「設定 → 一般」一鍵更新。	Version %@ is available. Update in Settings → General.
+当前通道暂无已发布版本	目前通道尚無已發布版本	No releases published on this channel yet
+未找到适配当前架构的安装包	找不到適用於目前架構的安裝包	No compatible arm64 package found
+下载地址不受信任	下載位址不受信任	Untrusted download URL
+服务器返回错误（HTTP %d）	伺服器回傳錯誤（HTTP %d）	Server error (HTTP %d)
+下载安装包失败，请切换下载线路或手动下载	下載安裝包失敗，請切換下載線路或手動下載	Download failed; try another mirror or download manually
+安装包校验失败，请重试或切换下载线路	安裝包驗證失敗，請重試或切換下載線路	Checksum verification failed; retry or switch mirror
+解压安装包失败	解壓縮安裝包失敗	Failed to extract update archive
+安装包签名校验未通过	安裝包簽章驗證未通過	Code signature verification failed
+替换应用失败：%@	取代 App 失敗：%@	Failed to replace app: %@
+更新通道须为 stable 或 nightly。	更新通道須為 stable 或 nightly。	Update channel must be stable or nightly.
+下载线路设置无效。	下載線路設定無效。	Invalid download mirror setting.
+自动检查更新	自動檢查更新	Check for Updates Automatically
+每天最多检查一次，发现新版时提醒	每天最多檢查一次，發現新版時提醒	Check at most once a day and notify when available
+更新通道	更新通道	Release Channel
+下载线路	下載線路	Download Mirror
+检查更新	檢查更新	Check for Updates
+重新检查	重新檢查	Check Again
+正在检查更新…	正在檢查更新…	Checking for updates…
+已是最新版本	已是最新版本	Up to date
+已是最新	已是最新	Up to date
+发现新版本	發現新版本	Update Available
+发现新版本 %@	發現新版本 %@	Update %@ available
+新版	新版	New
+更新并重启	更新並重啟	Update & Relaunch
+前往下载	前往下載	Download Page
+发布页	發布頁	Release Page
+正在通过 %@ 下载 %@…	正在透過 %@ 下載 %@…	Downloading %2$@ via %1$@…
+正在校验并安装 %@…	正在驗證並安裝 %@…	Verifying & installing %@…
+自动安装更新	自動安裝更新	Install Updates Automatically
+后台静默下载校验，空闲或关闭面板后自动重启生效	背景靜默下載驗證，閒置或關閉面板後自動重啟生效	Download & verify silently; relaunch when idle or panel closes
+新版本 %@ 已就绪	新版本 %@ 已就緒	Version %@ ready
+已就绪	已就緒	Ready
+立即重启	立即重啟	Relaunch Now
+关闭面板后将自动重启更新至 %@	關閉面板後將自動重啟更新至 %@	Will update to %@ and relaunch when panel closes
+Ticker 已自动更新	Ticker 已自動更新	Ticker Updated
+已更新至 %@ 并重新启动。	已更新至 %@ 並重新啟動。	Updated to %@ and relaunched.

@@ -48,6 +48,13 @@ struct AppVersion: Equatable {
     let display: String
 
     static let current: AppVersion = {
+        if let rawOverride = ProcessInfo.processInfo.environment["TICKER_VERSION_OVERRIDE"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawOverride.isEmpty,
+           let parsed = Parsed.parse(rawOverride) {
+            let short = "\(parsed.major).\(parsed.minor).\(parsed.patch)"
+            return AppVersion(short: short, revision: parsed.revision, commit: parsed.commit, display: rawOverride)
+        }
         let info = Bundle.main.infoDictionary ?? [:]
         let short = (info["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.1.0"
         let rev = (info["CFBundleVersion"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }

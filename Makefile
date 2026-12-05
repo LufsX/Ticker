@@ -56,11 +56,12 @@ hardware-check: hardware scripts
 bundle: build
 	@rm -rf $(APP)
 	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources "$(TMPDIR)"
-	@base_ver=$$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$(PLIST)"); \
-		git_rev=$$(git rev-list --count HEAD 2>/dev/null || echo 0); \
-		git_hash=$$(git rev-parse --short HEAD 2>/dev/null || echo unknown); \
+	@base_ver=$${APP_VERSION:-$$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$(PLIST)")}; \
+		git_rev=$${APP_REVISION:-$$(git rev-list --count HEAD 2>/dev/null || echo 0)}; \
+		git_hash=$${APP_HASH:-$$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}; \
 		full_ver="$${base_ver}-r$${git_rev}-$${git_hash}"; \
 		cp "$(PLIST)" "$(TMPDIR)/Info.plist"; \
+		/usr/bin/plutil -replace CFBundleShortVersionString -string "$$base_ver" "$(TMPDIR)/Info.plist"; \
 		/usr/bin/plutil -replace CFBundleVersion -string "$$git_rev" "$(TMPDIR)/Info.plist"; \
 		/usr/bin/plutil -replace TickerCommitHash -string "$$git_hash" "$(TMPDIR)/Info.plist"; \
 		/usr/bin/plutil -replace TickerFullVersion -string "$$full_ver" "$(TMPDIR)/Info.plist"; \

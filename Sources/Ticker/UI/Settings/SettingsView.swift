@@ -316,7 +316,12 @@ struct SettingsView: View {
             }
 
             sectionCard(title: L("关于 Ticker"), icon: "info.circle") {
-                aboutTickerRow()
+                AboutAndUpdatesView(
+                    autoCheck: boolBinding("updates.autoCheck"),
+                    autoInstall: boolBinding("updates.autoInstall"),
+                    channel: stringBinding("updates.channel", default: "stable"),
+                    mirror: stringBinding("updates.mirror", default: "direct")
+                )
             }
         }
     }

@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.sampler.setOverviewTrendKeys(nil)
                 if !hasUnsavedDraft {
                     self.panel = nil
+                    AppUpdater.shared.applyPendingInstallIfReady()
                 }
                 DispatchQueue.main.async {
                     malloc_zone_pressure_relief(nil, 0)
@@ -139,6 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if NSApp.appearance != nil { NSApp.appearance = nil }
             item.configure(config.menubar, theme: config.theme)
             AlertNotifications.configure(runner: config.menubar.runner)
+            AppUpdater.shared.canAutoRelaunch = { [weak self] in self?.panel == nil }
+            AppUpdater.shared.configure(config.updates)
             self.panel?.configure(config, issue: self.issue)
         }
         sampler.onRunnerFrame = { frame in
@@ -155,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if self?.panel?.showing(.settings) == true { self?.panel?.updateLivePreview(values: values, trends: trends) }
             self?.panel?.checkIdleAutoClose()
+            AppUpdater.shared.maybeAutoCheck()
         }
         let workspace = NSWorkspace.shared.notificationCenter
         observe(workspace, NSWorkspace.willSleepNotification, "sleep", true)
@@ -298,6 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         for (center, token) in observations { center.removeObserver(token) }
         sampler.stop()
+        AppUpdater.shared.applyPendingInstallOnQuit()
     }
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 }

@@ -131,6 +131,10 @@ final class SettingsDraft: ObservableObject {
     t:theme
     t:language
     t:hotkey
+    b:updates.autoCheck
+    b:updates.autoInstall
+    t:updates.channel
+    t:updates.mirror
     n:sampling.active:接电活跃
     n:sampling.onBattery:电池供电
     n:sampling.panelOpen:面板展开

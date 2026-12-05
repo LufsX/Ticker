@@ -157,21 +157,352 @@ struct LoginItemSetting: View {
     }
 }
 
-@inline(never)
-func aboutTickerRow() -> some View {
-    let ver = AppVersion.current
-    return HStack(spacing: 8) {
-        VStack(alignment: .leading, spacing: 2.5) {
-            Text(ver.display)
-                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.primary)
-                .textSelection(.enabled)
-            Text(L("原生轻量 macOS 菜单栏系统监视器"))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+struct AboutAndUpdatesView: View {
+    @Binding var autoCheck: Bool
+    @Binding var autoInstall: Bool
+    @Binding var channel: String
+    @Binding var mirror: String
+
+    @ObservedObject private var updater = AppUpdater.shared
+    @State private var copiedVersion = false
+    @State private var copyResetTask: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var selectedChannel: UpdateChannel {
+        UpdateChannel(rawValue: channel.lowercased()) ?? .stable
+    }
+
+    private var selectedMirror: UpdateMirror {
+        UpdateMirror(rawValue: mirror.lowercased()) ?? .direct
+    }
+
+    private var autoCheckBinding: Binding<Bool> {
+        Binding(
+            get: { autoCheck },
+            set: { on in
+                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                    autoCheck = on
+                }
+            }
+        )
+    }
+
+    private var channelBinding: Binding<String> {
+        Binding(
+            get: { channel },
+            set: { next in
+                guard next != channel else { return }
+                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                    channel = next
+                    updater.resetResult()
+                }
+            }
+        )
+    }
+
+    private var mirrorHint: String? {
+        switch selectedMirror {
+        case .direct: return nil
+        case .auto: return L("先尝试 GitHub，失败后依次尝试加速镜像")
+        case .ghproxy, .ghfast, .etc: return L("优先使用所选镜像下载，失败时自动回退 GitHub")
         }
-        Spacer(minLength: 4)
-        CopyActionButton(title: L("复制版本号")) { ver.display }
+    }
+
+    private var headerSubtitle: String {
+        switch updater.state {
+        case .idle, .upToDate, .failed:
+            return L("原生轻量 macOS 菜单栏系统监视器")
+        case .checking:
+            return L("正在检查更新…")
+        case .available(let release):
+            return L("发现新版本 %@", release.version)
+        case .downloading(let release, let mirrorName, _):
+            return L("正在通过 %@ 下载 %@…", mirrorName, release.version)
+        case .installing(let version):
+            return L("正在校验并安装 %@…", version)
+        case .readyToRelaunch(let version):
+            return L("新版本 %@ 已就绪", version)
+        }
+    }
+
+    @inline(never)
+    var body: some View {
+        let ver = AppVersion.current
+        let labelWidth: CGFloat = L10n.resolved == .en ? 96 : 64
+        VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        HStack(spacing: 5) {
+                            Button { copyVersion(ver.display) } label: {
+                                HStack(spacing: 4) {
+                                    Text(ver.display)
+                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(.primary)
+                                    Image(systemName: copiedVersion ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(copiedVersion ? Color.green : Color.secondary.opacity(0.75))
+                                        .contentTransition(.symbolEffect(.replace))
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(L("复制版本号"))
+
+                            headerStatusPill
+                        }
+
+                        Text(headerSubtitle)
+                            .font(.caption2)
+                            .foregroundStyle(subtitleColor)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    primaryActionControl
+                }
+
+                StagedDisclosure(isExpanded: hasBanner) {
+                    updateBanner
+                        .padding(.top, 9)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .geometryGroup()
+                        .compositingGroup()
+                }
+            }
+
+            Divider().opacity(0.45)
+
+            VStack(alignment: .leading, spacing: 0) {
+                SwitchRow(
+                    title: L("自动检查更新"),
+                    detail: L("每天最多检查一次，发现新版时提醒"),
+                    isOn: autoCheckBinding
+                )
+
+                StagedDisclosure(isExpanded: autoCheck) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        SwitchRow(
+                            title: L("自动安装更新"),
+                            detail: L("后台静默下载校验，空闲或关闭面板后自动重启生效"),
+                            isOn: $autoInstall
+                        )
+
+                        FormRow(L("更新通道"), width: labelWidth, primary: true) {
+                            ChoiceChipStrip(
+                                choices: UpdateChannel.allCases.map { ($0.rawValue, $0.title) },
+                                selection: channelBinding
+                            )
+                        }
+
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(L("下载线路"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .frame(width: labelWidth, alignment: .leading)
+                                .padding(.top, 4)
+                            VStack(alignment: .leading, spacing: 5) {
+                                FlowChipRow(spacing: 5) {
+                                    ForEach(UpdateMirror.allCases) { item in
+                                        FilterChipButton(title: item.title, active: selectedMirror == item) {
+                                            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                                mirror = item.rawValue
+                                            }
+                                        }
+                                    }
+                                }
+                                if let mirrorHint {
+                                    Text(mirrorHint)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .transition(.opacity)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(.top, 9)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .geometryGroup()
+                    .compositingGroup()
+                }
+            }
+        }
+        .animation(PanelMotion.snappy(reduced: reduced), value: hasBanner)
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
+    }
+
+    @ViewBuilder
+    private var headerStatusPill: some View {
+        if let status = headerStatus {
+            StatusPill(text: status.text, color: status.color)
+        }
+    }
+
+    private var headerStatus: (text: String, color: Color)? {
+        switch updater.state {
+        case .upToDate:
+            return (L("已是最新"), .green)
+        case .available(let release):
+            return (release.isNightly ? "Nightly" : L("新版"), .accentColor)
+        case .readyToRelaunch:
+            return (L("已就绪"), .green)
+        default:
+            return nil
+        }
+    }
+
+    private var subtitleColor: Color {
+        switch updater.state {
+        case .available: return .accentColor
+        case .readyToRelaunch: return .green
+        default: return .secondary
+        }
+    }
+
+    private var hasBanner: Bool {
+        switch updater.state {
+        case .available, .downloading, .readyToRelaunch, .failed: return true
+        default: return false
+        }
+    }
+
+    @ViewBuilder
+    private var primaryActionControl: some View {
+        if let button = primaryActionButton {
+            button
+        } else {
+            ProgressView()
+                .controlSize(.small)
+                .scaleEffect(0.8)
+        }
+    }
+
+    private var primaryActionButton: ActionButton? {
+        switch updater.state {
+        case .idle, .upToDate, .failed:
+            return ActionButton(title: L("检查更新"), icon: "arrow.triangle.2.circlepath") {
+                updater.check(channel: selectedChannel)
+            }
+        case .checking, .downloading:
+            return ActionButton(title: L("取消"), icon: "xmark") {
+                updater.cancel()
+            }
+        case .available(let release):
+            let canInstall = updater.canInstallInPlace
+            return ActionButton(
+                title: canInstall ? L("更新并重启") : L("前往下载"),
+                icon: canInstall ? "arrow.down.circle" : "arrow.up.right.square",
+                prominent: true
+            ) {
+                updater.install(release, mirror: selectedMirror)
+            }
+        case .installing:
+            return nil
+        case .readyToRelaunch:
+            return ActionButton(title: L("立即重启"), icon: "arrow.clockwise.circle", prominent: true) {
+                updater.relaunchReadyUpdate()
+            }
+        }
+    }
+
+    private var updateBanner: some View {
+        let tint: Color
+        let muted: Bool
+        switch updater.state {
+        case .available: (tint, muted) = (.accentColor, false)
+        case .readyToRelaunch: (tint, muted) = (.green, false)
+        case .failed: (tint, muted) = (.orange, false)
+        default: (tint, muted) = (.primary, true)
+        }
+        return updateBannerContent
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .cardSurface(
+                radius: 7.5,
+                fill: tint.opacity(muted ? 0.035 : 0.08),
+                stroke: tint.opacity(muted ? 0.08 : 0.22)
+            )
+    }
+
+    @ViewBuilder
+    private var updateBannerContent: some View {
+        switch updater.state {
+        case .available(let release):
+            HStack(spacing: 6) {
+                Text("\(AppVersion.current.display) → \(release.version)")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                ActionButton(title: L("发布页"), icon: "arrow.up.right.square", mini: true) {
+                    NSWorkspace.shared.open(release.htmlURL)
+                }
+                ActionButton(title: L("重新检查"), icon: "arrow.triangle.2.circlepath", mini: true) {
+                    updater.check(channel: selectedChannel)
+                }
+            }
+        case .downloading(_, _, let progress):
+            HStack(spacing: 8) {
+                MiniProgressBar(fraction: Double(progress) / 100, tint: .accentColor)
+                Text("\(progress)%")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 32, alignment: .trailing)
+            }
+        case .readyToRelaunch(let version):
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.green)
+                Text(L("关闭面板后将自动重启更新至 %@", version))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+            }
+        case .failed(let message, let releaseURL):
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.orange)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                if let releaseURL {
+                    ActionButton(title: L("前往下载"), icon: "arrow.up.right.square", mini: true) {
+                        NSWorkspace.shared.open(releaseURL)
+                    }
+                }
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func copyVersion(_ value: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        withAnimation(PanelMotion.quick(reduced: reduced)) {
+            copiedVersion = true
+        }
+        copyResetTask?.cancel()
+        copyResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                copiedVersion = false
+            }
+        }
     }
 }
 

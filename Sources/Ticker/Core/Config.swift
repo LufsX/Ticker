@@ -259,7 +259,13 @@ struct Config: Codable {
             case metric, op, value, duration = "for", action, cooldown, notifyRecovery, sound
         }
     }
-    var version = 1, sampling = Sampling(), menubar = Menu(), panel = Panel(), ports = Ports()
+    struct Updates: Codable, Equatable {
+        var autoCheck = false
+        var autoInstall = false
+        var channel = "stable"
+        var mirror = "direct"
+    }
+    var version = 1, sampling = Sampling(), menubar = Menu(), panel = Panel(), ports = Ports(), updates = Updates()
     var alerts = [Alert(metric: "cpu.usage", op: ">", value: .number(90), duration: 30, action: "notify"), Alert(metric: "mem.pressure", op: "==", value: .text("critical"), duration: nil, action: "notify")]
     var hotkey = "ctrl+opt+t", theme = "system", language = "system"
 }
@@ -497,6 +503,8 @@ final class ConfigFile {
             throw Problem(message: L("曲线窗口需要至少一个 1 至 %d 之间的整数秒数（最长 %d 天）。", HistoryWindows.maximum, HistoryWindows.maximum / 86400))
         }
         try check(c.ports.excludePorts.allSatisfy { (0...65535).contains($0) }, "排除端口须在 0 到 65535 之间。")
+        try check(inWordSet(c.updates.channel.lowercased(), "stable nightly"), "更新通道须为 stable 或 nightly。")
+        try check(inWordSet(c.updates.mirror.lowercased(), "auto etc ghproxy ghfast direct"), "下载线路设置无效。")
         func checkMenuBasics(_ layout: String, _ font: Config.Menu.Font, _ lp: Int, _ rp: Int, _ sp: Int) throws {
             try check(inWordSet(layout, "stacked single"), "请选择双行或单行布局。")
             try check(!font.name.isEmpty && (6...16).contains(font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
@@ -593,7 +601,8 @@ final class ConfigFile {
             guard let fields = value as? [String: Any] else { return }
             for key in fields.keys where !inWordSet(key, keys) { NSLog("Ticker: ignoring unknown field %@%@", path, key) }
         }
-        check(object, "", "version sampling menubar panel ports alerts hotkey theme language")
+        check(object, "", "version sampling menubar panel ports updates alerts hotkey theme language")
+        check(object["updates"], "updates.", "autoCheck autoInstall channel mirror")
         check(object["sampling"], "sampling.", "active onBattery panelOpen idle processes recordWhileLockedOnAC recordWhileLockedOnBattery")
         check(object["panel"], "panel.", "width height cards hiddenCards hiddenMetrics curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
         check(object["ports"], "ports.", "defaultSubPage processSort groupProcesses processLimit refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
