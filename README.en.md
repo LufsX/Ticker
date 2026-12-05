@@ -33,7 +33,7 @@ Built-in interface languages: **Simplified Chinese**, **Traditional Chinese**, a
 - **Flexible Menu Bar Layout**: Single-line or stacked two-line layout per item, custom templates, threshold colors, and live micro-charts (line, bar, or ring with optional gradients). Upload and download speeds compactly stack by default and can be split or merged with one click. Save multiple setups as presets and switch anytime from the menu bar right-click menu.
 - **Animated Menu Bar Pets**: Ships with minimalist vector silhouettes (cat, dog, bird, turbine) and supports drag-and-drop import of GIF, APNG, WebP, image folders, and multi-action pet packs. Automatically changes speed or switches actions based on CPU load, temperature, idle state, or alerts—and rests automatically when idle or locked.
 - **All-in-One Popover**: Click the menu bar or press your global hotkey (`⌘1–⌘4` to switch tabs). Covers CPU, GPU / Neural Engine, memory, network, temperatures, disk, battery & live input power, Bluetooth peripherals, and fans—plus developer-friendly port & process management and up to 90 days of persistent history with export.
-- **Native, Offline, Minimal**: Pure Swift (AppKit + SwiftUI) paired with a zero-dependency Rust `#![no_std]` hardware core. Small footprint, low idle CPU and memory usage, and zero network requests.
+- **Native, Minimal, Nearly Offline**: Pure Swift (AppKit + SwiftUI) paired with a zero-dependency Rust `#![no_std]` hardware core. Small footprint and low idle CPU and memory usage. Nothing is ever uploaded: no network requests by default—GitHub Releases is only contacted when you check for updates in **About & Updates**, or when you opt into daily automatic checks.
 
 ---
 

@@ -84,7 +84,7 @@ Reference measurements on Apple M1 (macOS 15, `arm64`):
 | Idle CPU (popover closed) | < 0.3 % |
 | Idle wakeups | < 1 /s |
 | Cold launch | < 200 ms |
-| Third-party runtime dependencies / network calls | 0 / 0 |
+| Third-party runtime dependencies / network calls | 0 / none by default (GitHub Releases is contacted only by a manual update check or after opting into daily automatic checks) |
 
 ---
 
