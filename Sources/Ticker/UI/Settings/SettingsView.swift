@@ -50,7 +50,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
 // MARK: - Main Settings View
 
 struct SettingsView: View {
-    @ObservedObject var draft: SettingsDraft
+    let draft: SettingsDraft
     let previewSamples: PreviewSampleModel
     let onRecordingHotkey: (Bool) -> Void
     let onPreviewTheme: (String) -> Void
@@ -67,59 +67,41 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     func stringBinding(_ key: String, default fallback: String = "") -> Binding<String> {
-        Binding(
-            get: { draft.values[key] as? String ?? fallback },
-            set: { draft.values[key] = $0 }
-        )
+        draft.stringBinding(key, default: fallback)
     }
 
     func boolBinding(_ key: String) -> Binding<Bool> {
-        Binding(
-            get: { (draft.values[key] as? String) == "true" },
-            set: { draft.values[key] = $0 ? "true" : "false" }
-        )
+        draft.boolBinding(key)
     }
 
     func doubleBinding(_ key: String, default fallback: Double) -> Binding<Double> {
-        Binding(
-            get: {
-                guard let value = Double(draft.values[key] as? String ?? ""), value.isFinite else { return fallback }
-                return value
-            },
-            set: {
-                let scaled = $0 * 100
-                let rounded = scaled.isFinite ? scaled.rounded() / 100 : $0
-                draft.values[key] = Int(exactly: rounded).map { String($0) } ?? String(rounded)
-            }
-        )
+        draft.doubleBinding(key, default: fallback)
     }
 
     func intBinding(_ key: String, default fallback: Int) -> Binding<Int> {
-        Binding(
-            get: { Int(Double(draft.values[key] as? String ?? "") ?? Double(fallback)) },
-            set: { draft.values[key] = String($0) }
-        )
+        draft.intBinding(key, default: fallback)
     }
 
     func anyBinding(_ key: String, fallback: Any) -> Binding<Any> {
-        Binding(
-            get: { draft.values[key] ?? fallback },
-            set: { draft.values[key] = $0 }
-        )
+        draft.anyBinding(key, fallback: fallback)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             mainStage
             Divider().opacity(0.6)
-            footerBar
+            SettingsFooterBar(
+                draft: draft,
+                confirmReload: $confirmReload,
+                onSaved: onSaved
+            )
         }
         .alert(L("放弃未保存的更改并重新载入？"), isPresented: $confirmReload) {
             Button(L("取消"), role: .cancel) {}
             Button(L("放弃并重载"), role: .destructive) {
-                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                withAnimation(PanelMotion.standard(reduced: reduced)) {
                     draft.load()
-                    if let theme = draft.values["theme"] as? String { onPreviewTheme(theme) }
+                    if let theme = draft.rawValue(forKey: "theme") as? String { onPreviewTheme(theme) }
                 }
             }
         } message: {
@@ -131,12 +113,7 @@ struct SettingsView: View {
         if draft.repair {
             return AnyView(repairView)
         }
-        let slide: AnyTransition = reduced
-            ? .opacity
-            : .asymmetric(
-                insertion: .opacity.combined(with: .offset(x: CGFloat(categoryDirection) * 10)),
-                removal: .opacity
-            )
+        let slide = PanelMotion.slide(direction: categoryDirection, distance: 14, reduced: reduced)
         let showPreview = category == .menu
         return AnyView(VStack(spacing: 0) {
             categoryBar
@@ -147,28 +124,25 @@ struct SettingsView: View {
                 // Keep ScrollView at constant full height so NSScrollView NEVER reflows/resizes during tab switches.
                 ZStack(alignment: .topLeading) {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
+                        LazyVStack(alignment: .leading, spacing: 10) {
                             if category == .menu {
                                 Color.clear.frame(height: max(0, previewSamples.headerHeight - 10))
                             }
                             categoryContent
                         }
                         .padding(12)
-                        .animation(PanelMotion.snappy(reduced: reduced), value: draft.loadRevision)
                     }
                     .id(category)
                     .transition(slide)
                 }
-                .animation(PanelMotion.quick(reduced: reduced), value: category)
                 .disabled(!draft.loaded)
 
                 // Floating preview header animates with pure GPU transform + opacity (zero ScrollView layout thrash)
                 // and keeps MenuBarPreviewCache warm while immediately pausing playback when inactive.
                 VStack(spacing: 0) {
                     MenuBarPreviewCard(
-                        config: draft.previewMenuConfig(),
+                        draft: draft,
                         samples: previewSamples,
-                        previewRunnerState: $draft.previewRunnerState,
                         isActive: showPreview
                     )
                     .padding(.horizontal, 12)
@@ -185,11 +159,10 @@ struct SettingsView: View {
                     }
                 )
                 .opacity(showPreview ? 1 : 0)
-                .scaleEffect(showPreview || reduced ? 1 : 0.98, anchor: .top)
-                .offset(y: showPreview || reduced ? 0 : -16)
+                .offset(y: showPreview || reduced ? 0 : -12)
                 .allowsHitTesting(showPreview)
                 .accessibilityHidden(!showPreview)
-                .animation(PanelMotion.snappy(reduced: reduced), value: showPreview)
+                .animation(PanelMotion.stage(reduced: reduced), value: showPreview)
             }
             .clipped()
             .onPreferenceChange(PreviewHeightKey.self) { next in
@@ -213,7 +186,7 @@ struct SettingsView: View {
                     let oldIdx = all.firstIndex(of: category) ?? 0
                     let newIdx = all.firstIndex(of: item) ?? 0
                     categoryDirection = newIdx >= oldIdx ? 1 : -1
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
                         category = item
                     }
                 } label: {
@@ -248,14 +221,15 @@ struct SettingsView: View {
         .padding(.vertical, 7)
     }
 
-    private var categoryContent: AnyView {
+    @ViewBuilder
+    private var categoryContent: some View {
         switch category {
-        case .general: return AnyView(generalSection)
-        case .menu: return AnyView(menuSection)
-        case .panel: return AnyView(panelSection)
-        case .sampling: return AnyView(samplingSection)
-        case .ports: return AnyView(portsSection)
-        case .alerts: return AnyView(alertsSection)
+        case .general: generalSection
+        case .menu: menuSection
+        case .panel: panelSection
+        case .sampling: samplingSection
+        case .ports: portsSection
+        case .alerts: alertsSection
         }
     }
 
@@ -270,25 +244,40 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    @inline(never)
-    private var footerBar: some View {
+    func sectionCard<Content: View>(
+        title: String,
+        icon: String,
+        subtitle: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> SurfaceCard {
+        makeSettingsSectionCard(title: title, icon: icon, subtitle: subtitle, bodyContent: AnyView(content()))
+    }
+}
+
+private struct SettingsFooterBar: View {
+    let draft: SettingsDraft
+    @Binding var confirmReload: Bool
+    let onSaved: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
         let errorText = [draft.runtimeIssue, draft.message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         let statusKey = "\(draft.dirty):\(draft.savedBanner):\(draft.repair):\(errorText)"
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             statusIndicator(errorText: errorText)
             Spacer(minLength: 6)
             Button(L("还原")) {
                 if draft.dirty {
                     confirmReload = true
                 } else {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) { draft.load() }
+                    withAnimation(PanelMotion.standard(reduced: reduced)) { draft.load() }
                 }
             }
             .buttonStyle(TickerButtonStyle())
             .disabled(!draft.loaded)
 
             Button {
-                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                withAnimation(PanelMotion.standard(reduced: reduced)) {
                     if draft.save() { onSaved() }
                 }
             } label: {
@@ -301,7 +290,7 @@ struct SettingsView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
-        .animation(PanelMotion.snappy(reduced: reduced), value: statusKey)
+        .animation(PanelMotion.micro(reduced: reduced), value: statusKey)
     }
 
     @ViewBuilder
@@ -326,17 +315,8 @@ struct SettingsView: View {
                     .foregroundStyle(!errorText.isEmpty ? .primary : state.color)
                     .lineLimit(2)
             }
-            .transition(reduced ? .opacity : .opacity.combined(with: .scale(scale: 0.92, anchor: .leading)))
+            .transition(PanelMotion.badge(reduced: reduced))
         }
-    }
-
-    func sectionCard<Content: View>(
-        title: String,
-        icon: String,
-        subtitle: String? = nil,
-        @ViewBuilder content: () -> Content
-    ) -> SurfaceCard {
-        makeSettingsSectionCard(title: title, icon: icon, subtitle: subtitle, bodyContent: AnyView(content()))
     }
 }
 

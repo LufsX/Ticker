@@ -9,6 +9,7 @@ extension RunnerSettingsSection {
         let name = row["name"] as? String ?? ""
         let isEnabled = (row["enabled"] as? Bool) ?? true
         let expanded = expandedStateID == rowID
+        let isHovered = hoveredStateID == rowID && !expanded
         let isPreviewing = !name.isEmpty && draft.previewRunnerState == name
         let effStyle = store.effectiveStyle(for: row)
         let effPath = store.effectiveCustomPath(for: row)
@@ -96,23 +97,27 @@ extension RunnerSettingsSection {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 7.5)
+            .onHover { over in
+                hoveredStateID = over ? rowID : (hoveredStateID == rowID ? nil : hoveredStateID)
+            }
 
             expandableCardDrawer(isExpanded: expanded) {
                 stateDrawer(index: i, row: row, total: total)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .geometryGroup()
-                    .compositingGroup()
             }
         }
         .cardSurface(
             radius: 9,
-            fill: expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.95) : Color(nsColor: .controlBackgroundColor).opacity(0.58),
-            stroke: dropTargetID == rowID ? Color.accentColor : (expanded ? Color.accentColor.opacity(0.42) : Color.primary.opacity(0.085)),
+            fill: expanded
+                ? Color(nsColor: .controlBackgroundColor).opacity(0.95)
+                : Color(nsColor: .controlBackgroundColor).opacity(isHovered ? 0.76 : 0.58),
+            stroke: dropTargetID == rowID
+                ? Color.accentColor
+                : (expanded ? Color.accentColor.opacity(0.42) : Color.primary.opacity(isHovered ? 0.15 : 0.085)),
             lineWidth: dropTargetID == rowID ? 1.5 : 0.75
         )
         .opacity(!store.activeState.isEmpty && store.activeState != name && !expanded ? 0.65 : 1)
-        .animation(PanelMotion.snappy(reduced: reduced), value: expanded)
-        .animation(PanelMotion.quick(reduced: reduced), value: isPreviewing)
+        .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
+        .animation(PanelMotion.micro(reduced: reduced), value: isPreviewing)
     }
 
     private func stateSubtitle(for row: RunnerDraftStore.Entry) -> String {

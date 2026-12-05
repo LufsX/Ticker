@@ -13,6 +13,29 @@ private struct PreviewRunnerAsset: Equatable {
     let animation: String?
 }
 
+private struct RunnerSlotSignature: Equatable {
+    struct StateVisual: Equatable {
+        let style: String?
+        let customPath: String?
+        let animation: String?
+    }
+    let style: String
+    let customPath: String?
+    let defaultAnimation: String?
+    let activeState: String?
+    let states: [StateVisual]
+
+    init(_ config: Config.Menu.Runner) {
+        self.style = config.style
+        self.customPath = config.customPath
+        self.defaultAnimation = config.defaultAnimation
+        self.activeState = config.activeState
+        self.states = (config.states ?? []).filter(\.isEnabled).map {
+            StateVisual(style: $0.style, customPath: $0.customPath, animation: $0.animation)
+        }
+    }
+}
+
 @MainActor
 private final class MenuBarPreviewCache: ObservableObject {
     private var lastConfig: Config.Menu?
@@ -247,25 +270,24 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
 }
 
 struct MenuBarPreviewCard: View {
-    let config: Config.Menu
+    let draft: SettingsDraft
     let samples: PreviewSampleModel
-    @Binding var previewRunnerState: String?
     var isActive: Bool = true
 
     @StateObject private var cache = MenuBarPreviewCache()
     @State private var darkBackdrop = (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
     @State private var alertLevel: PreviewAlertLevel = .none
-    @State private var measuredRunnerWidth: (config: Config.Menu.Runner, width: CGFloat)?
+    @State private var measuredRunnerWidth: (key: RunnerSlotSignature, width: CGFloat)?
     @State private var loadedRunnerAsset: (request: PreviewRunnerAsset, asset: MenuBarRunner.CustomAsset?)?
     @Namespace private var backdropNamespace
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        let widthRequest = isActive && config.runner.enabled ? config.runner : nil
-        let runnerWidth = widthRequest == measuredRunnerWidth?.config
-            ? measuredRunnerWidth?.width ?? MenuBarRunner.width
-            : MenuBarRunner.width
+        let config = draft.previewMenuConfig()
+        let previewRunnerState = draft.previewRunnerState
+        let widthKey = isActive && config.runner.enabled ? RunnerSlotSignature(config.runner) : nil
+        let runnerWidth = measuredRunnerWidth?.width ?? MenuBarRunner.width
         let preview = isActive
             ? cache.segments(
                 config: config,
@@ -293,7 +315,7 @@ struct MenuBarPreviewCard: View {
                         .layoutPriority(2)
                     if let previewState = previewRunnerState, !previewState.isEmpty {
                         Button {
-                            withAnimation(PanelMotion.quick(reduced: reduced)) { previewRunnerState = nil }
+                            withAnimation(PanelMotion.micro(reduced: reduced)) { draft.previewRunnerState = nil }
                         } label: {
                             HStack(spacing: 3) {
                                 Image(systemName: "eye.fill")
@@ -312,7 +334,7 @@ struct MenuBarPreviewCard: View {
                         }
                         .buttonStyle(.plain)
                         .layoutPriority(1)
-                        .transition(reduced ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
+                        .transition(PanelMotion.badge(reduced: reduced))
                         .help(L("正在预览「%@」，点击退出", previewState))
                     }
                     Spacer(minLength: 2)
@@ -330,7 +352,7 @@ struct MenuBarPreviewCard: View {
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .layoutPriority(2)
                 }
-                .animation(PanelMotion.snappy(reduced: reduced), value: previewRunnerState)
+                .animation(PanelMotion.standard(reduced: reduced), value: previewRunnerState)
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
@@ -381,21 +403,25 @@ struct MenuBarPreviewCard: View {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
                 )
-                .animation(PanelMotion.snappy(reduced: reduced), value: darkBackdrop)
+                .animation(PanelMotion.standard(reduced: reduced), value: darkBackdrop)
             }
         }
-        .task(id: widthRequest, priority: .utility) {
-            guard let widthRequest, widthRequest != measuredRunnerWidth?.config else { return }
-            let width = await MenuBarRunner.previewSlotWidth(for: widthRequest)
+        .task(id: widthKey, priority: .utility) {
+            guard let widthKey, widthKey != measuredRunnerWidth?.key else { return }
+            let runnerConfig = draft.previewMenuConfig().runner
+            let measured = await MenuBarRunner.previewSlotWidth(for: runnerConfig)
             guard !Task.isCancelled else { return }
-            measuredRunnerWidth = (widthRequest, width)
+            measuredRunnerWidth = (widthKey, measured)
         }
         .task(id: preview.assetRequest, priority: .utility) {
             guard let request = preview.assetRequest else {
                 loadedRunnerAsset = nil
                 return
             }
-            loadedRunnerAsset = nil
+            if let hit = MenuBarRunner.cachedCustom(path: request.path, animation: request.animation) {
+                loadedRunnerAsset = (request, hit)
+                return
+            }
             let asset = await MenuBarRunner.loadForBadge(
                 path: request.path, animation: request.animation, thumbnailOnly: false, maximumSpriteWidth: nil
             )
@@ -408,7 +434,7 @@ struct MenuBarPreviewCard: View {
     private func backdropButton(isDark: Bool, icon: String, helpText: String) -> some View {
         let active = darkBackdrop == isDark
         return Button {
-            withAnimation(PanelMotion.snappy(reduced: reduced)) { darkBackdrop = isDark }
+            withAnimation(PanelMotion.tactile(reduced: reduced)) { darkBackdrop = isDark }
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 9.5, weight: .semibold))

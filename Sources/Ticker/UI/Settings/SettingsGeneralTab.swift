@@ -123,11 +123,11 @@ extension SettingsView {
 
     @inline(never)
     private func themeOption(_ tag: String, title: String, icon: String) -> some View {
-        let current = draft.values["theme"] as? String ?? "system"
+        let current = draft.value(forKey: "theme") as? String ?? "system"
         let active = current == tag
         return Button {
-            withAnimation(PanelMotion.quick(reduced: reduced)) {
-                draft.values["theme"] = tag
+            withAnimation(PanelMotion.micro(reduced: reduced)) {
+                draft.setValue(tag, forKey: "theme")
             }
             onPreviewTheme(tag)
         } label: {
@@ -147,9 +147,9 @@ extension SettingsView {
                 stroke: active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
                 lineWidth: active ? 1.25 : 0.75
             )
-            .animation(PanelMotion.quick(reduced: reduced), value: active)
+            .animation(PanelMotion.micro(reduced: reduced), value: active)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactilePressStyle(scale: 0.975))
     }
 
 }

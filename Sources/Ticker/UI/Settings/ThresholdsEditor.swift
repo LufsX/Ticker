@@ -7,6 +7,7 @@ struct ThresholdsEditor: View {
     @Binding var value: Any
     @State private var newMetric = "temp.cpu"
     @State private var expandedMetric: String?
+    @State private var hoveredMetric: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private typealias Entry = [String: Any]
@@ -93,6 +94,7 @@ struct ThresholdsEditor: View {
                 ForEach(sortedKeys, id: \.self) { metric in
                     if let rule = current[metric] {
                         thresholdCard(metric: metric, rule: rule)
+                            .transition(PanelMotion.card(reduced: reduced))
                     }
                 }
             }
@@ -122,6 +124,7 @@ struct ThresholdsEditor: View {
         let parsed = parsedRule(rule)
         let unit = ThresholdUnit.forMetric(metric)
         let expanded = expandedMetric == metric
+        let isHovered = hoveredMetric == metric && !expanded
         let opSymbol = parsed.direction == .above ? "≥" : "≤"
         let displayStops = parsed.stops.map { cleanNumberString($0.value / unit.scale) }.joined(separator: " · ")
         let summary = unit.label.isEmpty ? "\(opSymbol) \(displayStops)" : "\(opSymbol) \(displayStops) \(unit.label)"
@@ -164,12 +167,13 @@ struct ThresholdsEditor: View {
                                 .truncationMode(.tail)
                         }
                         Spacer(minLength: 4)
-                        ThresholdRampBar(baseHex: parsed.baseColor, stops: orderedStops, smooth: parsed.mode == .smooth, height: 6)
+                        ThresholdRampBar(baseHex: parsed.baseColor, stopColors: orderedStops.map(\.color), smooth: parsed.mode == .smooth, height: 6)
+                            .equatable()
                             .frame(width: 54)
                             .opacity(parsed.enabled ? 1 : 0.4)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(expanded ? Color.accentColor : (isHovered ? Color.secondary : Color(nsColor: .tertiaryLabelColor)))
                             .rotationEffect(.degrees(expanded ? 90 : 0))
                     }
                     .contentShape(Rectangle())
@@ -187,6 +191,9 @@ struct ThresholdsEditor: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 8)
+            .onHover { over in
+                hoveredMetric = over ? metric : (hoveredMetric == metric ? nil : hoveredMetric)
+            }
 
             expandableCardDrawer(isExpanded: expanded, radius: 9, padding: 10) {
                 thresholdDrawer(
@@ -196,16 +203,18 @@ struct ThresholdsEditor: View {
                     outOfOrder: outOfOrder,
                     unit: unit
                 )
-                .fixedSize(horizontal: false, vertical: true)
-                .geometryGroup()
-                .compositingGroup()
             }
         }
         .cardSurface(
             radius: 9,
-            fill: Color(nsColor: .controlBackgroundColor).opacity(0.55),
-            stroke: expanded ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08)
+            fill: expanded
+                ? Color(nsColor: .controlBackgroundColor).opacity(0.88)
+                : Color(nsColor: .controlBackgroundColor).opacity(isHovered ? 0.74 : 0.55),
+            stroke: expanded
+                ? Color.accentColor.opacity(0.38)
+                : Color.primary.opacity(isHovered ? 0.15 : 0.08)
         )
+        .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
     }
 
     @inline(never)
@@ -220,7 +229,8 @@ struct ThresholdsEditor: View {
         let opSymbol = parsed.direction == .above ? "≥" : "≤"
 
         return VStack(alignment: .leading, spacing: 9) {
-            ThresholdRampBar(baseHex: parsed.baseColor, stops: orderedStops, smooth: parsed.mode == .smooth, height: 8)
+            ThresholdRampBar(baseHex: parsed.baseColor, stopColors: orderedStops.map(\.color), smooth: parsed.mode == .smooth, height: 8)
+                .equatable()
 
             FormRow(L("变色条件"), width: labelWidth) {
                 ChoiceChipStrip(
@@ -270,9 +280,7 @@ struct ThresholdsEditor: View {
                 FlowChipRow(spacing: 4) {
                     ForEach(ThresholdScheme.allCases) { scheme in
                         ActionButton(title: scheme.title, mini: true) {
-                            withAnimation(PanelMotion.quick(reduced: reduced)) {
-                                updateRule(metric) { scheme.apply(to: &$0, metric: metric) }
-                            }
+                            updateRule(metric) { scheme.apply(to: &$0, metric: metric) }
                         }
                     }
                 }

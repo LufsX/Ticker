@@ -116,9 +116,7 @@ private struct FontBrowserPopover: View {
     @Binding var search: String
     let onClose: () -> Void
 
-    @State private var revealed = false
     @State private var hovered: String?
-    @Namespace private var hoverNS
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
@@ -128,7 +126,7 @@ private struct FontBrowserPopover: View {
                 .textFieldStyle(.roundedBorder)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(matches.enumerated()), id: \.element) { idx, family in
+                    ForEach(matches, id: \.self) { family in
                         let isHovered = hovered == family
                         let isSelected = selection == family
                         Button {
@@ -146,41 +144,25 @@ private struct FontBrowserPopover: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background {
-                                if isHovered {
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(Color.primary.opacity(0.08))
-                                        .matchedGeometryEffect(id: "font-hover-pill", in: hoverNS)
-                                }
-                            }
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isHovered ? Color.primary.opacity(0.08) : Color.clear)
+                            )
+                            .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .onHover { over in
-                            withAnimation(PanelMotion.quick(reduced: reduced)) {
-                                if over { hovered = family } else if hovered == family { hovered = nil }
-                            }
+                            if over { hovered = family } else if hovered == family { hovered = nil }
                         }
-                        .opacity(revealed ? 1 : 0)
-                        .animation(
-                            reduced
-                                ? PanelMotion.reduceMotionFade
-                                : .easeOut(duration: 0.14).delay(Double(min(idx, 7)) * 0.02),
-                            value: revealed
-                        )
                     }
                 }
             }
             .frame(width: 220, height: 220)
         }
         .padding(10)
-        .scaleEffect(revealed || reduced ? 1 : 0.95, anchor: .top)
-        .opacity(revealed ? 1 : 0)
         .focusEffectDisabled()
-        .onAppear {
-            withAnimation(PanelMotion.snappy(reduced: reduced)) { revealed = true }
-        }
-        .onDisappear { revealed = false; hovered = nil }
+        .onDisappear { hovered = nil }
     }
 }
 
@@ -191,7 +173,6 @@ private struct ColorPalettePopover: View {
     let onPick: (String) -> Void
     let onCustom: (String) -> Void
 
-    @State private var revealed = false
     @State private var hoveredCode: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -199,7 +180,7 @@ private struct ColorPalettePopover: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L("常用告警色")).font(.caption).foregroundStyle(.secondary)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(22), spacing: 6), count: 5), spacing: 6) {
-                ForEach(Array(swatches.enumerated()), id: \.element) { idx, code in
+                ForEach(swatches, id: \.self) { code in
                     let isSelected = hex.uppercased() == code
                     let isHovered = hoveredCode == code
                     Button {
@@ -208,40 +189,31 @@ private struct ColorPalettePopover: View {
                         Circle()
                             .fill(Color(hex: code) ?? .gray)
                             .frame(width: 20, height: 20)
-                            .scaleEffect(isHovered && !reduced ? 1.12 : 1.0)
+                            .scaleEffect(isHovered && !reduced ? 1.14 : 1.0)
                             .overlay(Circle().strokeBorder(isSelected ? Color.primary : Color.primary.opacity(0.2), lineWidth: isSelected ? 2 : 0.75))
+                            .animation(PanelMotion.tactile(reduced: reduced), value: isHovered)
                     }
                     .buttonStyle(.plain)
                     .onHover { over in
-                        withAnimation(PanelMotion.quick(reduced: reduced)) {
-                            hoveredCode = over ? code : (hoveredCode == code ? nil : hoveredCode)
-                        }
+                        hoveredCode = over ? code : (hoveredCode == code ? nil : hoveredCode)
                     }
-                    .opacity(revealed ? 1 : 0)
-                    .animation(
-                        reduced
-                            ? PanelMotion.reduceMotionFade
-                            : .easeOut(duration: 0.13).delay(Double(idx) * 0.02),
-                        value: revealed
-                    )
                 }
             }
             Divider()
             ColorPicker(L("更多颜色…"), selection: Binding(
                 get: { swatchColor },
-                set: { picked in if let out = picked.toHex() { onCustom(out) } }
+                set: { picked in
+                    if let out = picked.toHex(), out.caseInsensitiveCompare(hex) != .orderedSame {
+                        onCustom(out)
+                    }
+                }
             ), supportsOpacity: false)
             .font(.caption)
         }
         .padding(10)
         .frame(width: 164)
-        .scaleEffect(revealed || reduced ? 1 : 0.94, anchor: .topLeading)
-        .opacity(revealed ? 1 : 0)
         .focusEffectDisabled()
-        .onAppear {
-            withAnimation(PanelMotion.snappy(reduced: reduced)) { revealed = true }
-        }
-        .onDisappear { revealed = false; hoveredCode = nil }
+        .onDisappear { hoveredCode = nil }
     }
 }
 
@@ -250,13 +222,27 @@ private struct ColorPalettePopover: View {
 struct FlowChipRow: Layout {
     var spacing: CGFloat = 6
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    struct Cache {
+        var sizes: [CGSize] = []
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache(sizes: subviews.map { $0.sizeThatFits(.unspecified) })
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        if cache.sizes.count != subviews.count {
+            cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        }
         let maxWidth = proposal.width ?? .infinity
         var x: CGFloat = 0
         var y: CGFloat = 0
         var rowHeight: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+        for size in cache.sizes {
             if x > 0 && x + size.width > maxWidth {
                 x = 0
                 y += rowHeight + spacing
@@ -268,12 +254,14 @@ struct FlowChipRow: Layout {
         return CGSize(width: maxWidth.isFinite ? maxWidth : x, height: y + rowHeight)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        if cache.sizes.count != subviews.count {
+            cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        }
         var x = bounds.minX
         var y = bounds.minY
         var rowHeight: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+        for (view, size) in zip(subviews, cache.sizes) {
             if x > bounds.minX && x + size.width > bounds.maxX {
                 x = bounds.minX
                 y += rowHeight + spacing

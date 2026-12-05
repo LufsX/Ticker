@@ -49,21 +49,23 @@ extension RunnerSettingsSection {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onHover { defaultHovered = $0 }
 
             expandableCardDrawer(isExpanded: defaultExpanded) {
                 defaultDrawer
-                    .fixedSize(horizontal: false, vertical: true)
-                    .geometryGroup()
-                    .compositingGroup()
             }
         }
         .cardSurface(
             radius: 9,
-            fill: defaultExpanded ? Color(nsColor: .controlBackgroundColor).opacity(0.95) : Color.accentColor.opacity(0.045),
-            stroke: defaultExpanded ? Color.accentColor.opacity(0.48) : Color.accentColor.opacity(0.22),
+            fill: defaultExpanded
+                ? Color(nsColor: .controlBackgroundColor).opacity(0.95)
+                : Color.accentColor.opacity(defaultHovered ? 0.085 : 0.045),
+            stroke: defaultExpanded
+                ? Color.accentColor.opacity(0.48)
+                : Color.accentColor.opacity(defaultHovered ? 0.36 : 0.22),
             lineWidth: 0.9
         )
-        .animation(PanelMotion.snappy(reduced: reduced), value: defaultExpanded)
+        .animation(PanelMotion.micro(reduced: reduced), value: defaultHovered)
     }
 
     @inline(never)
@@ -238,7 +240,7 @@ extension RunnerSettingsSection {
                 )
                 .frame(width: slotWidth, height: geo.size.height)
                 .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
-                .animation(PanelMotion.snappy(reduced: reduced), value: selectedIndex)
+                .animation(PanelMotion.tactile(reduced: reduced), value: selectedIndex)
             }
 
             HStack(spacing: spacing) {
@@ -306,19 +308,24 @@ extension RunnerSettingsSection {
                         withAnimation(PanelMotion.snappy(reduced: reduced)) { onSelect(item) }
                     } label: {
                         HStack(spacing: 5) {
-                            AsyncRunnerIconBadge(
-                                style: RunnerStyle.custom.rawValue,
-                                path: item.storedPath,
-                                animation: nil,
-                                template: item.isMonochrome,
-                                playing: previewAllAnimations && tab == .states,
-                                frameUpdates: previewSamples.runnerFrame,
-                                fallbackImage: item.thumb,
-                                badgeWidth: 20,
-                                badgeHeight: 18,
-                                showBackground: false,
-                                batchPreview: true
-                            )
+                            if previewAllAnimations && tab == .states {
+                                AsyncRunnerIconBadge(
+                                    style: RunnerStyle.custom.rawValue,
+                                    path: item.storedPath,
+                                    animation: nil,
+                                    template: item.isMonochrome,
+                                    playing: true,
+                                    frameUpdates: previewSamples.runnerFrame,
+                                    fallbackImage: item.thumb,
+                                    badgeWidth: 20,
+                                    badgeHeight: 18,
+                                    showBackground: false,
+                                    batchPreview: true
+                                )
+                            } else {
+                                RunnerAssetThumb(image: item.thumb, template: item.isMonochrome)
+                                    .frame(width: 20, height: 18)
+                            }
                             VStack(alignment: .leading, spacing: 0.5) {
                                 Text(item.displayName)
                                     .font(.system(size: 10.5, weight: active ? .semibold : .medium))
@@ -368,6 +375,7 @@ extension RunnerSettingsSection {
                 }
                 .buttonStyle(.plain)
             }
+            .frame(minHeight: 34)
         }
     }
 
@@ -385,36 +393,21 @@ extension RunnerSettingsSection {
                     .foregroundStyle(.secondary)
                 if !selected.isEmpty {
                     StatusPill(text: selected, color: .purple)
-                        .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.92)))
+                        .transition(PanelMotion.badge(reduced: reduced))
                 }
                 Spacer(minLength: 0)
                 if !overflowStates.isEmpty || !extraAnims.isEmpty {
-                    Picker(L("更多动作"), selection: Binding(
-                        get: { selected },
-                        set: { picked in
-                            withAnimation(PanelMotion.quick(reduced: reduced)) {
-                                onSelect(picked)
-                            }
-                        }
-                    )) {
-                        Text(L("默认 (idle)")).tag("")
-                        let nonIdleStates = states.filter { $0 != "idle" }
-                        if !nonIdleStates.isEmpty {
-                            Divider()
-                            ForEach(nonIdleStates, id: \.self) { st in
-                                let lbl = PetPack.stateLabel(st)
-                                Text(lbl == st ? st : "\(lbl) (\(st))").tag(st)
-                            }
-                        }
-                        if !extraAnims.isEmpty {
-                            Divider()
-                            ForEach(extraAnims, id: \.self) { anim in
-                                let lbl = PetPack.stateLabel(anim)
-                                Text(lbl == anim ? anim : "\(lbl) (\(anim))").tag(anim)
-                            }
+                    PetActionPopUpPicker(
+                        packID: pack.id,
+                        states: states,
+                        extraAnims: extraAnims,
+                        selection: selected
+                    ) { picked in
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            onSelect(picked)
                         }
                     }
-                    .labelsHidden()
+                    .equatable()
                     .frame(maxWidth: 145)
                 }
             }
@@ -503,4 +496,144 @@ extension RunnerSettingsSection {
         }
     }
 
+}
+
+/// Lazy AppKit `NSPopUpButton` for pet pack actions so opening the drawer builds 1 item
+/// instead of eagerly constructing dozens of SwiftUI `Picker` tags.
+private struct PetActionPopUpPicker: NSViewRepresentable, Equatable {
+    let packID: String
+    let states: [String]
+    let extraAnims: [String]
+    let selection: String
+    let onSelect: (String) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.packID == rhs.packID
+            && lhs.selection == rhs.selection
+            && lhs.states == rhs.states
+            && lhs.extraAnims == rhs.extraAnims
+    }
+
+    final class PopUp: NSPopUpButton, NSMenuDelegate {
+        var packID = ""
+        var states: [String] = []
+        var extraAnims: [String] = []
+        var currentSelection = ""
+        var renderedLang: AppLanguage.Resolved?
+        var populated = false
+        var onSelect: ((String) -> Void)?
+
+        private static func displayTitle(for key: String) -> String {
+            if key.isEmpty { return L("默认 (idle)") }
+            let lbl = PetPack.stateLabel(key)
+            return lbl == key ? key : "\(lbl) (\(key))"
+        }
+
+        func configure(packID: String, states: [String], extraAnims: [String], selection: String) {
+            setAccessibilityLabel(L("更多动作"))
+            let lang = L10n.resolved
+            let changed = self.packID != packID || self.states != states || self.extraAnims != extraAnims || self.renderedLang != lang
+            self.packID = packID
+            self.states = states
+            self.extraAnims = extraAnims
+            self.renderedLang = lang
+            self.currentSelection = selection
+            if changed { populated = false }
+
+            if populated, let menu, let existing = menu.items.first(where: { ($0.representedObject as? String) == selection }) {
+                if selectedItem !== existing { select(existing) }
+                return
+            }
+            populated = false
+            guard let menu else { return }
+            let title = Self.displayTitle(for: selection)
+            if menu.numberOfItems == 1, let only = menu.item(at: 0) {
+                if only.title != title { only.title = title }
+                only.representedObject = selection
+                select(only)
+            } else {
+                menu.removeAllItems()
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                item.representedObject = selection
+                menu.addItem(item)
+                select(item)
+            }
+            invalidateIntrinsicContentSize()
+        }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            if !populated {
+                menu.removeAllItems()
+                let def = NSMenuItem(title: L("默认 (idle)"), action: nil, keyEquivalent: "")
+                def.representedObject = ""
+                menu.addItem(def)
+                let nonIdle = states.filter { $0 != "idle" }
+                if !nonIdle.isEmpty {
+                    menu.addItem(.separator())
+                    for st in nonIdle {
+                        let item = NSMenuItem(title: Self.displayTitle(for: st), action: nil, keyEquivalent: "")
+                        item.representedObject = st
+                        menu.addItem(item)
+                    }
+                }
+                if !extraAnims.isEmpty {
+                    menu.addItem(.separator())
+                    for anim in extraAnims {
+                        let item = NSMenuItem(title: Self.displayTitle(for: anim), action: nil, keyEquivalent: "")
+                        item.representedObject = anim
+                        menu.addItem(item)
+                    }
+                }
+                populated = true
+            }
+            for item in menu.items {
+                if let key = item.representedObject as? String {
+                    item.state = (key == currentSelection) ? .on : .off
+                }
+            }
+            if let match = menu.items.first(where: { ($0.representedObject as? String) == currentSelection }) {
+                select(match)
+            }
+        }
+
+        @objc func handlePick() {
+            guard let key = selectedItem?.representedObject as? String, key != currentSelection else { return }
+            currentSelection = key
+            invalidateIntrinsicContentSize()
+            onSelect?(key)
+        }
+    }
+
+    func makeNSView(context: Context) -> PopUp {
+        let button = PopUp(frame: .zero, pullsDown: false)
+        button.controlSize = .regular
+        button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .regular))
+        (button.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let menu = NSMenu()
+        menu.delegate = button
+        button.menu = menu
+        button.target = button
+        button.action = #selector(PopUp.handlePick)
+        return button
+    }
+
+    func updateNSView(_ button: PopUp, context: Context) {
+        button.onSelect = onSelect
+        button.configure(packID: packID, states: states, extraAnims: extraAnims, selection: selection)
+    }
+
+    static func dismantleNSView(_ button: PopUp, coordinator: ()) {
+        button.onSelect = nil
+        button.target = nil
+        button.menu?.delegate = nil
+        button.menu?.removeAllItems()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PopUp, context: Context) -> CGSize {
+        let intrinsic = nsView.intrinsicContentSize
+        let natural = min(145, max(78, intrinsic.width))
+        let width = proposal.width.map { $0.isFinite ? min(natural, max(64, $0)) : natural } ?? natural
+        return CGSize(width: width, height: intrinsic.height)
+    }
 }

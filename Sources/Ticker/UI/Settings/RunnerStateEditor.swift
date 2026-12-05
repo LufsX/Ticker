@@ -63,7 +63,7 @@ extension RunnerSettingsSection {
                         ForEach(pairedRows, id: \.0) { id, idx in
                             stateCard(index: idx, id: id, row: rows[idx], total: rows.count)
                                 .zIndex(expandedStateID == id || dropTargetID == id ? 2 : 0)
-                                .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.97)))
+                                .transition(PanelMotion.card(reduced: reduced))
                                 .draggable(id.uuidString) {
                                     settingsDragPill(rows[idx]["name"] as? String ?? "")
                                 }
@@ -88,7 +88,7 @@ extension RunnerSettingsSection {
                         .foregroundStyle(.orange)
                 }
 
-                quickAddBar
+                quickAddBar(pack: pack)
             }
         }
         .onAppear {
@@ -138,9 +138,8 @@ extension RunnerSettingsSection {
         }
     }
 
-    private var quickAddBar: some View {
-        let pack = store.basePetPack
-        return HStack(spacing: 5) {
+    private func quickAddBar(pack: PetPackManifest?) -> some View {
+        HStack(spacing: 5) {
             Button {
                 appendState(preset: .highCPU)
             } label: {

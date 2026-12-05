@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct RunnerSettingsSection: View {
-    @ObservedObject var draft: SettingsDraft
+    let draft: SettingsDraft
     let labelWidth: CGFloat
     let previewSamples: PreviewSampleModel
 
@@ -22,6 +22,8 @@ struct RunnerSettingsSection: View {
     @State var dropTargeted = false
     @State var previewAllAnimations = false
     @State var hoveredTab: RunnerTab?
+    @State var hoveredStateID: UUID?
+    @State var defaultHovered = false
     @State var hoveredBuiltin: String?
     @State var lastBuiltinIndex = 0
     @State var hoveredAssetPath: String?
@@ -33,6 +35,7 @@ struct RunnerSettingsSection: View {
         let enabled = store.enabled
         let libraryRequest = enabled && (tab == .library || (tab == .states && (defaultExpanded || expandedStateID != nil)))
             ? libraryRevision : nil
+        let countRequest = enabled && libraryRequest == nil && loadedLibraryRevision != libraryRevision ? libraryRevision : nil
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 1.5) {
@@ -72,12 +75,7 @@ struct RunnerSettingsSection: View {
             }
 
             StagedDisclosure(isExpanded: enabled) {
-                let tabSlide: AnyTransition = reduced
-                    ? .opacity
-                    : .asymmetric(
-                        insertion: .opacity.combined(with: .offset(x: CGFloat(tabDirection) * 12)),
-                        removal: .opacity
-                    )
+                let tabSlide = PanelMotion.slide(direction: tabDirection, distance: 14, reduced: reduced)
                 VStack(alignment: .leading, spacing: 10) {
                     Divider().opacity(0.45)
                     tabStrip
@@ -89,13 +87,10 @@ struct RunnerSettingsSection: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .clipped()
-                    .animation(PanelMotion.snappy(reduced: reduced), value: tab)
                 }
                 .padding(.top, 9)
             }
         }
-        .animation(PanelMotion.snappy(reduced: reduced), value: enabled)
-        .animation(PanelMotion.snappy(reduced: reduced), value: tab)
         .onAppear {
             if store.states.isEmpty { defaultExpanded = true }
         }
@@ -110,7 +105,8 @@ struct RunnerSettingsSection: View {
                 MenuBarRunner.setPreviewAllActive(false)
             }
         }
-        .task(id: libraryRevision, priority: .utility) {
+        .task(id: countRequest, priority: .utility) {
+            guard countRequest != nil else { return }
             let count = await MenuBarRunner.libraryCount()
             if !Task.isCancelled, loadedLibraryRevision != libraryRevision { libraryCount = count }
         }
@@ -125,10 +121,8 @@ struct RunnerSettingsSection: View {
             let entries = await MenuBarRunner.listLibrary()
             if !Task.isCancelled {
                 loadedLibraryRevision = libraryRequest
-                withAnimation(PanelMotion.quick(reduced: reduced)) {
-                    library = entries
-                    libraryCount = entries.count
-                }
+                library = entries
+                libraryCount = entries.count
             }
         }
     }
@@ -158,7 +152,7 @@ struct RunnerSettingsSection: View {
                     .shadow(color: .black.opacity(0.07), radius: 1.5, y: 0.5)
                     .frame(width: slotWidth, height: geo.size.height)
                     .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
-                    .animation(PanelMotion.snappy(reduced: reduced), value: selectedIndex)
+                    .animation(PanelMotion.tactile(reduced: reduced), value: selectedIndex)
             }
 
             HStack(spacing: spacing) {
@@ -177,7 +171,7 @@ struct RunnerSettingsSection: View {
                     Button {
                         guard tab != item else { return }
                         tabDirection = item.order >= tab.order ? 1 : -1
-                        withAnimation(PanelMotion.snappy(reduced: reduced)) { tab = item }
+                        withAnimation(PanelMotion.stage(reduced: reduced)) { tab = item }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: item.icon)
@@ -282,7 +276,7 @@ struct RunnerSettingsSection: View {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(library) { item in
                         libraryRow(item)
-                            .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.97)))
+                            .transition(PanelMotion.card(reduced: reduced))
                     }
                 }
             }

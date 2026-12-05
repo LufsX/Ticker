@@ -10,6 +10,7 @@ struct AboutAndUpdatesView: View {
     @ObservedObject private var updater = AppUpdater.shared
     @State private var copiedVersion = false
     @State private var copyResetTask: Task<Void, Never>?
+    @State private var lastBannerState: AppUpdater.State?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var selectedChannel: UpdateChannel {
@@ -24,7 +25,7 @@ struct AboutAndUpdatesView: View {
         Binding(
             get: { autoCheck },
             set: { on in
-                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                withAnimation(PanelMotion.standard(reduced: reduced)) {
                     autoCheck = on
                 }
             }
@@ -36,7 +37,7 @@ struct AboutAndUpdatesView: View {
             get: { channel },
             set: { next in
                 guard next != channel else { return }
-                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                withAnimation(PanelMotion.standard(reduced: reduced)) {
                     channel = next
                     updater.resetResult()
                 }
@@ -95,6 +96,7 @@ struct AboutAndUpdatesView: View {
 
                             headerStatusPill
                         }
+                        .animation(PanelMotion.micro(reduced: reduced), value: headerStatus?.text)
 
                         Text(headerSubtitle)
                             .font(.caption2)
@@ -109,11 +111,10 @@ struct AboutAndUpdatesView: View {
                 }
 
                 StagedDisclosure(isExpanded: hasBanner) {
-                    updateBanner
-                        .padding(.top, 9)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .geometryGroup()
-                        .compositingGroup()
+                    if let bannerState = Self.isBannerState(updater.state) ? updater.state : lastBannerState {
+                        updateBanner(for: bannerState)
+                            .padding(.top, 9)
+                    }
                 }
             }
 
@@ -168,13 +169,14 @@ struct AboutAndUpdatesView: View {
                         }
                     }
                     .padding(.top, 9)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .geometryGroup()
-                    .compositingGroup()
                 }
             }
         }
-        .animation(PanelMotion.snappy(reduced: reduced), value: hasBanner)
+        .onReceive(updater.$state) { next in
+            if Self.isBannerState(next) {
+                lastBannerState = next
+            }
+        }
         .onDisappear {
             copyResetTask?.cancel()
             copyResetTask = nil
@@ -185,6 +187,7 @@ struct AboutAndUpdatesView: View {
     private var headerStatusPill: some View {
         if let status = headerStatus {
             StatusPill(text: status.text, color: status.color)
+                .transition(PanelMotion.badge(reduced: reduced))
         }
     }
 
@@ -209,11 +212,15 @@ struct AboutAndUpdatesView: View {
         }
     }
 
-    private var hasBanner: Bool {
-        switch updater.state {
+    private static func isBannerState(_ state: AppUpdater.State) -> Bool {
+        switch state {
         case .available, .downloading, .readyToRelaunch, .failed: return true
         default: return false
         }
+    }
+
+    private var hasBanner: Bool {
+        Self.isBannerState(updater.state)
     }
 
     @ViewBuilder
@@ -255,16 +262,16 @@ struct AboutAndUpdatesView: View {
         }
     }
 
-    private var updateBanner: some View {
+    private func updateBanner(for state: AppUpdater.State) -> some View {
         let tint: Color
         let muted: Bool
-        switch updater.state {
+        switch state {
         case .available: (tint, muted) = (.accentColor, false)
         case .readyToRelaunch: (tint, muted) = (.green, false)
         case .failed: (tint, muted) = (.orange, false)
         default: (tint, muted) = (.primary, true)
         }
-        return updateBannerContent
+        return updateBannerContent(for: state)
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
             .cardSurface(
@@ -275,8 +282,8 @@ struct AboutAndUpdatesView: View {
     }
 
     @ViewBuilder
-    private var updateBannerContent: some View {
-        switch updater.state {
+    private func updateBannerContent(for state: AppUpdater.State) -> some View {
+        switch state {
         case .available(let release):
             HStack(spacing: 6) {
                 Text("\(AppVersion.current.display) → \(release.version)")

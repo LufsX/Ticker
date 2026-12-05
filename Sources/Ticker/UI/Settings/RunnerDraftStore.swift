@@ -10,46 +10,41 @@ struct RunnerDraftStore {
     let draft: SettingsDraft
     typealias Entry = [String: Any]
 
-    var enabled: Bool { (draft.values["menubar.runner.enabled"] as? String) == "true" }
-    var style: String { draft.values["menubar.runner.style"] as? String ?? "cat" }
+    var enabled: Bool { (draft.value(forKey: "menubar.runner.enabled") as? String) == "true" }
+    var style: String { draft.value(forKey: "menubar.runner.style") as? String ?? "cat" }
     var customPath: String? {
-        let raw = draft.values["menubar.runner.customPath"] as? String
+        let raw = draft.value(forKey: "menubar.runner.customPath") as? String
         return (raw?.isEmpty == false) ? raw : nil
     }
-    var defaultAnimation: String { draft.values["menubar.runner.defaultAnimation"] as? String ?? "" }
-    var activeState: String { draft.values["menubar.runner.activeState"] as? String ?? "" }
-    var metric: String { draft.values["menubar.runner.metric"] as? String ?? "cpu.usage" }
-    var position: String { draft.values["menubar.runner.position"] as? String ?? "leading" }
-    var pauseBelowMin: Bool { (draft.values["menubar.runner.pauseBelowMin"] as? String) == "true" }
-    var rawColor: String? { draft.values["menubar.runner.color"] as? String }
+    var defaultAnimation: String { draft.value(forKey: "menubar.runner.defaultAnimation") as? String ?? "" }
+    var activeState: String { draft.value(forKey: "menubar.runner.activeState") as? String ?? "" }
+    var metric: String { draft.value(forKey: "menubar.runner.metric") as? String ?? "cpu.usage" }
+    var position: String { draft.value(forKey: "menubar.runner.position") as? String ?? "leading" }
+    var pauseBelowMin: Bool { (draft.value(forKey: "menubar.runner.pauseBelowMin") as? String) == "true" }
+    var rawColor: String? { draft.value(forKey: "menubar.runner.color") as? String }
     var templateOverride: Bool? {
-        guard let str = draft.values["menubar.runner.template"] as? String else { return nil }
+        guard let str = draft.value(forKey: "menubar.runner.template") as? String else { return nil }
         return str == "true"
     }
-    var states: [Entry] { draft.values["menubar.runner.states"] as? [Entry] ?? [] }
+    var states: [Entry] { draft.value(forKey: "menubar.runner.states") as? [Entry] ?? [] }
     var basePetPack: PetPackManifest? {
         style == RunnerStyle.custom.rawValue ? MenuBarRunner.loadPetManifest(path: customPath) : nil
     }
 
     func setEnabled(_ on: Bool) {
-        draft.values["menubar.runner.enabled"] = on ? "true" : "false"
+        draft.setValue(on ? "true" : "false", forKey: "menubar.runner.enabled")
     }
 
     func setActiveState(_ state: String) {
-        var next = draft.values
-        if state.isEmpty { next.removeValue(forKey: "menubar.runner.activeState") }
-        else { next["menubar.runner.activeState"] = state }
-        draft.values = next
+        draft.setValue(state.isEmpty ? nil : state, forKey: "menubar.runner.activeState")
     }
 
     func setPosition(_ pos: String) {
-        draft.values["menubar.runner.position"] = pos
+        draft.setValue(pos, forKey: "menubar.runner.position")
     }
 
     func setBaseStyle(_ newStyle: String) {
-        var next = draft.values
-        next["menubar.runner.style"] = newStyle
-        draft.values = next
+        draft.setValue(newStyle, forKey: "menubar.runner.style")
     }
 
     func setBaseAsset(_ storedPath: String, template: Bool) {
@@ -57,46 +52,33 @@ struct RunnerDraftStore {
     }
 
     func setBaseAnimation(_ anim: String) {
-        var next = draft.values
-        if anim.isEmpty { next.removeValue(forKey: "menubar.runner.defaultAnimation") }
-        else { next["menubar.runner.defaultAnimation"] = anim }
-        draft.values = next
+        draft.setValue(anim.isEmpty ? nil : anim, forKey: "menubar.runner.defaultAnimation")
     }
 
     func setBaseTemplate(_ value: Bool?) {
-        var next = draft.values
-        if let value { next["menubar.runner.template"] = value ? "true" : "false" }
-        else { next.removeValue(forKey: "menubar.runner.template") }
-        draft.values = next
+        draft.setValue(value.map { $0 ? "true" : "false" }, forKey: "menubar.runner.template")
     }
 
     func setBaseColor(_ value: String?) {
-        var next = draft.values
-        if let value, !value.isEmpty { next["menubar.runner.color"] = value }
-        else { next.removeValue(forKey: "menubar.runner.color") }
-        draft.values = next
+        let next = (value?.isEmpty == false) ? value : nil
+        draft.setValue(next, forKey: "menubar.runner.color")
     }
 
     func setBaseMetric(_ newMetric: String) {
-        var next = draft.values
-        next["menubar.runner.metric"] = newMetric
-        next.removeValue(forKey: "menubar.runner.minValue")
-        next.removeValue(forKey: "menubar.runner.maxValue")
-        draft.values = next
+        draft.setValues([
+            "menubar.runner.metric": newMetric,
+            "menubar.runner.minValue": nil,
+            "menubar.runner.maxValue": nil,
+        ])
     }
 
     func setBaseNumber(_ key: String, rawValue: Double?) {
-        var next = draft.values
-        if let rawValue, rawValue.isFinite {
-            next[key] = Int(exactly: rawValue).map(String.init) ?? String(rawValue)
-        } else {
-            next.removeValue(forKey: key)
-        }
-        draft.values = next
+        let encoded = rawValue.flatMap { $0.isFinite ? (Int(exactly: $0).map(String.init) ?? String($0)) : nil }
+        draft.setValue(encoded, forKey: key)
     }
 
     func baseNumber(_ key: String) -> Double? {
-        guard let str = draft.values[key] as? String, let v = Double(str), v.isFinite else { return nil }
+        guard let str = draft.value(forKey: key) as? String, let v = Double(str), v.isFinite else { return nil }
         return v
     }
 
@@ -114,31 +96,28 @@ struct RunnerDraftStore {
     func setBaseFixedSpeed(_ fps: Double) {
         let r = (fps * 2).rounded() / 2
         let text = Int(exactly: r).map(String.init) ?? String(r)
-        var next = draft.values
-        next["menubar.runner.minSpeed"] = text
-        next["menubar.runner.maxSpeed"] = text
-        next["menubar.runner.pauseBelowMin"] = "false"
-        draft.values = next
+        draft.setValues([
+            "menubar.runner.minSpeed": text,
+            "menubar.runner.maxSpeed": text,
+            "menubar.runner.pauseBelowMin": "false",
+        ])
     }
 
     func setBaseVariableSpeed() {
-        var next = draft.values
         if isBaseFixedSpeed {
-            next.removeValue(forKey: "menubar.runner.minSpeed")
-            next.removeValue(forKey: "menubar.runner.maxSpeed")
+            draft.setValues([
+                "menubar.runner.minSpeed": nil,
+                "menubar.runner.maxSpeed": nil,
+            ])
         }
-        draft.values = next
     }
 
     func setBasePauseBelowMin(_ on: Bool) {
-        draft.values["menubar.runner.pauseBelowMin"] = on ? "true" : "false"
+        draft.setValue(on ? "true" : "false", forKey: "menubar.runner.pauseBelowMin")
     }
 
     func writeStates(_ nextStates: [Entry]) {
-        var next = draft.values
-        if nextStates.isEmpty { next.removeValue(forKey: "menubar.runner.states") }
-        else { next["menubar.runner.states"] = nextStates }
-        draft.values = next
+        draft.setValue(nextStates.isEmpty ? nil : nextStates, forKey: "menubar.runner.states")
     }
 
     func mutateState(at index: Int, _ body: (inout Entry) -> Void) {
@@ -153,12 +132,11 @@ struct RunnerDraftStore {
         guard copy.indices.contains(index) else { return }
         let oldName = copy[index]["name"] as? String ?? ""
         copy[index]["name"] = newName
-        var next = draft.values
-        next["menubar.runner.states"] = copy
-        if !oldName.isEmpty && (next["menubar.runner.activeState"] as? String) == oldName {
-            next["menubar.runner.activeState"] = newName
+        var updates: [String: Any?] = ["menubar.runner.states": copy]
+        if !oldName.isEmpty && (draft.rawValue(forKey: "menubar.runner.activeState") as? String) == oldName {
+            updates["menubar.runner.activeState"] = newName
         }
-        draft.values = next
+        draft.setValues(updates)
         if !oldName.isEmpty && draft.previewRunnerState == oldName {
             draft.previewRunnerState = newName
         }
@@ -260,8 +238,7 @@ struct AsyncRunnerIconBadge: View {
     }
 
     @State private var loaded: (request: Request, image: CGImage, monochrome: Bool, frames: [CGImage])?
-    @State private var inViewport = false
-    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var inViewport = true
 
     private func request(playing: Bool) -> Request? {
         guard style == RunnerStyle.custom.rawValue, let path, !path.isEmpty else { return nil }
@@ -271,23 +248,23 @@ struct AsyncRunnerIconBadge: View {
     }
 
     var body: some View {
-        let playing = playing && inViewport
-        let request = request(playing: playing)
+        let activePlay = playing && inViewport
+        let request = request(playing: activePlay)
         let current = loaded?.request == request ? loaded : nil
         let cached = current == nil ? request.flatMap {
             MenuBarRunner.cachedCustom(path: $0.path, animation: $0.animation, thumbnailOnly: $0.thumbnailOnly)
-                ?? (playing ? MenuBarRunner.cachedCustom(path: $0.path, animation: $0.animation, thumbnailOnly: true) : nil)
+                ?? (activePlay ? MenuBarRunner.cachedCustom(path: $0.path, animation: $0.animation, thumbnailOnly: true) : nil)
         } : nil
         Group {
             if let first = current?.image ?? cached?.frames.first ?? fallbackImage {
-                let frames = playing ? (current?.frames ?? cached?.frames ?? []) : []
+                let frames = activePlay ? (current?.frames ?? cached?.frames ?? []) : []
                 RunnerAssetThumb(
                     image: first,
                     template: template ?? current?.monochrome ?? cached?.isMonochrome ?? false,
                     frames: frames,
                     frameUpdates: frames.count > 1 ? frameUpdates : nil
                 )
-            } else if style != RunnerStyle.custom.rawValue && playing {
+            } else if style != RunnerStyle.custom.rawValue && activePlay {
                 let builtin = RunnerStyle(rawValue: style) ?? .cat
                 RunnerAssetThumb(
                     builtinStyle: builtin == .custom ? .cat : builtin,
@@ -297,10 +274,8 @@ struct AsyncRunnerIconBadge: View {
                 Image(systemName: (RunnerStyle(rawValue: style) ?? .cat).symbol)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .contentTransition(.symbolEffect(.replace))
             }
         }
-        .animation(PanelMotion.quick(reduced: reduced), value: "\(style):\(path ?? ""):\(animation ?? "")")
         .frame(width: badgeWidth, height: badgeHeight)
         .background {
             if showBackground {
@@ -308,15 +283,16 @@ struct AsyncRunnerIconBadge: View {
                     .fill(Color.primary.opacity(0.055))
             }
         }
-        .onGeometryChange(for: Bool.self) { geometry in
-            guard let viewport = geometry.bounds(of: .scrollView) else { return true }
-            return viewport.intersects(CGRect(origin: .zero, size: geometry.size))
-        } action: { visible in
-            inViewport = visible
-        }
+        .modifier(ViewportTrackingModifier(enabled: playing, inViewport: $inViewport))
         .task(id: request, priority: .utility) {
             guard let request else {
                 loaded = nil
+                return
+            }
+            if let hit = MenuBarRunner.cachedCustom(path: request.path, animation: request.animation, thumbnailOnly: request.thumbnailOnly),
+               let first = hit.frames.first,
+               (request.thumbnailOnly || hit.frames.count > 1) {
+                loaded = (request, first, hit.isMonochrome, request.thumbnailOnly ? [] : hit.frames)
                 return
             }
             if !request.thumbnailOnly || loaded?.request != request {
@@ -332,6 +308,25 @@ struct AsyncRunnerIconBadge: View {
             } else {
                 loaded = nil
             }
+        }
+    }
+}
+
+private struct ViewportTrackingModifier: ViewModifier {
+    let enabled: Bool
+    @Binding var inViewport: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onGeometryChange(for: Bool.self) { geometry in
+                guard let viewport = geometry.bounds(of: .scrollView) else { return true }
+                return viewport.intersects(CGRect(origin: .zero, size: geometry.size))
+            } action: { visible in
+                if inViewport != visible { inViewport = visible }
+            }
+        } else {
+            content
         }
     }
 }

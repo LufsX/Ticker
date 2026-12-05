@@ -107,7 +107,6 @@ struct PanelShellView: View {
 
     @Namespace private var tabNamespace
     @State private var hoveredTab: PanelPage?
-    @State private var settingsDirty: Bool?
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var colorScheme
@@ -116,7 +115,6 @@ struct PanelShellView: View {
         let isLight = shell.colorScheme == .light
         VStack(spacing: 0) {
             headerBar
-                .onReceive(settings.$dirty.removeDuplicates()) { settingsDirty = $0 }
             Divider().opacity(0.6)
             if let issue = shell.issue, !issue.isEmpty, shell.page != .settings {
                 IssueBanner(message: issue, actionTitle: L("查看设置")) {
@@ -166,7 +164,7 @@ struct PanelShellView: View {
                 .frame(width: slotWidth, height: geo.size.height)
                 .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
                 .animation(
-                    reduced ? nil : PanelMotion.snappy(reduced: false, keyboard: shell.keyboardTriggered),
+                    reduced ? nil : PanelMotion.tactile(reduced: false, keyboard: shell.keyboardTriggered),
                     value: selectedIndex
                 )
         }
@@ -175,7 +173,7 @@ struct PanelShellView: View {
     private func headerTabButton(_ item: PanelPage) -> some View {
         let selected = shell.page == item
         let isHovered = hoveredTab == item && !selected
-        let dirty = settingsDirty ?? settings.dirty
+        let dirty = item == .settings && settings.dirty
         let iconColor: Color = selected ? .accentColor : (isHovered ? .primary : .secondary)
         let titleColor: Color = selected ? .primary : (isHovered ? .primary.opacity(0.85) : .secondary)
         return Button {
@@ -189,14 +187,14 @@ struct PanelShellView: View {
                     .font(.system(size: 12, weight: selected ? .semibold : .medium))
                     .foregroundStyle(titleColor)
                     .lineLimit(1)
-                if item == .settings && dirty {
+                if dirty {
                     Circle()
                         .fill(Color.orange)
                         .frame(width: 5.5, height: 5.5)
-                        .transition(reduced ? .opacity : .scale.combined(with: .opacity))
+                        .transition(PanelMotion.badge(reduced: reduced))
                 }
             }
-            .animation(PanelMotion.snappy(reduced: reduced), value: dirty)
+            .animation(PanelMotion.micro(reduced: reduced), value: dirty)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
             .padding(.horizontal, 6)
@@ -204,7 +202,7 @@ struct PanelShellView: View {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(isHovered ? Color.primary.opacity(0.045) : Color.clear)
             )
-            .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
+            .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -214,13 +212,7 @@ struct PanelShellView: View {
 
     @ViewBuilder
     private var pageStage: some View {
-        let transition: AnyTransition = reduced
-            ? .opacity
-            : .asymmetric(
-                insertion: .opacity.combined(with: .offset(x: CGFloat(shell.direction) * 12)),
-                removal: .opacity.combined(with: .offset(x: CGFloat(-shell.direction) * 8))
-            )
-
+        let transition = PanelMotion.slide(direction: shell.direction, distance: 14, reduced: reduced)
         let page = shell.page
         ZStack(alignment: .topLeading) {
             pageView(for: page)
@@ -231,7 +223,7 @@ struct PanelShellView: View {
                 }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .animation(PanelMotion.snappy(reduced: reduced, keyboard: shell.keyboardTriggered), value: shell.page)
+        .animation(PanelMotion.stage(reduced: reduced, keyboard: shell.keyboardTriggered), value: shell.page)
     }
 
     private func pageView(for page: PanelPage) -> AnyView {

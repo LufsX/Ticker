@@ -16,6 +16,7 @@
 - Library items now show their icon ID with one-click copy.
 - Added an **About Ticker** card in Settings to view and copy the app version.
 - Power, charging wattage, and battery temperature now update in real time instead of lagging by tens of seconds.
+- Cards in Settings light up on hover, so it is obvious which one you are editing.
 
 ### Experience & Performance
 
@@ -26,6 +27,7 @@
 - Power, voltage, and current metrics now use the correct units in the History chart.
 - Animations across the app share one rhythm, and Reduce Motion is respected everywhere.
 - Hidden Overview cards no longer keep collecting trend data, which saves power.
+- Editing Settings redraws only the card you touched, so sliders and text fields keep up with your input.
 
 ---
 

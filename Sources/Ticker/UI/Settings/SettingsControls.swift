@@ -14,7 +14,7 @@ struct FontWeightSelector: View {
             ForEach(MenuBarFontWeight.allCases) { weight in
                 let active = currentWeight == weight
                 Button {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) { select(weight) }
+                    withAnimation(PanelMotion.tactile(reduced: reduced)) { select(weight) }
                 } label: {
                     Text(weight.title)
                         .font(.system(size: 10.5, weight: weight.swiftUIWeight))
@@ -78,11 +78,11 @@ struct PresetTileButton: View {
                     ? Color.accentColor.opacity(0.48)
                     : (hovered ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08))
             )
-            .animation(PanelMotion.quick(reduced: reduced), value: hovered)
-            .animation(PanelMotion.quick(reduced: reduced), value: active)
+            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
+            .animation(PanelMotion.micro(reduced: reduced), value: active)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactilePressStyle(scale: 0.975))
         .onHover { hovered = $0 }
     }
 }
@@ -191,7 +191,7 @@ struct TestNotificationControl: View {
 }
 
 struct SavedMenuPresetsSection: View {
-    @ObservedObject var draft: SettingsDraft
+    let draft: SettingsDraft
     @State private var presetName = ""
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -275,7 +275,7 @@ struct SavedMenuPresetsSection: View {
                             fill: Color(nsColor: .controlBackgroundColor).opacity(0.72),
                             stroke: Color.primary.opacity(0.09)
                         )
-                        .transition(reduced ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                        .transition(PanelMotion.card(reduced: reduced))
                     }
                 }
             }
@@ -433,7 +433,7 @@ struct HotkeyRecorderControl: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .transition(reduced ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+                    .transition(PanelMotion.badge(reduced: reduced))
                     .help(L("停用全局快捷键"))
                 }
             }

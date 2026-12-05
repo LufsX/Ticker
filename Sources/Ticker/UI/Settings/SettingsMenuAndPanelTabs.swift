@@ -7,136 +7,51 @@ extension SettingsView {
     @inline(never)
     @ViewBuilder
     var menuSection: some View {
-        let menuConfig = draft.previewMenuConfig()
         let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 64
 
         sectionCard(title: L("预设"), icon: "sparkles", subtitle: L("套用常用布局，或把当前菜单栏与动态图标存为预设")) {
-                VStack(alignment: .leading, spacing: 9) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 5) {
-                            Text(L("内置布局"))
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Text(L("仅调整排版与指标"))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-                            ForEach(MenuBarPreset.allCases) { preset in
-                                PresetTileButton(title: preset.title, icon: preset.icon) {
-                                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                        draft.applyMenuPreset(preset)
-                                    }
+            VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 5) {
+                        Text(L("内置布局"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(L("仅调整排版与指标"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                        ForEach(MenuBarPreset.allCases) { preset in
+                            PresetTileButton(title: preset.title, icon: preset.icon) {
+                                withAnimation(PanelMotion.standard(reduced: reduced)) {
+                                    draft.applyMenuPreset(preset)
                                 }
                             }
                         }
                     }
-
-                    Divider().opacity(0.45)
-
-                    SavedMenuPresetsSection(draft: draft)
                 }
+
+                Divider().opacity(0.45)
+
+                SavedMenuPresetsSection(draft: draft)
             }
+        }
 
         sectionCard(title: L("动态图标"), icon: "figure.run", subtitle: L("按系统状态自动切换图标、动作与速度，支持 GIF 与动画宠物包")) {
             RunnerSettingsSection(draft: draft, labelWidth: labelWidth, previewSamples: previewSamples)
         }
 
-            sectionCard(title: L("排版"), icon: "textformat.size") {
-                VStack(alignment: .leading, spacing: 9) {
-                    FormRow(L("排列方式"), width: labelWidth, primary: true) {
-                        ChoiceChipStrip(
-                            choices: [("stacked", L("双行标签")), ("single", L("单行紧凑"))],
-                            selection: stringBinding("menubar.layout", default: "stacked")
-                        )
-                        Spacer()
-                    }
+        sectionCard(title: L("排版"), icon: "textformat.size") {
+            MenuTypographySection(draft: draft, labelWidth: labelWidth)
+        }
 
-                    FormRow(L("分隔符"), width: labelWidth, primary: true) {
-                        let sep = stringBinding("menubar.separator", default: " | ")
-                        HStack(spacing: 5) {
-                            ChoiceChipStrip(
-                                choices: [(" | ", L("竖线 │")), (" · ", L("圆点 ·")), (" ", L("空格")), ("", L("无"))],
-                                selection: sep
-                            )
-                            if ![" | ", " · ", " ", ""].contains(sep.wrappedValue) {
-                                StatusPill(text: L("自定义「%@」", sep.wrappedValue), color: .accentColor)
-                            }
-                        }
-                        Spacer()
-                    }
-
-                    FormRow(L("默认字体"), width: labelWidth, primary: true) {
-                        FontFamilyPicker(selection: Binding(
-                            get: {
-                                let name = draft.values["menubar.font.name"] as? String ?? "System-Regular"
-                                return name == "System-Bold" ? "System-Regular" : name
-                            },
-                            set: { draft.values["menubar.font.name"] = $0 }
-                        ))
-                        Spacer(minLength: 0)
-                    }
-
-                    FormRow(L("默认字重"), width: labelWidth, primary: true) {
-                        FontWeightSelector(currentWeight: menuConfig.font.resolvedWeight) { weight in
-                            var next = draft.values
-                            next["menubar.font.weight"] = weight.rawValue
-                            if next["menubar.font.name"] as? String == "System-Bold" {
-                                next["menubar.font.name"] = "System-Regular"
-                            }
-                            draft.values = next
-                        }
-                    }
-
-                    FormRow(L("默认字号"), width: labelWidth, primary: true) {
-                        let sizeBinding = doubleBinding("menubar.font.size", default: 11)
-                        SmoothSlider(value: sizeBinding, range: 6...16, step: 0.5)
-                        Text("\(cleanNumberString(sizeBinding.wrappedValue)) pt")
-                            .font(.system(size: 11.5).monospacedDigit())
-                            .frame(width: 40, alignment: .trailing)
-                    }
-
-                    Divider().opacity(0.45)
-
-                    HStack(spacing: 12) {
-                        spacingSlider(L("左边距"), key: "menubar.leftPadding")
-                        spacingSlider(L("右边距"), key: "menubar.rightPadding")
-                        spacingSlider(L("项间距"), key: "menubar.itemSpacing")
-                    }
-
-                    Divider().opacity(0.45)
-
-                    SwitchRow(title: L("空闲时隐藏"), detail: L("60 秒无操作后收起为圆点"), isOn: boolBinding("menubar.hideWhenIdle"))
-                }
-            }
-
-            sectionCard(title: L("显示项目"), icon: "list.bullet.rectangle", subtitle: L("拖拽排序，点右侧按钮自定义样式")) {
-                MenuBarItemsEditor(
-                    value: anyBinding("menubar.items", fallback: []),
-                    isStacked: (draft.values["menubar.layout"] as? String ?? "stacked") == "stacked"
-                )
-            }
+        sectionCard(title: L("显示项目"), icon: "list.bullet.rectangle", subtitle: L("拖拽排序，点右侧按钮自定义样式")) {
+            MenuBarItemsHost(draft: draft)
+        }
 
         sectionCard(title: L("阈值配色"), icon: "paintpalette", subtitle: L("支持多档色阶、分段切换与平滑渐变")) {
-            ThresholdsEditor(value: anyBinding("menubar.thresholds", fallback: [:]))
+            ThresholdsEditor(value: draft.anyBinding("menubar.thresholds", fallback: [:]))
         }
-    }
-
-    @inline(never)
-    private func spacingSlider(_ title: String, key: String) -> some View {
-        let val = intBinding(key, default: 1)
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
-                Spacer()
-                Text("\(val.wrappedValue) pt").font(.system(size: 11, weight: .medium).monospacedDigit())
-            }
-            SmoothSlider(value: Binding(
-                get: { Double(val.wrappedValue) },
-                set: { val.wrappedValue = Int($0.rounded()) }
-            ), range: 0...24, step: 1)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     // MARK: Panel Tab
@@ -186,7 +101,6 @@ extension SettingsView {
                     }
                 }
             }
-            .animation(PanelMotion.snappy(reduced: reduced), value: idleEnabled)
         }
 
         sectionCard(title: L("面板尺寸"), icon: "arrow.up.left.and.arrow.down.right") {
@@ -263,4 +177,112 @@ extension SettingsView {
         }
     }
 
+}
+
+private struct MenuTypographySection: View {
+    let draft: SettingsDraft
+    let labelWidth: CGFloat
+
+    private var resolvedFontWeight: MenuBarFontWeight {
+        if let raw = (draft.value(forKey: "menubar.font.weight") as? String)?.lowercased(),
+           let parsed = MenuBarFontWeight(rawValue: raw) {
+            return parsed
+        }
+        return (draft.value(forKey: "menubar.font.name") as? String) == "System-Bold" ? .bold : .regular
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            FormRow(L("排列方式"), width: labelWidth, primary: true) {
+                ChoiceChipStrip(
+                    choices: [("stacked", L("双行标签")), ("single", L("单行紧凑"))],
+                    selection: draft.stringBinding("menubar.layout", default: "stacked")
+                )
+                Spacer()
+            }
+
+            FormRow(L("分隔符"), width: labelWidth, primary: true) {
+                let sep = draft.stringBinding("menubar.separator", default: " | ")
+                HStack(spacing: 5) {
+                    ChoiceChipStrip(
+                        choices: [(" | ", L("竖线 │")), (" · ", L("圆点 ·")), (" ", L("空格")), ("", L("无"))],
+                        selection: sep
+                    )
+                    if ![" | ", " · ", " ", ""].contains(sep.wrappedValue) {
+                        StatusPill(text: L("自定义「%@」", sep.wrappedValue), color: .accentColor)
+                    }
+                }
+                Spacer()
+            }
+
+            FormRow(L("默认字体"), width: labelWidth, primary: true) {
+                FontFamilyPicker(selection: Binding(
+                    get: {
+                        let name = draft.value(forKey: "menubar.font.name") as? String ?? "System-Regular"
+                        return name == "System-Bold" ? "System-Regular" : name
+                    },
+                    set: { draft.setValue($0, forKey: "menubar.font.name") }
+                ))
+                Spacer(minLength: 0)
+            }
+
+            FormRow(L("默认字重"), width: labelWidth, primary: true) {
+                FontWeightSelector(currentWeight: resolvedFontWeight) { weight in
+                    var updates: [String: Any?] = ["menubar.font.weight": weight.rawValue]
+                    if draft.rawValue(forKey: "menubar.font.name") as? String == "System-Bold" {
+                        updates["menubar.font.name"] = "System-Regular"
+                    }
+                    draft.setValues(updates)
+                }
+            }
+
+            FormRow(L("默认字号"), width: labelWidth, primary: true) {
+                let sizeBinding = draft.doubleBinding("menubar.font.size", default: 11)
+                SmoothSlider(value: sizeBinding, range: 6...16, step: 0.5)
+                Text("\(cleanNumberString(sizeBinding.wrappedValue)) pt")
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .frame(width: 40, alignment: .trailing)
+            }
+
+            Divider().opacity(0.45)
+
+            HStack(spacing: 12) {
+                spacingSlider(L("左边距"), key: "menubar.leftPadding")
+                spacingSlider(L("右边距"), key: "menubar.rightPadding")
+                spacingSlider(L("项间距"), key: "menubar.itemSpacing")
+            }
+
+            Divider().opacity(0.45)
+
+            SwitchRow(title: L("空闲时隐藏"), detail: L("60 秒无操作后收起为圆点"), isOn: draft.boolBinding("menubar.hideWhenIdle"))
+        }
+    }
+
+    @inline(never)
+    private func spacingSlider(_ title: String, key: String) -> some View {
+        let val = draft.intBinding(key, default: 1)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
+                Spacer()
+                Text("\(val.wrappedValue) pt").font(.system(size: 11, weight: .medium).monospacedDigit())
+            }
+            SmoothSlider(value: Binding(
+                get: { Double(val.wrappedValue) },
+                set: { val.wrappedValue = Int($0.rounded()) }
+            ), range: 0...24, step: 1)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct MenuBarItemsHost: View {
+    let draft: SettingsDraft
+
+    var body: some View {
+        MenuBarItemsEditor(
+            value: draft.anyBinding("menubar.items", fallback: []),
+            isStacked: (draft.value(forKey: "menubar.layout") as? String ?? "stacked") == "stacked"
+        )
+    }
 }

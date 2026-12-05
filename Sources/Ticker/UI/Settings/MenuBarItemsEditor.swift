@@ -36,6 +36,7 @@ struct MenuBarItemsEditor: View {
 
     @State private var rowIDs: [UUID] = []
     @State private var expandedID: UUID?
+    @State private var hoveredID: UUID?
     @State private var dropTargetID: UUID?
     @Environment(\.accessibilityReduceMotion) var reduced
 
@@ -167,7 +168,7 @@ struct MenuBarItemsEditor: View {
                     itemCard(i, id: rowID, row: currentRows[i], total: currentRows.count)
                         .id(rowID)
                         .zIndex(expandedID == rowID || dropTargetID == rowID ? 2 : 0)
-                        .transition(.opacity.combined(with: reduced ? .identity : .scale(scale: 0.96)))
+                        .transition(PanelMotion.card(reduced: reduced))
                         .draggable(rowID.uuidString) {
                             settingsDragPill(MetricFormat.label(currentRows[i]["metric"] as? String ?? "").name)
                         }
@@ -312,6 +313,7 @@ struct MenuBarItemsEditor: View {
         let key = row["metric"] as? String ?? ""
         let info = MetricFormat.label(key)
         let expanded = expandedID == rowID
+        let isHovered = hoveredID == rowID && !expanded
         let graph = Self.resolvedGraph(for: row)
         let template = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate
         let customLabel = row["label"] as? String
@@ -381,6 +383,9 @@ struct MenuBarItemsEditor: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 7)
+            .onHover { over in
+                hoveredID = over ? rowID : (hoveredID == rowID ? nil : hoveredID)
+            }
 
             expandableCardDrawer(isExpanded: expanded) {
                 itemInspector(i, row: row)
@@ -388,9 +393,14 @@ struct MenuBarItemsEditor: View {
         }
         .cardSurface(
             radius: 9,
-            fill: expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.92) : Color(nsColor: .controlBackgroundColor).opacity(0.6),
-            stroke: dropTargetID == rowID ? Color.accentColor : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.085)),
+            fill: expanded
+                ? Color(nsColor: .controlBackgroundColor).opacity(0.92)
+                : Color(nsColor: .controlBackgroundColor).opacity(isHovered ? 0.76 : 0.6),
+            stroke: dropTargetID == rowID
+                ? Color.accentColor
+                : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(isHovered ? 0.15 : 0.085)),
             lineWidth: dropTargetID == rowID ? 1.5 : 0.75
         )
+        .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
     }
 }

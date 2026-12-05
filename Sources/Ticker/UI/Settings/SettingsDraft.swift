@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftUI
 
 private enum FieldKind { case text, number, toggle, collection, optionalNumber, optionalText, optionalToggle }
@@ -9,8 +10,8 @@ private struct ManagedField {
     let kind: FieldKind
 }
 
-@MainActor
-final class SettingsDraft: ObservableObject {
+@MainActor @Observable
+final class SettingsDraft {
     private static let fieldSpecs = """
     t:theme
     t:language
@@ -97,13 +98,232 @@ final class SettingsDraft: ObservableObject {
         }
     }()
 
-    private var baseline: Data?
-    private var document = [String: Any]()
-    private var original = [String: Any]()
-    private var cachedPreviewMenu: Config.Menu?
+    @ObservationIgnored private var baseline: Data?
+    @ObservationIgnored private var document = [String: Any]()
+    @ObservationIgnored private var original = [String: Any]()
+    @ObservationIgnored private var storage = [String: Any]()
+    @ObservationIgnored private var dirtyKeys = Set<String>()
+    @ObservationIgnored private var cachedPreviewMenu: Config.Menu?
+    @ObservationIgnored private var cachedStatesRev = -1
+    @ObservationIgnored private var cachedStates: [Config.Menu.Runner.StateRule]?
+    @ObservationIgnored private var cachedItemsRev = -1
+    @ObservationIgnored private var cachedItems: [Config.Menu.Item] = []
+    @ObservationIgnored private var cachedThresholdsRev = -1
+    @ObservationIgnored private var cachedThresholds: [String: Config.Menu.Threshold] = [:]
 
     // Only this draft's unpublished imports are disposable. Saved assets may be referenced by backups.
-    private var pendingRunners = Set<String>()
+    @ObservationIgnored private var pendingRunners = Set<String>()
+
+    // Domain-scoped revision tokens so editing one section never invalidates sibling cards.
+    private(set) var generalRev = 0
+    private(set) var panelRev = 0
+    private(set) var samplingRev = 0
+    private(set) var portsRev = 0
+    private(set) var alertsRev = 0
+    private(set) var menuPresetsRev = 0
+    private(set) var menuRunnerRev = 0
+    private(set) var menuLayoutRev = 0
+    private(set) var menuItemsRev = 0
+    private(set) var menuThresholdsRev = 0
+    private(set) var menuPreviewRev = 0
+
+    var previewRunnerState: String?
+    private(set) var dirty = false
+    var runtimeIssue: String?
+    var message = ""
+    var savedBanner = false
+    private(set) var loadRevision = 0
+    var repair = false
+    var loaded = false
+
+    private static func valuesEqual(_ lhs: Any?, _ rhs: Any?) -> Bool {
+        if lhs == nil && rhs == nil { return true }
+        guard let a = lhs as? NSObject, let b = rhs as? NSObject else { return false }
+        return a.isEqual(b)
+    }
+
+    private func touchDomain(for key: String) {
+        if key.hasPrefix("menubar.runner.") { _ = menuRunnerRev; return }
+        if key == "menubar.thresholds" { _ = menuThresholdsRev; return }
+        if key == "menubar.items" { _ = menuItemsRev; return }
+        if key == "menubar.presets" { _ = menuPresetsRev; return }
+        if key.hasPrefix("menubar.") { _ = menuLayoutRev; return }
+        if key.hasPrefix("panel.") { _ = panelRev; return }
+        if key.hasPrefix("sampling.") { _ = samplingRev; return }
+        if key.hasPrefix("ports.") { _ = portsRev; return }
+        if key == "alerts" { _ = alertsRev; return }
+        _ = generalRev
+    }
+
+    private func bumpAllDomains() {
+        generalRev &+= 1
+        panelRev &+= 1
+        samplingRev &+= 1
+        portsRev &+= 1
+        alertsRev &+= 1
+        menuPresetsRev &+= 1
+        menuRunnerRev &+= 1
+        menuLayoutRev &+= 1
+        menuItemsRev &+= 1
+        menuThresholdsRev &+= 1
+        menuPreviewRev &+= 1
+    }
+
+    private func commitChanges(for changedKeys: [String]) {
+        var touchedMenuPreview = false
+        var touchedRunnerPaths = false
+        var bumpGeneral = false, bumpPanel = false, bumpSampling = false, bumpPorts = false, bumpAlerts = false
+        var bumpPresets = false, bumpRunner = false, bumpLayout = false, bumpItems = false, bumpThresholds = false
+
+        for key in changedKeys {
+            if Self.valuesEqual(storage[key], original[key]) {
+                dirtyKeys.remove(key)
+            } else {
+                dirtyKeys.insert(key)
+            }
+
+            if key.hasPrefix("menubar.runner.") {
+                bumpRunner = true
+                touchedMenuPreview = true
+                if key == "menubar.runner.customPath" || key == "menubar.runner.states" {
+                    touchedRunnerPaths = true
+                }
+            } else if key == "menubar.thresholds" {
+                bumpThresholds = true
+                touchedMenuPreview = true
+            } else if key == "menubar.items" {
+                bumpItems = true
+                touchedMenuPreview = true
+            } else if key == "menubar.presets" {
+                bumpPresets = true
+            } else if key.hasPrefix("menubar.") {
+                bumpLayout = true
+                touchedMenuPreview = true
+                if key == "menubar.layout" { bumpItems = true }
+            } else if key.hasPrefix("panel.") {
+                bumpPanel = true
+            } else if key.hasPrefix("sampling.") {
+                bumpSampling = true
+            } else if key.hasPrefix("ports.") {
+                bumpPorts = true
+                if key == "ports.refresh" { bumpSampling = true }
+            } else if key == "alerts" {
+                bumpAlerts = true
+            } else {
+                bumpGeneral = true
+            }
+        }
+
+        if touchedMenuPreview { cachedPreviewMenu = nil }
+        if touchedRunnerPaths && !pendingRunners.isEmpty {
+            let referenced = referencedRunnerPaths(in: storage)
+            let orphaned = pendingRunners.subtracting(referenced)
+            for path in orphaned {
+                try? FileManager.default.removeItem(at: MenuBarRunner.runnersDirectory.appendingPathComponent(path))
+                pendingRunners.remove(path)
+            }
+        }
+
+        let nextDirty = !dirtyKeys.isEmpty
+        if dirty != nextDirty { dirty = nextDirty }
+        if savedBanner && nextDirty { savedBanner = false }
+
+        if bumpGeneral { generalRev &+= 1 }
+        if bumpPanel { panelRev &+= 1 }
+        if bumpSampling { samplingRev &+= 1 }
+        if bumpPorts { portsRev &+= 1 }
+        if bumpAlerts { alertsRev &+= 1 }
+        if bumpPresets { menuPresetsRev &+= 1 }
+        if bumpRunner { menuRunnerRev &+= 1 }
+        if bumpLayout { menuLayoutRev &+= 1 }
+        if bumpItems { menuItemsRev &+= 1 }
+        if bumpThresholds { menuThresholdsRev &+= 1 }
+        if touchedMenuPreview { menuPreviewRev &+= 1 }
+    }
+
+    func value(forKey key: String) -> Any? {
+        touchDomain(for: key)
+        return storage[key]
+    }
+
+    func rawValue(forKey key: String) -> Any? {
+        storage[key]
+    }
+
+    func setValue(_ value: Any?, forKey key: String) {
+        let prev = storage[key]
+        if let value {
+            guard !Self.valuesEqual(prev, value) else { return }
+            storage[key] = value
+        } else {
+            guard prev != nil else { return }
+            storage.removeValue(forKey: key)
+        }
+        commitChanges(for: [key])
+    }
+
+    func setValues(_ updates: [String: Any?]) {
+        guard !updates.isEmpty else { return }
+        var changed: [String] = []
+        changed.reserveCapacity(updates.count)
+        for (key, maybeValue) in updates {
+            let prev = storage[key]
+            if let value = maybeValue {
+                if !Self.valuesEqual(prev, value) {
+                    storage[key] = value
+                    changed.append(key)
+                }
+            } else if prev != nil {
+                storage.removeValue(forKey: key)
+                changed.append(key)
+            }
+        }
+        guard !changed.isEmpty else { return }
+        commitChanges(for: changed)
+    }
+
+    func stringBinding(_ key: String, default fallback: String = "") -> Binding<String> {
+        Binding(
+            get: { self.value(forKey: key) as? String ?? fallback },
+            set: { self.setValue($0, forKey: key) }
+        )
+    }
+
+    func boolBinding(_ key: String) -> Binding<Bool> {
+        Binding(
+            get: { (self.value(forKey: key) as? String) == "true" },
+            set: { self.setValue($0 ? "true" : "false", forKey: key) }
+        )
+    }
+
+    func doubleBinding(_ key: String, default fallback: Double) -> Binding<Double> {
+        Binding(
+            get: {
+                guard let text = self.value(forKey: key) as? String, let v = Double(text), v.isFinite else { return fallback }
+                return v
+            },
+            set: {
+                let scaled = $0 * 100
+                let rounded = scaled.isFinite ? scaled.rounded() / 100 : $0
+                let formatted = Int(exactly: rounded).map(String.init) ?? String(rounded)
+                self.setValue(formatted, forKey: key)
+            }
+        )
+    }
+
+    func intBinding(_ key: String, default fallback: Int) -> Binding<Int> {
+        Binding(
+            get: { Int(Double(self.value(forKey: key) as? String ?? "") ?? Double(fallback)) },
+            set: { self.setValue(String($0), forKey: key) }
+        )
+    }
+
+    func anyBinding(_ key: String, fallback: Any) -> Binding<Any> {
+        Binding(
+            get: { self.value(forKey: key) ?? fallback },
+            set: { self.setValue($0, forKey: key) }
+        )
+    }
 
     func useImportedRunner(_ name: String, template: Bool) {
         selectRunnerAsset(name, template: template)
@@ -115,13 +335,13 @@ final class SettingsDraft: ObservableObject {
     }
 
     func selectRunnerAsset(_ name: String, template: Bool) {
-        var next = values
-        next["menubar.runner.enabled"] = "true"
-        next["menubar.runner.style"] = RunnerStyle.custom.rawValue
-        next["menubar.runner.customPath"] = name
-        next.removeValue(forKey: "menubar.runner.defaultAnimation")
-        next["menubar.runner.template"] = template ? "true" : "false"
-        values = next
+        setValues([
+            "menubar.runner.enabled": "true",
+            "menubar.runner.style": RunnerStyle.custom.rawValue,
+            "menubar.runner.customPath": name,
+            "menubar.runner.defaultAnimation": nil,
+            "menubar.runner.template": template ? "true" : "false",
+        ])
     }
 
     private func referencedRunnerPaths(in map: [String: Any]) -> Set<String> {
@@ -135,40 +355,24 @@ final class SettingsDraft: ObservableObject {
         return used
     }
 
-    @Published var values = [String: Any]() {
-        didSet {
-            cachedPreviewMenu = nil
-            if !pendingRunners.isEmpty {
-                let referenced = referencedRunnerPaths(in: values)
-                let orphaned = pendingRunners.subtracting(referenced)
-                for path in orphaned {
-                    try? FileManager.default.removeItem(at: MenuBarRunner.runnersDirectory.appendingPathComponent(path))
-                    pendingRunners.remove(path)
-                }
-            }
-            let nextDirty = !(values as NSDictionary).isEqual(to: original)
-            if dirty != nextDirty { dirty = nextDirty }
-            if savedBanner && nextDirty { savedBanner = false }
-        }
-    }
-    @Published var previewRunnerState: String?
-    @Published private(set) var dirty = false
-    @Published var runtimeIssue: String?
-    @Published var message = ""
-    @Published var savedBanner = false
-    @Published private(set) var loadRevision = 0
-    @Published var repair = false
-    @Published var loaded = false
-
     func releaseSavedValues() {
         guard loaded, !dirty else { return }
         baseline = nil
         document = [:]
         original = [:]
-        values = [:]
+        storage = [:]
+        dirtyKeys.removeAll()
+        cachedPreviewMenu = nil
+        cachedStatesRev = -1
+        cachedStates = nil
+        cachedItemsRev = -1
+        cachedItems = []
+        cachedThresholdsRev = -1
+        cachedThresholds = [:]
         dirty = false
         savedBanner = false
         loaded = false
+        bumpAllDomains()
     }
 
     func checkDisk() {
@@ -226,30 +430,41 @@ final class SettingsDraft: ObservableObject {
         }
         baseline = disk
         original = fields
-        values = fields
+        storage = fields
+        dirtyKeys.removeAll()
+        cachedPreviewMenu = nil
+        cachedStatesRev = -1
+        cachedStates = nil
+        cachedItemsRev = -1
+        cachedItems = []
+        cachedThresholdsRev = -1
+        cachedThresholds = [:]
+        dirty = false
         savedBanner = false
         loaded = true
         loadRevision &+= 1
+        bumpAllDomains()
     }
 
     func applyMenuPreset(_ preset: MenuBarPreset) {
         let menu = preset.makeMenu()
         guard let items = try? ConfigFile.jsonObject(from: menu.items) else { return }
-        var next = values
-        next["menubar.items"] = items
-        next["menubar.font.name"] = menu.font.name
-        next["menubar.font.weight"] = menu.font.resolvedWeight.rawValue
-        next["menubar.font.size"] = String(menu.font.size)
-        next["menubar.separator"] = menu.separator
-        next["menubar.leftPadding"] = String(menu.leftPadding)
-        next["menubar.rightPadding"] = String(menu.rightPadding)
-        next["menubar.itemSpacing"] = String(menu.itemSpacing)
-        next["menubar.layout"] = menu.layout
-        values = next
+        setValues([
+            "menubar.items": items,
+            "menubar.font.name": menu.font.name,
+            "menubar.font.weight": menu.font.resolvedWeight.rawValue,
+            "menubar.font.size": String(menu.font.size),
+            "menubar.separator": menu.separator,
+            "menubar.leftPadding": String(menu.leftPadding),
+            "menubar.rightPadding": String(menu.rightPadding),
+            "menubar.itemSpacing": String(menu.itemSpacing),
+            "menubar.layout": menu.layout,
+        ])
     }
 
     var savedMenuPresets: [[String: Any]] {
-        values["menubar.presets"] as? [[String: Any]] ?? []
+        _ = menuPresetsRev
+        return storage["menubar.presets"] as? [[String: Any]] ?? []
     }
 
     func saveCurrentMenuPreset(named rawName: String) {
@@ -269,35 +484,33 @@ final class SettingsDraft: ObservableObject {
             runner: menu.runner
         )
         guard let dict = (try? ConfigFile.jsonObject(from: preset)) as? [String: Any] else { return }
-        var list = savedMenuPresets
+        var list = storage["menubar.presets"] as? [[String: Any]] ?? []
         if let idx = list.firstIndex(where: { ($0["name"] as? String) == name }) {
             list[idx] = dict
         } else {
             list.append(dict)
         }
-        var next = values
-        next["menubar.presets"] = list
-        values = next
+        setValue(list, forKey: "menubar.presets")
     }
 
     func applySavedMenuPreset(at index: Int) {
-        let list = savedMenuPresets
+        let list = storage["menubar.presets"] as? [[String: Any]] ?? []
         guard list.indices.contains(index) else { return }
         let entry = list[index]
-        var next = values
-        if let layout = entry["layout"] as? String { next["menubar.layout"] = layout }
+        var updates: [String: Any?] = [:]
+        if let layout = entry["layout"] as? String { updates["menubar.layout"] = layout }
         if let font = entry["font"] as? [String: Any] {
-            if let name = font["name"] as? String { next["menubar.font.name"] = name }
-            if let size = (font["size"] as? NSNumber)?.doubleValue { next["menubar.font.size"] = cleanNumberString(size) }
-            if let weight = font["weight"] as? String { next["menubar.font.weight"] = weight }
-            else { next.removeValue(forKey: "menubar.font.weight") }
+            if let name = font["name"] as? String { updates["menubar.font.name"] = name }
+            if let size = (font["size"] as? NSNumber)?.doubleValue { updates["menubar.font.size"] = cleanNumberString(size) }
+            if let weight = font["weight"] as? String { updates["menubar.font.weight"] = weight }
+            else { updates["menubar.font.weight"] = nil }
         }
-        if let sep = entry["separator"] as? String { next["menubar.separator"] = sep }
-        if let lp = (entry["leftPadding"] as? NSNumber)?.intValue { next["menubar.leftPadding"] = String(lp) }
-        if let rp = (entry["rightPadding"] as? NSNumber)?.intValue { next["menubar.rightPadding"] = String(rp) }
-        if let sp = (entry["itemSpacing"] as? NSNumber)?.intValue { next["menubar.itemSpacing"] = String(sp) }
-        if let h = entry["hideWhenIdle"] as? Bool { next["menubar.hideWhenIdle"] = h ? "true" : "false" }
-        if let items = entry["items"] as? [[String: Any]] { next["menubar.items"] = items }
+        if let sep = entry["separator"] as? String { updates["menubar.separator"] = sep }
+        if let lp = (entry["leftPadding"] as? NSNumber)?.intValue { updates["menubar.leftPadding"] = String(lp) }
+        if let rp = (entry["rightPadding"] as? NSNumber)?.intValue { updates["menubar.rightPadding"] = String(rp) }
+        if let sp = (entry["itemSpacing"] as? NSNumber)?.intValue { updates["menubar.itemSpacing"] = String(sp) }
+        if let h = entry["hideWhenIdle"] as? Bool { updates["menubar.hideWhenIdle"] = h ? "true" : "false" }
+        if let items = entry["items"] as? [[String: Any]] { updates["menubar.items"] = items }
         if let runner = entry["runner"] as? [String: Any] {
             for spec in "b:enabled b:pauseBelowMin b:template s:style s:metric s:position s:customPath s:defaultAnimation s:activeState s:color n:minValue n:maxValue n:minSpeed n:maxSpeed".split(separator: " ") {
                 let k = String(spec.dropFirst(2))
@@ -308,41 +521,40 @@ final class SettingsDraft: ObservableObject {
                 case "s": encoded = (raw as? String).flatMap { $0.isEmpty ? nil : $0 }
                 default:  encoded = (raw as? NSNumber).map { cleanNumberString($0.doubleValue) }
                 }
-                next["menubar.runner." + k] = encoded
+                updates["menubar.runner." + k] = encoded
             }
             if let states = runner["states"] as? [[String: Any]], !states.isEmpty {
-                next["menubar.runner.states"] = states
+                updates["menubar.runner.states"] = states
             } else {
-                next.removeValue(forKey: "menubar.runner.states")
+                updates["menubar.runner.states"] = nil
             }
         }
         previewRunnerState = nil
-        values = next
+        setValues(updates)
     }
 
     func deleteSavedMenuPreset(at index: Int) {
-        var list = savedMenuPresets
+        var list = storage["menubar.presets"] as? [[String: Any]] ?? []
         guard list.indices.contains(index) else { return }
         list.remove(at: index)
-        var next = values
-        if list.isEmpty { next.removeValue(forKey: "menubar.presets") }
-        else { next["menubar.presets"] = list }
-        values = next
+        setValue(list.isEmpty ? nil : list, forKey: "menubar.presets")
     }
 
     func applySamplingPreset(_ preset: SamplingPreset) {
         let p = preset.intervals
-        var next = values
-        next["sampling.active"] = p.active
-        next["sampling.onBattery"] = p.onBattery
-        next["sampling.panelOpen"] = p.panelOpen
-        next["sampling.idle"] = p.idle
-        next["sampling.processes"] = p.processes
-        next["ports.refresh"] = p.ports
-        values = next
+        setValues([
+            "sampling.active": p.active,
+            "sampling.onBattery": p.onBattery,
+            "sampling.panelOpen": p.panelOpen,
+            "sampling.idle": p.idle,
+            "sampling.processes": p.processes,
+            "ports.refresh": p.ports,
+        ])
     }
 
     func matchesSamplingPreset(_ preset: SamplingPreset) -> Bool {
+        _ = samplingRev
+        _ = portsRev
         let p = preset.intervals
         let pairs = [
             ("sampling.active", p.active),
@@ -353,7 +565,7 @@ final class SettingsDraft: ObservableObject {
             ("ports.refresh", p.ports),
         ]
         return pairs.allSatisfy { key, target in
-            guard let cur = Double(values[key] as? String ?? ""), let exp = Double(target) else { return false }
+            guard let cur = Double(storage[key] as? String ?? ""), let exp = Double(target) else { return false }
             return abs(cur - exp) < 0.001
         }
     }
@@ -369,10 +581,42 @@ final class SettingsDraft: ObservableObject {
         return try? JSONDecoder().decode(type, from: data)
     }
 
+    /// Direct in-memory conversion for threshold dictionaries (avoids JSONSerialization + JSONDecoder on every edit).
+    private static func parseThresholds(_ rawRules: [String: [String: Any]]) -> [String: Config.Menu.Threshold] {
+        var out: [String: Config.Menu.Threshold] = [:]
+        out.reserveCapacity(rawRules.count)
+        for (metric, entry) in rawRules {
+            let enabled = entry["enabled"] as? Bool
+            let direction = entry["direction"] as? String
+            let mode = entry["mode"] as? String
+            let baseColor = entry["baseColor"] as? String
+            if let rawStops = entry["stops"] as? [[String: Any]], !rawStops.isEmpty {
+                let stops = rawStops.compactMap { s -> Config.Menu.Threshold.Stop? in
+                    guard let v = (s["value"] as? NSNumber)?.doubleValue, v.isFinite else { return nil }
+                    return Config.Menu.Threshold.Stop(value: v, color: s["color"] as? String)
+                }
+                out[metric] = Config.Menu.Threshold(
+                    enabled: enabled, direction: direction, mode: mode, baseColor: baseColor, stops: stops
+                )
+            } else {
+                let warn = (entry["warn"] as? NSNumber)?.doubleValue ?? 60
+                let crit = (entry["crit"] as? NSNumber)?.doubleValue ?? 85
+                let rawColors = entry["colors"] as? [Any] ?? []
+                let colors: [String?] = rawColors.map { $0 as? String }
+                out[metric] = Config.Menu.Threshold(
+                    warn: warn, crit: crit, colors: colors,
+                    enabled: enabled, direction: direction, mode: mode, baseColor: baseColor, stops: nil
+                )
+            }
+        }
+        return out
+    }
+
     /// Builds a resilient `Config.Menu` from in-progress edits for real-time preview.
     func previewMenuConfig() -> Config.Menu {
+        _ = menuPreviewRev
         if let cachedPreviewMenu { return cachedPreviewMenu }
-        func str(_ key: String) -> String? { values[key] as? String }
+        func str(_ key: String) -> String? { storage[key] as? String }
         func num(_ key: String) -> Double? {
             guard let s = str(key), let v = Double(s), v.isFinite else { return nil }
             return v
@@ -408,35 +652,51 @@ final class SettingsDraft: ObservableObject {
         if let p = str("menubar.runner.customPath"), !p.isEmpty { menu.runner.customPath = p }
         if let a = str("menubar.runner.defaultAnimation"), !a.isEmpty { menu.runner.defaultAnimation = a }
         if let s = str("menubar.runner.activeState"), !s.isEmpty { menu.runner.activeState = s }
-        if let rawStates = values["menubar.runner.states"] as? [[String: Any]], !rawStates.isEmpty {
-            let normalizedStates = rawStates.compactMap { entry -> [String: Any]? in
-                guard let name = (entry["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
-                var normalized = entry
-                normalized["name"] = name
-                if let s = entry["value"] as? String, let n = Double(s), n.isFinite {
-                    normalized["value"] = n
+
+        if cachedStatesRev != menuRunnerRev {
+            cachedStatesRev = menuRunnerRev
+            if let rawStates = storage["menubar.runner.states"] as? [[String: Any]], !rawStates.isEmpty {
+                let normalizedStates = rawStates.compactMap { entry -> [String: Any]? in
+                    guard let name = (entry["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+                    var normalized = entry
+                    normalized["name"] = name
+                    if let s = entry["value"] as? String, let n = Double(s), n.isFinite {
+                        normalized["value"] = n
+                    }
+                    return normalized
                 }
-                return normalized
+                cachedStates = Self.decodeFragment([Config.Menu.Runner.StateRule].self, from: normalizedStates)
+                    ?? normalizedStates.compactMap { Self.decodeFragment(Config.Menu.Runner.StateRule.self, from: $0) }
+            } else {
+                cachedStates = nil
             }
-            menu.runner.states = Self.decodeFragment([Config.Menu.Runner.StateRule].self, from: normalizedStates)
-                ?? normalizedStates.compactMap { Self.decodeFragment(Config.Menu.Runner.StateRule.self, from: $0) }
         }
+        menu.runner.states = cachedStates
+
         if let t = str("menubar.runner.template") { menu.runner.template = (t == "true") }
         if let c = str("menubar.runner.color")?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty { menu.runner.color = c }
 
-        if let rawItems = values["menubar.items"] as? [[String: Any]] {
-            menu.items = Self.decodeFragment([Config.Menu.Item].self, from: rawItems)
-                ?? rawItems.compactMap { Self.decodeFragment(Config.Menu.Item.self, from: $0) }
+        if cachedItemsRev != menuItemsRev {
+            cachedItemsRev = menuItemsRev
+            if let rawItems = storage["menubar.items"] as? [[String: Any]] {
+                cachedItems = Self.decodeFragment([Config.Menu.Item].self, from: rawItems)
+                    ?? rawItems.compactMap { Self.decodeFragment(Config.Menu.Item.self, from: $0) }
+            } else {
+                cachedItems = []
+            }
         }
+        menu.items = cachedItems
 
-        if let rawRules = values["menubar.thresholds"] as? [String: [String: Any]] {
-            menu.thresholds = Self.decodeFragment([String: Config.Menu.Threshold].self, from: rawRules)
-                ?? rawRules.reduce(into: [:]) { acc, pair in
-                    if let rule = Self.decodeFragment(Config.Menu.Threshold.self, from: pair.value) {
-                        acc[pair.key] = rule
-                    }
-                }
+        if cachedThresholdsRev != menuThresholdsRev {
+            cachedThresholdsRev = menuThresholdsRev
+            if let rawRules = storage["menubar.thresholds"] as? [String: [String: Any]] {
+                cachedThresholds = Self.parseThresholds(rawRules)
+            } else {
+                cachedThresholds = [:]
+            }
         }
+        menu.thresholds = cachedThresholds
+
         cachedPreviewMenu = menu
         return menu
     }
@@ -465,7 +725,7 @@ final class SettingsDraft: ObservableObject {
                 data = try ConfigFile.defaults()
             } else {
                 for field in Self.allFields {
-                    let cur = values[field.id] as? NSObject
+                    let cur = storage[field.id] as? NSObject
                     let orig = original[field.id] as? NSObject
                     if cur == nil && orig == nil { continue }
                     if let cur, cur.isEqual(orig) { continue }
@@ -503,7 +763,7 @@ final class SettingsDraft: ObservableObject {
             try ConfigFile.save(data, replacing: baseline, migratingLegacyValues: false)
             pendingRunners.removeAll()
             baseline = data
-            original = values
+            original = storage
             load()
             savedBanner = true
             return true

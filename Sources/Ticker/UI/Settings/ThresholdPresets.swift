@@ -144,11 +144,19 @@ enum ThresholdScheme: String, CaseIterable, Identifiable {
 
 // MARK: - Live Color Ramp Preview Strip
 
-struct ThresholdRampBar: View {
+struct ThresholdRampBar: View, Equatable {
     let baseHex: String?
-    let stops: [(value: Double, color: String?)]
+    let stopColors: [String?]
     let smooth: Bool
     var height: CGFloat = 6
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.baseHex == rhs.baseHex
+            && lhs.stopColors == rhs.stopColors
+            && lhs.smooth == rhs.smooth
+            && lhs.height == rhs.height
+    }
 
     private func resolvedColor(_ hex: String?) -> Color {
         if let hex, let color = Color(hex: hex) { return color }
@@ -161,7 +169,7 @@ struct ThresholdRampBar: View {
             if !smooth || baseHex != nil {
                 list.append(resolvedColor(baseHex))
             }
-            for s in stops { list.append(resolvedColor(s.color)) }
+            for hex in stopColors { list.append(resolvedColor(hex)) }
             return list.isEmpty ? [Color.primary.opacity(0.22)] : list
         }()
 
@@ -179,5 +187,6 @@ struct ThresholdRampBar: View {
         .frame(height: height)
         .clipShape(Capsule(style: .continuous))
         .overlay(Capsule(style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+        .animation(PanelMotion.standard(reduced: reduced), value: smooth)
     }
 }

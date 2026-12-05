@@ -136,8 +136,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 1.0
             fade.toValue = 0.0
-            fade.duration = 0.28
-            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
+            fade.duration = PanelMotion.stageDuration
+            fade.timingFunction = PanelMotion.caTimingFunction
             overlay.opacity = 0
             overlay.add(fade, forKey: "themeCrossfade")
             CATransaction.commit()
@@ -256,7 +256,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         activatePage(shell.page, activity: activity)
         let activePopover = ensurePopover()
         ensureHost(for: activePopover)
-        let showTheme = settings.dirty ? (settings.values["theme"] as? String ?? activeTheme) : activeTheme
+        let showTheme = settings.dirty ? (settings.rawValue(forKey: "theme") as? String ?? activeTheme) : activeTheme
         shell.colorScheme = StatusItem.isDarkTheme(showTheme) ? .dark : .light
         let showAppearance = StatusItem.resolvedThemeAppearance(for: showTheme)
         activePopover.appearance = showAppearance
@@ -345,8 +345,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
         guard let activePopover = popover, activePopover.contentSize != target else { return }
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.18
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.duration = PanelMotion.standardDuration
+                ctx.timingFunction = PanelMotion.caTimingFunction
                 activePopover.contentSize = target
             }
         } else {
@@ -412,7 +412,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         case .settings:
             if settings.savedBanner { settings.savedBanner = false }
             previewSamples.frame = ([:], [:])
-            MenuBarRunner.trimCache(clearThumbnails: true)
+            MenuBarRunner.trimCache(clearThumbnails: false)
         }
     }
 
@@ -436,6 +436,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         host = nil
         settings.releaseSavedValues()
         for p in PanelPage.allCases { releasePage(p) }
+        MenuBarRunner.trimCache(clearThumbnails: true)
         CATransaction.flush()
         if (openedViaKeyboard || NSWorkspace.shared.isVoiceOverEnabled), let button = anchorButton {
             button.window?.makeFirstResponder(button)
