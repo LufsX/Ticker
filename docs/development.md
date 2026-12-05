@@ -1,5 +1,7 @@
 # 开发与构建说明
 
+中文 | [English](en/development.md)
+
 ## 前置环境
 
 - Apple Silicon 的 Mac，macOS 14.0+
@@ -103,9 +105,9 @@ Ticker/
 │   │   ├── Ports/              按需端口与进程扫描、受保护的进程终止器
 │   │   └── UI/                 弹层外壳、概览、活动、90 天历史与模块化设置界面
 │   └── TickerHardware/         Rust `#![no_std]` 静态库
-├── .github/workflows/          CI 测试与 Nightly / Release 自动打包发布工作流
+├── .github/workflows/          PR 构建与 Nightly / Release 自动打包发布工作流
 ├── Scripts/                    Rust 构建辅助工具
-└── docs/                       开发说明、发布指南、底层采集笔记与预览截图
+└── docs/                       中英文开发/发布/底层采集文档与预览截图
 ```
 
 ---

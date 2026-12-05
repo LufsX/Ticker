@@ -1,0 +1,68 @@
+# Changelog
+
+[中文](../../CHANGELOG.md) | English
+
+## 2026-12-05
+
+### New Features
+- Send notifications from the command line (`--notify`), complete with your animated icon or pet action thumbnail.
+- Switch themes, presets, icon states, open specific popover tabs, and list icon IDs from the terminal.
+- Added a **Preview All** toggle in Animated Runner settings to animate every state and library asset at once.
+- Library items now show their icon ID with one-click copy.
+- Added an **About Ticker** card in Settings to view and copy the app version.
+
+### Experience & Performance
+- Smoother pet pack loading and tab switching, plus an even smaller app size.
+
+---
+
+## 2026-12-04
+
+### New Features
+- Every menu bar item can choose single-line or two-line layout, with line, bar, or ring micro-charts and gradient colors.
+- Upload and download speeds stack compactly by default and can be split or merged with one click in Settings.
+- Import popular pet packs and custom GIF / APNG / WebP animations that switch automatically by load, idle state, or alerts.
+- Overview now shows adapter input power, voltage/current, system power draw, Bluetooth battery levels, external drives, and all thermal sensors.
+- Expand any Overview card to toggle individual readings, and adjust popover height to your liking.
+- Save multiple menu bar presets and switch them from the menu bar right-click menu; added smooth fade transitions for light/dark mode.
+- Pinned the live menu bar preview to the top of Settings so you can see changes without scrolling.
+
+### Experience & Performance
+- Automatically pauses unnecessary polling on display sleep or screen lock for lower battery and memory use.
+
+---
+
+## 2026-12-03
+
+### New Features
+- Added Simplified Chinese, Traditional Chinese, and English interfaces with instant switching in Settings.
+- Added a **Processes** tab to Activity with sorting by CPU, memory, or name and grouping for matching processes.
+- Port entries now show full command lines and memory usage, and automatically merge duplicate listeners.
+- Extended history retention up to 90 days, preserved across app restarts.
+- Introduced the animated menu bar runner, font weight controls, and a menu bar right-click menu.
+- Disk space now shows both directly available and purgeable capacity.
+
+### Experience & Performance
+- Significantly smaller app bundle and snappier multi-core charts and panel updates.
+
+---
+
+## 2026-12-02
+
+### New Features
+- Unified Overview, Activity, History, and Settings into a single popover with `⌘1–⌘4` shortcuts and auto-dismiss on click outside.
+- Added custom global hotkeys, Launch at Login, and live menu bar preview.
+- Added two-line stacked menu bar layouts and per-item style customization.
+- Added a dev-service filter to Ports along with app icons, working directories, and endpoint details.
+- Added time-range controls and Y-axis ticks to History charts.
+
+### Experience & Performance
+- Lower background CPU and memory usage while idle.
+
+---
+
+## 2026-12-01
+
+### Initial Release
+- Lightweight menu bar system monitor for Apple Silicon Macs—view CPU, memory, network, disk, battery, power, frequency, GPU, temperatures, and fans without admin privileges.
+- Includes live history charts, threshold colors, local alert notifications, on-demand port scanning, and one-click process termination with system-process protection.

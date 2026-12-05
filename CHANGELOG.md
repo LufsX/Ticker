@@ -1,5 +1,7 @@
 # 更新日志
 
+中文 | [English](docs/en/CHANGELOG.md)
+
 ## 2026-12-05
 
 ### 新功能

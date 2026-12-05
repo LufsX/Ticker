@@ -1,5 +1,7 @@
 # Ticker
 
+中文 | [English](README.en.md)
+
 待在 macOS 菜单栏里的轻量系统监视器。
 
 [![Platform](https://img.shields.io/badge/platform-macOS%2014%2B%20%7C%20Apple%20Silicon-black?logo=apple)](https://www.apple.com/macos/)

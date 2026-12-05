@@ -1,5 +1,7 @@
 # Apple Silicon 底层采集说明
 
+中文 | [English](en/private-apis.md)
+
 Ticker 通过 Rust `#![no_std]` 静态库在普通用户权限下完成全部硬件采集，无需 root 权限或特权 Helper。
 
 ---
