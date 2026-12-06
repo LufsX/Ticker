@@ -165,7 +165,7 @@ struct SummaryMetricRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        .onEnvironmentScrollHover(id: "summary:\(title)", isHovered: $hovered)
         .help(helpText)
     }
 }
@@ -211,7 +211,7 @@ struct CardFooterActionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        .onEnvironmentScrollHover(id: "footer:\(title)", isHovered: $hovered)
     }
 }
 
@@ -253,7 +253,7 @@ struct MetricCardHeader: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        .onEnvironmentScrollHover(id: "card:\(meta.id)", isHovered: $hovered)
     }
 }
 
@@ -344,7 +344,7 @@ struct InteractiveMetricRow: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        .onEnvironmentScrollHover(id: "metric:\(metricKey)", isHovered: $hovered)
         .help(L("点击查看「%@」历史曲线", label))
     }
 }

@@ -63,6 +63,7 @@ struct SettingsView: View {
     @State private var hoveredCategory: SettingsCategory?
     @State private var confirmReload = false
     @State var confirmImport = false
+    @State private var scrollTracker = ScrollRowHoverTracker()
     @Namespace private var categoryNamespace
     @Environment(\.accessibilityReduceMotion) var reduced
     @Environment(\.colorScheme) private var colorScheme
@@ -237,6 +238,7 @@ struct SettingsView: View {
                     .padding(.horizontal, horizontalPadding)
                     .padding(.vertical, verticalPadding)
                     .frame(maxWidth: .infinity, alignment: .center)
+                    .trackScrollActivity(scrollTracker)
                 }
                 .id(category)
                 .transition(transition)

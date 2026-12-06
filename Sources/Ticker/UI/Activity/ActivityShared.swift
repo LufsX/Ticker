@@ -7,16 +7,26 @@ enum ProcessIcon {
     case badge(String, Color, Bool) // text, tint, hexagon
 }
 
-@MainActor
+@MainActor @Observable
 final class ProcessIconCache {
     static let shared = ProcessIconCache()
     static let currentUserName = NSUserName()
+    static let loaderQueue = DispatchQueue(label: "com.ticker.icon-loader", qos: .userInitiated)
     private static let maxAppIcons = 96
-    private var appIcons: [String: NSImage] = [:]
-    private var appIconOrder: [String] = []
-    private var companionCache: [String: String] = [:]
-    private var cliCache: [String: ProcessIcon] = [:]
-    private var symbolImages: [String: NSImage] = [:]
+    private nonisolated static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    /// Incremented in coalesced batches when async app icons finish decoding off-main-thread.
+    private(set) var revision = 0
+
+    @ObservationIgnored private var appIcons: [String: NSImage] = [:]
+    @ObservationIgnored private var appIconOrder: [String] = []
+    @ObservationIgnored private var companionCache: [String: String] = [:]
+    @ObservationIgnored private var cliCache: [String: ProcessIcon] = [:]
+    @ObservationIgnored private var symbolImages: [String: NSImage] = [:]
+    @ObservationIgnored private var inFlightAppPaths = Set<String>()
+    @ObservationIgnored private var inFlightCompanions = Set<String>()
+    @ObservationIgnored private var pendingBundleQueue: [String] = []
+    @ObservationIgnored private var batchScheduled = false
 
     func clear() {
         appIcons.removeAll()
@@ -24,6 +34,10 @@ final class ProcessIconCache {
         companionCache.removeAll()
         cliCache.removeAll()
         symbolImages.removeAll()
+        inFlightAppPaths.removeAll()
+        inFlightCompanions.removeAll()
+        pendingBundleQueue.removeAll()
+        batchScheduled = false
     }
 
     func symbolImage(name: String, tint: Color) -> NSImage? {
@@ -37,33 +51,27 @@ final class ProcessIconCache {
         return image
     }
 
-    static func enclosingAppPath(for path: String) -> String? {
+    nonisolated static func enclosingAppPath(for path: String) -> String? {
         if let range = path.range(of: ".app/") { return String(path[..<range.lowerBound]) + ".app" }
         return path.hasSuffix(".app") ? path : nil
     }
 
-    private func companionAppPath(for lowerName: String) -> String? {
-        if let cached = companionCache[lowerName] { return cached.isEmpty ? nil : cached }
-        let candidates: [String]
+    nonisolated private static func companionCandidates(for lowerName: String) -> [String]? {
         if lowerName.contains("orb") {
-            candidates = ["/Applications/OrbStack.app"]
+            return ["/Applications/OrbStack.app"]
         } else if lowerName.contains("docker") {
-            candidates = ["/Applications/Docker.app", "/Applications/OrbStack.app"]
+            return ["/Applications/Docker.app", "/Applications/OrbStack.app"]
         } else if lowerName == "postgres" || lowerName == "postmaster" {
-            candidates = ["/Applications/Postgres.app"]
-        } else {
-            return nil
+            return ["/Applications/Postgres.app"]
         }
-        let found = candidates.first { FileManager.default.fileExists(atPath: $0) }
-        companionCache[lowerName] = found ?? ""
-        return found
+        return nil
     }
 
     private static func badge(_ tag: String, _ rgb: UInt32, _ hex: Bool = false) -> ProcessIcon {
         .badge(tag, Color(.sRGB, red: Double((rgb >> 16) & 0xFF) / 255, green: Double((rgb >> 8) & 0xFF) / 255, blue: Double(rgb & 0xFF) / 255, opacity: 1), hex)
     }
 
-    private static func cliBadge(for lowerName: String) -> ProcessIcon {
+    static func cliBadge(for lowerName: String) -> ProcessIcon {
         if lowerName == "swift" { return .symbol("swift", .orange) }
         if lowerName.hasPrefix("node-") || tickerInDelimitedSet(lowerName, "node npm pnpm yarn vite vite-node next nuxt esbuild webpack turbopack storybook wrangler workerd") {
             return badge("JS", 0x389E45, true)
@@ -91,101 +99,174 @@ final class ProcessIconCache {
         return .symbol("terminal.fill", .secondary)
     }
 
-    private static func rasterize(_ source: NSImage) -> NSImage {
+    /// Thread-safe 36x36 downscale using pure CoreGraphics (safe on background queues).
+    nonisolated static func loadRasterizedAppIconCG(_ appBundle: String) -> CGImage? {
         autoreleasepool {
-            let pixels = 36
-            guard let rep = NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: pixels,
-                pixelsHigh: pixels,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ) else {
-                source.size = NSSize(width: 18, height: 18)
-                return source
-            }
-            rep.size = NSSize(width: 18, height: 18)
-            NSGraphicsContext.saveGraphicsState()
-            if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
-                NSGraphicsContext.current = ctx
-                ctx.imageInterpolation = .high
-                source.draw(in: NSRect(x: 0, y: 0, width: 18, height: 18), from: .zero, operation: .copy, fraction: 1)
-            }
-            NSGraphicsContext.restoreGraphicsState()
-            let small = NSImage(size: NSSize(width: 18, height: 18))
-            small.addRepresentation(rep)
-            return small
+            let source = NSWorkspace.shared.icon(forFile: appBundle)
+            var rect = NSRect(x: 0, y: 0, width: 36, height: 36)
+            guard let srcCG = source.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return nil }
+            guard let ctx = CGContext(
+                data: nil,
+                width: 36,
+                height: 36,
+                bitsPerComponent: 8,
+                bytesPerRow: 36 * 4,
+                space: srgbSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return srcCG }
+            ctx.interpolationQuality = .high
+            ctx.draw(srcCG, in: CGRect(x: 0, y: 0, width: 36, height: 36))
+            return ctx.makeImage() ?? srcCG
         }
     }
 
-    func icon(name: String, path: String) -> ProcessIcon {
-        if let appBundle = Self.enclosingAppPath(for: path) {
-            return .image(cachedAppIcon(for: appBundle))
-        }
-        let lowerName = name.lowercased()
-        if let cached = cliCache[lowerName] { return cached }
-        if let companion = companionAppPath(for: lowerName) {
-            let resolved = ProcessIcon.image(cachedAppIcon(for: companion))
-            if cliCache.count >= 512 { cliCache.removeAll(keepingCapacity: true) }
-            cliCache[lowerName] = resolved
-            return resolved
-        }
-        let badge = Self.cliBadge(for: lowerName)
-        if cliCache.count >= 512 { cliCache.removeAll(keepingCapacity: true) }
-        cliCache[lowerName] = badge
-        return badge
-    }
-
-    private func cachedAppIcon(for appBundle: String) -> NSImage {
-        if let cached = appIcons[appBundle] { return cached }
+    func storeRasterizedAppIcon(_ cgImage: CGImage, for appBundle: String) {
+        if appIcons[appBundle] != nil { return }
         if appIcons.count >= Self.maxAppIcons {
             let dropCount = max(1, appIconOrder.count / 4)
             for key in appIconOrder.prefix(dropCount) { appIcons.removeValue(forKey: key) }
             appIconOrder.removeFirst(min(dropCount, appIconOrder.count))
         }
-        // Drain full-resolution IconServices representations immediately after downscaling to 36x36.
-        let image: NSImage = autoreleasepool {
-            Self.rasterize(NSWorkspace.shared.icon(forFile: appBundle))
-        }
-        appIcons[appBundle] = image
+        appIcons[appBundle] = NSImage(cgImage: cgImage, size: NSSize(width: 18, height: 18))
         appIconOrder.append(appBundle)
-        return image
+    }
+
+    func hasAppIcon(for appBundle: String) -> Bool {
+        appIcons[appBundle] != nil
+    }
+
+    /// Non-blocking icon lookup for scroll rows. Never performs disk I/O or IconServices XPC on the main thread;
+    /// cache misses return an instant lightweight fallback and decode the real app icon in a coalesced background batch.
+    func icon(name: String, path: String) -> ProcessIcon {
+        if let appBundle = Self.enclosingAppPath(for: path) {
+            if let cached = appIcons[appBundle] { return .image(cached) }
+            enqueueAppIcon(appBundle)
+            return .symbol("app.fill", .secondary)
+        }
+        let lowerName = name.lowercased()
+        if let cached = cliCache[lowerName] { return cached }
+        if let companion = companionCache[lowerName] {
+            if !companion.isEmpty {
+                if let cached = appIcons[companion] {
+                    let resolved = ProcessIcon.image(cached)
+                    storeCLI(resolved, for: lowerName)
+                    return resolved
+                }
+                enqueueAppIcon(companion)
+            }
+        } else if let candidates = Self.companionCandidates(for: lowerName), !inFlightCompanions.contains(lowerName) {
+            inFlightCompanions.insert(lowerName)
+            Self.loaderQueue.async {
+                let found = candidates.first { FileManager.default.fileExists(atPath: $0) }
+                let cg = found.flatMap(Self.loadRasterizedAppIconCG)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        let cache = ProcessIconCache.shared
+                        cache.inFlightCompanions.remove(lowerName)
+                        cache.companionCache[lowerName] = found ?? ""
+                        if let found, let cg {
+                            cache.storeRasterizedAppIcon(cg, for: found)
+                            cache.cliCache.removeValue(forKey: lowerName)
+                            cache.revision &+= 1
+                        }
+                    }
+                }
+            }
+        }
+        let badge = Self.cliBadge(for: lowerName)
+        if Self.companionCandidates(for: lowerName) == nil {
+            storeCLI(badge, for: lowerName)
+        }
+        return badge
+    }
+
+    func prefetchAppIcons(for paths: [String]) {
+        for path in paths {
+            if let appBundle = Self.enclosingAppPath(for: path), appIcons[appBundle] == nil {
+                enqueueAppIcon(appBundle)
+            }
+        }
+    }
+
+    private func storeCLI(_ icon: ProcessIcon, for lowerName: String) {
+        if cliCache.count >= 512 { cliCache.removeAll(keepingCapacity: true) }
+        cliCache[lowerName] = icon
+    }
+
+    private func enqueueAppIcon(_ appBundle: String) {
+        guard appIcons[appBundle] == nil, inFlightAppPaths.insert(appBundle).inserted else { return }
+        pendingBundleQueue.append(appBundle)
+        guard !batchScheduled else { return }
+        batchScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.flushAppIconBatch() }
+        }
+    }
+
+    private func flushAppIconBatch() {
+        batchScheduled = false
+        guard !pendingBundleQueue.isEmpty else { return }
+        let batch = pendingBundleQueue
+        pendingBundleQueue.removeAll(keepingCapacity: true)
+        Self.loaderQueue.async {
+            var decoded: [(String, CGImage)] = []
+            decoded.reserveCapacity(batch.count)
+            for appBundle in batch {
+                if let cg = Self.loadRasterizedAppIconCG(appBundle) {
+                    decoded.append((appBundle, cg))
+                }
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let cache = ProcessIconCache.shared
+                    for path in batch { cache.inFlightAppPaths.remove(path) }
+                    guard !decoded.isEmpty else { return }
+                    for (appBundle, cg) in decoded {
+                        cache.storeRasterizedAppIcon(cg, for: appBundle)
+                    }
+                    cache.revision &+= 1
+                }
+            }
+        }
     }
 }
 
-@inline(never)
-func processIconView(_ icon: ProcessIcon) -> AnyView {
-    switch icon {
-    case .image(let image):
-        return AnyView(Image(nsImage: image)
-            .resizable()
-            .frame(width: 18, height: 18))
-    case .symbol(let name, let tint):
-        return AnyView(Image(systemName: name)
-            .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(tint)
-            .frame(width: 18, height: 18)
-            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)))
-    case .badge(let label, let tint, let hexagon):
-        return AnyView(ZStack {
-            if hexagon {
-                HexagonShape()
-                    .fill(tint.opacity(0.18))
-                    .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9))
-            } else {
-                RoundedCardSurface(radius: 4.5, fill: tint.opacity(0.16), stroke: tint.opacity(0.45), lineWidth: 0.75)
-            }
-            Text(label)
-                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+struct ProcessIconView: View {
+    let icon: ProcessIcon
+
+    var body: some View {
+        switch icon {
+        case .image(let image):
+            Image(nsImage: image)
+                .resizable()
+                .frame(width: 18, height: 18)
+        case .symbol(let name, let tint):
+            Image(systemName: name)
+                .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(tint)
+                .frame(width: 18, height: 18)
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+        case .badge(let label, let tint, let hexagon):
+            ZStack {
+                if hexagon {
+                    HexagonShape()
+                        .fill(tint.opacity(0.18))
+                        .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9))
+                } else {
+                    RoundedCardSurface(radius: 4.5, fill: tint.opacity(0.16), stroke: tint.opacity(0.45), lineWidth: 0.75)
+                }
+                Text(label)
+                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 18, height: 18)
         }
-        .frame(width: 18, height: 18))
     }
+}
+
+@inline(__always)
+func processIconView(_ icon: ProcessIcon) -> ProcessIconView {
+    ProcessIconView(icon: icon)
 }
 
 @inline(never)
@@ -356,16 +437,23 @@ func userScopeFooter(text: String, paused: Bool = false, reduced: Bool, horizont
 
 // MARK: - Window-Mode Inspector Helpers
 
-@inline(never)
-func windowRowBackground(selected: Bool, hovered: Bool) -> AnyView {
-    AnyView(RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-        .fill(selected
-            ? Color.accentColor.opacity(0.13)
-            : (hovered ? Color.primary.opacity(0.045) : Color.clear))
-        .overlay(
+struct WindowRowBackground: View {
+    let selected: Bool
+    let hovered: Bool
+
+    var body: some View {
+        if selected {
+            RoundedCardSurface(radius: 7.5, fill: Color.accentColor.opacity(0.13), stroke: Color.accentColor.opacity(0.35), lineWidth: 0.75)
+        } else if hovered {
             RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                .strokeBorder(selected ? Color.accentColor.opacity(0.35) : Color.clear, lineWidth: 0.75)
-        ))
+                .fill(Color.primary.opacity(0.045))
+        }
+    }
+}
+
+@inline(__always)
+func windowRowBackground(selected: Bool, hovered: Bool) -> WindowRowBackground {
+    WindowRowBackground(selected: selected, hovered: hovered)
 }
 
 struct WindowSortableColumnHeader: View {

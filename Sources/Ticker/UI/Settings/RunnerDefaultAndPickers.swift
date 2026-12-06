@@ -61,7 +61,13 @@ extension RunnerSettingsSection {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .onHover { ui.defaultHovered = $0 }
+                .onHover { over in
+                    guard scrollTracker?.isScrolling != true else {
+                        if ui.defaultHovered { ui.defaultHovered = false }
+                        return
+                    }
+                    ui.defaultHovered = over
+                }
 
                 expandableCardDrawer(isExpanded: ui.defaultExpanded) {
                     defaultDrawer

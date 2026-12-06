@@ -39,8 +39,27 @@ enum DashboardHoverTarget: Equatable {
 @MainActor
 final class DashboardHoverState: ObservableObject {
     @Published var target: DashboardHoverTarget?
+    private var isScrolling = false
+    private var pendingTarget: DashboardHoverTarget?
+
+    func setScrolling(_ scrolling: Bool) {
+        guard isScrolling != scrolling else { return }
+        isScrolling = scrolling
+        if scrolling {
+            pendingTarget = target
+            if target != nil { target = nil }
+        } else if target != pendingTarget {
+            target = pendingTarget
+            pendingTarget = nil
+        }
+    }
 
     func set(_ next: DashboardHoverTarget, hovering: Bool) {
+        if isScrolling {
+            if hovering { pendingTarget = next }
+            else if pendingTarget == next { pendingTarget = nil }
+            return
+        }
         if hovering {
             if target != next { target = next }
         } else if target == next {

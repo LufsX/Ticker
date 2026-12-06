@@ -127,6 +127,7 @@ struct PortSubView: View {
 private struct PortList: View {
     let model: PortsModel
     let reduced: Bool
+    @State private var hoverTracker = ScrollRowHoverTracker()
 
     var body: some View {
         ScrollView {
@@ -137,6 +138,12 @@ private struct PortList: View {
             .padding(.top, 2)
             .padding(.bottom, 6)
             .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
+            .trackScrollActivity(hoverTracker)
+        }
+        .onAppear {
+            hoverTracker.onScrollingChanged = { [weak model] scrolling in
+                model?.setScrolling(scrolling)
+            }
         }
     }
 
@@ -150,13 +157,14 @@ private struct PortList: View {
                 let expanded = model.selection == row.id
                 PortRowCard(
                     row: row,
-                    icon: model.icon(for: row),
+                    model: model,
                     expanded: expanded,
                     directory: expanded ? model.directory : "",
                     commandLine: expanded ? model.commandLine : "",
                     processRSS: expanded ? model.processRSS : 0,
                     copiedField: expanded ? model.copiedField : nil,
                     busy: expanded && model.processAction.isBusy,
+                    hoverTracker: hoverTracker,
                     onToggle: {
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
                             model.select(row)
@@ -175,15 +183,30 @@ private struct PortList: View {
     }
 }
 
+private struct PortRowIcon: View, Equatable {
+    let model: PortsModel
+    let row: PortRow
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.row.name == rhs.row.name && lhs.row.path == rhs.row.path
+    }
+
+    var body: some View {
+        let _ = ProcessIconCache.shared.revision
+        ProcessIconView(icon: model.icon(for: row))
+    }
+}
+
 private struct PortRowCard: View, Equatable {
     let row: PortRow
-    let icon: ProcessIcon
+    let model: PortsModel
     let expanded: Bool
     let directory: String
     let commandLine: String
     let processRSS: UInt64
     let copiedField: String?
     let busy: Bool
+    let hoverTracker: ScrollRowHoverTracker
     let onToggle: () -> Void
     let onCopy: (String, String) -> Void
     let onOpenBrowser: () -> Void
@@ -223,7 +246,8 @@ private struct PortRowCard: View, Equatable {
             VStack(alignment: .leading, spacing: 0) {
                 Button(action: onToggle) {
                     HStack(spacing: 8) {
-                        processIconView(icon)
+                        PortRowIcon(model: model, row: row)
+                            .equatable()
 
                         let isListener = row.state == "LISTEN" || row.state == "BOUND"
                         VStack(alignment: .leading, spacing: 1.5) {
@@ -272,7 +296,7 @@ private struct PortRowCard: View, Equatable {
             }
         }
         .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-        .onHover { hovered = $0 }
+        .onScrollRowHover(hoverTracker, id: row.id, isHovered: $hovered)
     }
 
     @inline(never)
@@ -340,8 +364,9 @@ struct HexagonShape: Shape {
 
 private struct WindowPortRow: View, Equatable {
     let row: PortRow
-    let icon: ProcessIcon
+    let model: PortsModel
     let selected: Bool
+    let hoverTracker: ScrollRowHoverTracker
     let onSelect: () -> Void
 
     @State private var hovered = false
@@ -362,7 +387,8 @@ private struct WindowPortRow: View, Equatable {
         Button(action: onSelect) {
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
-                    processIconView(icon)
+                    PortRowIcon(model: model, row: row)
+                        .equatable()
                     VStack(alignment: .leading, spacing: 1) {
                         Text(row.name)
                             .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
@@ -408,7 +434,7 @@ private struct WindowPortRow: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        .onScrollRowHover(hoverTracker, id: row.id, isHovered: $hovered)
     }
 }
 
@@ -427,6 +453,7 @@ private func emptyPortState(model: PortsModel) -> EmptyStateView {
 private struct WindowPortTable: View {
     let model: PortsModel
     let reduced: Bool
+    @State private var hoverTracker = ScrollRowHoverTracker()
 
     @inline(never)
     var body: some View {
@@ -456,8 +483,9 @@ private struct WindowPortTable: View {
                         ForEach(model.visibleRows) { row in
                             WindowPortRow(
                                 row: row,
-                                icon: model.icon(for: row),
+                                model: model,
                                 selected: model.selection == row.id,
+                                hoverTracker: hoverTracker,
                                 onSelect: {
                                     withAnimation(PanelMotion.snappy(reduced: reduced)) {
                                         model.select(row)
@@ -471,6 +499,12 @@ private struct WindowPortTable: View {
                     .padding(.vertical, 6)
                     .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
                     .animation(PanelMotion.reorder(reduced: reduced), value: model.sortRevision)
+                    .trackScrollActivity(hoverTracker)
+                }
+                .onAppear {
+                    hoverTracker.onScrollingChanged = { [weak model] scrolling in
+                        model?.setScrolling(scrolling)
+                    }
                 }
             }
         }

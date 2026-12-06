@@ -125,6 +125,7 @@ final class ProcessesModel {
     private(set) var items: [ProcessDisplayItem] = []
     private(set) var visibleProcessCount = 0
     private(set) var orderRevision = 0
+    private(set) var iconRevision = 0
     private(set) var totalProcessCount: Int?
     var selection: ProcessDisplayItem.ID?
     var directory = ""
@@ -134,6 +135,7 @@ final class ProcessesModel {
     var processAction = ProcessActionState()
     var isPaused = false { didSet { if isPaused != oldValue { onPausedChange?(isPaused) } } }
     private(set) var displayLimit = 40
+    @ObservationIgnored private(set) var isScrolling = false
 
     private struct GroupBucket {
         var head: Int
@@ -141,8 +143,14 @@ final class ProcessesModel {
     }
 
     @ObservationIgnored private var snapshot: [ProcessRow]?
+    @ObservationIgnored private var deferredRows: [ProcessRow]?
+    @ObservationIgnored private var hasDeferredRows = false
     @ObservationIgnored private var searchTerms: [(text: String, pid: Int32?)] = []
     @ObservationIgnored private var pathCache: [ProcessRow.ID: String] = [:]
+    @ObservationIgnored private var inFlightPaths = Set<ProcessRow.ID>()
+    @ObservationIgnored private var pendingPathQueue: [(id: ProcessRow.ID, pid: Int32, start: UInt64)] = []
+    @ObservationIgnored private var pathBatchScheduled = false
+    @ObservationIgnored private var pendingIconRevisionBump = false
     @ObservationIgnored private var groupIndexByName: [String: Int] = [:]
     @ObservationIgnored private var groupBuckets: [GroupBucket] = []
     @ObservationIgnored private var previousGroupMember: [Int] = []
@@ -172,7 +180,28 @@ final class ProcessesModel {
         }
     }
 
+    func setScrolling(_ scrolling: Bool) {
+        guard isScrolling != scrolling else { return }
+        isScrolling = scrolling
+        guard !scrolling else { return }
+        if hasDeferredRows {
+            let pending = deferredRows
+            deferredRows = nil
+            hasDeferredRows = false
+            update(pending)
+        }
+        if pendingIconRevisionBump {
+            pendingIconRevisionBump = false
+            iconRevision &+= 1
+        }
+    }
+
     func update(_ rows: [ProcessRow]?) {
+        if isScrolling && rows != nil {
+            deferredRows = rows
+            hasDeferredRows = true
+            return
+        }
         guard rows != snapshot else { return }
         snapshot = rows
         if let rows {
@@ -198,8 +227,71 @@ final class ProcessesModel {
         return path
     }
 
+    /// Non-blocking icon resolution for scrolling lists: returns cached icons immediately and resolves
+    /// unknown PID paths + `.app` icons in coalesced off-main-thread batches.
     func icon(for row: ProcessRow) -> ProcessIcon {
-        iconCache.icon(name: row.name, path: resolvedPath(for: row))
+        if let cachedPath = pathCache[row.id] {
+            return iconCache.icon(name: row.name, path: cachedPath)
+        }
+        enqueuePathResolution(for: row)
+        return iconCache.icon(name: row.name, path: "")
+    }
+
+    private func enqueuePathResolution(for row: ProcessRow) {
+        guard pathCache[row.id] == nil, inFlightPaths.insert(row.id).inserted else { return }
+        pendingPathQueue.append((row.id, row.pid, row.start))
+        guard !pathBatchScheduled else { return }
+        pathBatchScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.flushPathBatch() }
+        }
+    }
+
+    private func flushPathBatch() {
+        pathBatchScheduled = false
+        guard !pendingPathQueue.isEmpty else { return }
+        let batch = pendingPathQueue
+        pendingPathQueue.removeAll(keepingCapacity: true)
+        ProcessIconCache.loaderQueue.async { [weak self] in
+            var resolved: [(id: ProcessRow.ID, path: String, appBundle: String?, cgIcon: CGImage?)] = []
+            resolved.reserveCapacity(batch.count)
+            var loadedApps: [String: CGImage] = [:]
+            for item in batch {
+                let path = ProcessScanner.resolvePath(pid: item.pid, start: item.start)
+                let appBundle = ProcessIconCache.enclosingAppPath(for: path)
+                var cg: CGImage?
+                if let appBundle {
+                    if let seen = loadedApps[appBundle] {
+                        cg = seen
+                    } else if let decoded = ProcessIconCache.loadRasterizedAppIconCG(appBundle) {
+                        loadedApps[appBundle] = decoded
+                        cg = decoded
+                    }
+                }
+                resolved.append((item.id, path, appBundle, cg))
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    var anyNewAppIcon = false
+                    for entry in resolved {
+                        self.inFlightPaths.remove(entry.id)
+                        self.pathCache[entry.id] = entry.path
+                        if let appBundle = entry.appBundle, let cg = entry.cgIcon {
+                            self.iconCache.storeRasterizedAppIcon(cg, for: appBundle)
+                            anyNewAppIcon = true
+                        }
+                    }
+                    if anyNewAppIcon {
+                        if self.isScrolling {
+                            self.pendingIconRevisionBump = true
+                        } else {
+                            self.iconRevision &+= 1
+                        }
+                    }
+                }
+            }
+        }
     }
 
     func select(_ item: ProcessDisplayItem) {
@@ -241,6 +333,13 @@ final class ProcessesModel {
 
     func close() {
         isPaused = false
+        isScrolling = false
+        deferredRows = nil
+        hasDeferredRows = false
+        pendingIconRevisionBump = false
+        inFlightPaths.removeAll()
+        pendingPathQueue.removeAll()
+        pathBatchScheduled = false
         processAction = ProcessActionState()
         selection = nil
         copiedField = nil

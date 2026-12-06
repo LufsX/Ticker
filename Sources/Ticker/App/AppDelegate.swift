@@ -250,7 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 item.update(values: values, trends: trends, idle: idle, resolvedRunner: resolvedRunner)
             }
             if let history, self?.panel?.showing(.history) == true { self?.panel?.history.update(history) }
-            if let snapshot, self?.panel?.showing(.metrics) == true { self?.panel?.metrics.snapshot = snapshot }
+            if let snapshot, self?.panel?.showing(.metrics) == true { self?.panel?.metrics.deliver(snapshot) }
             if let panel = self?.panel, panel.showing(.ports) {
                 if panel.shell.activitySubPage == .ports { panel.ports.tick() }
                 else { panel.processes.tick() }
@@ -267,7 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sampler.onDashboardSample = { [weak self] snapshot, history in
             guard let dash = self?.dashboard else { return }
             if let snapshot, dash.showing(.dashboard), !dash.model.isPaused {
-                dash.telemetry.snapshot = snapshot
+                dash.telemetry.deliver(snapshot)
             }
             if let history, dash.showing(.history) {
                 dash.historyModel?.update(history)

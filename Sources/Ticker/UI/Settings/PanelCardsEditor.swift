@@ -283,6 +283,6 @@ private struct PanelParamToggleTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        .onEnvironmentScrollHover(id: "param:\(title)", isHovered: $hovered)
     }
 }

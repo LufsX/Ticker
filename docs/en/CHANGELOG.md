@@ -13,6 +13,7 @@
 - Overview cards render from a compact spec, so refreshes cost less.
 - Update checks can be cancelled, so a stalled network no longer leaves you waiting.
 - Menu bar drawing, pet pack decoding, and history writes cost less.
+- Lists scroll smoothly now: content refreshes wait until scrolling stops, and app icons decode in the background.
 
 #### Experience & Performance
 

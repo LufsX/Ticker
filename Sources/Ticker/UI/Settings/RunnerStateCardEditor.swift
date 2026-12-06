@@ -109,6 +109,10 @@ extension RunnerSettingsSection {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 7.5)
                 .onHover { over in
+                    guard scrollTracker?.isScrolling != true else {
+                        if ui.hoveredStateID == rowID { ui.hoveredStateID = nil }
+                        return
+                    }
                     ui.hoveredStateID = over ? rowID : (ui.hoveredStateID == rowID ? nil : ui.hoveredStateID)
                 }
 

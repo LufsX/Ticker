@@ -48,6 +48,25 @@ final class PanelModel: ObservableObject {
     @Published var collapsedCards: Set<String>
     private(set) var coreKeys: [String] = []
     var scrollOffset: CGFloat = 0
+    private var isScrolling = false
+    private var deferredSnapshot: PanelSnapshot?
+
+    func setScrolling(_ scrolling: Bool) {
+        guard isScrolling != scrolling else { return }
+        isScrolling = scrolling
+        if !scrolling, let pending = deferredSnapshot {
+            deferredSnapshot = nil
+            snapshot = pending
+        }
+    }
+
+    func deliver(_ next: PanelSnapshot) {
+        if isScrolling {
+            deferredSnapshot = next
+        } else {
+            snapshot = next
+        }
+    }
 
     init() {
         let saved = UserDefaults.standard.stringArray(forKey: Self.collapsedKey) ?? []
@@ -90,6 +109,7 @@ struct MetricsPanel: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var bluetoothDevices: [BluetoothDeviceBattery] = []
+    @State private var scrollTracker = ScrollRowHoverTracker()
     private var snapshot: PanelSnapshot? { model.snapshot }
     private var extrasTick: Int { Int((snapshot?.timestamp ?? 0) / 5) }
 
@@ -101,9 +121,15 @@ struct MetricsPanel: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(OverviewScrollKeeper(model: model))
+            .trackScrollActivity(scrollTracker)
         }
         .font(.system(size: 12))
-        .onAppear { refreshBluetoothIfNeeded() }
+        .onAppear {
+            scrollTracker.onScrollingChanged = { [weak model] scrolling in
+                model?.setScrolling(scrolling)
+            }
+            refreshBluetoothIfNeeded()
+        }
         .onChange(of: extrasTick) { _, _ in refreshBluetoothIfNeeded() }
         .onChange(of: cards) { _, _ in refreshBluetoothIfNeeded() }
     }

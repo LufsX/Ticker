@@ -11,6 +11,7 @@ struct ProcessRowHeader: NSViewRepresentable {
     let cpuTenths: Int
     let cpuBand: Int
     let memoryKey: Int
+    let iconRevision: Int
     let reduced: Bool
     let onPress: () -> Void
 
@@ -72,6 +73,7 @@ final class ProcessHeaderButton: NSButton {
         let sort: ProcessSort
         let barPercent: Int
         let expanded: Bool
+        let iconRevision: Int
     }
 
     private let hoverLayer = CALayer()
@@ -182,6 +184,7 @@ final class ProcessHeaderButton: NSButton {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard presentation?.model.isScrolling != true else { return }
         let reduced = presentation?.reduced ?? false
         CATransaction.begin()
         CATransaction.setDisableActions(reduced)
@@ -193,7 +196,8 @@ final class ProcessHeaderButton: NSButton {
     }
 
     override func mouseExited(with event: NSEvent) {
-        let reduced = presentation?.reduced ?? false
+        let scrolling = presentation?.model.isScrolling == true
+        let reduced = scrolling || (presentation?.reduced ?? false)
         CATransaction.begin()
         CATransaction.setDisableActions(reduced)
         CATransaction.setAnimationDuration(PanelMotion.microDuration)
@@ -215,15 +219,17 @@ final class ProcessHeaderButton: NSButton {
             memoryKey: header.memoryKey,
             sort: header.sort,
             barPercent: header.barPercent,
-            expanded: header.expanded
+            expanded: header.expanded,
+            iconRevision: header.iconRevision
         )
         let prev = lastSignature
         let identityChanged = prev?.primaryID != signature.primaryID || prev?.name != signature.name
+        let iconRefresh = identityChanged || prev?.iconRevision != signature.iconRevision
         presentation = header
         guard signature != prev else { return }
         lastSignature = signature
 
-        if identityChanged {
+        if iconRefresh {
             icon = header.model.icon(for: item.primary)
             if case .symbol(let sName, let tint)? = icon {
                 symbolImage = ProcessIconCache.shared.symbolImage(name: sName, tint: tint)

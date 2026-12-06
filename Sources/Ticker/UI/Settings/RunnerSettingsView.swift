@@ -35,6 +35,7 @@ struct RunnerSettingsSection: View {
 
     @State var ui = RunnerEditorUI()
     @Environment(\.accessibilityReduceMotion) var reduced
+    @Environment(\.scrollRowHoverTracker) var scrollTracker
 
     var store: RunnerDraftStore { RunnerDraftStore(draft: draft) }
 

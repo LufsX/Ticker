@@ -175,6 +175,7 @@ private func processBarPercent(item: ProcessDisplayItem, sort: ProcessSort, maxM
 private struct WindowProcessTable: View {
     let model: ProcessesModel
     let reduced: Bool
+    @State private var hoverTracker = ScrollRowHoverTracker()
 
     @inline(never)
     var body: some View {
@@ -204,6 +205,7 @@ private struct WindowProcessTable: View {
                                     selected: model.selection == item.id,
                                     sort: sort,
                                     barPercent: processBarPercent(item: item, sort: sort, maxMem: maxMem),
+                                    hoverTracker: hoverTracker,
                                     onSelect: {
                                         withAnimation(PanelMotion.snappy(reduced: reduced)) { model.select(item) }
                                     }
@@ -214,6 +216,12 @@ private struct WindowProcessTable: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
+                        .trackScrollActivity(hoverTracker)
+                    }
+                    .onAppear {
+                        hoverTracker.onScrollingChanged = { [weak model] scrolling in
+                            model?.setScrolling(scrolling)
+                        }
                     }
                     .transition(.opacity)
                 }
@@ -259,6 +267,7 @@ private struct WindowProcessTableHeader: View {
 private struct ProcessList: View {
     let model: ProcessesModel
     let reduced: Bool
+    @State private var scrollTracker = ScrollRowHoverTracker()
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -268,12 +277,14 @@ private struct ProcessList: View {
                     .transition(.opacity)
             } else {
                 let maxMem = model.sort == .memory ? (model.items.first?.memoryBytes ?? 0) : 0
+                let iconRev = model.iconRevision ^ ProcessIconCache.shared.revision
                 ScrollView {
                     LazyVStack(spacing: 5) {
                         ForEach(model.items) { item in
                             let expanded = model.selection == item.id
                             ProcessRowCard(item: item, model: model, expanded: expanded, sort: model.sort,
                                            barPercent: processBarPercent(item: item, sort: model.sort, maxMem: maxMem),
+                                           iconRevision: iconRev,
                                            directory: expanded ? model.directory : "",
                                            commandLine: expanded ? model.commandLine : "",
                                            path: expanded ? model.selectedPath : "",
@@ -289,6 +300,12 @@ private struct ProcessList: View {
                     .padding(.bottom, 6)
                     .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
                     .animation(PanelMotion.snappy(reduced: reduced), value: model.selection)
+                    .trackScrollActivity(scrollTracker)
+                }
+                .onAppear {
+                    scrollTracker.onScrollingChanged = { [weak model] scrolling in
+                        model?.setScrolling(scrolling)
+                    }
                 }
                 .transition(.opacity)
             }
@@ -304,6 +321,7 @@ private struct ProcessRowCard: View, Equatable {
     let expanded: Bool
     let sort: ProcessSort
     let barPercent: Int
+    let iconRevision: Int
     let directory: String
     let commandLine: String
     let path: String
@@ -319,6 +337,7 @@ private struct ProcessRowCard: View, Equatable {
             && memoryDisplayKey(lhs.item.memoryBytes) == memoryDisplayKey(rhs.item.memoryBytes)
             && lhs.cpuTenths == rhs.cpuTenths && lhs.cpuBand == rhs.cpuBand
             && lhs.expanded == rhs.expanded && lhs.sort == rhs.sort && lhs.barPercent == rhs.barPercent
+            && lhs.iconRevision == rhs.iconRevision
             && (!lhs.expanded || (lhs.directory == rhs.directory && lhs.commandLine == rhs.commandLine
                 && lhs.path == rhs.path && lhs.copiedField == rhs.copiedField && lhs.busy == rhs.busy
                 && lhs.item.previewMembers.elementsEqual(rhs.item.previewMembers)))
@@ -342,7 +361,8 @@ private struct ProcessRowCard: View, Equatable {
             VStack(alignment: .leading, spacing: 0) {
                 ProcessRowHeader(item: item, model: model, expanded: expanded, sort: sort,
                                  barPercent: expanded ? 0 : barPercent,
-                                 cpuTenths: cpuTenths, cpuBand: cpuBand, memoryKey: memoryKey, reduced: reduced) {
+                                 cpuTenths: cpuTenths, cpuBand: cpuBand, memoryKey: memoryKey,
+                                 iconRevision: iconRevision, reduced: reduced) {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) { model.select(item) }
                 }
                 .frame(height: 44)
@@ -456,6 +476,7 @@ private struct WindowProcessRow: View, Equatable {
     let selected: Bool
     let sort: ProcessSort
     let barPercent: Int
+    let hoverTracker: ScrollRowHoverTracker
     let onSelect: () -> Void
 
     @State private var hovered = false
@@ -542,12 +563,11 @@ private struct WindowProcessRow: View, Equatable {
             .background(windowRowBackground(selected: selected, hovered: hovered))
             .overlay(alignment: .bottomLeading) {
                 if barPercent >= 3 {
-                    Rectangle()
+                    Capsule()
                         .fill(barColor)
                         .frame(height: 2)
                         .scaleEffect(x: max(0.02, CGFloat(barPercent) / 100.0), y: 1, anchor: .leading)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                        .clipShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                        .padding(.horizontal, 6)
                         .allowsHitTesting(false)
                 }
             }
@@ -557,7 +577,7 @@ private struct WindowProcessRow: View, Equatable {
         }
         .accessibilityLabel(Text(verbatim: "\(name), \(threads), \(cpu), \(memory)"))
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        .onScrollRowHover(hoverTracker, id: item.id, isHovered: $hovered)
     }
 }
 
@@ -570,7 +590,9 @@ private struct WindowProcessIcon: View, Equatable {
     }
 
     var body: some View {
-        processIconView(model.icon(for: row))
+        let _ = model.iconRevision
+        let _ = ProcessIconCache.shared.revision
+        ProcessIconView(icon: model.icon(for: row))
     }
 }
 

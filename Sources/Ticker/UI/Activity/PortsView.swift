@@ -65,6 +65,9 @@ final class PortsModel {
     var isPaused = false { didSet { if isPaused != oldValue { onPausedChange?(isPaused) } } }
 
     @ObservationIgnored private var snapshot: [PortRow]?
+    @ObservationIgnored private var deferredRows: [PortRow]?
+    @ObservationIgnored private var hasDeferredRows = false
+    @ObservationIgnored private(set) var isScrolling = false
     @ObservationIgnored private var searchTerms: [SearchTerm] = []
     @ObservationIgnored private var excluded = Set<Int>()
     @ObservationIgnored private var configured = false
@@ -165,7 +168,22 @@ final class PortsModel {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
+    func setScrolling(_ scrolling: Bool) {
+        guard isScrolling != scrolling else { return }
+        isScrolling = scrolling
+        guard !scrolling, hasDeferredRows else { return }
+        let pending = deferredRows
+        deferredRows = nil
+        hasDeferredRows = false
+        update(pending)
+    }
+
     func update(_ rows: [PortRow]?) {
+        if isScrolling && rows != nil {
+            deferredRows = rows
+            hasDeferredRows = true
+            return
+        }
         guard rows != snapshot else { return }
         snapshot = rows
         filter()
@@ -286,6 +304,9 @@ final class PortsModel {
         if let selection, !matches.contains(where: { $0.id == selection }) { self.selection = nil }
         if visibleRows != matches { visibleRows = matches }
         if visibleCount != matches.count { visibleCount = matches.count }
+        if !matches.isEmpty {
+            iconCache.prefetchAppIcons(for: matches.prefix(32).map(\.path))
+        }
         if matches.isEmpty {
             let kind: EmptyStateKind
             if snapshot == nil {
@@ -303,6 +324,9 @@ final class PortsModel {
 
     func close() {
         isPaused = false
+        isScrolling = false
+        deferredRows = nil
+        hasDeferredRows = false
         processAction = ProcessActionState()
         selection = nil
         copiedField = nil

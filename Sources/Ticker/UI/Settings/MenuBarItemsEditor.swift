@@ -39,6 +39,7 @@ struct MenuBarItemsEditor: View {
     @State private var hoveredID: UUID?
     @State private var dropTargetID: UUID?
     @Environment(\.accessibilityReduceMotion) var reduced
+    @Environment(\.scrollRowHoverTracker) private var scrollTracker
 
     typealias Entry = [String: Any]
     private static var quickMetrics: [String] {
@@ -398,6 +399,10 @@ struct MenuBarItemsEditor: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 7)
                 .onHover { over in
+                    guard scrollTracker?.isScrolling != true else {
+                        if hoveredID == rowID { hoveredID = nil }
+                        return
+                    }
                     hoveredID = over ? rowID : (hoveredID == rowID ? nil : hoveredID)
                 }
 

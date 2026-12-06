@@ -9,6 +9,7 @@ struct ThresholdsEditor: View {
     @State private var expandedMetric: String?
     @State private var hoveredMetric: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.scrollRowHoverTracker) private var scrollTracker
 
     private typealias Entry = [String: Any]
     private typealias Rule = (
@@ -201,6 +202,10 @@ struct ThresholdsEditor: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 8)
                 .onHover { over in
+                    guard scrollTracker?.isScrolling != true else {
+                        if hoveredMetric == metric { hoveredMetric = nil }
+                        return
+                    }
                     hoveredMetric = over ? metric : (hoveredMetric == metric ? nil : hoveredMetric)
                 }
 

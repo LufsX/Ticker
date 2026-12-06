@@ -141,6 +141,25 @@ final class DashboardTelemetry: ObservableObject {
     private(set) var coreKeys: [String] = []
     private(set) var effCoreKeys: [String] = []
     private(set) var perfCoreKeys: [String] = []
+    private var isScrolling = false
+    private var deferredSnapshot: PanelSnapshot?
+
+    func setScrolling(_ scrolling: Bool) {
+        guard isScrolling != scrolling else { return }
+        isScrolling = scrolling
+        if !scrolling, let pending = deferredSnapshot {
+            deferredSnapshot = nil
+            snapshot = pending
+        }
+    }
+
+    func deliver(_ next: PanelSnapshot) {
+        if isScrolling {
+            deferredSnapshot = next
+        } else {
+            snapshot = next
+        }
+    }
 
     static func formatStatus(from vals: [String: Double]?) -> String {
         let vals = vals ?? [:]

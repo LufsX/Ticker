@@ -205,6 +205,7 @@ private struct DashboardOverviewPage: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var scrollTracker = ScrollRowHoverTracker()
 
     var body: some View {
         ScrollView {
@@ -277,8 +278,15 @@ private struct DashboardOverviewPage: View {
             .padding(.horizontal, 22)
             .padding(.top, 10)
             .padding(.bottom, model.showProcesses ? 20 : 12)
+            .trackScrollActivity(scrollTracker)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .onAppear {
+            scrollTracker.onScrollingChanged = { [weak hoverState, weak telemetry] scrolling in
+                hoverState?.setScrolling(scrolling)
+                telemetry?.setScrolling(scrolling)
+            }
+        }
         .overlay(alignment: .bottom) {
             DashboardFloatingInspectorPill(
                 hover: hoverState,
