@@ -35,20 +35,46 @@ enum HistoryWindows {
 }
 
 final class MetricsStore {
-    final class Series {
-        var recent = MetricRing(capacity: 60, seconds: 1)
-        var history: MetricRing
+    final class CoarseTiers {
         var longTerm: MetricRing
         var extended: MetricRing
+
+        init(agg: MetricRing.Aggregation, longTermCapacity: Int, extendedCapacity: Int) {
+            longTerm = MetricRing(capacity: longTermCapacity, seconds: Double(HistoryWindows.longTermBucketSeconds), aggregation: agg)
+            extended = MetricRing(capacity: extendedCapacity, seconds: Double(HistoryWindows.extendedBucketSeconds), aggregation: agg)
+        }
+    }
+
+    final class Series {
+        let aggregation: MetricRing.Aggregation
+        var recent = MetricRing(capacity: 60, seconds: 1)
+        var history: MetricRing
+        var coarse: CoarseTiers?
         var lastFrame: UInt64 = 0
         var lastSamplerSegment: Int?
         var lineSegment = 0
 
+        var longTerm: MetricRing { coarse?.longTerm ?? .emptyLongTerm }
+        var extended: MetricRing { coarse?.extended ?? .emptyExtended }
+
         init(key: String, historyCapacity: Int, longTermCapacity: Int, extendedCapacity: Int) {
             let agg: MetricRing.Aggregation = key == "mem.pressure" ? .maximum : (key == "battery.state" ? .latest : .mean)
+            aggregation = agg
             history = MetricRing(capacity: historyCapacity, seconds: 10, aggregation: agg)
-            longTerm = MetricRing(capacity: longTermCapacity, seconds: Double(HistoryWindows.longTermBucketSeconds), aggregation: agg)
-            extended = MetricRing(capacity: extendedCapacity, seconds: Double(HistoryWindows.extendedBucketSeconds), aggregation: agg)
+            if longTermCapacity > 0 || extendedCapacity > 0 {
+                coarse = CoarseTiers(agg: agg, longTermCapacity: longTermCapacity, extendedCapacity: extendedCapacity)
+            }
+        }
+
+        func ensureCoarse(longTermCapacity: Int, extendedCapacity: Int) -> CoarseTiers? {
+            if longTermCapacity == 0 && extendedCapacity == 0 {
+                coarse = nil
+                return nil
+            }
+            if let coarse { return coarse }
+            let created = CoarseTiers(agg: aggregation, longTermCapacity: longTermCapacity, extendedCapacity: extendedCapacity)
+            coarse = created
+            return created
         }
     }
 
@@ -59,6 +85,7 @@ final class MetricsStore {
     let lock = NSLock()
     var series: [String: Series] = [:]
     var cachedSortedKeys: [String]?
+    private var cachedHistoryKeys: (frame: UInt64, keys: [String])?
     var frame: UInt64 = 0
     var current: [String: Double] = [:]
     var timestamp = -Double.infinity
@@ -87,40 +114,43 @@ final class MetricsStore {
             let previousLong = samples.longTerm
             let previousExtended = samples.extended
             let detail = samples.history.points(at: timestamp)
-            if extendedCapacity != nextExtendedCap {
-                samples.extended = samples.extended.resized(to: nextExtendedCap, at: timestamp)
-                if extendedCapacity == 0 && nextExtendedCap > 0 {
-                    let seedSource = previousLong.containsPoints(at: timestamp) ? previousLong.points(at: timestamp) : detail
-                    for point in seedSource {
-                        samples.extended.append(point, averagingSince: clearedAt)
+            if let coarse = samples.ensureCoarse(longTermCapacity: nextLongCap, extendedCapacity: nextExtendedCap) {
+                if extendedCapacity != nextExtendedCap {
+                    coarse.extended = previousExtended.resized(to: nextExtendedCap, at: timestamp)
+                    if extendedCapacity == 0 && nextExtendedCap > 0 {
+                        let seedSource = previousLong.containsPoints(at: timestamp) ? previousLong.points(at: timestamp) : detail
+                        for point in seedSource {
+                            coarse.extended.append(point, averagingSince: clearedAt)
+                        }
+                        if previousLong.containsPoints(at: timestamp), let tailCutoff = seedSource.last?.timestamp {
+                            for point in detail where point.timestamp > tailCutoff {
+                                coarse.extended.append(point, averagingSince: clearedAt)
+                            }
+                        }
                     }
-                    if previousLong.containsPoints(at: timestamp), let tailCutoff = seedSource.last?.timestamp {
-                        for point in detail where point.timestamp > tailCutoff {
-                            samples.extended.append(point, averagingSince: clearedAt)
+                }
+                if longTermCapacity != nextLongCap {
+                    coarse.longTerm = previousLong.resized(to: nextLongCap, at: timestamp)
+                    if longTermCapacity == 0 && nextLongCap > 0 {
+                        if previousExtended.containsPoints(at: timestamp) {
+                            coarse.longTerm.seed(from: previousExtended.points(at: timestamp, since: timestamp - Double(longSpan)), before: detail.first, now: timestamp, cutoff: clearedAt)
+                        }
+                        for point in detail {
+                            coarse.longTerm.append(point, averagingSince: clearedAt)
                         }
                     }
                 }
             }
-            if longTermCapacity != nextLongCap {
-                samples.longTerm = samples.longTerm.resized(to: nextLongCap, at: timestamp)
-                if longTermCapacity == 0 && nextLongCap > 0 {
-                    if previousExtended.containsPoints(at: timestamp) {
-                        samples.longTerm.seed(from: previousExtended.points(at: timestamp, since: timestamp - Double(longSpan)), before: detail.first, now: timestamp, cutoff: clearedAt)
-                    }
-                    for point in detail {
-                        samples.longTerm.append(point, averagingSince: clearedAt)
-                    }
-                }
-            }
             if historyCapacity != nextHistoryCap {
-                let coarse = previousLong.containsPoints(at: timestamp) ? previousLong : previousExtended
-                let older = nextHistoryCap > historyCapacity ? coarse.points(at: timestamp, since: timestamp - Double(mediumSpan)) : []
+                let coarseRing = previousLong.containsPoints(at: timestamp) ? previousLong : previousExtended
+                let older = nextHistoryCap > historyCapacity ? coarseRing.points(at: timestamp, since: timestamp - Double(mediumSpan)) : []
                 samples.history = samples.history.resized(to: nextHistoryCap, at: timestamp, older: older, cutoff: clearedAt)
             }
         }
         historyCapacity = nextHistoryCap
         longTermCapacity = nextLongCap
         extendedCapacity = nextExtendedCap
+        cachedHistoryKeys = nil
     }
 
     func menuTrends(keys: [String]) -> [String: [MetricPoint]] {
@@ -165,11 +195,13 @@ final class MetricsStore {
             let point = MetricPoint(timestamp: time, value: value, segment: samples.lineSegment)
             samples.recent.append(point)
             samples.history.append(point, averagingSince: clearedAt)
-            if samples.longTerm.capacity > 0 {
-                samples.longTerm.append(point, averagingSince: clearedAt)
-            }
-            if samples.extended.capacity > 0 {
-                samples.extended.append(point, averagingSince: clearedAt)
+            if let coarse = samples.coarse {
+                if coarse.longTerm.capacity > 0 {
+                    coarse.longTerm.append(point, averagingSince: clearedAt)
+                }
+                if coarse.extended.capacity > 0 {
+                    coarse.extended.append(point, averagingSince: clearedAt)
+                }
             }
         }
     }
@@ -237,8 +269,14 @@ final class MetricsStore {
     }
 
     private func seriesHasPoints(_ s: Series, at now: Double) -> Bool {
-        s.recent.containsPoints(at: now) || s.history.containsPoints(at: now)
-            || s.longTerm.containsPoints(at: now) || s.extended.containsPoints(at: now)
+        if s.recent.containsPoints(at: now) || s.history.containsPoints(at: now) { return true }
+        guard let coarse = s.coarse else { return false }
+        return coarse.longTerm.containsPoints(at: now) || coarse.extended.containsPoints(at: now)
+    }
+
+    func invalidateKeyCaches() {
+        cachedSortedKeys = nil
+        cachedHistoryKeys = nil
     }
 
     func historySnapshot(for requested: String, window: Int) -> HistorySnapshot {
@@ -246,17 +284,24 @@ final class MetricsStore {
         lock.lock()
         defer { lock.unlock() }
         let now = timestamp.isFinite ? timestamp : 0
-        let allKeys: [String]
-        if let cached = cachedSortedKeys {
-            allKeys = cached
+        let keys: [String]
+        if let cached = cachedHistoryKeys, cached.frame == frame {
+            keys = cached.keys
         } else {
-            let sorted = series.keys.sorted()
-            cachedSortedKeys = sorted
-            allKeys = sorted
-        }
-        let keys = allKeys.filter { key in
-            guard let s = series[key] else { return false }
-            return seriesHasPoints(s, at: now)
+            let allKeys: [String]
+            if let cached = cachedSortedKeys {
+                allKeys = cached
+            } else {
+                let sorted = series.keys.sorted()
+                cachedSortedKeys = sorted
+                allKeys = sorted
+            }
+            let active = allKeys.filter { key in
+                guard let s = series[key] else { return false }
+                return seriesHasPoints(s, at: now)
+            }
+            cachedHistoryKeys = (frame, active)
+            keys = active
         }
         let key = keys.contains(requested) ? requested : keys.first ?? requested
         let primary = extractSeries(for: key, window: window, now: now)

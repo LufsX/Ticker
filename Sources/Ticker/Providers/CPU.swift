@@ -31,11 +31,16 @@ struct CPUProvider {
                     let entry = IOIteratorNext(iter)
                     guard entry != 0 else { break }
                     defer { IOObjectRelease(entry) }
-                    guard let idData = IORegistryEntryCreateCFProperty(entry, "cpu-id" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Data,
-                          idData.count >= 4,
-                          let typeData = IORegistryEntryCreateCFProperty(entry, "cluster-type" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Data,
-                          let firstByte = typeData.first else { continue }
-                    let cpuID = idData.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+                    guard let idRef = IORegistryEntryCreateCFProperty(entry, "cpu-id" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+                          CFGetTypeID(idRef) == CFDataGetTypeID(),
+                          CFDataGetLength(unsafeDowncast(idRef, to: CFData.self)) >= 4,
+                          let idPtr = CFDataGetBytePtr(unsafeDowncast(idRef, to: CFData.self)),
+                          let typeRef = IORegistryEntryCreateCFProperty(entry, "cluster-type" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+                          CFGetTypeID(typeRef) == CFDataGetTypeID(),
+                          CFDataGetLength(unsafeDowncast(typeRef, to: CFData.self)) >= 1,
+                          let typePtr = CFDataGetBytePtr(unsafeDowncast(typeRef, to: CFData.self)) else { continue }
+                    let cpuID = UnsafeRawPointer(idPtr).loadUnaligned(as: UInt32.self)
+                    let firstByte = typePtr[0]
                     let idx = Int(cpuID)
                     guard idx >= 0 && idx < n else { continue }
                     if firstByte == UInt8(ascii: "E") { kinds[idx] = 1 }

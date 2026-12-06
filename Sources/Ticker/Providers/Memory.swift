@@ -2,24 +2,39 @@ import Darwin
 import Foundation
 
 struct MemoryProvider {
+    private struct MIB {
+        var oids: (Int32, Int32, Int32, Int32) = (0, 0, 0, 0)
+        var count: u_int = 0
+    }
+
     private static let host = mach_host_self()
     private static let total = Double(ProcessInfo.processInfo.physicalMemory)
     private static let pageSize = Double(vm_page_size)
     private static let swapMIB = resolveMIB("vm.swapusage")
     private static let pressureMIB = resolveMIB("kern.memorystatus_vm_pressure_level")
 
-    private static func resolveMIB(_ name: String) -> [Int32]? {
-        var mib = [Int32](repeating: 0, count: 4)
-        var count = mib.count
-        guard sysctlnametomib(name, &mib, &count) == 0, count > 0 else { return nil }
-        return Array(mib.prefix(count))
+    private static func resolveMIB(_ name: String) -> MIB? {
+        var mib = MIB()
+        var count = 4
+        let rc = withUnsafeMutablePointer(to: &mib.oids) { ptr in
+            ptr.withMemoryRebound(to: Int32.self, capacity: 4) {
+                sysctlnametomib(name, $0, &count)
+            }
+        }
+        guard rc == 0, count > 0, count <= 4 else { return nil }
+        mib.count = u_int(count)
+        return mib
     }
 
-    private static func readSysctl<T>(_ mib: [Int32]?, fallback: String, into value: inout T) -> Bool {
+    private static func readSysctl<T>(_ mib: MIB?, fallback: String, into value: inout T) -> Bool {
         var size = MemoryLayout<T>.size
         return withUnsafeMutablePointer(to: &value) { dst in
-            if var oid = mib {
-                return sysctl(&oid, u_int(oid.count), dst, &size, nil, 0) == 0
+            if var local = mib {
+                return withUnsafeMutablePointer(to: &local.oids) { ptr in
+                    ptr.withMemoryRebound(to: Int32.self, capacity: 4) {
+                        sysctl($0, local.count, dst, &size, nil, 0) == 0
+                    }
+                }
             }
             return sysctlbyname(fallback, dst, &size, nil, 0) == 0
         }

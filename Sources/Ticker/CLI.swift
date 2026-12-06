@@ -6,8 +6,7 @@ import Foundation
 enum CLI {
     nonisolated static let openPanelNotification = Notification.Name("com.ticker.app.cli.open")
 
-    private static let helpText = """
-    Ticker \(AppVersion.current.display) — macOS menu bar system monitor
+    private static let helpBody = """
 
     Usage: Ticker <command> [options]
 
@@ -33,7 +32,7 @@ enum CLI {
 
         switch first {
         case "-h", "--help", "help":
-            print(helpText)
+            print("Ticker \(AppVersion.current.display) — macOS menu bar system monitor" + helpBody)
             return true
         case "-v", "--version", "version":
             print(AppVersion.current.display)
@@ -84,10 +83,13 @@ enum CLI {
     }
 
     @inline(never)
-    private static func mutateConfig(_ mutate: (inout [String: Any]) throws -> Void) {
+    @discardableResult
+    private static func applyConfigAction(_ action: ConfigFile.QuickAction) -> String {
         do {
-            try ConfigFile.updateDocument(mutate)
-        } catch is ConfigFile.Displaced {
+            return try ConfigFile.performQuickAction(action)
+        } catch let d as ConfigFile.Displaced {
+            _ = d
+            return ""
         } catch {
             fputs("error: \(error.localizedDescription)\n", stderr)
             exit(1)
@@ -141,6 +143,16 @@ enum CLI {
     // MARK: - --icons
 
     @inline(never)
+    private static func inspectLibraryIcon(at url: URL) -> (id: String, name: String, isPack: Bool, states: [String], actions: [String]) {
+        let cliID = MenuBarRunner.cliID(forPath: url.lastPathComponent)
+        let manifest = PetPack.loadManifest(in: url)
+        let displayName = manifest?.displayName ?? MenuBarRunner.displayName(forStoredPath: url.lastPathComponent) ?? cliID
+        let states = manifest.map(PetPack.orderedStates(in:)) ?? []
+        let actions = manifest.map(PetPack.orderedAnimations(in:)) ?? []
+        return (cliID, displayName, manifest != nil, states, actions)
+    }
+
+    @inline(never)
     private static func runIcons(_ tail: [String]) {
         _ = L10n.shared.setLanguage(readConfig().language)
         let asJSON = tail.contains("--json")
@@ -159,69 +171,46 @@ enum CLI {
                 fputs("error: icon '\(query)' not found (run `Ticker --icons` to list available icons)\n", stderr)
                 exit(1)
             }
-            let cliID = MenuBarRunner.cliID(forPath: url.lastPathComponent)
-            let manifest = PetPack.loadManifest(in: url)
-            let displayName = manifest?.displayName ?? MenuBarRunner.displayName(forStoredPath: url.lastPathComponent) ?? cliID
-            let states = manifest.map(PetPack.orderedStates(in:)) ?? []
-            let animations = manifest.map(PetPack.orderedAnimations(in:)) ?? []
+            let info = inspectLibraryIcon(at: url)
+            let kind = info.isPack ? "petpack" : "asset"
             if asJSON {
-                printJSON([
-                    "id": cliID,
-                    "name": displayName,
-                    "type": manifest != nil ? "petpack" : "asset",
-                    "states": states,
-                    "actions": animations
-                ])
+                printJSON(["id": info.id, "name": info.name, "type": kind, "states": info.states, "actions": info.actions])
             } else {
-                print("\(cliID)\t[\(manifest != nil ? "petpack" : "asset")]\t\(displayName)")
-                if !states.isEmpty { print("states:  \(states.joined(separator: ", "))") }
-                if !animations.isEmpty { print("actions: \(animations.joined(separator: ", "))") }
+                print("\(info.id)\t[\(kind)]\t\(info.name)")
+                if !info.states.isEmpty { print("states:  \(info.states.joined(separator: ", "))") }
+                if !info.actions.isEmpty { print("actions: \(info.actions.joined(separator: ", "))") }
             }
             return
         }
 
-        let builtins: [[String: Any]] = RunnerStyle.allCases
-            .filter { $0 != .custom }
-            .map { ["id": $0.rawValue, "name": $0.title, "type": "builtin"] }
-
-        var libraryEntries: [[String: Any]] = []
-        for url in MenuBarRunner.sortedRunnerURLs() {
-            let cliID = MenuBarRunner.cliID(forPath: url.lastPathComponent)
-            let manifest = PetPack.loadManifest(in: url)
-            let displayName = manifest?.displayName ?? MenuBarRunner.displayName(forStoredPath: url.lastPathComponent) ?? cliID
-            let actions = manifest.map(PetPack.orderedAnimations(in:)) ?? []
-            libraryEntries.append([
-                "id": cliID,
-                "name": displayName,
-                "type": manifest != nil ? "petpack" : "asset",
-                "actions": actions
-            ])
-        }
+        let builtinStyles = RunnerStyle.allCases.filter { $0 != .custom }
+        let libraryItems = MenuBarRunner.sortedRunnerURLs().map(inspectLibraryIcon)
 
         if asJSON {
-            printJSON(["builtin": builtins, "library": libraryEntries])
+            printJSON([
+                "builtin": builtinStyles.map { ["id": $0.rawValue, "name": $0.title, "type": "builtin"] },
+                "library": libraryItems.map { [
+                    "id": $0.id, "name": $0.name, "type": $0.isPack ? "petpack" : "asset", "actions": $0.actions
+                ] as [String: Any] }
+            ])
             return
         }
 
         print("Built-in:")
-        for b in builtins {
-            print("  \(b["id"] as? String ?? "")\t\(b["name"] as? String ?? "")")
+        for b in builtinStyles {
+            print("  \(b.rawValue)\t\(b.title)")
         }
         print("\nLibrary:")
-        if libraryEntries.isEmpty {
+        if libraryItems.isEmpty {
             print("  (empty)")
         } else {
-            for item in libraryEntries {
-                let id = item["id"] as? String ?? ""
-                let name = item["name"] as? String ?? ""
-                let type = item["type"] as? String ?? "asset"
-                let actions = item["actions"] as? [String] ?? []
-                if type == "petpack" {
-                    let preview = actions.prefix(6).joined(separator: ", ")
-                    let suffix = actions.count > 6 ? ", ..." : ""
-                    print("  \(id)\t[petpack · \(actions.count)]\t\(name)\t(\(preview)\(suffix))")
+            for item in libraryItems {
+                if item.isPack {
+                    let preview = item.actions.prefix(6).joined(separator: ", ")
+                    let suffix = item.actions.count > 6 ? ", ..." : ""
+                    print("  \(item.id)\t[petpack · \(item.actions.count)]\t\(item.name)\t(\(preview)\(suffix))")
                 } else {
-                    print("  \(id)\t[asset]\t\(name)")
+                    print("  \(item.id)\t[asset]\t\(item.name)")
                 }
             }
         }
@@ -236,9 +225,9 @@ enum CLI {
             print(current.isEmpty ? "auto" : current)
             return
         }
-        var applied = "auto"
-        mutateConfig { applied = ConfigFile.mutateRunnerActiveState(rawArg, in: &$0) }
-        print(applied)
+        let applied = applyConfigAction(.runnerActiveState(rawArg))
+        let resolved = rawArg.trimmingCharacters(in: .whitespacesAndNewlines)
+        print(applied.isEmpty ? ((resolved.isEmpty || resolved.lowercased() == "auto") ? "auto" : resolved) : applied)
     }
 
     @inline(never)
@@ -256,9 +245,8 @@ enum CLI {
             fputs("Usage: Ticker --runner [on|off|toggle]\n", stderr)
             exit(2)
         }
-        var nextValue = false
-        mutateConfig { nextValue = ConfigFile.mutateRunnerEnabled(target, in: &$0) }
-        print(nextValue ? "on" : "off")
+        let res = applyConfigAction(.runnerEnabled(target))
+        print(res.isEmpty ? (readConfig().menubar.runner.enabled ? "on" : "off") : res)
     }
 
     @inline(never)
@@ -292,7 +280,7 @@ enum CLI {
         }
 
         if let saved = savedList.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-            mutateConfig { try ConfigFile.applySavedMenuPreset(saved, in: &$0) }
+            applyConfigAction(.savedPreset(saved))
             print(saved.name)
             return
         }
@@ -300,7 +288,7 @@ enum CLI {
         if let builtin = MenuBarPreset.allCases.first(where: {
             $0.rawValue.caseInsensitiveCompare(name) == .orderedSame || $0.title == name
         }) {
-            mutateConfig { try ConfigFile.applyBuiltinMenuPreset(builtin, in: &$0) }
+            applyConfigAction(.builtinPreset(builtin))
             print(builtin.rawValue)
             return
         }
@@ -319,7 +307,7 @@ enum CLI {
             fputs("Usage: Ticker --theme [system|light|dark]\n", stderr)
             exit(2)
         }
-        mutateConfig { $0["theme"] = next }
+        applyConfigAction(.theme(next))
         print(next)
     }
 

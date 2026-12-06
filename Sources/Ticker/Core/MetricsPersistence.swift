@@ -38,15 +38,17 @@ extension MetricsStore {
                 appendLE(length, to: &chunk)
                 chunk.append(contentsOf: key.utf8)
                 var hasAnyPoints = false
-                for ring in rings {
-                    let indices = ring.pointIndices(at: monotonicNow, since: clearedAt)
-                    if !indices.isEmpty { hasAnyPoints = true }
-                    encodeTier(ring, indices: indices, timeDelta: wallNow - monotonicNow, to: &chunk)
+                let indices = rings.map { $0.pointIndices(at: monotonicNow, since: clearedAt) }
+                for range in indices where !range.isEmpty { hasAnyPoints = true }
+                guard hasAnyPoints else { continue }
+                let fineBase = [rings[0].firstSegment(in: indices[0]), rings[1].firstSegment(in: indices[1])].compactMap { $0 }.min()
+                let coarseBase = [rings[2].firstSegment(in: indices[2]), rings[3].firstSegment(in: indices[3])].compactMap { $0 }.min()
+                for i in 0..<rings.count {
+                    let base = i < 2 ? fineBase : coarseBase
+                    encodeTier(rings[i], indices: indices[i], baseOverride: base, timeDelta: wallNow - monotonicNow, to: &chunk)
                 }
-                if hasAnyPoints {
-                    try file.write(contentsOf: chunk)
-                    count += 1
-                }
+                try file.write(contentsOf: chunk)
+                count += 1
             }
             try file.seek(toOffset: UInt64(header.count - 4))
             var encodedCount = Data()
@@ -115,22 +117,24 @@ extension MetricsStore {
                 samples.history.reserveExact(medium.count + seedHistoryCount)
                 samples.history.seed(from: historySeed, before: medium.first, now: monotonicNow)
                 for p in medium { samples.history.append(p) }
-                if longTermCapacity > 0 {
-                    let longSource = long.isEmpty ? medium : long
-                    samples.longTerm.reserveExact(longSource.count + min(32, extended.count))
-                    if !extended.isEmpty {
-                        samples.longTerm.seed(from: extended, before: long.first ?? medium.first, now: monotonicNow)
+                if let coarse = samples.coarse {
+                    if longTermCapacity > 0 {
+                        let longSource = long.isEmpty ? medium : long
+                        coarse.longTerm.reserveExact(longSource.count + min(32, extended.count))
+                        if !extended.isEmpty {
+                            coarse.longTerm.seed(from: extended, before: long.first ?? medium.first, now: monotonicNow)
+                        }
+                        for p in longSource { coarse.longTerm.append(p) }
                     }
-                    for p in longSource { samples.longTerm.append(p) }
-                }
-                if extendedCapacity > 0 {
-                    if !extended.isEmpty {
-                        samples.extended.reserveExact(extended.count)
-                        for p in extended { samples.extended.append(p) }
-                    } else {
-                        let fallback = long.isEmpty ? medium : long
-                        samples.extended.reserveExact(min(extendedCapacity, max(8, fallback.count / 12 + 1)))
-                        for p in fallback { samples.extended.append(p) }
+                    if extendedCapacity > 0 {
+                        if !extended.isEmpty {
+                            coarse.extended.reserveExact(extended.count)
+                            for p in extended { coarse.extended.append(p) }
+                        } else {
+                            let fallback = long.isEmpty ? medium : long
+                            coarse.extended.reserveExact(min(extendedCapacity, max(8, fallback.count / 12 + 1)))
+                            for p in fallback { coarse.extended.append(p) }
+                        }
                     }
                 }
                 samples.lineSegment = max(recent.last?.segment ?? 0, medium.last?.segment ?? 0, long.last?.segment ?? 0, extended.last?.segment ?? 0) + 1
@@ -138,7 +142,7 @@ extension MetricsStore {
             }
             guard cursor == buf.count, !restored.isEmpty else { return false }
             series = restored
-            cachedSortedKeys = nil
+            invalidateKeyCaches()
             timestamp = monotonicNow
             malloc_zone_pressure_relief(nil, 0)
             return true
@@ -149,7 +153,10 @@ extension MetricsStore {
     func clearDiskHistory(at now: Double) throws {
         do { try FileManager.default.removeItem(at: Self.historyURL) }
         catch let error as CocoaError where error.code == .fileNoSuchFile { }
-        clearedAt = now
+        lock.withLock {
+            clearedAt = now
+            invalidateKeyCaches()
+        }
     }
 
     static func diskHistorySizeBytes() -> Int64? {
@@ -158,10 +165,10 @@ extension MetricsStore {
         return size.int64Value
     }
 
-    private func encodeTier(_ ring: MetricRing, indices: Range<Int>, timeDelta: Double, to data: inout Data) {
+    private func encodeTier(_ ring: MetricRing, indices: Range<Int>, baseOverride: Int?, timeDelta: Double, to data: inout Data) {
         appendLE(UInt32(indices.count), to: &data)
         guard !indices.isEmpty else { return }
-        let (segmentBase, hasSegments, hasBounds) = ring.persistenceLayout(in: indices)
+        let (segmentBase, hasSegments, hasBounds) = ring.persistenceLayout(in: indices, baseOverride: baseOverride)
         let flags: UInt8 = (hasSegments ? 1 : 0) | (hasBounds ? 2 : 0)
         data.append(flags)
 
@@ -222,6 +229,7 @@ extension MetricsStore {
 
         var result: [MetricPoint] = []
         guard maxAge.isFinite else { return [] }
+        result.reserveCapacity(count)
         for i in 0..<count {
             let pOff = pairBase + i * 16
             let tBits = UInt64(littleEndian: buf.loadUnaligned(fromByteOffset: pOff, as: UInt64.self))

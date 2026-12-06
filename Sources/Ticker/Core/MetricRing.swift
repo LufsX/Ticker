@@ -210,16 +210,32 @@ struct MetricRing {
         return MetricPoint(timestamp: ts, value: val, min: Double(b.low), max: Double(b.high), segment: seg)
     }
 
-    func persistenceLayout(in indices: Range<Int>) -> (segmentBase: Int, segments: Bool, bounds: Bool) {
+    private static let empty = MetricRing(capacity: 0, seconds: 1)
+    static var emptyLongTerm: MetricRing { MetricRing(capacity: 0, seconds: Double(HistoryWindows.longTermBucketSeconds)) }
+    static var emptyExtended: MetricRing { MetricRing(capacity: 0, seconds: Double(HistoryWindows.extendedBucketSeconds)) }
+
+    func firstSegment(in indices: Range<Int>) -> Int? {
+        guard !indices.isEmpty else { return nil }
         let first = slotIndex(for: indices.lowerBound)
-        let segmentBase = segments.isEmpty ? uniformSegment : segments[first]
-        let hasSegments = !segments.isEmpty && indices.contains { segments[slotIndex(for: $0)] != segmentBase }
+        return Int(segments.isEmpty ? uniformSegment : segments[first])
+    }
+
+    func persistenceLayout(in indices: Range<Int>, baseOverride: Int? = nil) -> (segmentBase: Int, segments: Bool, bounds: Bool) {
+        let first = slotIndex(for: indices.lowerBound)
+        let ownFirst = Int(segments.isEmpty ? uniformSegment : segments[first])
+        let segmentBase = baseOverride ?? ownFirst
+        let hasSegments: Bool
+        if segments.isEmpty {
+            hasSegments = ownFirst != segmentBase
+        } else {
+            hasSegments = indices.contains { Int(segments[slotIndex(for: $0)]) != segmentBase }
+        }
         let hasBounds = !bounds.isEmpty && indices.contains {
             let index = slotIndex(for: $0)
             let value = slots[index].value
             return bounds[index].low != value || bounds[index].high != value
         }
-        return (Int(segmentBase), hasSegments, hasBounds)
+        return (segmentBase, hasSegments, hasBounds)
     }
 
     @inline(__always)

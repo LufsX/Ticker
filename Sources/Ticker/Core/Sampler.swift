@@ -19,11 +19,11 @@ final class MetricProviders {
         hardware.invalidateStorage()
     }
 
-    func sample(at now: Double, cadence: Double = 1, fastPower: Bool = true, fastThermal: Bool = true) -> [String: Double] {
+    func sample(at now: Double, cadence: Double = 1, fastPower: Bool = true, fastThermal: Bool = true, fastBatteryTemp: Bool = false) -> [String: Double] {
         var values = [String: Double](minimumCapacity: lastCount)
         cpu.sample(into: &values)
         memory.sample(into: &values)
-        hardware.sample(into: &values, at: now, cadence: cadence, fastPower: fastPower, fastThermal: fastThermal)
+        hardware.sample(into: &values, at: now, cadence: cadence, fastPower: fastPower, fastThermal: fastThermal, fastBatteryTemp: fastBatteryTemp)
         network.sample(into: &values)
         lastCount = values.count
         return values
@@ -120,6 +120,11 @@ final class Sampler {
     private var trendKeys: [String] = []
     private var configNeedsFastPower = false
     private var configNeedsFastThermal = false
+    private var configNeedsFastBatteryTemp = false
+    private var lastConfigCheck = -Double.infinity
+    private var lastMenuUpdate = -Double.infinity
+    private var lastMenuIdle: Bool?
+    private var lastMenuRunner: ResolvedRunner?
     private var runnerConfig = Config.Menu.Runner()
     private var runnerStateEvaluator = RunnerStateEvaluator()
     private var resolvedRunner = ResolvedRunner.base(from: Config.Menu.Runner())
@@ -327,7 +332,7 @@ final class Sampler {
         DispatchQueue.main.async { self.onProcesses?(rows, forced) }
     }
     var onConfig: ((Config, String?) -> Void)?
-    var onSample: (([String:Double], [String:[MetricPoint]], Bool, ResolvedRunner?, PanelSnapshot?, HistorySnapshot?) -> Void)?
+    var onSample: (([String:Double], [String:[MetricPoint]], Bool, ResolvedRunner?, Bool, PanelSnapshot?, HistorySnapshot?) -> Void)?
     var onDashboardSample: ((PanelSnapshot?, HistorySnapshot?) -> Void)?
     var onAlert: ((AlertEvent) -> Void)?
 
@@ -413,11 +418,13 @@ final class Sampler {
             if persistHistory && hasUnsavedHistory {
                 saveHistory(at: monotonicNow())
             }
+            providers.reset()
             timer.schedule(deadline: .distantFuture)
         } else {
             providers.reset()
             processScanner.reset()
             lastProcessScan = -.infinity
+            lastMenuUpdate = -.infinity
             interval = 0
             lastTick = -.infinity
             segment += 1
@@ -428,6 +435,8 @@ final class Sampler {
     }
     private func publishConfig() {
         let config = file.config, issue = file.issue
+        lastConfigCheck = monotonicNow()
+        lastMenuUpdate = -.infinity
         let wasPersisting = persistHistory
         persistHistory = config.panel.persistHistory
         if persistHistory && !wasPersisting {
@@ -445,18 +454,19 @@ final class Sampler {
             runnerPausedByThreshold = false
         }
         runnerFrame %= max(1, runnerTiming.count)
-        trendKeys = Array(Set(config.menubar.items.compactMap { item in
-            item.resolvedGraph == .sparkline || item.displayTemplate.contains("{min}") || item.displayTemplate.contains("{max}") ? item.metric : nil
-        }))
+        trendKeys = Self.extractMenuTrendKeys(from: config.menubar.items)
         var needsPower = false
         var needsThermal = false
+        var needsBatteryTemp = false
         let inspectKey: (String?) -> Void = { key in
             guard let key else { return }
             if key == "battery.watt" || key == "battery.systemLoad"
                 || key.hasPrefix("battery.input") {
                 needsPower = true
             }
-            if key == "battery.temp" || key.hasPrefix("temp.") || key.hasPrefix("fan.") {
+            if key == "battery.temp" {
+                needsBatteryTemp = true
+            } else if key.hasPrefix("temp.") || key.hasPrefix("fan.") {
                 needsThermal = true
             }
         }
@@ -471,8 +481,19 @@ final class Sampler {
         }
         configNeedsFastPower = needsPower
         configNeedsFastThermal = needsThermal
+        configNeedsFastBatteryTemp = needsBatteryTemp
         store.configureHistory(windows: config.panel.curveWindow)
         DispatchQueue.main.async { self.onConfig?(config, issue) }
+    }
+
+    static func extractMenuTrendKeys(from items: [Config.Menu.Item]) -> [String] {
+        var result: [String] = []
+        for item in items {
+            if item.resolvedGraph == .sparkline || item.displayTemplate.contains("{min}") || item.displayTemplate.contains("{max}") {
+                if !result.contains(item.metric) { result.append(item.metric) }
+            }
+        }
+        return result
     }
     private var runnerActive: Bool {
         runnerConfig.enabled && runnerTiming.count > 1 && !runnerPausedByThreshold && !isScreenInactive && !(file.config.menubar.hideWhenIdle && idle)
@@ -497,10 +518,11 @@ final class Sampler {
             sample()
             if effectivelyPaused { return }
         }
-        if portsScanActive, uptime >= lastScan + scanInterval(at: uptime) - 0.005 {
+        let scanSlack = sampleDue ? Self.processCoalescingWindow : 0.005
+        if portsScanActive, uptime >= lastScan + scanInterval(at: uptime) - scanSlack {
             scanPorts(now: uptime)
         }
-        if processesScanActive, uptime >= nextProcessScan - 0.005 {
+        if processesScanActive, uptime >= nextProcessScan - scanSlack {
             scanProcesses(now: uptime)
         }
         if runnerActive, uptime >= lastRunnerStep + runnerStepInterval - 0.004 {
@@ -528,12 +550,15 @@ final class Sampler {
     }
 
     private func sample() {
-        if file.reload() {
-            publishConfig()
-            syncPauseState()
-            if effectivelyPaused { return }
-        }
         let now = monotonicNow()
+        if now - lastConfigCheck >= 2.0 {
+            lastConfigCheck = now
+            if file.reload() {
+                publishConfig()
+                syncPauseState()
+                if effectivelyPaused { return }
+            }
+        }
         if now - lastPowerCheck >= (hasPowerNotification ? 60 : 5) {
             refreshPowerSource(now: now)
             if shouldPause() {
@@ -541,15 +566,19 @@ final class Sampler {
                 return
             }
         }
-        let fastPower = panelOpen || settingsOpen || dashboard.overview || dashboard.settingsVisible
+        let fastPower = panelOpen || dashboard.overview
             || (historyOpen && historyMetric.hasPrefix("battery."))
             || (dashboard.history && dashboard.historyMetric.hasPrefix("battery."))
             || configNeedsFastPower
-        let fastThermal = panelOpen || settingsOpen || dashboard.overview || dashboard.settingsVisible
-            || (historyOpen && (historyMetric == "battery.temp" || historyMetric.hasPrefix("temp.") || historyMetric.hasPrefix("fan.")))
-            || (dashboard.history && (dashboard.historyMetric == "battery.temp" || dashboard.historyMetric.hasPrefix("temp.") || dashboard.historyMetric.hasPrefix("fan.")))
+        let fastThermal = panelOpen || dashboard.overview
+            || (historyOpen && (historyMetric.hasPrefix("temp.") || historyMetric.hasPrefix("fan.")))
+            || (dashboard.history && (dashboard.historyMetric.hasPrefix("temp.") || dashboard.historyMetric.hasPrefix("fan.")))
             || configNeedsFastThermal
-        let values = providers.sample(at: now, cadence: interval, fastPower: fastPower, fastThermal: fastThermal)
+        let fastBatteryTemp = panelOpen || dashboard.overview
+            || (historyOpen && historyMetric == "battery.temp")
+            || (dashboard.history && dashboard.historyMetric == "battery.temp")
+            || configNeedsFastBatteryTemp
+        let values = providers.sample(at: now, cadence: interval, fastPower: fastPower, fastThermal: fastThermal, fastBatteryTemp: fastBatteryTemp)
         let screenInactive = isScreenInactive
         store.record(values, at: now, segment: segment)
         if persistHistory {
@@ -598,10 +627,20 @@ final class Sampler {
         let dashHistory = dashboard.history
             ? store.historySnapshot(for: dashboard.historyMetric, window: dashboard.historyWindow)
             : nil
-        let trends = store.menuTrends(keys: trendKeys), isIdle = idle
+        let isIdle = idle
         let activeRunner: ResolvedRunner? = runnerConfig.enabled ? resolvedRunner : nil
+        let sampling = file.config.sampling
+        let menuCadence = min(1.0, max(0.25, isIdle ? sampling.idle : onBattery ? sampling.onBattery : sampling.active))
+        let menuDue = (now - lastMenuUpdate >= menuCadence - 0.05) || lastMenuIdle != isIdle || lastMenuRunner != activeRunner
+        if menuDue {
+            lastMenuUpdate = now
+            lastMenuIdle = isIdle
+            lastMenuRunner = activeRunner
+        }
+        let previewVisible = settingsOpen || dashboard.settingsVisible
+        let trends = (menuDue || previewVisible) ? store.menuTrends(keys: trendKeys) : [:]
         DispatchQueue.main.async {
-            self.onSample?(values, trends, isIdle, activeRunner, snapshot, history)
+            self.onSample?(values, trends, isIdle, activeRunner, menuDue, snapshot, history)
             if dashSnapshot != nil || dashHistory != nil {
                 self.onDashboardSample?(dashSnapshot, dashHistory)
             }
@@ -614,7 +653,12 @@ final class Sampler {
         let now = ProcessInfo.processInfo.systemUptime
         let sampleDeadline = lastTick + interval
         var earliest = sampleDeadline
-        if portsScanActive { earliest = min(earliest, lastScan + scanInterval(at: now)) }
+        if portsScanActive {
+            let portsDeadline = lastScan + scanInterval(at: now)
+            if portsDeadline + Self.processCoalescingWindow < sampleDeadline {
+                earliest = min(earliest, portsDeadline)
+            }
+        }
         // Let a nearby hardware tick service a due process scan on the same wakeup.
         if processesScanActive, nextProcessScan + Self.processCoalescingWindow < sampleDeadline {
             earliest = min(earliest, nextProcessScan)
@@ -638,7 +682,8 @@ final class Sampler {
             preferred = max(sampling.idle, onBattery ? sampling.onBattery : sampling.active)
         } else {
             idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!) >= 60
-            let anyLivePanel = panelOpen || historyOpen || portsOpen || dashboard.isOpen
+            let dashTelemetryOpen = dashboard.overview || dashboard.history || dashboard.ports || dashboard.processes
+            let anyLivePanel = panelOpen || historyOpen || portsOpen || dashTelemetryOpen
             preferred = anyLivePanel ? sampling.panelOpen : idle ? sampling.idle : onBattery ? sampling.onBattery : sampling.active
         }
         interval = min(60, max(0.25, preferred))

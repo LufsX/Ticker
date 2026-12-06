@@ -61,6 +61,9 @@ func ticker_ports_scan(_ pid: Int32, _ callback: TickerPortCallback?, _ context:
 @_extern(c, "ticker_processes_scan")
 func ticker_processes_scan(_ callback: TickerProcessCallback?, _ context: UnsafeMutableRawPointer?) -> Int32
 
+@_extern(c, "ticker_process_footprint")
+func ticker_process_footprint(_ pid: Int32) -> UInt64
+
 @_extern(c, "ticker_process_path")
 func ticker_process_path(_ pid: Int32, _ start: UInt64, _ buffer: UnsafeMutablePointer<CChar>?, _ size: Int) -> Int32
 

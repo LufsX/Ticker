@@ -13,6 +13,7 @@ final class HardwareProvider {
     private var sensors: [String: Double] = [:], disks: [String: Double] = [:]
     private static let emptyPower = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
     private var power = emptyPower
+    private var smcMask: UInt8 = 0
 
     deinit {
         ticker_report_destroy(report)
@@ -28,13 +29,15 @@ final class HardwareProvider {
     func invalidateStorage() {
         lastStorage = -.infinity
         lastPower = -.infinity
+        storage.invalidateAdapterCache()
     }
     func sample(
         into values: inout [String: Double],
         at now: Double,
         cadence: Double = 1,
         fastPower: Bool = true,
-        fastThermal: Bool = true
+        fastThermal: Bool = true,
+        fastBatteryTemp: Bool = false
     ) {
         var r = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
         withUnsafeMutablePointer(to: &r) {
@@ -70,23 +73,25 @@ final class HardwareProvider {
                 if t.7.isFinite { sensors["fan.target"] = t.7 }
             }
         }
-        if now - lastStorage >= 5 * max(1, cadence) - 0.1 {
+        let storageDue = now - lastStorage >= 5 * max(1, cadence) - 0.1
+        if storageDue {
             lastStorage = now
-            storage.sample(into: &disks)
+            storage.sample(into: &disks, smcMask: smcMask)
         }
         for (k, v) in sensors { values[k] = v }
         for (k, v) in disks { values[k] = v }
         // AppleSmartBattery's IORegistry telemetry updates only ~every 30s; overlay live
-        // AppleSMC readings with a minimal key mask (3 keys on battery, +3 on AC, temp on thermal cadence).
+        // AppleSMC readings with a minimal key mask (3 keys on battery, +3 on AC, temp on demand/slow cadence).
         if storage.hasBattery {
             let powerDue = fastPower || (now - lastPower >= 3 * max(1, cadence) - 0.1)
             let external = (disks["battery.state"] ?? 0) > 0
+            let tempDue = (fastBatteryTemp ? thermalDue : storageDue) || lastPower == -.infinity
             var flags: UInt32 = 0
             if powerDue {
                 flags |= Self.powerFlagCore
                 if external { flags |= Self.powerFlagInput }
             }
-            if thermalDue || lastPower == -.infinity {
+            if tempDue {
                 flags |= Self.powerFlagTemp
             }
             if flags != 0 {
@@ -101,6 +106,16 @@ final class HardwareProvider {
                     power.5 = temp
                 }
                 if flags & Self.powerFlagTemp != 0 { power.5 = p.5 }
+                var mask: UInt8 = 0
+                if power.0.isFinite { mask |= StoragePowerProvider.smcLoadBit }
+                if power.1.isFinite { mask |= StoragePowerProvider.smcWattBit }
+                if external {
+                    if power.2.isFinite { mask |= StoragePowerProvider.smcInputPowerBit }
+                    if power.3.isFinite, power.3 >= 1 { mask |= StoragePowerProvider.smcInputVoltageBit }
+                    if power.4.isFinite { mask |= StoragePowerProvider.smcInputCurrentBit }
+                }
+                if power.5.isFinite { mask |= StoragePowerProvider.smcTempBit }
+                smcMask = mask
             }
             if power.0.isFinite { values["battery.systemLoad"] = power.0 }
             if power.1.isFinite { values["battery.watt"] = power.1 }

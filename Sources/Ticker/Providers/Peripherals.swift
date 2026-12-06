@@ -35,12 +35,16 @@ final class OverviewThermalScanner {
             ticker_thermal_scan_close(handle)
             self.handle = nil
         }
-        return readings
-            .map { ThermalSensorReading(name: $0.key, celsius: $0.value) }
-            .sorted { lhs, rhs in
-                if abs(lhs.celsius - rhs.celsius) >= 0.05 { return lhs.celsius > rhs.celsius }
-                return lhs.name < rhs.name
-            }
+        var result: [ThermalSensorReading] = []
+        result.reserveCapacity(readings.count)
+        for (name, celsius) in readings {
+            result.append(ThermalSensorReading(name: name, celsius: celsius))
+        }
+        tickerInsertionSort(&result) { lhs, rhs in
+            if abs(lhs.celsius - rhs.celsius) >= 0.05 { return lhs.celsius > rhs.celsius }
+            return lhs.name < rhs.name
+        }
+        return result
     }
 }
 
@@ -121,7 +125,8 @@ enum OverviewExtras {
                 isInternal: rv.volumeIsInternal ?? false
             ))
         }
-        return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        tickerInsertionSort(&result) { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return result
     }
 
     private static let bluetoothHandle: UnsafeMutableRawPointer? = {
@@ -258,6 +263,8 @@ enum OverviewExtras {
             }
         }
 
-        return byKey.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        var result = Array(byKey.values)
+        tickerInsertionSort(&result) { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return result
     }
 }

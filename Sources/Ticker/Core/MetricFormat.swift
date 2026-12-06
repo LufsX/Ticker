@@ -64,24 +64,28 @@ enum MetricFormat {
     battery.state\tBAT ST\t供电状态\t0
     """
 
-    private static let parsedCatalog: (labels: [String: (caption: String, name: String)], samples: [String: Double]) = {
+    static let labels: [String: (caption: String, name: String)] = {
         var lbls: [String: (caption: String, name: String)] = [:]
-        var smps: [String: Double] = [:]
-        lbls.reserveCapacity(56)
-        smps.reserveCapacity(56)
+        lbls.reserveCapacity(64)
         for line in rawCatalog.split(separator: "\n") {
             let cols = line.split(separator: "\t")
-            guard cols.count == 4 else { continue }
-            let k = String(cols[0])
-            lbls[k] = (String(cols[1]), String(cols[2]))
-            if let v = Double(cols[3]) { smps[k] = v }
+            guard cols.count >= 3 else { continue }
+            lbls[String(cols[0])] = (String(cols[1]), String(cols[2]))
         }
-        return (lbls, smps)
+        return lbls
     }()
 
-    // The menu caption and the settings label describe the same selectable metric.
-    static var labels: [String: (caption: String, name: String)] { parsedCatalog.labels }
-    static var previewSamples: [String: Double] { parsedCatalog.samples }
+    // Parsed lazily only when Settings preview needs synthetic values.
+    static var previewSamples: [String: Double] {
+        var smps: [String: Double] = [:]
+        smps.reserveCapacity(64)
+        for line in rawCatalog.split(separator: "\n") {
+            let cols = line.split(separator: "\t")
+            guard cols.count == 4, let v = Double(cols[3]) else { continue }
+            smps[String(cols[0])] = v
+        }
+        return smps
+    }
     static func label(_ key: String) -> (caption: String, name: String) {
         if let label = labels[key] { return (label.caption, L10n.string(label.name)) }
         if key.hasPrefix("cpu.core.") {
@@ -138,16 +142,22 @@ enum MetricFormat {
         case "battery.temp":
             unit = "°C"; digits = wholeDegrees ? 0 : 1
         case "net.up", "net.down":
-            let units = ["K/s", "M/s", "G/s", "T/s", "P/s", "E/s"]
             var divisor = 1000.0
             var index = 0
             let magnitude = abs(rateScaleValue ?? value)
-            while magnitude >= 999.5 * divisor, index < units.count - 1 {
+            while magnitude >= 999.5 * divisor, index < 5 {
                 divisor *= 1000
                 index += 1
             }
             number /= divisor
-            unit = units[index]
+            switch index {
+            case 0: unit = "K/s"
+            case 1: unit = "M/s"
+            case 2: unit = "G/s"
+            case 3: unit = "T/s"
+            case 4: unit = "P/s"
+            default: unit = "E/s"
+            }
             digits = abs(value) < 99.95 * divisor ? 1 : 0
         case "power.total", "battery.watt", "battery.inputPower", "battery.systemLoad", "cpu.power", "gpu.power", "ane.power":
             let native = (key == "power.total" || key == "battery.watt" || key == "battery.inputPower" || key == "battery.systemLoad") ? "W" : "mW"
@@ -171,11 +181,21 @@ enum MetricFormat {
             if unit == "GHz" { number /= 1000; digits = 2 }
         case let id where id.hasPrefix("fan."): unit = "RPM"
         default:
-            let rate = ["disk.io", "disk.read", "disk.write"].contains(key)
-            let units = ["B", "KB", "MB", "GB", "TB"]
+            let rate = key == "disk.io" || key == "disk.read" || key == "disk.write"
             var i = 0
-            while abs(number) >= 1000, i + 1 < units.count { number /= 1000; i += 1 }
-            unit = units[i] + (rate ? "/s" : "")
+            while abs(number) >= 1000, i < 4 { number /= 1000; i += 1 }
+            switch (i, rate) {
+            case (0, false): unit = "B"
+            case (1, false): unit = "KB"
+            case (2, false): unit = "MB"
+            case (3, false): unit = "GB"
+            case (_, false): unit = "TB"
+            case (0, true): unit = "B/s"
+            case (1, true): unit = "KB/s"
+            case (2, true): unit = "MB/s"
+            case (3, true): unit = "GB/s"
+            case (_, true): unit = "TB/s"
+            }
             digits = i > 0 ? 1 : 0
         }
         let factor = digits == 0 ? 1 : digits == 1 ? 10 : 100

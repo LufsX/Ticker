@@ -3,6 +3,12 @@ import Foundation
 import IOKit
 
 struct StoragePowerProvider {
+    static let smcLoadBit: UInt8 = 1 << 0
+    static let smcWattBit: UInt8 = 1 << 1
+    static let smcInputPowerBit: UInt8 = 1 << 2
+    static let smcInputVoltageBit: UInt8 = 1 << 3
+    static let smcInputCurrentBit: UInt8 = 1 << 4
+    static let smcTempBit: UInt8 = 1 << 5
     private static let kCurrentCapacity: CFString = "CurrentCapacity" as CFString
     private static let kMaxCapacity: CFString = "MaxCapacity" as CFString
     private static let kVoltage: CFString = "Voltage" as CFString
@@ -77,6 +83,9 @@ struct StoragePowerProvider {
     private var cachedDesignCap: Double?
     private var cachedMaxCap: Double?
     private var cachedCycles: Double?
+    private var cachedAdapterWatts: Double?
+    private var cachedAdapterVoltage: Double?
+    private var lastExternalConnected: Bool?
 
     init() {}
 
@@ -87,7 +96,13 @@ struct StoragePowerProvider {
         lastSample = nil
     }
 
-    mutating func sample(into values: inout [String: Double]) {
+    mutating func invalidateAdapterCache() {
+        cachedAdapterWatts = nil
+        cachedAdapterVoltage = nil
+        lastExternalConnected = nil
+    }
+
+    mutating func sample(into values: inout [String: Double], smcMask: UInt8 = 0) {
         values.removeAll(keepingCapacity: true)
         let now = ProcessInfo.processInfo.systemUptime
         let refreshSlowMetrics: Bool
@@ -138,7 +153,8 @@ struct StoragePowerProvider {
                let maximum = number(Self.kMaxCapacity)?.doubleValue, maximum > 0, (0...maximum).contains(capacity) {
                 values["battery.pct"] = 100 * capacity / maximum
             }
-            if let millivolts = number(Self.kVoltage)?.doubleValue, millivolts > 0,
+            if (smcMask & Self.smcWattBit) == 0,
+               let millivolts = number(Self.kVoltage)?.doubleValue, millivolts > 0,
                let milliamps = (number(Self.kAmperage) ?? number(Self.kInstantAmperage))?.int32Value {
                 // Signed mA, including drivers that expose a negative value as unsigned bits.
                 values["battery.watt"] = millivolts * Double(milliamps) / 1_000_000
@@ -162,41 +178,62 @@ struct StoragePowerProvider {
             if let cycles = cachedCycles {
                 values["battery.cycles"] = cycles
             }
-            if let rawTemp = number(Self.kTemperature)?.doubleValue {
+            if (smcMask & Self.smcTempBit) == 0,
+               let rawTemp = number(Self.kTemperature)?.doubleValue {
                 let celsius = rawTemp / 100.0
                 if (0...100).contains(celsius) { values["battery.temp"] = celsius }
             }
             let isCharging = number(Self.kIsCharging)?.boolValue ?? false
             let external = number(Self.kExternalConnected)?.boolValue ?? false
             values["battery.state"] = isCharging ? 1 : (external ? 2 : 0)
-            let adapter = external
-                ? (IORegistryEntryCreateCFProperty(services.battery, Self.kAdapterDetails, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary)
-                : nil
-            if let adapter, let watts = (adapter["Watts"] as? NSNumber)?.doubleValue, watts > 0 {
+            if external != lastExternalConnected || refreshSlowMetrics {
+                lastExternalConnected = external
+                cachedAdapterWatts = nil
+                cachedAdapterVoltage = nil
+                if external,
+                   let adapter = IORegistryEntryCreateCFProperty(services.battery, Self.kAdapterDetails, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary {
+                    if let watts = (adapter["Watts"] as? NSNumber)?.doubleValue, watts > 0 {
+                        cachedAdapterWatts = watts
+                    }
+                    if let rawAdapterV = (adapter["AdapterVoltage"] as? NSNumber)?.doubleValue, (1...100_000).contains(rawAdapterV) {
+                        cachedAdapterVoltage = rawAdapterV / 1000.0
+                    }
+                }
+            }
+            if external, let watts = cachedAdapterWatts {
                 values["battery.adapter"] = watts
             }
-            if let telemetry = IORegistryEntryCreateCFProperty(services.battery, Self.kPowerTelemetryData, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary {
-                if let rawLoad = (telemetry["SystemLoad"] as? NSNumber)?.doubleValue, (0...500_000).contains(rawLoad) {
+            let smcInputAll: UInt8 = Self.smcInputPowerBit | Self.smcInputVoltageBit | Self.smcInputCurrentBit
+            let needsTelemetry = (smcMask & Self.smcLoadBit) == 0 || (external && (smcMask & smcInputAll) != smcInputAll)
+            if needsTelemetry,
+               let telemetry = IORegistryEntryCreateCFProperty(services.battery, Self.kPowerTelemetryData, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary {
+                if (smcMask & Self.smcLoadBit) == 0,
+                   let rawLoad = (telemetry["SystemLoad"] as? NSNumber)?.doubleValue, (0...500_000).contains(rawLoad) {
                     values["battery.systemLoad"] = rawLoad / 1000.0
                 }
                 if external {
-                    if let rawPowerIn = (telemetry["SystemPowerIn"] as? NSNumber)?.doubleValue, (0...500_000).contains(rawPowerIn) {
+                    if (smcMask & Self.smcInputPowerBit) == 0,
+                       let rawPowerIn = (telemetry["SystemPowerIn"] as? NSNumber)?.doubleValue, (0...500_000).contains(rawPowerIn) {
                         values["battery.inputPower"] = rawPowerIn / 1000.0
                     }
-                    if let rawVoltageIn = (telemetry["SystemVoltageIn"] as? NSNumber)?.doubleValue, (1...100_000).contains(rawVoltageIn) {
+                    if (smcMask & Self.smcInputVoltageBit) == 0,
+                       let rawVoltageIn = (telemetry["SystemVoltageIn"] as? NSNumber)?.doubleValue, (1...100_000).contains(rawVoltageIn) {
                         values["battery.inputVoltage"] = rawVoltageIn / 1000.0
                     }
-                    if let rawCurrentIn = (telemetry["SystemCurrentIn"] as? NSNumber)?.doubleValue, (0...50_000).contains(rawCurrentIn) {
+                    if (smcMask & Self.smcInputCurrentBit) == 0,
+                       let rawCurrentIn = (telemetry["SystemCurrentIn"] as? NSNumber)?.doubleValue, (0...50_000).contains(rawCurrentIn) {
                         values["battery.inputCurrent"] = rawCurrentIn / 1000.0
                     }
                 }
             }
             if external {
-                if values["battery.inputVoltage"] == nil,
-                   let rawAdapterV = (adapter?["AdapterVoltage"] as? NSNumber)?.doubleValue, (1...100_000).contains(rawAdapterV) {
-                    values["battery.inputVoltage"] = rawAdapterV / 1000.0
+                if (smcMask & Self.smcInputVoltageBit) == 0,
+                   values["battery.inputVoltage"] == nil,
+                   let adapterV = cachedAdapterVoltage {
+                    values["battery.inputVoltage"] = adapterV
                 }
-                if values["battery.inputPower"] == nil,
+                if (smcMask & Self.smcInputPowerBit) == 0,
+                   values["battery.inputPower"] == nil,
                    let v = values["battery.inputVoltage"],
                    let a = values["battery.inputCurrent"] {
                     values["battery.inputPower"] = v * a

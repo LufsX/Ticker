@@ -34,6 +34,8 @@ struct ProcessRow: Identifiable, Equatable {
 final class ProcessScanner {
     private struct Sample {
         let cpuNs: UInt64
+        let residentBytes: UInt64
+        let memoryBytes: UInt64
         let name: String
     }
 
@@ -43,6 +45,7 @@ final class ProcessScanner {
     private var rows: [ProcessRow] = []
     private var lastTime: Double?
     private var elapsedNs = 0.0
+    private var scanGeneration: UInt8 = 0
 
     var hasBaseline: Bool { lastTime != nil }
 
@@ -50,10 +53,12 @@ final class ProcessScanner {
         previous = [:]
         current = [:]
         lastTime = nil
+        scanGeneration = 0
     }
 
     func scan(now: Double) -> [ProcessRow]? {
         elapsedNs = lastTime.map { (now - $0) * 1_000_000_000 } ?? 0
+        scanGeneration &+= 1
         current.removeAll(keepingCapacity: true)
         rows.reserveCapacity(max(64, previous.count))
         let receive: TickerProcessCallback = { meta, namePtr, nameLen, context in
@@ -75,7 +80,7 @@ final class ProcessScanner {
     }
 
     private func append(_ meta: UnsafePointer<UInt64>, name: UnsafeBufferPointer<UInt8>) {
-        let pid = Int32(truncatingIfNeeded: meta[0]), start = meta[1], cpuNs = meta[2]
+        let pid = Int32(truncatingIfNeeded: meta[0]), start = meta[1], cpuNs = meta[2], resident = meta[3]
         let id = ProcessRow.ID(pid: pid, start: start)
         let prior = previous[id]
         let cpu: Double
@@ -84,15 +89,25 @@ final class ProcessScanner {
         } else {
             cpu = 0
         }
+        let memoryBytes: UInt64
+        if let prior,
+           cpuNs == prior.cpuNs,
+           resident == prior.residentBytes,
+           (UInt8(truncatingIfNeeded: pid) & 7) != (scanGeneration & 7) {
+            memoryBytes = prior.memoryBytes
+        } else {
+            let footprint = ticker_process_footprint(pid)
+            memoryBytes = footprint > 0 ? footprint : resident
+        }
         let internedName: String
         if let cached = prior?.name, cached.utf8.elementsEqual(name) {
             internedName = cached
         } else {
             internedName = String(decoding: name, as: UTF8.self)
         }
-        current[id] = Sample(cpuNs: cpuNs, name: internedName)
+        current[id] = Sample(cpuNs: cpuNs, residentBytes: resident, memoryBytes: memoryBytes, name: internedName)
         rows.append(ProcessRow(pid: pid, start: start, name: internedName,
-                               cpuPercent: cpu, memoryBytes: meta[3], threads: Int(truncatingIfNeeded: meta[4])))
+                               cpuPercent: cpu, memoryBytes: memoryBytes, threads: Int(truncatingIfNeeded: meta[4])))
     }
 
     static func resolvePath(pid: Int32, start: UInt64) -> String {

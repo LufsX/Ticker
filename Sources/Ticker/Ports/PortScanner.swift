@@ -21,7 +21,6 @@ enum PortScanner {
 
     private struct ScanContext {
         var rows: [PortRow] = []
-        var seen = Set<PortRow.ID>()
         var lastPID: Int32 = -1
         var lastStart: UInt64 = 0
         var lastName = ""
@@ -31,7 +30,6 @@ enum PortScanner {
     static func scan(pid: Int32 = 0) -> [PortRow] {
         var ctx = ScanContext()
         ctx.rows.reserveCapacity(64)
-        ctx.seen.reserveCapacity(64)
         let receive: TickerPortCallback = { meta, ptrs, lens, context in
             guard let meta, let ptrs, let lens, let context else { return }
             let statePtr = context.assumingMemoryBound(to: ScanContext.self)
@@ -56,9 +54,7 @@ enum PortScanner {
             let tcp = proto == IPPROTO_TCP
             let state = (tcp ? PortScanner.tcpStateName(stateCode) : nil) ?? (remotePort == 0 ? "BOUND" : "CONNECTED")
             let row = PortRow(pid: pid, start: start, uid: uid, name: statePtr.pointee.lastName, path: statePtr.pointee.lastPath, localAddress: str(2), localPort: localPort, remoteAddress: str(3), remotePort: remotePort, transport: tcp ? "TCP" : "UDP", state: state)
-            if statePtr.pointee.seen.insert(row.id).inserted {
-                statePtr.pointee.rows.append(row)
-            }
+            statePtr.pointee.rows.append(row)
         }
         let result = withUnsafeMutablePointer(to: &ctx) { ticker_ports_scan(pid, receive, $0) }
         if result != 0 { NSLog("Ticker port scan: %@", String(cString: strerror(result))) }

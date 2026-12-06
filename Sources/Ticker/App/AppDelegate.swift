@@ -36,7 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     dash.telemetry.snapshot = self.sampler.store.snapshot(trendKeys: demand.trendKeys, window: demand.curveWindow)
                 }
                 if demand.settingsVisible {
-                    let snap = self.sampler.store.snapshot()
+                    let keys = Sampler.extractMenuTrendKeys(from: self.config.menubar.items)
+                    let snap = self.sampler.store.snapshot(trendKeys: keys)
                     dash.updateLivePreview(values: snap.values, trends: snap.recent, force: true)
                 }
             }
@@ -97,7 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .history:
                     self.refreshHistory(in: panel)
                 case .settings:
-                    let snap = self.sampler.store.snapshot()
+                    let keys = Sampler.extractMenuTrendKeys(from: self.config.menubar.items)
+                    let snap = self.sampler.store.snapshot(trendKeys: keys)
                     panel.updateLivePreview(values: snap.values, trends: snap.recent, force: true)
                 default: break
                 }
@@ -183,20 +185,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.onSettings = { [weak self] in self?.open(.settings) }
         item.onOpen = { [weak self] button, byKeyboard in self?.showPanel(button, byKeyboard: byKeyboard) }
         item.onToggleRunner = { [weak self] in
-            self?.quickMutateConfig { _ = ConfigFile.mutateRunnerEnabled(nil, in: &$0) }
+            self?.quickApplyConfig(.runnerEnabled(nil))
         }
         item.onSelectRunnerState = { [weak self] stateName in
-            self?.quickMutateConfig { _ = ConfigFile.mutateRunnerActiveState(stateName, in: &$0) }
+            self?.quickApplyConfig(.runnerActiveState(stateName))
         }
         item.onSelectTheme = { [weak self] theme in
-            self?.quickMutateConfig { $0["theme"] = theme }
+            self?.quickApplyConfig(.theme(theme))
         }
         item.onSelectPreset = { [weak self] preset in
-            self?.quickMutateConfig { try ConfigFile.applyBuiltinMenuPreset(preset, in: &$0) }
+            self?.quickApplyConfig(.builtinPreset(preset))
         }
         item.onSelectSavedPreset = { [weak self] name in
             guard let self, let saved = self.config.menubar.presets?.first(where: { $0.name == name }) else { return }
-            self.quickMutateConfig { try ConfigFile.applySavedMenuPreset(saved, in: &$0) }
+            self.quickApplyConfig(.savedPreset(saved))
         }
         sampler.onPorts = { [weak self] rows, forced in
             if let panel = self?.panel, panel.showing(.ports), panel.shell.activitySubPage == .ports {
@@ -243,8 +245,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.updateRunnerFrame(frame)
         }
         sampler.onAlert = { AlertNotifications.post($0) }
-        sampler.onSample = { [weak self] values, trends, idle, resolvedRunner, snapshot, history in
-            item.update(values: values, trends: trends, idle: idle, resolvedRunner: resolvedRunner)
+        sampler.onSample = { [weak self] values, trends, idle, resolvedRunner, menuDue, snapshot, history in
+            if menuDue {
+                item.update(values: values, trends: trends, idle: idle, resolvedRunner: resolvedRunner)
+            }
             if let history, self?.panel?.showing(.history) == true { self?.panel?.history.update(history) }
             if let snapshot, self?.panel?.showing(.metrics) == true { self?.panel?.metrics.snapshot = snapshot }
             if let panel = self?.panel, panel.showing(.ports) {
@@ -348,9 +352,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
     @inline(never)
-    @MainActor private func quickMutateConfig(_ mutate: (inout [String: Any]) throws -> Void) {
+    @MainActor private func quickApplyConfig(_ action: ConfigFile.QuickAction) {
         do {
-            do { try ConfigFile.updateDocument(mutate) }
+            do { try ConfigFile.performQuickAction(action) }
             catch let displaced as ConfigFile.Displaced {
                 NSLog("Ticker: %@", displaced.localizedDescription)
             }
