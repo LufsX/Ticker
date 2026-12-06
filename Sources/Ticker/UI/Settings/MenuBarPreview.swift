@@ -388,42 +388,46 @@ struct MenuBarPreviewCard: View {
 
     @inline(never)
     private func previewBarStrip(config: Config.Menu, preview: MenuBarPreviewCache.Output, width: CGFloat) -> AnyView {
-        AnyView(ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                Spacer(minLength: 10)
-                if width * displayScale <= 16384 {
-                    MenuBarPreviewDrawing(
-                        renderer: preview.renderer,
-                        segments: preview.segments,
-                        samples: samples,
-                        playback: preview.playback.map {
-                            var playback = $0
-                            playback.playsBadges = samples.previewAllAnimations
-                            return playback
-                        },
-                        runnerRGB: preview.runnerRGB,
-                        dark: darkBackdrop
-                    )
-                    .frame(width: width, height: MenuBarRenderer.barHeight)
-                    .padding(.leading, CGFloat(config.leftPadding))
-                    .padding(.trailing, CGFloat(config.rightPadding))
-                    .frame(height: 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(darkBackdrop ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-                    )
+        AnyView(GeometryReader { geo in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    Spacer(minLength: 10)
+                    if width * displayScale <= 16384 {
+                        MenuBarPreviewDrawing(
+                            renderer: preview.renderer,
+                            segments: preview.segments,
+                            samples: samples,
+                            playback: preview.playback.map {
+                                var playback = $0
+                                playback.playsBadges = samples.previewAllAnimations
+                                return playback
+                            },
+                            runnerRGB: preview.runnerRGB,
+                            dark: darkBackdrop
+                        )
+                        .frame(width: width, height: MenuBarRenderer.barHeight)
+                        .padding(.leading, CGFloat(config.leftPadding))
+                        .padding(.trailing, CGFloat(config.rightPadding))
+                        .frame(height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(darkBackdrop ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                        )
+                    }
+                    HStack(spacing: 8) {
+                        Image(systemName: "wifi")
+                        Image(systemName: "battery.75percent")
+                        Text("12:30").monospacedDigit()
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(darkBackdrop ? Color.white.opacity(0.85) : Color.black.opacity(0.82))
+                    .padding(.trailing, 10)
                 }
-                HStack(spacing: 8) {
-                    Image(systemName: "wifi")
-                    Image(systemName: "battery.75percent")
-                    Text("12:30").monospacedDigit()
-                }
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(darkBackdrop ? Color.white.opacity(0.85) : Color.black.opacity(0.82))
-                .padding(.trailing, 10)
+                .frame(minWidth: geo.size.width, minHeight: 28, alignment: .trailing)
             }
-            .frame(minWidth: 374, minHeight: 28, alignment: .trailing)
+            .defaultScrollAnchor(.trailing)
         }
+        .frame(height: 28)
         .background {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
