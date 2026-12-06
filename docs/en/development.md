@@ -41,16 +41,22 @@ Ticker.app/Contents/MacOS/Ticker --notify "Build Complete" "Ticker.app bundled"
 Ticker.app/Contents/MacOS/Ticker --notify --title "Build Complete" --body "Took 12s" --action happy --silent
 Ticker.app/Contents/MacOS/Ticker --notify "Heads up" --icon calico --action notification
 
-# Query or switch runner state, toggle runner, apply presets, switch theme, or open a popover tab
+# Query or switch runner state, toggle runner, apply presets, or switch theme
 Ticker.app/Contents/MacOS/Ticker --set-state working   # Lock state (pass auto to resume; omit to query)
 Ticker.app/Contents/MacOS/Ticker --runner toggle       # Toggle animated runner (on|off|toggle; omit to query)
 Ticker.app/Contents/MacOS/Ticker --preset              # List presets; pass a preset name to apply
 Ticker.app/Contents/MacOS/Ticker --theme dark          # Query or switch appearance (system|light|dark)
-Ticker.app/Contents/MacOS/Ticker --open ports          # Open running popover on a specific tab
+
+# Open the standalone monitor window or popover on a specific page
+# Supported: overview | dashboard | ports | processes | history | settings
+Ticker.app/Contents/MacOS/Ticker --open dashboard      # Open standalone monitor window
+Ticker.app/Contents/MacOS/Ticker --open ports          # Open popover on the Ports tab
 
 # Stream hardware telemetry as JSON lines (example: 5 samples at 1000 ms intervals)
 Ticker.app/Contents/MacOS/Ticker --sample 5 1000
 ```
+
+> Launching `Ticker.app` while an instance is already running forwards the request to the existing instance and opens the standalone monitor window. To run an isolated test instance, pass `--allow-multiple` or set `TICKER_CONFIG=/path/to/config.json`.
 
 ---
 
@@ -71,7 +77,7 @@ You can also open, reveal, export, or import your configuration directly under *
 Ticker has zero third-party runtime dependencies and follows a single-timer, wake-on-demand architecture:
 
 - The entire process maintains a single `DispatchSourceTimer` for tiered sampling, on-demand port/process scans, and menu bar animations.
-- Closing the popover immediately stops SwiftUI rendering, port polling, and preview animations, releasing transient UI caches.
+- Closing the popover or standalone monitor window immediately stops the corresponding SwiftUI rendering, port/process polling, and preview animations, releasing transient caches; switching tabs in the window lazily instantiates models and reclaims inactive pages.
 - Screen lock, display sleep, or battery power automatically throttles or pauses sampling and resets delta baselines upon wake.
 
 Reference measurements on Apple M1 (macOS 15, `arm64`):
@@ -79,9 +85,9 @@ Reference measurements on Apple M1 (macOS 15, `arm64`):
 <!--prettier-ignore-->
 | Metric | Reference |
 | --- | --- |
-| `Ticker.app` bundle size | ~2.3 MB |
-| Idle memory (`phys_footprint`, popover closed) | ~13–18 MB |
-| Idle CPU (popover closed) | < 0.3 % |
+| `Ticker.app` bundle size | ~3.0 MB (release ZIP ~1.7 MB) |
+| Idle memory (`phys_footprint`, popover & window closed) | ~12–18 MB |
+| Idle CPU (popover & window closed) | < 0.3 % |
 | Idle wakeups | < 1 /s |
 | Cold launch | < 200 ms |
 | Third-party runtime dependencies / network calls | 0 / none by default (GitHub Releases is contacted only by a manual update check or after opting into daily automatic checks) |
@@ -101,13 +107,20 @@ Ticker/
 │   ├── Ticker/
 │   │   ├── main.swift / CLI.swift
 │   │   ├── App/                Status item, menu bar renderer, DSL, hotkeys, notifications, runner engine
-│   │   ├── Core/               Single-timer sampler, history ring buffer, config, versioning, alert rules
+│   │   ├── Core/               Single-timer sampler, history ring buffer, config, versioning, alerts, updater
 │   │   ├── Providers/          CPU / memory / network / disk / battery & power / peripherals
 │   │   ├── Ports/              On-demand port & process scanner, protected process killer
-│   │   └── UI/                 Popover shell, overview, activity, 90-day history, modular settings
+│   │   └── UI/
+│   │       ├── Dashboard/      Standalone monitor window and widescreen overview
+│   │       ├── Panel/          Menu bar popover shell and controller
+│   │       ├── Overview/       Popover metric cards and peripheral widgets
+│   │       ├── Activity/       Process & port lists and split-view inspectors
+│   │       ├── History/        90-day history charts, metric sidebar, and CSV export
+│   │       ├── Settings/       Modular settings, live menu bar preview, asset library, and updater UI
+│   │       └── DesignSystem/   Shared card surfaces, motion tokens, and native chart controls
 │   └── TickerHardware/         Zero-dependency Rust `#![no_std]` static library
 ├── .github/workflows/          PR build check & automated Nightly / Release workflows
-├── Scripts/                    Rust build & release helper tools
+├── Scripts/                    Rust build & benchmark helper tools
 └── docs/                       Documentation (Chinese / English) and preview screenshots
 ```
 
