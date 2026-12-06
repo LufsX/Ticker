@@ -31,16 +31,8 @@ extension AppUpdater {
         }
     }
 
-    private struct GitHubRelease: Decodable {
-        struct Asset: Decodable {
-            let name: String
-            let browser_download_url: String
-            let digest: String?
-        }
-        let tag_name: String
-        let html_url: String
-        let body: String?
-        let assets: [Asset]
+    nonisolated static var stagingBaseDirectory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("com.ticker.updates", isDirectory: true)
     }
 
     private nonisolated static func isTrustedGitHubHost(_ url: URL) -> Bool {
@@ -68,28 +60,39 @@ extension AppUpdater {
             guard (200..<300).contains(http.statusCode) else { throw UpdateError.httpStatus(http.statusCode) }
         }
 
-        let decoded = try JSONDecoder().decode(GitHubRelease.self, from: data)
-        guard let htmlURL = URL(string: decoded.html_url), isTrustedGitHubHost(htmlURL) else {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let tagName = obj["tag_name"] as? String,
+              let htmlStr = obj["html_url"] as? String,
+              let assets = obj["assets"] as? [[String: Any]] else {
+            throw UpdateError.invalidRelease
+        }
+        guard let htmlURL = URL(string: htmlStr), isTrustedGitHubHost(htmlURL) else {
             throw UpdateError.untrustedURL
         }
-        guard let asset = decoded.assets.first(where: {
-            $0.name.hasPrefix("Ticker-") && $0.name.hasSuffix("-macos-arm64.zip")
-        }), let assetURL = URL(string: asset.browser_download_url), isTrustedGitHubHost(assetURL) else {
+        var matchedAsset: (name: String, url: URL, digest: String?)?
+        var sumsURL: URL?
+        for item in assets {
+            guard let name = item["name"] as? String,
+                  let dlStr = item["browser_download_url"] as? String,
+                  let dlURL = URL(string: dlStr) else { continue }
+            if matchedAsset == nil, name.hasPrefix("Ticker-"), name.hasSuffix("-macos-arm64.zip"), isTrustedGitHubHost(dlURL) {
+                matchedAsset = (name, dlURL, item["digest"] as? String)
+            } else if sumsURL == nil, name == "SHA256SUMS.txt", isTrustedGitHubHost(dlURL) {
+                sumsURL = dlURL
+            }
+        }
+        guard let asset = matchedAsset else {
             throw UpdateError.invalidRelease
         }
 
-        let version = extractVersion(fromAssetName: asset.name) ?? decoded.tag_name
-        let sha = extractSHA256(digest: asset.digest, body: decoded.body)
-        let sumsURL = decoded.assets
-            .first(where: { $0.name == "SHA256SUMS.txt" })
-            .flatMap { URL(string: $0.browser_download_url) }
-            .flatMap { isTrustedGitHubHost($0) ? $0 : nil }
+        let version = extractVersion(fromAssetName: asset.name) ?? tagName
+        let sha = extractSHA256(digest: asset.digest, body: obj["body"] as? String)
 
         return ReleaseInfo(
             version: version,
             htmlURL: htmlURL,
             assetName: asset.name,
-            assetURL: assetURL,
+            assetURL: asset.url,
             sha256: sha,
             checksumsURL: sumsURL,
             isNightly: channel == .nightly
@@ -104,10 +107,13 @@ extension AppUpdater {
         return AppVersion.Parsed.parse(inner) != nil ? inner : nil
     }
 
+    @inline(__always)
+    private nonisolated static func isHexByte(_ b: UInt8) -> Bool {
+        (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+    }
+
     private nonisolated static func isHexSHA256(_ s: String) -> Bool {
-        s.utf8.count == 64 && s.utf8.allSatisfy {
-            ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) || ($0 >= 65 && $0 <= 70)
-        }
+        s.utf8.count == 64 && s.utf8.allSatisfy(isHexByte)
     }
 
     private nonisolated static func extractSHA256(digest: String?, body: String?) -> String? {
@@ -118,12 +124,29 @@ extension AppUpdater {
                 if isHexSHA256(hex) { return hex }
             }
         }
-        if let body {
-            for line in body.split(separator: "\n") where line.localizedCaseInsensitiveContains("sha-256") || line.localizedCaseInsensitiveContains("sha256") {
-                for token in line.split(whereSeparator: { !($0.isASCII && ($0.isNumber || ("a"..."f").contains($0) || ("A"..."F").contains($0))) }) {
-                    let candidate = String(token).lowercased()
-                    if isHexSHA256(candidate) { return candidate }
+        if var body {
+            return body.withUTF8 { utf8 in
+                var i = 0
+                let n = utf8.count
+                while i < n {
+                    var lineEnd = i
+                    while lineEnd < n && utf8[lineEnd] != 0x0A { lineEnd += 1 }
+                    let lineSlice = utf8[i..<lineEnd]
+                    let lineStr = String(decoding: lineSlice, as: UTF8.self).lowercased()
+                    if lineStr.contains("sha-256") || lineStr.contains("sha256") {
+                        var k = i
+                        while k < lineEnd {
+                            while k < lineEnd && !isHexByte(utf8[k]) { k += 1 }
+                            let start = k
+                            while k < lineEnd && isHexByte(utf8[k]) { k += 1 }
+                            if k - start == 64 {
+                                return String(decoding: utf8[start..<k], as: UTF8.self).lowercased()
+                            }
+                        }
+                    }
+                    i = lineEnd + 1
                 }
+                return nil
             }
         }
         return nil
@@ -351,19 +374,69 @@ extension AppUpdater {
         NSApp.terminate(nil)
     }
 
+    nonisolated static func runInstallPipeline(
+        release: ReleaseInfo,
+        mirror: UpdateMirror,
+        stagingRoot: URL,
+        expectedBundleID: String,
+        onState: @escaping @Sendable (State) -> Void
+    ) async throws -> URL {
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        let expectedHash = await resolveSHA256(for: release)
+        let zipURL = stagingRoot.appendingPathComponent("update.zip")
+
+        var downloaded = false
+        var lastError: Error?
+        // An ad-hoc signature does not authenticate a mirror's content.
+        for candidate in expectedHash == nil ? [.direct] : mirror.downloadChain {
+            try Task.checkCancellation()
+            let targetURL = candidate.rewrite(release.assetURL)
+            let label = candidate.title
+            onState(.downloading(release, mirror: label, progress: 0))
+            do {
+                try await downloadFile(from: targetURL, to: zipURL, expectedHash: expectedHash) { percent in
+                    onState(.downloading(release, mirror: label, progress: percent))
+                }
+                downloaded = true
+                break
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+        guard downloaded else {
+            throw lastError ?? UpdateError.downloadFailed
+        }
+
+        try Task.checkCancellation()
+        onState(.installing(version: release.version))
+        let stagedApp = try extractAndVerify(zipURL: zipURL, stagingRoot: stagingRoot, expectedBundleID: expectedBundleID)
+        try Task.checkCancellation()
+        return stagedApp
+    }
+
     nonisolated static func cleanupStaleStagingDirectories() {
+        let base = stagingBaseDirectory
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: base.path, isDirectory: &isDir), isDir.boolValue else { return }
         DispatchQueue.global(qos: .utility).async {
             let fm = FileManager.default
-            let tmp = fm.temporaryDirectory
             guard let entries = try? fm.contentsOfDirectory(
-                at: tmp, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
+                at: base, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
             ) else { return }
             let cutoff = Date().addingTimeInterval(-3600)
-            for url in entries where url.lastPathComponent.hasPrefix("ticker-update-") {
+            var remaining = 0
+            for url in entries {
                 let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 if mtime < cutoff {
                     try? fm.removeItem(at: url)
+                } else {
+                    remaining += 1
                 }
+            }
+            if remaining == 0 {
+                try? fm.removeItem(at: base)
             }
         }
     }

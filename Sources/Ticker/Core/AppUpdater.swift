@@ -92,6 +92,11 @@ final class AppUpdater: ObservableObject {
     private static let lastNotifiedKey = "TickerNotifiedUpdateVersion"
     private static let autoCheckInterval: TimeInterval = 24 * 60 * 60
 
+    private final class WeakSelf: @unchecked Sendable {
+        weak var value: AppUpdater?
+        init(_ value: AppUpdater) { self.value = value }
+    }
+
     private struct PendingInstall {
         let version: String
         let stagedApp: URL
@@ -124,15 +129,15 @@ final class AppUpdater: ObservableObject {
     }
 
     func configure(_ updates: Config.Updates) {
-        if !cleanedOrphans {
-            cleanedOrphans = true
-            Self.cleanupStaleStagingDirectories()
-        }
         let enabledChanged = updates.autoCheck != config.autoCheck
         config = updates
         guard updates.autoCheck else {
             nextAutoCheckAt = .greatestFiniteMagnitude
             return
+        }
+        if !cleanedOrphans {
+            cleanedOrphans = true
+            Self.cleanupStaleStagingDirectories()
         }
         if enabledChanged || nextAutoCheckAt == .greatestFiniteMagnitude {
             let now = Date().timeIntervalSinceReferenceDate
@@ -281,95 +286,80 @@ final class AppUpdater: ObservableObject {
             if !silent { NSWorkspace.shared.open(release.htmlURL) }
             return
         }
+        if !cleanedOrphans {
+            cleanedOrphans = true
+            Self.cleanupStaleStagingDirectories()
+        }
         activeTask?.cancel()
         clearPendingInstall()
         downloadAttempt = nil
         state = .downloading(release, mirror: mirror.title, progress: 0)
         let taskID = UUID()
         activeTaskID = taskID
-        activeTask = Task { [weak self] in
-            guard let self else { return }
+        let expectedBundleID = Bundle.main.bundleIdentifier ?? "com.ticker.app"
+        let stagingRoot = Self.stagingBaseDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let ref = WeakSelf(self)
+        activeTask = Task.detached(priority: .userInitiated) {
             defer {
-                if self.activeTaskID == taskID {
-                    self.activeTask = nil
-                    self.activeTaskID = nil
-                    self.downloadAttempt = nil
+                Task { @MainActor in
+                    if let owner = ref.value, owner.activeTaskID == taskID {
+                        owner.activeTask = nil
+                        owner.activeTaskID = nil
+                        owner.downloadAttempt = nil
+                    }
                 }
             }
-            let stagingRoot = FileManager.default.temporaryDirectory
-                .appendingPathComponent("ticker-update-\(UUID().uuidString)", isDirectory: true)
             do {
-                try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
-                let expectedHash = await Self.resolveSHA256(for: release)
-                let zipURL = stagingRoot.appendingPathComponent("update.zip")
-
-                var downloaded = false
-                var lastError: Error?
-                // An ad-hoc signature does not authenticate a mirror's content.
-                for candidate in expectedHash == nil ? [.direct] : mirror.downloadChain {
-                    try Task.checkCancellation()
-                    let targetURL = candidate.rewrite(release.assetURL)
-                    let label = candidate.title
-                    let attempt = UUID()
-                    self.downloadAttempt = attempt
-                    if case .downloading(_, let curMirror, 0) = self.state, curMirror == label {} else {
-                        self.state = .downloading(release, mirror: label, progress: 0)
-                    }
-                    do {
-                        try await Self.downloadFile(from: targetURL, to: zipURL, expectedHash: expectedHash) { percent in
-                            Task { @MainActor [weak self] in
-                                guard let self, self.downloadAttempt == attempt,
-                                      case .downloading(_, _, let current) = self.state, percent > current else { return }
-                                self.state = .downloading(release, mirror: label, progress: percent)
+                let stagedApp = try await Self.runInstallPipeline(
+                    release: release,
+                    mirror: mirror,
+                    stagingRoot: stagingRoot,
+                    expectedBundleID: expectedBundleID
+                ) { nextState in
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard let owner = ref.value, owner.activeTaskID == taskID else { return }
+                            if case .downloading(_, let m, let p) = nextState,
+                               case .downloading(_, let curM, let curP) = owner.state,
+                               curM == m, p <= curP, p > 0 {
+                                return
                             }
+                            owner.state = nextState
                         }
-                        downloaded = true
-                        break
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        lastError = error
                     }
                 }
-                guard downloaded else {
-                    throw lastError ?? UpdateError.downloadFailed
-                }
-
-                try Task.checkCancellation()
-                self.state = .installing(version: release.version)
-
-                let expectedBundleID = Bundle.main.bundleIdentifier ?? "com.ticker.app"
-                let stagedApp = try await Task.detached(priority: .userInitiated) {
-                    try Self.extractAndVerify(
-                        zipURL: zipURL,
-                        stagingRoot: stagingRoot,
-                        expectedBundleID: expectedBundleID
+                await MainActor.run {
+                    guard let owner = ref.value, owner.activeTaskID == taskID else {
+                        try? FileManager.default.removeItem(at: stagingRoot)
+                        return
+                    }
+                    owner.pendingInstall = PendingInstall(
+                        version: release.version,
+                        stagedApp: stagedApp,
+                        stagingRoot: stagingRoot
                     )
-                }.value
-
-                try Task.checkCancellation()
-                self.pendingInstall = PendingInstall(
-                    version: release.version,
-                    stagedApp: stagedApp,
-                    stagingRoot: stagingRoot
-                )
-                if silent && !(self.canAutoRelaunch?() ?? true) {
-                    // User has the popover open; wait until it closes or they click Relaunch Now.
-                    self.state = .readyToRelaunch(version: release.version)
-                } else {
-                    self.relaunchReadyUpdate(silent: silent)
+                    if silent && !(owner.canAutoRelaunch?() ?? true) {
+                        owner.state = .readyToRelaunch(version: release.version)
+                    } else {
+                        owner.relaunchReadyUpdate(silent: silent)
+                    }
                 }
             } catch is CancellationError {
                 try? FileManager.default.removeItem(at: stagingRoot)
-                if !Task.isCancelled { self.state = .available(release) }
+                await MainActor.run {
+                    guard let owner = ref.value, owner.activeTaskID == taskID, !Task.isCancelled else { return }
+                    owner.state = .available(release)
+                }
             } catch {
                 try? FileManager.default.removeItem(at: stagingRoot)
-                guard !Task.isCancelled else { return }
-                if silent {
-                    self.state = .available(release)
-                    self.notifyUpdateAvailable(release)
-                } else {
-                    self.state = .failed(message: error.localizedDescription, releaseURL: release.htmlURL)
+                await MainActor.run {
+                    guard let owner = ref.value, owner.activeTaskID == taskID, !Task.isCancelled else { return }
+                    if silent {
+                        owner.state = .available(release)
+                        owner.notifyUpdateAvailable(release)
+                    } else {
+                        owner.state = .failed(message: error.localizedDescription, releaseURL: release.htmlURL)
+                    }
                 }
             }
         }
