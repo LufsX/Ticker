@@ -2,9 +2,18 @@
 
 [中文](../../CHANGELOG.md) | English
 
-## 2026-12-05
+## Dev
 
-### New Features
+### 2026-12-06
+
+#### Experience & Performance
+
+- Charts redraw only the area that changed, so long windows scroll smoothly.
+- The monitor window keeps updating while minimized, so restoring it shows fresh data.
+
+### 2026-12-05
+
+#### New Features
 
 - Threshold colors can now be freely added or removed, and each rule can be enabled or disabled independently.
 - Real-time color band preview when editing thresholds, with four preset color schemes available for one-click application.
@@ -24,7 +33,7 @@
 - Cards in Settings light up on hover, so it is obvious which one you are editing.
 - Coming back from History or Activity keeps the Overview list where you left it.
 
-### Experience & Performance
+#### Experience & Performance
 
 - The Processes tab refreshes with less overhead, keeping scrolling and tab switches smooth.
 - Smoother pet pack loading and tab switching, plus an even smaller app size.
@@ -43,9 +52,11 @@
 
 ---
 
-## 2026-12-04
+## v0.1.0
 
-### New Features
+### 2026-12-04
+
+#### New Features
 
 - Every menu bar item can choose single-line or two-line layout, with line, bar, or ring micro-charts and gradient colors.
 - Upload and download speeds stack compactly by default and can be split or merged with one click in Settings.
@@ -55,15 +66,15 @@
 - Save multiple menu bar presets and switch them from the menu bar right-click menu; added smooth fade transitions for light/dark mode.
 - Pinned the live menu bar preview to the top of Settings so you can see changes without scrolling.
 
-### Experience & Performance
+#### Experience & Performance
 
 - Automatically pauses unnecessary polling on display sleep or screen lock for lower battery and memory use.
 
 ---
 
-## 2026-12-03
+### 2026-12-03
 
-### New Features
+#### New Features
 
 - Added Simplified Chinese, Traditional Chinese, and English interfaces with instant switching in Settings.
 - Added a **Processes** tab to Activity with sorting by CPU, memory, or name and grouping for matching processes.
@@ -72,15 +83,15 @@
 - Introduced the animated menu bar runner, font weight controls, and a menu bar right-click menu.
 - Disk space now shows both directly available and purgeable capacity.
 
-### Experience & Performance
+#### Experience & Performance
 
 - Significantly smaller app bundle and snappier multi-core charts and panel updates.
 
 ---
 
-## 2026-12-02
+### 2026-12-02
 
-### New Features
+#### New Features
 
 - Unified Overview, Activity, History, and Settings into a single popover with `⌘1–⌘4` shortcuts and auto-dismiss on click outside.
 - Added custom global hotkeys, Launch at Login, and live menu bar preview.
@@ -88,15 +99,15 @@
 - Added a dev-service filter to Ports along with app icons, working directories, and endpoint details.
 - Added time-range controls and Y-axis ticks to History charts.
 
-### Experience & Performance
+#### Experience & Performance
 
 - Lower background CPU and memory usage while idle.
 
 ---
 
-## 2026-12-01
+### 2026-12-01
 
-### Initial Release
+#### Initial Release
 
 - Lightweight menu bar system monitor for Apple Silicon Macs—view CPU, memory, network, disk, battery, power, frequency, GPU, temperatures, and fans without admin privileges.
 - Includes live history charts, threshold colors, local alert notifications, on-demand port scanning, and one-click process termination with system-process protection.

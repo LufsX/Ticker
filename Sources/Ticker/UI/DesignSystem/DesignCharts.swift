@@ -398,76 +398,29 @@ struct CategorizedMetricPicker: NSViewRepresentable, Equatable {
 }
 
 enum ChartCurve {
-    struct Scratch {
-        var dxs: [CGFloat] = []
-        var secants: [CGFloat] = []
-        var tangents: [CGFloat] = []
+    private static func edge(_ a: CGPoint, _ b: CGPoint) -> (width: CGFloat, slope: CGFloat) {
+        let width = b.x - a.x
+        return (width, width > 0.0001 ? (b.y - a.y) / width : 0)
     }
 
-    /// Monotone cubic Hermite spline (Fritsch–Carlson PCHIP) with weighted harmonic tangents
-    /// and strict endpoint clamping, keeping curves smooth without overshoot or jitter on uneven spacing.
-    private static func computeTangents(_ points: [CGPoint], scratch: inout Scratch) {
-        let n = points.count
-        scratch.dxs.removeAll(keepingCapacity: true)
-        scratch.secants.removeAll(keepingCapacity: true)
-        scratch.tangents.removeAll(keepingCapacity: true)
-        scratch.dxs.reserveCapacity(n - 1)
-        scratch.secants.reserveCapacity(n - 1)
-        scratch.tangents.reserveCapacity(n)
-
-        for i in 0..<(n - 1) {
-            let dx = points[i + 1].x - points[i].x
-            scratch.dxs.append(dx)
-            scratch.secants.append(dx > 0.0001 ? (points[i + 1].y - points[i].y) / dx : 0)
-        }
-
-        // Clamped one-sided endpoint slopes
-        var t0 = scratch.secants[0]
-        if scratch.secants[0] * scratch.secants[1] <= 0 {
-            t0 = 0
-        } else {
-            let limit = 2 * abs(scratch.secants[0])
-            if abs(t0) > limit { t0 = copysign(limit, scratch.secants[0]) }
-        }
-        scratch.tangents.append(t0)
-
-        // Weighted harmonic mean at interior points (guarantees C¹ smoothness & monotonicity)
-        for i in 1..<(n - 1) {
-            let s0 = scratch.secants[i - 1], s1 = scratch.secants[i]
-            let dx0 = scratch.dxs[i - 1], dx1 = scratch.dxs[i]
-            if s0 * s1 <= 0 || dx0 <= 0.0001 || dx1 <= 0.0001 {
-                scratch.tangents.append(0)
-            } else {
-                let w0 = 2 * dx1 + dx0
-                let w1 = dx1 + 2 * dx0
-                scratch.tangents.append((w0 + w1) / (w0 / s0 + w1 / s1))
-            }
-        }
-
-        var tn = scratch.secants[n - 2]
-        if scratch.secants[n - 2] * scratch.secants[n - 3] <= 0 {
-            tn = 0
-        } else {
-            let limit = 2 * abs(scratch.secants[n - 2])
-            if abs(tn) > limit { tn = copysign(limit, scratch.secants[n - 2]) }
-        }
-        scratch.tangents.append(tn)
+    // Weighted harmonic tangent at an interior point of the monotone cubic spline.
+    private static func tangent(
+        left: (width: CGFloat, slope: CGFloat), right: (width: CGFloat, slope: CGFloat)
+    ) -> CGFloat {
+        guard left.slope * right.slope > 0, left.width > 0.0001, right.width > 0.0001 else { return 0 }
+        let w0 = 2 * right.width + left.width
+        let w1 = right.width + 2 * left.width
+        return (w0 + w1) / (w0 / left.slope + w1 / right.slope)
     }
 
     static func append(_ points: [CGPoint], baseline: CGFloat, stroke: inout Path, area: inout Path) {
         guard points.count >= 2 else { return }
-        var scratch = Scratch()
-        let paths = makeCGPaths(points, baseline: baseline, filled: true, scratch: &scratch)
+        let paths = makeCGPaths(points, baseline: baseline, filled: true)
         stroke.addPath(Path(paths.stroke))
         if let fill = paths.area { area.addPath(Path(fill)) }
     }
 
     static func makeCGPaths(_ points: [CGPoint], baseline: CGFloat, filled: Bool) -> (stroke: CGPath, area: CGPath?) {
-        var scratch = Scratch()
-        return makeCGPaths(points, baseline: baseline, filled: filled, scratch: &scratch)
-    }
-
-    static func makeCGPaths(_ points: [CGPoint], baseline: CGFloat, filled: Bool, scratch: inout Scratch) -> (stroke: CGPath, area: CGPath?) {
         let n = points.count
         let stroke = CGMutablePath()
         guard n >= 2, let first = points.first, let last = points.last else { return (stroke, nil) }
@@ -476,10 +429,23 @@ enum ChartCurve {
         if n == 2 {
             stroke.addLine(to: last)
         } else {
-            computeTangents(points, scratch: &scratch)
+            var left = edge(first, points[1])
+            var right = edge(points[1], points[2])
+            var startSlope = left.slope * right.slope <= 0 ? 0 : left.slope
             for i in 0..<(n - 1) {
                 let a = points[i], b = points[i + 1]
-                let dx = scratch.dxs[i]
+                let dx = left.width
+                let endSlope: CGFloat
+                if i < n - 2 {
+                    endSlope = tangent(left: left, right: right)
+                    let previousSlope = left.slope
+                    left = right
+                    if i + 3 < n { right = edge(points[i + 2], points[i + 3]) }
+                    else if previousSlope * right.slope <= 0 { right.slope = 0 }
+                } else {
+                    endSlope = right.slope
+                }
+                defer { startSlope = endSlope }
                 if dx < 0.5 {
                     stroke.addLine(to: b)
                     continue
@@ -487,8 +453,8 @@ enum ChartCurve {
                 let step = dx / 3
                 let loY = min(a.y, b.y)
                 let hiY = max(a.y, b.y)
-                let c1y = min(max(a.y + step * scratch.tangents[i], loY), hiY)
-                let c2y = min(max(b.y - step * scratch.tangents[i + 1], loY), hiY)
+                let c1y = min(max(a.y + step * startSlope, loY), hiY)
+                let c2y = min(max(b.y - step * endSlope, loY), hiY)
                 stroke.addCurve(
                     to: b,
                     control1: CGPoint(x: a.x + step, y: c1y),

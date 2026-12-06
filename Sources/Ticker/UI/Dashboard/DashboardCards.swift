@@ -173,7 +173,6 @@ struct VectorSparkline: NSViewRepresentable {
         private var lastSize: CGSize = .zero
         private var lastPoints: [MetricPoint] = []
         private var screenPoints: [CGPoint] = []
-        private var curveScratch = ChartCurve.Scratch()
         private var cachedStrokePath: CGPath?
         private var cachedAreaPath: CGPath?
         private var cachedFillGradient: CGGradient?
@@ -303,26 +302,19 @@ struct VectorSparkline: NSViewRepresentable {
                 hoverLayers.text.contentsScale = s
             }
             if bounds.size != lastSize {
-                rebuildPaths()
-                needsDisplay = true
+                rebuildPaths(axisChanged: true)
             }
-        }
-
-        @inline(__always)
-        private static func sameSeries(_ lhs: [MetricPoint], _ rhs: [MetricPoint]) -> Bool {
-            lhs.count == rhs.count && lhs.last == rhs.last && lhs.first == rhs.first
         }
 
         func update(_ chart: VectorSparkline) {
             let color = NSColor(chart.stroke)
             let colorChanged = lastColor != color || lastFilled != chart.filled
-            let gridChanged = lastShowMid != chart.showMidAxis || lastShowBottom != chart.showBottomAxis
+            let axisChanged = lastShowMid != chart.showMidAxis || lastShowBottom != chart.showBottomAxis
                 || lastAxisWidth != chart.axisWidth || lastAxisUnit != chart.axisUnit
             let hoverUnit = chart.hoverUnit.isEmpty ? chart.axisUnit : chart.hoverUnit
-            let seriesChanged = !Self.sameSeries(lastPoints, chart.points)
-            let curveChanged = gridChanged || lastScale != chart.valueScale || lastFixedMax != chart.fixedMax
+            let curveChanged = axisChanged || lastScale != chart.valueScale || lastFixedMax != chart.fixedMax
                 || lastMinCeiling != chart.minCeiling || lastFilled != chart.filled
-                || lastHoverUnit != hoverUnit || seriesChanged
+                || lastHoverUnit != hoverUnit || lastPoints.last != chart.points.last || lastPoints != chart.points
             if colorChanged {
                 lastColor = color
                 lastFilled = chart.filled
@@ -341,9 +333,10 @@ struct VectorSparkline: NSViewRepresentable {
                 lastAxisWidth = chart.axisWidth
                 lastAxisUnit = chart.axisUnit
                 lastHoverUnit = hoverUnit
-                rebuildPaths()
+                rebuildPaths(axisChanged: axisChanged)
+            } else {
+                setNeedsDisplay(plotRect)
             }
-            needsDisplay = true
         }
 
         private func applyHoverColors() {
@@ -442,7 +435,11 @@ struct VectorSparkline: NSViewRepresentable {
             CATransaction.commit()
         }
 
-        private func rebuildPaths() {
+        private var plotRect: CGRect {
+            CGRect(x: 0, y: 0, width: currentPlotW + 2, height: bounds.height)
+        }
+
+        private func rebuildPaths(axisChanged: Bool) {
             let w = bounds.width
             let h = bounds.height
             lastSize = bounds.size
@@ -451,6 +448,7 @@ struct VectorSparkline: NSViewRepresentable {
                 cachedStrokePath = nil
                 cachedAreaPath = nil
                 hideHoverOverlay()
+                needsDisplay = true
                 return
             }
 
@@ -470,13 +468,11 @@ struct VectorSparkline: NSViewRepresentable {
                 }
             }
             let ceiling = lastFixedMax ?? niceChartCeiling(maxScaled, minimum: lastMinCeiling)
-            if ceiling != currentCeiling || topLabelText.isEmpty {
+            let labelsChanged = axisChanged || ceiling != currentCeiling || topLabelText.isEmpty
+            if labelsChanged {
                 topLabelText = formatAxisTick(ceiling, unit: lastAxisUnit)
                 midLabelText = lastShowMid ? formatAxisTick(ceiling * 0.5, unit: "") : ""
                 currentCeiling = ceiling
-            } else {
-                topLabelText = formatAxisTick(ceiling, unit: lastAxisUnit)
-                midLabelText = lastShowMid ? formatAxisTick(ceiling * 0.5, unit: "") : ""
             }
 
             screenPoints.removeAll(keepingCapacity: true)
@@ -490,7 +486,7 @@ struct VectorSparkline: NSViewRepresentable {
                     let y = baseline - CGFloat(frac) * plotH
                     screenPoints.append(CGPoint(x: x, y: y))
                 }
-                let paths = ChartCurve.makeCGPaths(screenPoints, baseline: baseline, filled: lastFilled, scratch: &curveScratch)
+                let paths = ChartCurve.makeCGPaths(screenPoints, baseline: baseline, filled: lastFilled)
                 cachedStrokePath = paths.stroke
                 cachedAreaPath = paths.area
             } else {
@@ -500,6 +496,7 @@ struct VectorSparkline: NSViewRepresentable {
 
             hoverIndex = nil
             if hoverX != nil { updateHoverOverlay() }
+            setNeedsDisplay(labelsChanged ? bounds : plotRect)
         }
 
         override func draw(_ dirtyRect: NSRect) {
@@ -560,6 +557,7 @@ struct VectorSparkline: NSViewRepresentable {
 
             // 4. Right-aligned axis labels
             let axisX = plotW + 4
+            guard dirtyRect.maxX > axisX else { return }
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: Self.axisFont,
                 .foregroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.75),

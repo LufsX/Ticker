@@ -602,26 +602,30 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     private func releaseInactivePages(miniaturized: Bool = false) {
         pageReleaseWorkItem?.cancel()
         pageReleaseWorkItem = nil
-        let active: DashboardPage? = miniaturized ? nil : model.page
-        if active != .dashboard {
+        let active = model.page
+        if active != .dashboard || (miniaturized && !model.isPaused) {
             telemetry.snapshot = nil
         }
-        if active != .history {
+        if active != .history || miniaturized {
             historyModel?.snapshot = nil
             HistoryTextMetrics.clearCache()
         }
-        if active != .ports {
+        // The hosted page survives minimization and keeps observing these models.
+        if active != .ports || (miniaturized && portsModel?.isPaused == false) {
             portsModel?.close()
-            portsModel = nil
+            if active != .ports { portsModel = nil }
         }
         let needsProcesses = active == .processes || (active == .dashboard && model.showProcesses)
-        if !needsProcesses {
+        let keepsPausedProcesses = processesModel?.isPaused == true || (active == .dashboard && model.isPaused)
+        if !needsProcesses || (miniaturized && !keepsPausedProcesses) {
             processesModel?.close()
-            processesModel = nil
+            if !needsProcesses { processesModel = nil }
             ProcessIconCache.shared.clear()
         }
-        if active != .settings {
+        if active != .settings || miniaturized {
             previewSamplesModel?.frame = ([:], [:])
+        }
+        if active != .settings {
             previewSamplesModel?.previewAllAnimations = false
             if !hasDirtySettings {
                 settingsDraft = nil
