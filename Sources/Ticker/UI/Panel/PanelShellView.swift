@@ -116,13 +116,15 @@ struct PanelShellView: View {
         VStack(spacing: 0) {
             headerBar
             Divider().opacity(0.6)
-            if let issue = shell.issue, !issue.isEmpty, shell.page != .settings {
-                IssueBanner(message: issue, actionTitle: L("查看设置")) {
-                    onSelectPage(.settings, false)
+            let activeIssue = (shell.page != .settings && !(shell.issue?.isEmpty ?? true)) ? shell.issue : nil
+            StagedDisclosure(isExpanded: activeIssue != nil) {
+                if let issue = activeIssue {
+                    IssueBanner(message: issue, actionTitle: L("查看设置")) {
+                        onSelectPage(.settings, false)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
                 }
-                .padding(.horizontal, 10)
-                .padding(.top, 8)
-                .transition(.opacity)
             }
             pageStage
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
