@@ -15,10 +15,11 @@ extension HistoryPlot {
         let spanSeconds: Int
         let effectiveSpan: Double
         let isSparse: Bool
+        let showRecordingStart: Bool
         @Binding var fitToData: Bool
         let matchedFromOverview: Bool
         let metricNamespace: Namespace.ID
-        let chart: AnyView
+        var showTitle: Bool = true
 
         @State private var hoverTimestamp: Double?
         @Environment(\.accessibilityReduceMotion) private var reduced
@@ -56,8 +57,17 @@ extension HistoryPlot {
                             let plotHeight = geom.plotHeight(for: geo.size.height)
                             let plotBottom = geom.padTop + plotHeight
 
-                            chart
-                                .overlay {
+                            ChartCanvas(
+                                snapshot: snapshot,
+                                axis: axis,
+                                geom: geom,
+                                size: geo.size,
+                                effectiveSpan: effectiveSpan,
+                                averageValue: averageValue,
+                                showRecordingStart: showRecordingStart
+                            )
+                            .equatable()
+                            .overlay {
                                     if let hoverPoint {
                                         let pos = geom.position(hoverPoint, size: geo.size, axis: axis, end: snapshot.timestamp, span: effectiveSpan)
                                         ZStack(alignment: .topLeading) {
@@ -316,17 +326,24 @@ extension HistoryPlot {
         @inline(never)
         private func plotHeader() -> some View {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(tint)
-                    .frame(width: 7, height: 7)
-                Text(MetricFormat.label(key).name)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                    .matchedGeometryEffect(
-                        id: matchedFromOverview && !reduced ? "metric-label-\(key)" : "history-title-\(key)",
-                        in: metricNamespace,
-                        isSource: matchedFromOverview && !reduced
-                    )
+                if showTitle {
+                    Circle()
+                        .fill(tint)
+                        .frame(width: 7, height: 7)
+                    Text(MetricFormat.label(key).name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .matchedGeometryEffect(
+                            id: matchedFromOverview && !reduced ? "metric-label-\(key)" : "history-title-\(key)",
+                            in: metricNamespace,
+                            isSource: matchedFromOverview && !reduced
+                        )
+                } else {
+                    Text(L("历史趋势"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 if snapshot.bucketSeconds >= 10 {
                     StatusPill(text: TimeAxisFormat.resolutionBadge(bucketSeconds: snapshot.bucketSeconds), color: .secondary)
                 }

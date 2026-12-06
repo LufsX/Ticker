@@ -9,6 +9,7 @@
 #### New Features
 
 - Activity is now split into a list and a detail pane, showing command, thread count, and grouped instances.
+- History gains a metric sidebar with search, categories, and an order toggle.
 
 #### Experience & Performance
 

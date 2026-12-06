@@ -6,6 +6,7 @@ struct HistoryPlot: View {
     private var seconds: Int { snapshot.window }
     let matchedFromOverview: Bool
     let metricNamespace: Namespace.ID
+    var showTitle: Bool = true
 
     @State private var fitToData = false
     private var tint: Color { TickerMeta.metricColor(for: key) }
@@ -68,14 +69,11 @@ struct HistoryPlot: View {
                 spanSeconds: spanSeconds,
                 effectiveSpan: effectiveSpan,
                 isSparse: isSparse,
+                showRecordingStart: !activeFit,
                 fitToData: $fitToData,
                 matchedFromOverview: matchedFromOverview,
                 metricNamespace: metricNamespace,
-                chart: AnyView(GeometryReader { geo in
-                    chartCanvas(samples: samples, axis: axis, geom: geom, size: geo.size,
-                                effectiveSpan: effectiveSpan, averageValue: stats.average,
-                                showRecordingStart: !activeFit)
-                })
+                showTitle: showTitle
             )
             .onChange(of: seconds) { _, _ in fitToData = false }
             .onChange(of: key) { _, _ in fitToData = false }
@@ -114,22 +112,49 @@ struct HistoryPlot: View {
         return (lo, hi, avg, hasSpread)
     }
 
-    private func chartCanvas(samples: [MetricPoint], axis: AxisScale, geom: ChartGeometry,
-                             size: CGSize, effectiveSpan: Double, averageValue: Double,
-                             showRecordingStart: Bool) -> some View {
-        let plotLeft = geom.plotLeft
-        let plotWidth = geom.plotWidth(for: size.width)
-        let plotHeight = geom.plotHeight(for: size.height)
-        let plotRight = plotLeft + plotWidth
-        let plotBottom = geom.padTop + plotHeight
-        let areaBaselineY = axis.min < 0 ? geom.y(0, height: size.height, axis: axis) : plotBottom
-        let renderSamples = prepareRenderSeries(samples: samples, plotWidth: plotWidth, span: effectiveSpan)
-        let renderSecondary = snapshot.secondaryPoints.isEmpty ? [] : prepareRenderSeries(samples: snapshot.secondaryPoints, plotWidth: plotWidth, span: effectiveSpan)
-        let xTicks = TimeAxisFormat.ticks(end: snapshot.timestamp, wallEnd: snapshot.wallTimestamp,
-                                          span: effectiveSpan, plotWidth: plotWidth)
-        let isDiscrete = AxisScale.isDiscreteMetric(key)
+    /// Equatable static chart layer so 60–120 Hz hover scrubbing never recomputes
+    /// `prepareRenderSeries`, X-axis ticks, spline paths, or redraws the base Canvas.
+    struct ChartCanvas: View, Equatable {
+        let snapshot: HistorySnapshot
+        let axis: AxisScale
+        let geom: ChartGeometry
+        let size: CGSize
+        let effectiveSpan: Double
+        let averageValue: Double
+        let showRecordingStart: Bool
 
-        return Canvas { context, _ in
+        private var key: String { snapshot.metric }
+        private var tint: Color { TickerMeta.metricColor(for: key) }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.snapshot.timestamp == rhs.snapshot.timestamp
+                && lhs.snapshot.metric == rhs.snapshot.metric
+                && lhs.snapshot.window == rhs.snapshot.window
+                && lhs.snapshot.points.count == rhs.snapshot.points.count
+                && lhs.snapshot.secondaryPoints.count == rhs.snapshot.secondaryPoints.count
+                && lhs.snapshot.points.last == rhs.snapshot.points.last
+                && lhs.effectiveSpan == rhs.effectiveSpan
+                && lhs.averageValue == rhs.averageValue
+                && lhs.showRecordingStart == rhs.showRecordingStart
+                && lhs.size == rhs.size
+                && lhs.geom.axisWidth == rhs.geom.axisWidth
+        }
+
+        var body: some View {
+            let samples = snapshot.points
+            let plotLeft = geom.plotLeft
+            let plotWidth = geom.plotWidth(for: size.width)
+            let plotHeight = geom.plotHeight(for: size.height)
+            let plotRight = plotLeft + plotWidth
+            let plotBottom = geom.padTop + plotHeight
+            let areaBaselineY = axis.min < 0 ? geom.y(0, height: size.height, axis: axis) : plotBottom
+            let renderSamples = Self.prepareRenderSeries(samples: samples, bucketSeconds: snapshot.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
+            let renderSecondary = snapshot.secondaryPoints.isEmpty ? [] : Self.prepareRenderSeries(samples: snapshot.secondaryPoints, bucketSeconds: snapshot.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
+            let xTicks = TimeAxisFormat.ticks(end: snapshot.timestamp, wallEnd: snapshot.wallTimestamp,
+                                              span: effectiveSpan, plotWidth: plotWidth)
+            let isDiscrete = AxisScale.isDiscreteMetric(key)
+
+            Canvas { context, _ in
             // 1. Vertical time gridlines + X-axis labels
             var lastLabelRight: CGFloat = -1000
             for tick in xTicks {
@@ -390,12 +415,12 @@ struct HistoryPlot: View {
 
     /// Aggregates series into fixed time-aligned visual buckets (~3 pt each), emitting the
     /// bucket mean for the primary trend curve alongside exact min–max envelope bounds.
-    private func prepareRenderSeries(samples: [MetricPoint], plotWidth: CGFloat, span: Double) -> [MetricPoint] {
+    private static func prepareRenderSeries(samples: [MetricPoint], bucketSeconds: Double, plotWidth: CGFloat, span: Double) -> [MetricPoint] {
         guard samples.count >= 2 else { return samples }
         let targetBuckets = max(48, Int((plotWidth / 3.0).rounded()))
         let windowSpan = max(1, span)
-        let bucketSpan = Self.stableBucketSpan(max(snapshot.bucketSeconds, windowSpan / Double(targetBuckets)))
-        if bucketSpan <= snapshot.bucketSeconds && samples.count <= targetBuckets {
+        let bucketSpan = stableBucketSpan(max(bucketSeconds, windowSpan / Double(targetBuckets)))
+        if bucketSpan <= bucketSeconds && samples.count <= targetBuckets {
             return samples
         }
 
@@ -443,5 +468,6 @@ struct HistoryPlot: View {
         }
         flushBucket()
         return out
+    }
     }
 }

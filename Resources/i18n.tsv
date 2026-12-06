@@ -944,3 +944,9 @@ PID / 线程	PID / 執行緒	PID / Threads
 选择端口查看详情	選擇連接埠檢視詳情	Select a port to inspect
 点击左侧任意端口可查看端点信息、启动命令、打开网页或结束进程	點擊左側任意連接埠可檢視端點資訊、啟動指令、開啟網頁或結束程序	Click any port on the left to view endpoints, command line, open in browser, or terminate it
 可见端口	可見連接埠	Visible Ports
+筛选指标…	篩選指標…	Filter metrics…
+未找到匹配指标	找不到符合的指標	No matching metrics
+单核占用 (%d)	單核佔用 (%d)	Per-Core Usage (%d)
+历史趋势	歷史趨勢	Trend History
+点击切换正序或逆序	點擊切換升冪或降冪	Click to toggle ascending or descending
+按%@排序	依%@排序	Sort by %@

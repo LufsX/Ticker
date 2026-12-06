@@ -72,7 +72,9 @@ struct HistoryView: View {
     let originMetric: String?
     let metricNamespace: Namespace.ID
     let onReturnToMetrics: (() -> Void)?
+    var windowMode: Bool = false
     @Namespace private var windowNamespace
+    @State private var sidebarQuery = ""
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private enum WindowBarLayout {
@@ -96,27 +98,20 @@ struct HistoryView: View {
     }
 
     var body: some View {
+        if windowMode {
+            windowBody
+        } else {
+            popoverBody
+        }
+    }
+
+    private var popoverBody: some View {
         let barLayout = windowBarLayout
-        VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     if let onReturnToMetrics {
-                        Button(action: onReturnToMetrics) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text(L("概览"))
-                                    .font(.system(size: 11.5, weight: .medium))
-                            }
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(Color.accentColor.opacity(0.12), in: Capsule(style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .fixedSize()
-                        .help(L("返回概览 (⌘[)"))
-                        .keyboardShortcut("[", modifiers: .command)
+                        returnToOverviewButton(action: onReturnToMetrics)
                     }
                     if !model.keys.isEmpty {
                         CategorizedMetricPicker(
@@ -150,40 +145,157 @@ struct HistoryView: View {
                 }
             }
 
-            if let snapshot = model.snapshot, snapshot.metric == model.metric, snapshot.window == model.window {
-                HistoryPlot(
-                    snapshot: snapshot,
-                    matchedFromOverview: originMetric == model.metric,
-                    metricNamespace: metricNamespace
-                )
-            } else {
-                EmptyStateView(
-                    icon: "chart.xyaxis.line",
-                    title: L("正在加载历史采样…"),
-                    detail: L("正在收集数据点，请稍候")
-                )
-            }
+            plotStage
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func windowBar(layout: WindowBarLayout) -> AnyView {
+    private var windowBody: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                searchFieldBar(placeholder: L("筛选指标…"), text: $sidebarQuery, reduced: reduced)
+                    .padding(.horizontal, 10)
+                    .frame(height: 48)
+                Divider().opacity(0.32)
+                HistoryMetricSidebar(
+                    allowedKeys: model.allowedKeySet,
+                    selectedMetric: model.metric,
+                    query: sidebarQuery,
+                    scrollOnAppear: originMetric != nil,
+                    lang: L10n.resolved,
+                    reduced: reduced
+                ) { nextKey in
+                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
+                        model.metric = nextKey
+                    }
+                }
+                .equatable()
+            }
+            .frame(width: 214)
+            .frame(maxHeight: .infinity)
+
+            Divider().opacity(0.38)
+
+            VStack(alignment: .leading, spacing: 0) {
+                windowTopBar
+                    .padding(.horizontal, 18)
+                    .frame(height: 48)
+                Divider().opacity(0.32)
+                plotStage
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var windowModeBarLayout: WindowBarLayout {
+        let widths = model.windows.map { HistoryTextMetrics.windowPillWidth(formattedDuration($0)) }
+        let gaps = CGFloat(max(0, widths.count - 1)) * 2 + 4
+        let total = widths.reduce(0, +) + gaps
+        return total <= 430 ? .inline : .scrollable
+    }
+
+    private var windowTopBar: some View {
+        let info = MetricFormat.label(model.metric)
+        let tint = TickerMeta.metricColor(for: model.metric)
+        let barLayout = windowModeBarLayout
+        return HStack(spacing: 10) {
+            if let onReturnToMetrics {
+                returnToOverviewButton(action: onReturnToMetrics)
+            }
+
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 7.5, height: 7.5)
+                Text(info.name)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if info.caption != info.name {
+                    Text(info.caption)
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                        .lineLimit(1)
+                }
+            }
+            .layoutPriority(1)
+
+            Spacer(minLength: 8)
+
+            windowBar(layout: barLayout)
+                .frame(maxWidth: barLayout == .scrollable ? 420 : nil)
+
+            if let snapshot = model.snapshot, !snapshot.points.isEmpty {
+                ActionButton(title: "CSV", icon: "square.and.arrow.up") {
+                    exportCSV(snapshot)
+                }
+                .help(L("导出当前历史数据为 CSV"))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var plotStage: some View {
+        if let snapshot = model.snapshot, snapshot.metric == model.metric, snapshot.window == model.window {
+            HistoryPlot(
+                snapshot: snapshot,
+                matchedFromOverview: originMetric == model.metric,
+                metricNamespace: metricNamespace,
+                showTitle: !windowMode
+            )
+        } else {
+            EmptyStateView(
+                icon: "chart.xyaxis.line",
+                title: L("正在加载历史采样…"),
+                detail: L("正在收集数据点，请稍候")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func returnToOverviewButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(L("概览"))
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(Color.accentColor.opacity(0.12), in: Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(L("返回概览 (⌘[)"))
+        .keyboardShortcut("[", modifiers: .command)
+    }
+
+    @ViewBuilder
+    private func windowBar(layout: WindowBarLayout) -> some View {
         switch layout {
         case .inline:
-            return AnyView(windowButtonsStrip(expand: false)
+            windowButtonsStrip(expand: false)
                 .padding(2)
                 .background(SegmentSurface(radius: 8))
-                .fixedSize(horizontal: true, vertical: false))
+                .fixedSize(horizontal: true, vertical: false)
 
         case .fullWidth:
-            return AnyView(windowButtonsStrip(expand: true)
+            windowButtonsStrip(expand: true)
                 .padding(2)
                 .frame(maxWidth: .infinity)
-                .background(SegmentSurface(radius: 8)))
+                .background(SegmentSurface(radius: 8))
 
         case .scrollable:
-            return AnyView(ScrollViewReader { proxy in
+            ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     windowButtonsStrip(expand: false)
                         .padding(.horizontal, 6)
@@ -205,7 +317,7 @@ struct HistoryView: View {
                 }
             }
             .background(SegmentSurface(radius: 8))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 
@@ -242,6 +354,7 @@ struct HistoryView: View {
                 .id(seconds)
             }
         }
+        .animation(PanelMotion.tactile(reduced: reduced), value: model.window)
     }
 
     private func exportCSV(_ snapshot: HistorySnapshot) {
@@ -275,4 +388,243 @@ struct HistoryView: View {
         }
     }
 
+}
+
+// MARK: - Window-Mode Categorized Metric Sidebar
+
+private struct HistoryMetricSidebar: View, Equatable {
+    let allowedKeys: Set<String>
+    let selectedMetric: String
+    let query: String
+    let scrollOnAppear: Bool
+    let lang: AppLanguage.Resolved
+    let reduced: Bool
+    let onSelect: (String) -> Void
+
+    @State private var showCores = false
+    @Namespace private var sidebarNamespace
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.allowedKeys == rhs.allowedKeys
+            && lhs.selectedMetric == rhs.selectedMetric
+            && lhs.query == rhs.query
+            && lhs.scrollOnAppear == rhs.scrollOnAppear
+            && lhs.lang == rhs.lang
+            && lhs.reduced == rhs.reduced
+    }
+
+    private struct SectionModel: Identifiable {
+        let id: String
+        let title: String
+        let icon: String
+        let primaryKeys: [String]
+        let coreKeys: [String]
+    }
+
+    private func matches(_ key: String, trimmedQuery: String) -> Bool {
+        if trimmedQuery.isEmpty { return true }
+        let label = MetricFormat.label(key)
+        return label.name.localizedCaseInsensitiveContains(trimmedQuery)
+            || label.caption.localizedCaseInsensitiveContains(trimmedQuery)
+            || key.localizedCaseInsensitiveContains(trimmedQuery)
+    }
+
+    private func buildSections(trimmedQuery: String) -> [SectionModel] {
+        let baseGroups = TickerMeta.metricGroups(includeCores: true)
+        var sections: [SectionModel] = []
+        var groupedKeys = Set<String>()
+
+        for g in baseGroups {
+            var primaries: [String] = []
+            var cores: [String] = []
+            for key in g.keys {
+                let included = allowedKeys.isEmpty || allowedKeys.contains(key) || key == selectedMetric
+                guard included else { continue }
+                groupedKeys.insert(key)
+                guard matches(key, trimmedQuery: trimmedQuery) else { continue }
+                if key.hasPrefix("cpu.core.") {
+                    cores.append(key)
+                } else {
+                    primaries.append(key)
+                }
+            }
+            if !primaries.isEmpty || !cores.isEmpty {
+                sections.append(SectionModel(id: g.id, title: g.title, icon: g.icon, primaryKeys: primaries, coreKeys: cores))
+            }
+        }
+
+        var extras: [String] = []
+        for key in allowedKeys.sorted() where !groupedKeys.contains(key) {
+            if matches(key, trimmedQuery: trimmedQuery) { extras.append(key) }
+        }
+        if !selectedMetric.isEmpty && !groupedKeys.contains(selectedMetric) && !extras.contains(selectedMetric)
+            && matches(selectedMetric, trimmedQuery: trimmedQuery) {
+            extras.append(selectedMetric)
+        }
+        if !extras.isEmpty {
+            sections.append(SectionModel(id: "other", title: L("其他"), icon: "ellipsis.circle", primaryKeys: extras, coreKeys: []))
+        }
+        return sections
+    }
+
+    @inline(never)
+    var body: some View {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sections = buildSections(trimmedQuery: trimmed)
+        let coresOpen = showCores || !trimmed.isEmpty
+        let hasActiveCoreCollapsed = !coresOpen && selectedMetric.hasPrefix("cpu.core.")
+
+        if sections.isEmpty {
+            VStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 18, weight: .light))
+                    .foregroundStyle(.tertiary)
+                Text(L("未找到匹配指标"))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        ForEach(sections) { section in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: section.icon)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 15, alignment: .center)
+                                    Text(section.title)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(Color.primary.opacity(0.84))
+                                }
+                                .padding(.leading, 6)
+                                .padding(.trailing, 8)
+                                .padding(.bottom, 3)
+
+                                ForEach(section.primaryKeys, id: \.self) { key in
+                                    HistorySidebarRow(
+                                        key: key,
+                                        active: selectedMetric == key,
+                                        indented: false,
+                                        reduced: reduced,
+                                        sidebarNamespace: sidebarNamespace,
+                                        onSelect: onSelect
+                                    )
+                                    .id(key)
+                                }
+
+                                if !section.coreKeys.isEmpty {
+                                    Button {
+                                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                            showCores.toggle()
+                                        }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 8.5, weight: .semibold))
+                                                .foregroundStyle(hasActiveCoreCollapsed ? Color.accentColor : Color.secondary.opacity(0.65))
+                                                .rotationEffect(.degrees(coresOpen ? 90 : 0))
+                                                .frame(width: 12, alignment: .center)
+                                            Text(L("单核占用 (%d)", section.coreKeys.count))
+                                                .font(.system(size: 11.5, weight: hasActiveCoreCollapsed ? .semibold : .medium))
+                                                .foregroundStyle(hasActiveCoreCollapsed ? Color.primary : Color.secondary)
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.leading, 14)
+                                        .padding(.trailing, 8)
+                                        .padding(.vertical, 5)
+                                        .background {
+                                            if hasActiveCoreCollapsed {
+                                                RoundedCardSurface(radius: 6.5, fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.28), lineWidth: 0.6)
+                                                    .matchedGeometryEffect(id: "history-sidebar-pill", in: sidebarNamespace)
+                                            }
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if coresOpen {
+                                        ForEach(section.coreKeys, id: \.self) { key in
+                                            HistorySidebarRow(
+                                                key: key,
+                                                active: selectedMetric == key,
+                                                indented: true,
+                                                reduced: reduced,
+                                                sidebarNamespace: sidebarNamespace,
+                                                onSelect: onSelect
+                                            )
+                                            .id(key)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 12)
+                    .animation(PanelMotion.tactile(reduced: reduced), value: selectedMetric)
+                }
+                .onAppear {
+                    if selectedMetric.hasPrefix("cpu.core.") { showCores = true }
+                    if scrollOnAppear {
+                        proxy.scrollTo(selectedMetric, anchor: .center)
+                    }
+                }
+                .onChange(of: selectedMetric) { _, next in
+                    if next.hasPrefix("cpu.core.") { showCores = true }
+                }
+            }
+        }
+    }
+}
+
+private struct HistorySidebarRow: View {
+    let key: String
+    let active: Bool
+    let indented: Bool
+    let reduced: Bool
+    let sidebarNamespace: Namespace.ID
+    let onSelect: (String) -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        let isHovered = hovered && !active
+        let tint = TickerMeta.metricColor(for: key)
+        let titleColor: Color = active ? .primary : (isHovered ? .primary.opacity(0.9) : .secondary)
+        Button {
+            onSelect(key)
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(tint.opacity(active ? 1.0 : 0.72))
+                    .frame(width: 5, height: 5)
+                    .frame(width: 12, alignment: .center)
+                Text(MetricFormat.label(key).name)
+                    .font(.system(size: indented ? 11 : 11.5, weight: active ? .semibold : .regular))
+                    .foregroundStyle(titleColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, indented ? 26 : 14)
+            .padding(.trailing, 8)
+            .padding(.vertical, 5)
+            .background {
+                if active {
+                    RoundedCardSurface(radius: 6.5, fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.28), lineWidth: 0.6)
+                        .matchedGeometryEffect(id: "history-sidebar-pill", in: sidebarNamespace)
+                } else if isHovered {
+                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                        .fill(Color.primary.opacity(0.045))
+                }
+            }
+            .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
 }
