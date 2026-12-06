@@ -312,9 +312,12 @@ struct VectorSparkline: NSViewRepresentable {
             let axisChanged = lastShowMid != chart.showMidAxis || lastShowBottom != chart.showBottomAxis
                 || lastAxisWidth != chart.axisWidth || lastAxisUnit != chart.axisUnit
             let hoverUnit = chart.hoverUnit.isEmpty ? chart.axisUnit : chart.hoverUnit
+            let sameSeries = lastPoints.count == chart.points.count
+                && lastPoints.first == chart.points.first
+                && lastPoints.last == chart.points.last
             let curveChanged = axisChanged || lastScale != chart.valueScale || lastFixedMax != chart.fixedMax
                 || lastMinCeiling != chart.minCeiling || lastFilled != chart.filled
-                || lastHoverUnit != hoverUnit || lastPoints.last != chart.points.last || lastPoints != chart.points
+                || lastHoverUnit != hoverUnit || !sameSeries
             if colorChanged {
                 lastColor = color
                 lastFilled = chart.filled
@@ -623,16 +626,45 @@ struct MicroCoreBarsView: NSViewRepresentable {
         }
 
         func update(percents: [Double], color: NSColor) {
-            let rounded = percents.map { min(100, max(0, Int($0.rounded()))) }
-            let countChanged = rounded.count != tracks.count
+            let n = percents.count
+            let countChanged = n != tracks.count
             let colorChanged = color != lastColor
-            guard countChanged || colorChanged || rounded != lastPercents else { return }
+            var valuesChanged = countChanged
+            if !countChanged {
+                for i in 0..<n {
+                    let pct = min(100, max(0, Int(percents[i].rounded())))
+                    if lastPercents[i] != pct {
+                        valuesChanged = true
+                        break
+                    }
+                }
+            }
+            guard valuesChanged || colorChanged else { return }
 
-            lastPercents = rounded
             lastColor = color
-            if countChanged { rebuildLayers(count: rounded.count) }
-            if countChanged || colorChanged { applyColors() }
-            applyValues()
+            if countChanged {
+                lastPercents.removeAll(keepingCapacity: true)
+                lastPercents.reserveCapacity(n)
+                for i in 0..<n { lastPercents.append(min(100, max(0, Int(percents[i].rounded())))) }
+                rebuildLayers(count: n)
+                applyColors()
+                applyValues(all: true)
+                return
+            }
+            if colorChanged { applyColors() }
+            if valuesChanged {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                for i in 0..<n {
+                    let pct = min(100, max(0, Int(percents[i].rounded())))
+                    if lastPercents[i] != pct {
+                        lastPercents[i] = pct
+                        let sx = pct > 0 ? max(0.08, CGFloat(pct) / 100.0) : 0.0
+                        fills[i].transform = CATransform3DMakeScale(sx, 1, 1)
+                    }
+                }
+                CATransaction.commit()
+            }
         }
 
         private func rebuildLayers(count: Int) {
@@ -694,7 +726,7 @@ struct MicroCoreBarsView: NSViewRepresentable {
             }
         }
 
-        private func applyValues() {
+        private func applyValues(all: Bool = false) {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             for i in 0..<min(fills.count, lastPercents.count) {

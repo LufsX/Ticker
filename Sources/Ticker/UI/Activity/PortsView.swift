@@ -9,8 +9,15 @@ enum TransportFilter: String {
     }
 }
 
-@MainActor
-final class PortsModel: ObservableObject {
+enum PortSortColumn: Equatable {
+    case name
+    case state
+    case transport
+    case port
+}
+
+@MainActor @Observable
+final class PortsModel {
     struct Filters: Equatable {
         static let all = Filters(established: true)
 
@@ -21,11 +28,22 @@ final class PortsModel: ObservableObject {
         var transport: TransportFilter = .all
     }
 
-    @Published var filters = Filters() {
-        didSet { if filters != oldValue { filter() } }
+    var filters = Filters() {
+        didSet {
+            guard filters != oldValue else { return }
+            if filters.query != oldValue.query {
+                searchTerms = filters.query.lowercased().split(whereSeparator: \.isWhitespace)
+                    .map { SearchTerm($0, username: username) }
+            }
+            filter()
+        }
     }
-    @Published var selection: PortRow.ID?
-    @Published private(set) var visibleRows: [PortRow] = []
+    var selection: PortRow.ID?
+    var sortColumn: PortSortColumn? = nil
+    var sortAscending = true
+    private(set) var sortRevision = 0
+    private(set) var visibleRows: [PortRow] = []
+    private(set) var visibleCount = 0
     enum EmptyStateKind: Equatable {
         case scanning, noPorts, noDev, noMatch
         var message: String {
@@ -37,24 +55,25 @@ final class PortsModel: ObservableObject {
             }
         }
     }
-    @Published private(set) var emptyKind: EmptyStateKind = .scanning
+    private(set) var emptyKind: EmptyStateKind = .scanning
     var emptyMessage: String { emptyKind.message }
-    @Published var directory = ""
-    @Published var commandLine = ""
-    @Published var processRSS: UInt64 = 0
-    @Published var copiedField: String?
-    @Published var processAction = ProcessActionState()
-    @Published var isPaused = false { didSet { if isPaused != oldValue { onPausedChange?(isPaused) } } }
+    var directory = ""
+    var commandLine = ""
+    var processRSS: UInt64 = 0
+    var copiedField: String?
+    var processAction = ProcessActionState()
+    var isPaused = false { didSet { if isPaused != oldValue { onPausedChange?(isPaused) } } }
 
-    private var snapshot: [PortRow]?
-    private var excluded = Set<Int>()
-    private var configured = false
-    private(set) var defaults = Config.Ports()
+    @ObservationIgnored private var snapshot: [PortRow]?
+    @ObservationIgnored private var searchTerms: [SearchTerm] = []
+    @ObservationIgnored private var excluded = Set<Int>()
+    @ObservationIgnored private var configured = false
+    @ObservationIgnored private(set) var defaults = Config.Ports()
     private let username = ProcessIconCache.currentUserName.lowercased()
     private let uid = getuid()
     private let iconCache = ProcessIconCache.shared
-    var onRescan: (() -> Void)?
-    var onPausedChange: ((Bool) -> Void)?
+    @ObservationIgnored var onRescan: (() -> Void)?
+    @ObservationIgnored var onPausedChange: ((Bool) -> Void)?
 
     private static let ephemeralPortStart = 49152
     private static let devProcList: StaticString = """
@@ -216,7 +235,7 @@ final class PortsModel: ObservableObject {
 
     private func filter() {
         let filters = self.filters
-        let terms = filters.query.lowercased().split(whereSeparator: \.isWhitespace).map { SearchTerm($0, username: username) }
+        let terms = searchTerms
         var protection: [Int32: (start: UInt64, isProtected: Bool)] = [:]
         var matches: [PortRow] = []
         var listenerIndex: [DualStackKey: Int] = [:]
@@ -260,8 +279,13 @@ final class PortsModel: ObservableObject {
                 matches.append(row)
             }
         }
+        if let sortColumn {
+            let ascending = self.sortAscending
+            matches.sort { Self.orderedBefore($0, $1, column: sortColumn, ascending: ascending) }
+        }
         if let selection, !matches.contains(where: { $0.id == selection }) { self.selection = nil }
         if visibleRows != matches { visibleRows = matches }
+        if visibleCount != matches.count { visibleCount = matches.count }
         if matches.isEmpty {
             let kind: EmptyStateKind
             if snapshot == nil {
@@ -298,6 +322,61 @@ final class PortsModel: ObservableObject {
 
     func requestEnd(_ row: PortRow) {
         if processAction.request(.init(pid: row.pid, start: row.start, name: row.name), config: defaults) { onRescan?() }
+    }
+
+    func toggleSort(_ column: PortSortColumn) {
+        if sortColumn == column {
+            sortAscending.toggle()
+        } else {
+            sortColumn = column
+            sortAscending = true
+        }
+        sortRevision &+= 1
+        filter()
+    }
+
+    @inline(never)
+    private static func orderedBefore(_ lhs: PortRow, _ rhs: PortRow, column: PortSortColumn, ascending: Bool) -> Bool {
+        switch column {
+        case .name:
+            if lhs.name != rhs.name {
+                let order = fastNameCompare(lhs.name, rhs.name)
+                if order != .orderedSame {
+                    return ascending ? order == .orderedAscending : order == .orderedDescending
+                }
+            }
+        case .state:
+            let lListen = lhs.state == "LISTEN" || lhs.state == "BOUND"
+            let rListen = rhs.state == "LISTEN" || rhs.state == "BOUND"
+            if lListen != rListen {
+                return ascending ? lListen : rListen
+            }
+            if lhs.state != rhs.state {
+                return ascending ? (lhs.state < rhs.state) : (lhs.state > rhs.state)
+            }
+            let lScope = bindScope(for: lhs.localAddress)
+            let rScope = bindScope(for: rhs.localAddress)
+            if lScope != rScope {
+                return ascending ? (lScope < rScope) : (lScope > rScope)
+            }
+        case .transport:
+            if lhs.transport != rhs.transport {
+                return ascending ? (lhs.transport < rhs.transport) : (lhs.transport > rhs.transport)
+            }
+        case .port:
+            if lhs.localPort != rhs.localPort {
+                return ascending ? (lhs.localPort < rhs.localPort) : (lhs.localPort > rhs.localPort)
+            }
+        }
+        if lhs.localPort != rhs.localPort { return lhs.localPort < rhs.localPort }
+        if column != .name, lhs.name != rhs.name {
+            let order = fastNameCompare(lhs.name, rhs.name)
+            if order != .orderedSame { return order == .orderedAscending }
+        }
+        if lhs.pid != rhs.pid { return lhs.pid < rhs.pid }
+        if lhs.transport != rhs.transport { return lhs.transport < rhs.transport }
+        if lhs.localAddress != rhs.localAddress { return lhs.localAddress < rhs.localAddress }
+        return lhs.remotePort < rhs.remotePort
     }
 
 }

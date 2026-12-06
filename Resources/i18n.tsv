@@ -928,3 +928,19 @@ Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker -
 已运行	已執行	Elapsed
 Top 进程	Top 程序	Top processes
 查看全部		View all
+PID / 线程	PID / 執行緒	PID / Threads
+%d 线程	%d 執行緒	%d threads
+选择进程查看详情	選擇程序檢視詳情	Select a process to inspect
+点击左侧任意进程可查看启动命令、工作目录、路径或结束进程	點擊左側任意程序可檢視啟動指令、工作目錄、路徑或結束程序	Click any process on the left to view its command, working directory, path, or terminate it
+显示进程	顯示程序	Visible
+线程合计	執行緒總計	Threads
+列表 CPU		Listed CPU
+列表内存	列表記憶體	Listed Memory
+取消选择	取消選擇	Clear selection
+组内实例 (%d)	群組實例 (%d)	Instances (%d)
+进程 / 服务	程序 / 服務	Process / Service
+状态 / 地址	狀態 / 位址	State / Scope
+协议	通訊協定	Proto
+选择端口查看详情	選擇連接埠檢視詳情	Select a port to inspect
+点击左侧任意端口可查看端点信息、启动命令、打开网页或结束进程	點擊左側任意連接埠可檢視端點資訊、啟動指令、開啟網頁或結束程序	Click any port on the left to view endpoints, command line, open in browser, or terminate it
+可见端口	可見連接埠	Visible Ports

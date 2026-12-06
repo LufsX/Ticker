@@ -167,21 +167,17 @@ struct DashboardView: View {
                 onViewProcesses: { onInspectProcesses(.cpu) }
             ))
         case .processes:
-            return AnyView(ProcessesSubView(model: controller.ensureProcesses())
-                .padding(.horizontal, 6)
-                .padding(.vertical, 10))
+            return AnyView(ProcessesSubView(model: controller.ensureProcesses(), windowMode: true))
         case .ports:
-            return AnyView(PortSubView(model: controller.ensurePorts())
-                .padding(.horizontal, 6)
-                .padding(.vertical, 10))
+            return AnyView(PortSubView(model: controller.ensurePorts(), windowMode: true))
         case .history:
             return AnyView(HistoryView(
                 model: controller.ensureHistory(),
                 originMetric: model.historyOriginMetric,
                 metricNamespace: tabNamespace,
-                onReturnToMetrics: model.historyOriginMetric == nil ? nil : onReturnFromHistory
-            )
-            .padding(6))
+                onReturnToMetrics: model.historyOriginMetric == nil ? nil : onReturnFromHistory,
+                windowMode: true
+            ))
         case .settings:
             let (draft, preview) = controller.ensureSettings()
             return AnyView(SettingsView(
@@ -190,7 +186,8 @@ struct DashboardView: View {
                 onRecordingHotkey: onRecordingHotkey,
                 onPreviewTheme: onPreviewTheme,
                 onClearHistoryCache: onClearHistoryCache,
-                onSaved: onSaved
+                onSaved: onSaved,
+                windowMode: true
             ))
         }
     }

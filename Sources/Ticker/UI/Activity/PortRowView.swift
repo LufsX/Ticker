@@ -2,18 +2,27 @@ import AppKit
 import SwiftUI
 
 struct PortSubView: View {
-    @ObservedObject var model: PortsModel
+    @Bindable var model: PortsModel
+    var windowMode: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        return VStack(alignment: .leading, spacing: 0) {
+        if windowMode {
+            windowBody
+        } else {
+            popoverBody
+        }
+    }
+
+    private var popoverBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 searchFieldBar(placeholder: L("搜索进程、PID 或 port:3000"), text: $model.filters.query, reduced: reduced)
                 filterToolbar
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
-            portList
+            PortList(model: model, reduced: reduced)
                 .overlay(alignment: .bottom) {
                     ProcessActionBannersView(
                         state: $model.processAction,
@@ -26,35 +35,100 @@ struct PortSubView: View {
         }
     }
 
-    private var filterToolbar: some View {
-        HStack(spacing: 3) {
-            FilterChipButton(title: L("监听"), icon: "antenna.radiowaves.left.and.right", active: model.filters.listening, compact: true) {
+    @inline(never)
+    private var windowBody: AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 0) {
+            windowToolbar
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+            Divider().opacity(0.38)
+
+            HStack(spacing: 0) {
+                WindowPortTable(model: model, reduced: reduced)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider().opacity(0.38)
+                WindowPortInspector(model: model, reduced: reduced)
+                    .frame(width: 316)
+                    .frame(maxHeight: .infinity)
+                    .overlay(alignment: .bottom) {
+                        ProcessActionBannersView(
+                            state: $model.processAction,
+                            detail: L("该进程的全部网络连接将被关闭。"),
+                            reduced: reduced,
+                            onRescan: model.onRescan
+                        )
+                    }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            userScopeFooter(
+                text: L("仅显示当前用户 %@ 的端口", ProcessIconCache.currentUserName),
+                paused: model.isPaused,
+                reduced: reduced,
+                horizontalPadding: 18
+            )
+            .padding(.bottom, 8)
+        })
+    }
+
+    @inline(never)
+    private func filterChips(compact: Bool) -> some View {
+        HStack(spacing: compact ? 3 : 4) {
+            FilterChipButton(title: L("监听"), icon: "antenna.radiowaves.left.and.right", active: model.filters.listening, compact: compact) {
                 model.filters.listening.toggle()
             }
-            FilterChipButton(title: L("连接"), icon: "link", active: model.filters.established, compact: true) {
+            FilterChipButton(title: L("连接"), icon: "link", active: model.filters.established, compact: compact) {
                 model.filters.established.toggle()
             }
-            FilterChipButton(title: L("开发"), icon: "hammer", active: model.filters.devOnly, compact: true) {
+            FilterChipButton(title: L("开发"), icon: "hammer", active: model.filters.devOnly, compact: compact) {
                 model.filters.devOnly.toggle()
             }
             Capsule()
                 .fill(Color.primary.opacity(0.12))
-                .frame(width: 1, height: 12)
-                .padding(.horizontal, 1)
-            FilterChipButton(title: "TCP", active: model.filters.transport == .tcp, compact: true) {
+                .frame(width: 1, height: compact ? 12 : 14)
+                .padding(.horizontal, compact ? 1 : 2)
+            FilterChipButton(title: "TCP", active: model.filters.transport == .tcp, compact: compact) {
                 model.filters.transport = model.filters.transport == .tcp ? .all : .tcp
             }
-            FilterChipButton(title: "UDP", active: model.filters.transport == .udp, compact: true) {
+            FilterChipButton(title: "UDP", active: model.filters.transport == .udp, compact: compact) {
                 model.filters.transport = model.filters.transport == .udp ? .all : .udp
             }
+        }
+    }
+
+    @inline(never)
+    private var windowToolbar: AnyView {
+        AnyView(HStack(spacing: 8) {
+            searchFieldBar(placeholder: L("搜索进程、PID 或 port:3000"), text: $model.filters.query, reduced: reduced)
+                .frame(minWidth: 180, maxWidth: 240)
+
+            filterChips(compact: false)
+
+            Spacer(minLength: 6)
+
+            ActivityToolbarTrailing(countText: "\(model.visibleCount)", isPaused: $model.isPaused) {
+                model.onRescan?()
+            }
+        })
+    }
+
+    private var filterToolbar: some View {
+        HStack(spacing: 3) {
+            filterChips(compact: true)
             Spacer(minLength: 2)
-            ActivityToolbarTrailing(countText: "\(model.visibleRows.count)", isPaused: $model.isPaused) {
+            ActivityToolbarTrailing(countText: "\(model.visibleCount)", isPaused: $model.isPaused) {
                 model.onRescan?()
             }
         }
     }
 
-    private var portList: some View {
+}
+
+private struct PortList: View {
+    let model: PortsModel
+    let reduced: Bool
+
+    var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 5) {
                 portListBody
@@ -69,15 +143,8 @@ struct PortSubView: View {
     @ViewBuilder
     private var portListBody: some View {
         if model.visibleRows.isEmpty {
-            let hasFilter = model.filters != .all
-            EmptyStateView(
-                icon: model.filters.devOnly ? "hammer" : (model.filters.query.isEmpty ? "network.slash" : "magnifyingglass"),
-                title: model.emptyMessage,
-                detail: model.filters.devOnly ? L("自动识别开发服务与自定义监听，过滤系统及临时回环端口") : (model.filters.query.isEmpty ? L("可切换筛选或检查排除端口") : L("支持进程名、路径、PID 或 port:3000 / port:10000-20000")),
-                actionTitle: hasFilter ? L("显示全部") : nil,
-                action: hasFilter ? { model.filters = .all } : nil
-            )
-            .transition(.opacity)
+            emptyPortState(model: model)
+                .transition(.opacity)
         } else {
             ForEach(model.visibleRows) { row in
                 let expanded = model.selection == row.id
@@ -266,5 +333,307 @@ struct HexagonShape: Shape {
         }
         path.closeSubpath()
         return path
+    }
+}
+
+// MARK: - Window-Mode Port Table Row & Inspector
+
+private struct WindowPortRow: View, Equatable {
+    let row: PortRow
+    let icon: ProcessIcon
+    let selected: Bool
+    let onSelect: () -> Void
+
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.row == rhs.row && lhs.selected == rhs.selected
+    }
+
+    private var transportColor: Color {
+        row.transport.hasPrefix("UDP") ? .purple : .blue
+    }
+
+    @inline(never)
+    var body: some View {
+        let isListener = row.state == "LISTEN" || row.state == "BOUND"
+        let scopeSuffix = isListener ? " · " + PortsModel.bindScope(for: row.localAddress) : ""
+        Button(action: onSelect) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    processIconView(icon)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(row.name)
+                            .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Text("PID \(row.pid)")
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(isListener ? Color.green : Color.blue)
+                        .frame(width: 5.5, height: 5.5)
+                    Text(row.state + scopeSuffix)
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(width: 144, alignment: .leading)
+
+                StatusPill(text: row.transport, color: transportColor)
+                    .frame(width: 48, alignment: .center)
+
+                Text(":" + String(row.localPort))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2.5)
+                    .background(Color.primary.opacity(selected ? 0.08 : 0.05), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .frame(width: 74, alignment: .trailing)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 38)
+            .background(windowRowBackground(selected: selected, hovered: hovered))
+            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+@MainActor
+private func emptyPortState(model: PortsModel) -> EmptyStateView {
+    let hasFilter = model.filters != .all
+    return EmptyStateView(
+        icon: model.filters.devOnly ? "hammer" : (model.filters.query.isEmpty ? "network.slash" : "magnifyingglass"),
+        title: model.emptyMessage,
+        detail: model.filters.devOnly ? L("自动识别开发服务与自定义监听，过滤系统及临时回环端口") : (model.filters.query.isEmpty ? L("可切换筛选或检查排除端口") : L("支持进程名、路径、PID 或 port:3000 / port:10000-20000")),
+        actionTitle: hasFilter ? L("显示全部") : nil,
+        action: hasFilter ? { model.filters = .all } : nil
+    )
+}
+
+private struct WindowPortTable: View {
+    let model: PortsModel
+    let reduced: Bool
+
+    @inline(never)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                sortableHeader(L("进程 / 服务"), column: .name, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                sortableHeader(L("状态 / 地址"), column: .state, alignment: .leading)
+                    .frame(width: 144, alignment: .leading)
+                sortableHeader(L("协议"), column: .transport, alignment: .center)
+                    .frame(width: 48, alignment: .center)
+                sortableHeader(L("端口"), column: .port, alignment: .trailing)
+                    .frame(width: 74, alignment: .trailing)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 6.5)
+
+            Divider().opacity(0.30)
+
+            if model.visibleRows.isEmpty {
+                emptyPortState(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(model.visibleRows) { row in
+                            WindowPortRow(
+                                row: row,
+                                icon: model.icon(for: row),
+                                selected: model.selection == row.id,
+                                onSelect: {
+                                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                        model.select(row)
+                                    }
+                                }
+                            )
+                            .equatable()
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
+                    .animation(PanelMotion.reorder(reduced: reduced), value: model.sortRevision)
+                }
+            }
+        }
+    }
+
+    private func sortableHeader(_ title: String, column: PortSortColumn, alignment: Alignment) -> some View {
+        WindowSortableColumnHeader(
+            title: title,
+            active: model.sortColumn == column,
+            ascending: model.sortAscending,
+            alignment: alignment,
+            reduced: reduced
+        ) {
+            withAnimation(PanelMotion.tactile(reduced: reduced)) {
+                model.toggleSort(column)
+            }
+        }
+    }
+}
+
+private struct WindowPortInspector: View {
+    let model: PortsModel
+    let reduced: Bool
+
+    private var selectedRow: PortRow? {
+        guard let sel = model.selection else { return nil }
+        return model.visibleRows.first { $0.id == sel }
+    }
+
+    private func emptyStats() -> [(title: String, value: String)] {
+        let rows = model.visibleRows
+        var listening = 0
+        var tcpCount = 0
+        for row in rows {
+            if row.state == "LISTEN" || row.state == "BOUND" { listening += 1 }
+            if row.transport.hasPrefix("TCP") { tcpCount += 1 }
+        }
+        return [
+            (L("可见端口"), "\(rows.count)"),
+            (L("监听"), "\(listening)"),
+            (L("连接"), "\(rows.count - listening)"),
+            ("TCP / UDP", "\(tcpCount) / \(rows.count - tcpCount)")
+        ]
+    }
+
+    @inline(never)
+    var body: some View {
+        if let row = selectedRow {
+            selectedInspector(for: row)
+        } else {
+            activityInspectorEmptyView(
+                icon: "network",
+                title: L("选择端口查看详情"),
+                detail: L("点击左侧任意端口可查看端点信息、启动命令、打开网页或结束进程"),
+                stats: emptyStats()
+            )
+        }
+    }
+
+    @inline(never)
+    private func selectedInspector(for row: PortRow) -> AnyView {
+        let isListener = row.state == "LISTEN" || row.state == "BOUND"
+        let transportColor: Color = row.transport.hasPrefix("UDP") ? .purple : .blue
+        let isProtected = Killer.isProtected(pid: row.pid, start: row.start)
+        let busy = model.processAction.isBusy
+
+        return AnyView(VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(alignment: .top, spacing: 10) {
+                    processIconView(model.icon(for: row))
+                        .scaleEffect(1.3)
+                        .frame(width: 24, height: 24)
+                        .padding(.top, 1)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(row.name)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        HStack(spacing: 5) {
+                            StatusPill(text: row.transport, color: transportColor)
+                            Text(":" + String(row.localPort))
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.primary)
+                            Circle()
+                                .fill(isListener ? Color.green : Color.blue)
+                                .frame(width: 5.5, height: 5.5)
+                            Text(row.state)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    activityInspectorClearSelection(reduced: reduced) { model.selection = nil }
+                }
+
+                HStack(spacing: 8) {
+                    activityInspectorMetricTile(title: "PID", value: String(row.pid))
+                    activityInspectorMetricTile(
+                        title: L("内存占用"),
+                        value: model.processRSS > 0 ? MetricFormat.display("mem.used", Double(model.processRSS)) : "—"
+                    )
+                }
+            }
+            .padding(14)
+
+            Divider().opacity(0.35)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 11) {
+                    activityInspectorDetailBlock(
+                        title: L("本地端点"),
+                        value: row.localEndpoint,
+                        copyKey: "local",
+                        copiedField: model.copiedField,
+                        reduced: reduced,
+                        onCopy: { model.copy($0, field: $1) }
+                    )
+                    if row.remotePort != 0 {
+                        activityInspectorDetailBlock(
+                            title: L("远程端点"),
+                            value: row.remoteEndpoint,
+                            copyKey: "remote",
+                            copiedField: model.copiedField,
+                            reduced: reduced,
+                            onCopy: { model.copy($0, field: $1) }
+                        )
+                    }
+                    activityInspectorProcessDetails(
+                        commandLine: model.commandLine,
+                        directory: model.directory,
+                        path: row.path,
+                        copiedField: model.copiedField,
+                        reduced: reduced,
+                        onCopy: { model.copy($0, field: $1) }
+                    )
+                }
+                .padding(14)
+            }
+
+            Divider().opacity(0.35)
+
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    if row.state == "LISTEN" && row.transport.hasPrefix("TCP") && row.localPort > 0 {
+                        ActionButton(title: L("打开网页"), icon: "safari") { model.openInBrowser(row.localPort) }
+                            .help("http://localhost:\(row.localPort)")
+                    }
+                    if !row.path.isEmpty {
+                        ActionButton(title: L("在访达中显示"), icon: "folder") { model.revealInFinder(row.path) }
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                HStack {
+                    Spacer(minLength: 0)
+                    activityInspectorEndAction(isProtected: isProtected, busy: busy) { model.requestEnd(row) }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        })
     }
 }

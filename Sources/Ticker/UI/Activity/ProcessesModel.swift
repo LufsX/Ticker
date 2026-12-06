@@ -17,6 +17,21 @@ enum ProcessSort: String, CaseIterable, Identifiable {
     }
 }
 
+enum ProcessSortColumn: Equatable {
+    case name
+    case pid
+    case cpu
+    case memory
+
+    init(_ sort: ProcessSort) {
+        switch sort {
+        case .cpu: self = .cpu
+        case .memory: self = .memory
+        case .name: self = .name
+        }
+    }
+}
+
 struct ProcessDisplayItem: Identifiable, Equatable {
     enum ID: Hashable { case process(ProcessRow.ID), name(String) }
 
@@ -73,9 +88,40 @@ func fastNameCompare(_ lhs: String, _ rhs: String) -> ComparisonResult {
 
 @MainActor @Observable
 final class ProcessesModel {
-    var query = "" { didSet { if query != oldValue { rebuild(userInitiated: true) } } }
-    var sort: ProcessSort = .cpu { didSet { if sort != oldValue { rebuild(userInitiated: true) } } }
-    var groupByName = false { didSet { if groupByName != oldValue { selection = nil; retainedGroupID = nil; rebuild(userInitiated: true) } } }
+    var query = "" {
+        didSet {
+            guard query != oldValue else { return }
+            searchTerms = query.split(whereSeparator: \.isWhitespace).map { (String($0), Int32($0)) }
+            rebuild(userInitiated: true)
+        }
+    }
+    private struct SortOrder: Equatable {
+        let metric: ProcessSort
+        var ascending: Bool
+        var byPID = false
+    }
+
+    private var sortOrder = SortOrder(metric: .cpu, ascending: false)
+    var sort: ProcessSort {
+        get { sortOrder.metric }
+        set {
+            let order = SortOrder(metric: newValue, ascending: newValue == .name)
+            guard sortOrder != order else { return }
+            sortOrder = order
+            rebuild(userInitiated: true)
+        }
+    }
+    var sortAscending: Bool { sortOrder.ascending }
+    var activeSortColumn: ProcessSortColumn { sortOrder.byPID ? .pid : ProcessSortColumn(sortOrder.metric) }
+    var groupByName = false {
+        didSet {
+            guard groupByName != oldValue else { return }
+            selection = nil
+            retainedGroupID = nil
+            if activeSortColumn == .pid { sortOrder.ascending = !groupByName }
+            rebuild(userInitiated: true)
+        }
+    }
     private(set) var items: [ProcessDisplayItem] = []
     private(set) var visibleProcessCount = 0
     private(set) var orderRevision = 0
@@ -95,6 +141,7 @@ final class ProcessesModel {
     }
 
     @ObservationIgnored private var snapshot: [ProcessRow]?
+    @ObservationIgnored private var searchTerms: [(text: String, pid: Int32?)] = []
     @ObservationIgnored private var pathCache: [ProcessRow.ID: String] = [:]
     @ObservationIgnored private var groupIndexByName: [String: Int] = [:]
     @ObservationIgnored private var groupBuckets: [GroupBucket] = []
@@ -222,29 +269,73 @@ final class ProcessesModel {
         if processAction.request(.init(pid: row.pid, start: row.start, name: row.name), config: defaults) { onRescan?() }
     }
 
+    func toggleColumnSort(_ column: ProcessSortColumn) {
+        if activeSortColumn == column {
+            sortOrder.ascending.toggle()
+        } else {
+            switch column {
+            case .name: sortOrder = SortOrder(metric: .name, ascending: true)
+            case .pid: sortOrder = SortOrder(metric: sort, ascending: !groupByName, byPID: true)
+            case .cpu: sortOrder = SortOrder(metric: .cpu, ascending: false)
+            case .memory: sortOrder = SortOrder(metric: .memory, ascending: false)
+            }
+        }
+        rebuild(userInitiated: true)
+    }
+
     @inline(never)
-    private static func ranksBefore(cpu lhsCPU: Double, memory lhsMemory: UInt64, pid lhsPID: Int32,
-                                    cpu rhsCPU: Double, memory rhsMemory: UInt64, pid rhsPID: Int32,
-                                    memoryFirst: Bool) -> Bool {
-        if memoryFirst, lhsMemory != rhsMemory { return lhsMemory > rhsMemory }
+    private static func orderedBefore(
+        column: ProcessSortColumn,
+        ascending: Bool,
+        byThreads: Bool,
+        lhsName: String, lhsCPU: Double, lhsMemory: UInt64, lhsPID: Int32, lhsThreads: Int,
+        rhsName: String, rhsCPU: Double, rhsMemory: UInt64, rhsPID: Int32, rhsThreads: Int
+    ) -> Bool {
+        switch column {
+        case .name:
+            if lhsName != rhsName {
+                let order = fastNameCompare(lhsName, rhsName)
+                if order != .orderedSame {
+                    return ascending ? (order == .orderedAscending) : (order == .orderedDescending)
+                }
+            }
+        case .pid:
+            if byThreads {
+                if lhsThreads != rhsThreads {
+                    return ascending ? (lhsThreads < rhsThreads) : (lhsThreads > rhsThreads)
+                }
+            } else if lhsPID != rhsPID {
+                return ascending ? (lhsPID < rhsPID) : (lhsPID > rhsPID)
+            }
+        case .memory:
+            if lhsMemory != rhsMemory {
+                return ascending ? (lhsMemory < rhsMemory) : (lhsMemory > rhsMemory)
+            }
+        case .cpu:
+            break
+        }
         // Keep equally displayed CPU scores in a stable order across samples.
+        let reverseCPU = column == .cpu && ascending
         let lhsScore = processCPUTenths(lhsCPU)
         let rhsScore = processCPUTenths(rhsCPU)
-        if lhsScore != rhsScore { return lhsScore > rhsScore }
-        if lhsMemory != rhsMemory { return lhsMemory > rhsMemory }
+        if lhsScore != rhsScore { return reverseCPU ? lhsScore < rhsScore : lhsScore > rhsScore }
+        if lhsMemory != rhsMemory { return reverseCPU ? lhsMemory < rhsMemory : lhsMemory > rhsMemory }
         return lhsPID < rhsPID
     }
 
     @inline(never)
-    private static func sortProcessRows(_ rows: inout [ProcessRow], byName: Bool, memoryFirst: Bool) {
+    private static func sortProcessRows(
+        _ rows: inout [ProcessRow],
+        column: ProcessSortColumn,
+        ascending: Bool,
+        byThreads: Bool = false
+    ) {
         rows.sort { lhs, rhs in
-            if byName, lhs.name != rhs.name {
-                let order = fastNameCompare(lhs.name, rhs.name)
-                if order != .orderedSame { return order == .orderedAscending }
-            }
-            return ranksBefore(cpu: lhs.cpuPercent, memory: lhs.memoryBytes, pid: lhs.pid,
-                               cpu: rhs.cpuPercent, memory: rhs.memoryBytes, pid: rhs.pid,
-                               memoryFirst: memoryFirst)
+            orderedBefore(
+                column: column, ascending: ascending, byThreads: byThreads,
+                lhsName: lhs.name, lhsCPU: lhs.cpuPercent, lhsMemory: lhs.memoryBytes, lhsPID: lhs.pid, lhsThreads: lhs.threads,
+                rhsName: rhs.name, rhsCPU: rhs.cpuPercent, rhsMemory: rhs.memoryBytes, rhsPID: rhs.pid, rhsThreads: rhs.threads
+            )
         }
     }
 
@@ -256,15 +347,16 @@ final class ProcessesModel {
             }
             return
         }
-        let terms = query.split(whereSeparator: \.isWhitespace).map { (text: String($0), pid: Int32($0)) }
+        let terms = searchTerms
         let filtered = terms.isEmpty ? snapshot : snapshot.filter { row in
             terms.allSatisfy { term in
                 row.pid == term.pid || row.name.localizedCaseInsensitiveContains(term.text)
             }
         }
-        let sort = self.sort
-        let limit = (sort == .name || displayLimit == 0) ? Int.max : displayLimit
-        let memoryFirst = sort == .memory
+        let column = self.activeSortColumn
+        let ascending = self.sortAscending
+        let limit = (column == .name || column == .pid || displayLimit == 0) ? Int.max : displayLimit
+        let memberColumn: ProcessSortColumn = column == .memory ? .memory : .cpu
         defer { rankedScratch.removeAll(keepingCapacity: true) }
         var top: [ProcessDisplayItem]
         if groupByName {
@@ -300,7 +392,7 @@ final class ProcessesModel {
                         rankedScratch.append(filtered[index])
                         index = previousGroupMember[index]
                     }
-                    Self.sortProcessRows(&rankedScratch, byName: false, memoryFirst: memoryFirst)
+                    Self.sortProcessRows(&rankedScratch, column: memberColumn, ascending: false)
                     var primary = rankedScratch[0]
                     var cpu = 0.0
                     var memory: UInt64 = 0
@@ -319,13 +411,11 @@ final class ProcessesModel {
                 }
             }
             groups.sort {
-                if sort == .name {
-                    let order = fastNameCompare($0.name, $1.name)
-                    if order != .orderedSame { return order == .orderedAscending }
-                }
-                return Self.ranksBefore(cpu: $0.cpuPercent, memory: $0.memoryBytes, pid: $0.primary.pid,
-                                        cpu: $1.cpuPercent, memory: $1.memoryBytes, pid: $1.primary.pid,
-                                        memoryFirst: memoryFirst)
+                Self.orderedBefore(
+                    column: column, ascending: ascending, byThreads: true,
+                    lhsName: $0.name, lhsCPU: $0.cpuPercent, lhsMemory: $0.memoryBytes, lhsPID: $0.primary.pid, lhsThreads: $0.threads,
+                    rhsName: $1.name, rhsCPU: $1.cpuPercent, rhsMemory: $1.memoryBytes, rhsPID: $1.primary.pid, rhsThreads: $1.threads
+                )
             }
             top = groups.count > limit ? Array(groups.prefix(limit)) : groups
             if let selection, !top.contains(where: { $0.id == selection }),
@@ -334,7 +424,7 @@ final class ProcessesModel {
             }
         } else {
             rankedScratch.append(contentsOf: filtered)
-            Self.sortProcessRows(&rankedScratch, byName: sort == .name, memoryFirst: memoryFirst)
+            Self.sortProcessRows(&rankedScratch, column: column, ascending: ascending)
             let slice = rankedScratch.prefix(limit)
             top = []
             top.reserveCapacity(slice.count + 1)

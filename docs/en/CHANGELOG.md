@@ -6,6 +6,10 @@
 
 ### 2026-12-06
 
+#### New Features
+
+- Activity is now split into a list and a detail pane, showing command, thread count, and grouped instances.
+
 #### Experience & Performance
 
 - Charts redraw only the area that changed, so long windows scroll smoothly.

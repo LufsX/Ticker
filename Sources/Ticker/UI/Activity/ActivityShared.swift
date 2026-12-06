@@ -178,9 +178,7 @@ func processIconView(_ icon: ProcessIcon) -> AnyView {
                     .fill(tint.opacity(0.18))
                     .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9))
             } else {
-                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .fill(tint.opacity(0.16))
-                    .overlay(RoundedRectangle(cornerRadius: 4.5, style: .continuous).strokeBorder(tint.opacity(0.45), lineWidth: 0.75))
+                RoundedCardSurface(radius: 4.5, fill: tint.opacity(0.16), stroke: tint.opacity(0.45), lineWidth: 0.75)
             }
             Text(label)
                 .font(.system(size: 8.5, weight: .bold, design: .rounded))
@@ -334,7 +332,7 @@ struct ActivityToolbarTrailing: View {
 }
 
 @inline(never)
-func userScopeFooter(text: String, paused: Bool = false, reduced: Bool) -> AnyView {
+func userScopeFooter(text: String, paused: Bool = false, reduced: Bool, horizontalPadding: CGFloat = 10) -> AnyView {
     AnyView(VStack(spacing: 6) {
         Divider().opacity(0.45)
         HStack(spacing: 5) {
@@ -353,7 +351,234 @@ func userScopeFooter(text: String, paused: Bool = false, reduced: Bool) -> AnyVi
         }
         .animation(PanelMotion.quick(reduced: reduced), value: paused)
     }
-    .padding(.horizontal, 10))
+    .padding(.horizontal, horizontalPadding))
+}
+
+// MARK: - Window-Mode Inspector Helpers
+
+@inline(never)
+func windowRowBackground(selected: Bool, hovered: Bool) -> AnyView {
+    AnyView(RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+        .fill(selected
+            ? Color.accentColor.opacity(0.13)
+            : (hovered ? Color.primary.opacity(0.045) : Color.clear))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor.opacity(0.35) : Color.clear, lineWidth: 0.75)
+        ))
+}
+
+struct WindowSortableColumnHeader: View {
+    let title: String
+    let active: Bool
+    let ascending: Bool
+    let alignment: Alignment
+    let reduced: Bool
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    @inline(never)
+    var body: some View {
+        let titleColor: Color = active ? .primary : (hovered ? .secondary : .secondary.opacity(0.68))
+        let chevron = Image(systemName: "chevron.up")
+            .font(.system(size: 8, weight: .bold))
+            .foregroundStyle(Color.accentColor)
+            .rotationEffect(.degrees(ascending ? 0 : 180))
+            .animation(PanelMotion.tactile(reduced: reduced), value: ascending)
+
+        Button(action: action) {
+            HStack(spacing: 3) {
+                if alignment == .trailing && active {
+                    chevron
+                }
+                Text(title)
+                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                    .foregroundStyle(titleColor)
+                    .lineLimit(1)
+                if alignment != .trailing && active {
+                    chevron
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: alignment)
+            .padding(.vertical, 1)
+            .contentShape(Rectangle())
+            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(active ? L("点击切换正序或逆序") : L("按%@排序", title))
+    }
+}
+
+@inline(never)
+func activityInspectorClearSelection(reduced: Bool, action: @escaping () -> Void) -> some View {
+    Button {
+        withAnimation(PanelMotion.snappy(reduced: reduced), action)
+    } label: {
+        Image(systemName: "xmark")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 22, height: 22)
+            .background(Color.primary.opacity(0.05), in: Circle())
+    }
+    .buttonStyle(.plain)
+    .help(L("取消选择"))
+}
+
+@ViewBuilder
+@inline(never)
+func activityInspectorEndAction(isProtected: Bool, busy: Bool, action: @escaping () -> Void) -> some View {
+    if isProtected {
+        Label(L("系统保护进程"), systemImage: "lock.shield")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.primary.opacity(0.05), in: Capsule())
+    } else {
+        ActionButton(title: L("结束进程…"), icon: "xmark.circle", destructive: true, action: action)
+            .tint(.red)
+            .disabled(busy)
+    }
+}
+
+@ViewBuilder
+@inline(never)
+func activityInspectorProcessDetails(
+    commandLine: String,
+    directory: String,
+    path: String,
+    copiedField: String?,
+    reduced: Bool,
+    onCopy: @escaping (String, String) -> Void
+) -> some View {
+    if !commandLine.isEmpty {
+        activityInspectorDetailBlock(title: L("启动命令"), value: commandLine, copyKey: "cmd",
+                                     copiedField: copiedField, reduced: reduced, onCopy: onCopy)
+    }
+    activityInspectorDetailBlock(title: L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory,
+                                 copyKey: directory.isEmpty ? nil : "cwd", copiedField: copiedField,
+                                 reduced: reduced, onCopy: onCopy)
+    activityInspectorDetailBlock(title: L("可执行文件"), value: path.isEmpty ? L("无法读取") : path,
+                                 copyKey: path.isEmpty ? nil : "path", copiedField: copiedField,
+                                 reduced: reduced, onCopy: onCopy)
+}
+
+@inline(never)
+func activityInspectorDetailBlock(
+    title: String,
+    value: String,
+    copyKey: String?,
+    copiedField: String?,
+    reduced: Bool,
+    onCopy: @escaping (String, String) -> Void
+) -> AnyView {
+    let copied = copyKey != nil && copiedField == copyKey
+    return AnyView(VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            if let copyKey {
+                Button {
+                    withAnimation(PanelMotion.quick(reduced: reduced)) {
+                        onCopy(value, copyKey)
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .contentTransition(.symbolEffect(.replace))
+                        Text(copied ? L("已复制") : L("复制"))
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(copied ? .green : .secondary)
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(copied ? 0.06 : 0.04), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .animation(PanelMotion.quick(reduced: reduced), value: copied)
+                .help(copied ? L("已复制") : L("复制%@", title))
+            }
+        }
+        Text(value)
+            .font(.system(size: 11).monospaced())
+            .foregroundStyle(copyKey == nil && value == L("无法读取") ? .tertiary : .primary)
+            .textSelection(.enabled)
+            .lineLimit(6)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .fill(Color.primary.opacity(0.038))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                    )
+            )
+    })
+}
+
+@inline(never)
+func activityInspectorMetricTile(title: String, value: String, valueColor: Color = .primary) -> AnyView {
+    AnyView(VStack(alignment: .leading, spacing: 2) {
+        Text(title)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        Text(value)
+            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(valueColor)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, 9)
+    .padding(.vertical, 7)
+    .background(RoundedCardSurface(radius: 7.5, fill: Color.primary.opacity(0.04), stroke: Color.primary.opacity(0.07), lineWidth: 0.5)))
+}
+
+@inline(never)
+func activityInspectorEmptyView(
+    icon: String,
+    title: String,
+    detail: String,
+    stats: [(title: String, value: String)]
+) -> AnyView {
+    AnyView(VStack(alignment: .leading, spacing: 14) {
+        if !stats.isEmpty {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                ForEach(stats.indices, id: \.self) { i in
+                    activityInspectorMetricTile(title: stats[i].title, value: stats[i].value)
+                }
+            }
+        }
+        Spacer(minLength: 12)
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(.tertiary)
+            Text(title)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(detail)
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
+        Spacer(minLength: 24)
+    }
+    .padding(16)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
 }
 
 struct ProcessActionBannersView: View {
