@@ -75,23 +75,27 @@ struct PortSubView: View {
     private func filterChips(compact: Bool) -> some View {
         HStack(spacing: compact ? 3 : 4) {
             FilterChipButton(title: L("监听"), icon: "antenna.radiowaves.left.and.right", active: model.filters.listening, compact: compact) {
-                model.filters.listening.toggle()
+                withAnimation(PanelMotion.standard(reduced: reduced)) { model.filters.listening.toggle() }
             }
             FilterChipButton(title: L("连接"), icon: "link", active: model.filters.established, compact: compact) {
-                model.filters.established.toggle()
+                withAnimation(PanelMotion.standard(reduced: reduced)) { model.filters.established.toggle() }
             }
             FilterChipButton(title: L("开发"), icon: "hammer", active: model.filters.devOnly, compact: compact) {
-                model.filters.devOnly.toggle()
+                withAnimation(PanelMotion.standard(reduced: reduced)) { model.filters.devOnly.toggle() }
             }
             Capsule()
                 .fill(Color.primary.opacity(0.12))
                 .frame(width: 1, height: compact ? 12 : 14)
                 .padding(.horizontal, compact ? 1 : 2)
             FilterChipButton(title: "TCP", active: model.filters.transport == .tcp, compact: compact) {
-                model.filters.transport = model.filters.transport == .tcp ? .all : .tcp
+                withAnimation(PanelMotion.standard(reduced: reduced)) {
+                    model.filters.transport = model.filters.transport == .tcp ? .all : .tcp
+                }
             }
             FilterChipButton(title: "UDP", active: model.filters.transport == .udp, compact: compact) {
-                model.filters.transport = model.filters.transport == .udp ? .all : .udp
+                withAnimation(PanelMotion.standard(reduced: reduced)) {
+                    model.filters.transport = model.filters.transport == .udp ? .all : .udp
+                }
             }
         }
     }
@@ -130,56 +134,59 @@ private struct PortList: View {
     @State private var hoverTracker = ScrollRowHoverTracker()
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 5) {
-                portListBody
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 2)
-            .padding(.bottom, 6)
-            .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
-            .trackScrollActivity(hoverTracker)
-        }
-        .onAppear {
-            hoverTracker.onScrollingChanged = { [weak model] scrolling in
-                model?.setScrolling(scrolling)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var portListBody: some View {
-        if model.visibleRows.isEmpty {
-            emptyPortState(model: model)
-                .transition(.opacity)
-        } else {
-            ForEach(model.visibleRows) { row in
-                let expanded = model.selection == row.id
-                PortRowCard(
-                    row: row,
-                    model: model,
-                    expanded: expanded,
-                    directory: expanded ? model.directory : "",
-                    commandLine: expanded ? model.commandLine : "",
-                    processRSS: expanded ? model.processRSS : 0,
-                    copiedField: expanded ? model.copiedField : nil,
-                    busy: expanded && model.processAction.isBusy,
-                    hoverTracker: hoverTracker,
-                    onToggle: {
-                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                            model.select(row)
+        ZStack(alignment: .top) {
+            if model.visibleRows.isEmpty {
+                emptyPortState(model: model, reduced: reduced)
+                    .id(model.emptyKind)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .transition(PanelMotion.card(reduced: reduced))
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 5) {
+                        ForEach(model.visibleRows) { row in
+                            let expanded = model.selection == row.id
+                            PortRowCard(
+                                row: row,
+                                model: model,
+                                expanded: expanded,
+                                directory: expanded ? model.directory : "",
+                                commandLine: expanded ? model.commandLine : "",
+                                processRSS: expanded ? model.processRSS : 0,
+                                copiedField: expanded ? model.copiedField : nil,
+                                busy: expanded && model.processAction.isBusy,
+                                hoverTracker: hoverTracker,
+                                onToggle: {
+                                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                        model.select(row)
+                                    }
+                                },
+                                onCopy: { text, field in model.copy(text, field: field) },
+                                onOpenBrowser: { model.openInBrowser(row.localPort) },
+                                onReveal: { model.revealInFinder(row.path) },
+                                onEnd: { model.requestEnd(row) }
+                            )
+                            .equatable()
+                            .zIndex(expanded ? 2 : 0)
+                            .transition(.opacity)
                         }
-                    },
-                    onCopy: { text, field in model.copy(text, field: field) },
-                    onOpenBrowser: { model.openInBrowser(row.localPort) },
-                    onReveal: { model.revealInFinder(row.path) },
-                    onEnd: { model.requestEnd(row) }
-                )
-                .equatable()
-                .zIndex(expanded ? 2 : 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
+                    .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
+                    .trackScrollActivity(hoverTracker)
+                }
+                .onAppear {
+                    hoverTracker.onScrollingChanged = { [weak model] scrolling in
+                        model?.setScrolling(scrolling)
+                    }
+                }
                 .transition(.opacity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(PanelMotion.standard(reduced: reduced), value: model.visibleRows.isEmpty)
+        .animation(PanelMotion.quick(reduced: reduced), value: model.emptyKind)
     }
 }
 
@@ -439,14 +446,16 @@ private struct WindowPortRow: View, Equatable {
 }
 
 @MainActor
-private func emptyPortState(model: PortsModel) -> EmptyStateView {
+private func emptyPortState(model: PortsModel, reduced: Bool) -> EmptyStateView {
     let hasFilter = model.filters != .all
     return EmptyStateView(
         icon: model.filters.devOnly ? "hammer" : (model.filters.query.isEmpty ? "network.slash" : "magnifyingglass"),
         title: model.emptyMessage,
         detail: model.filters.devOnly ? L("自动识别开发服务与自定义监听，过滤系统及临时回环端口") : (model.filters.query.isEmpty ? L("可切换筛选或检查排除端口") : L("支持进程名、路径、PID 或 port:3000 / port:10000-20000")),
         actionTitle: hasFilter ? L("显示全部") : nil,
-        action: hasFilter ? { model.filters = .all } : nil
+        action: hasFilter ? {
+            withAnimation(PanelMotion.standard(reduced: reduced)) { model.filters = .all }
+        } : nil
     )
 }
 
@@ -473,40 +482,47 @@ private struct WindowPortTable: View {
 
             Divider().opacity(0.30)
 
-            if model.visibleRows.isEmpty {
-                emptyPortState(model: model)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(.opacity)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(model.visibleRows) { row in
-                            WindowPortRow(
-                                row: row,
-                                model: model,
-                                selected: model.selection == row.id,
-                                hoverTracker: hoverTracker,
-                                onSelect: {
-                                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                        model.select(row)
+            ZStack(alignment: .top) {
+                if model.visibleRows.isEmpty {
+                    emptyPortState(model: model, reduced: reduced)
+                        .id(model.emptyKind)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(PanelMotion.card(reduced: reduced))
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(model.visibleRows) { row in
+                                WindowPortRow(
+                                    row: row,
+                                    model: model,
+                                    selected: model.selection == row.id,
+                                    hoverTracker: hoverTracker,
+                                    onSelect: {
+                                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                            model.select(row)
+                                        }
                                     }
-                                }
-                            )
-                            .equatable()
+                                )
+                                .equatable()
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
+                        .animation(PanelMotion.reorder(reduced: reduced), value: model.sortRevision)
+                        .trackScrollActivity(hoverTracker)
+                    }
+                    .onAppear {
+                        hoverTracker.onScrollingChanged = { [weak model] scrolling in
+                            model?.setScrolling(scrolling)
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
-                    .animation(PanelMotion.reorder(reduced: reduced), value: model.sortRevision)
-                    .trackScrollActivity(hoverTracker)
-                }
-                .onAppear {
-                    hoverTracker.onScrollingChanged = { [weak model] scrolling in
-                        model?.setScrolling(scrolling)
-                    }
+                    .transition(.opacity)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .animation(PanelMotion.standard(reduced: reduced), value: model.visibleRows.isEmpty)
+            .animation(PanelMotion.quick(reduced: reduced), value: model.emptyKind)
         }
     }
 
@@ -552,16 +568,22 @@ private struct WindowPortInspector: View {
 
     @inline(never)
     var body: some View {
-        if let row = selectedRow {
-            selectedInspector(for: row)
-        } else {
-            activityInspectorEmptyView(
-                icon: "network",
-                title: L("选择端口查看详情"),
-                detail: L("点击左侧任意端口可查看端点信息、启动命令、打开网页或结束进程"),
-                stats: emptyStats()
-            )
+        ZStack(alignment: .top) {
+            if let row = selectedRow {
+                selectedInspector(for: row)
+                    .transition(.opacity)
+            } else {
+                activityInspectorEmptyView(
+                    icon: "network",
+                    title: L("选择端口查看详情"),
+                    detail: L("点击左侧任意端口可查看端点信息、启动命令、打开网页或结束进程"),
+                    stats: emptyStats()
+                )
+                .transition(.opacity)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(PanelMotion.standard(reduced: reduced), value: selectedRow?.id)
     }
 
     @inline(never)
