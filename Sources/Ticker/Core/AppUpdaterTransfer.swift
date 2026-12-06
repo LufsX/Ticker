@@ -42,7 +42,41 @@ extension AppUpdater {
             || host == "release-assets.githubusercontent.com"
     }
 
-    nonisolated static func fetchRelease(channel: UpdateChannel) async throws -> ReleaseInfo {
+    private nonisolated static func fetchData(for req: URLRequest, token: OperationToken) throws -> (Data, URLResponse) {
+        if token.isCancelled { throw CancellationError() }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 30
+        let session = URLSession(configuration: cfg)
+        defer {
+            token.setCancel(nil)
+            session.finishTasksAndInvalidate()
+        }
+        let sem = DispatchSemaphore(value: 0)
+        final class Box: @unchecked Sendable {
+            var result: Result<(Data, URLResponse), Error>?
+        }
+        let box = Box()
+        let task = session.dataTask(with: req) { data, response, error in
+            if let urlErr = error as? URLError, urlErr.code == .cancelled {
+                box.result = .failure(CancellationError())
+            } else if let error {
+                box.result = .failure(error)
+            } else if let data, let response {
+                box.result = .success((data, response))
+            } else {
+                box.result = .failure(UpdateError.downloadFailed)
+            }
+            sem.signal()
+        }
+        token.setCancel { task.cancel() }
+        task.resume()
+        sem.wait()
+        if token.isCancelled { throw CancellationError() }
+        return try (box.result ?? .failure(UpdateError.downloadFailed)).get()
+    }
+
+    nonisolated static func fetchRelease(channel: UpdateChannel, token: OperationToken) throws -> ReleaseInfo {
         let endpoint: String
         switch channel {
         case .stable: endpoint = "https://api.github.com/repos/\(repo)/releases/latest"
@@ -54,7 +88,7 @@ extension AppUpdater {
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Ticker/\(AppVersion.current.display)", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try fetchData(for: req, token: token)
         if let http = response as? HTTPURLResponse {
             if http.statusCode == 404 { throw UpdateError.noRelease }
             guard (200..<300).contains(http.statusCode) else { throw UpdateError.httpStatus(http.statusCode) }
@@ -152,13 +186,13 @@ extension AppUpdater {
         return nil
     }
 
-    nonisolated static func resolveSHA256(for release: ReleaseInfo) async -> String? {
+    nonisolated static func resolveSHA256(for release: ReleaseInfo, token: OperationToken) -> String? {
         if let sha = release.sha256 { return sha }
         guard let sumsURL = release.checksumsURL else { return nil }
         // Prefer direct GitHub for SHA256SUMS.txt so nightly never hits a stale mirror cache.
         var req = URLRequest(url: sumsURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         req.setValue("Ticker/\(AppVersion.current.display)", forHTTPHeaderField: "User-Agent")
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+        guard let (data, resp) = try? fetchData(for: req, token: token),
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let text = String(data: data, encoding: .utf8) else {
             return nil
@@ -210,8 +244,8 @@ extension AppUpdater {
         // URLSession invokes these callbacks on its serial delegate queue.
         private var lastPercent = 0
         private let lock = NSLock()
-        private var continuation: CheckedContinuation<Void, Error>?
-        private var finished = false
+        private let sem = DispatchSemaphore(value: 0)
+        private var result: Result<Void, Error>?
 
         init(destination: URL, requireGitHub: Bool, onProgress: @escaping @Sendable (Int) -> Void) {
             self.destination = destination
@@ -219,29 +253,23 @@ extension AppUpdater {
             self.onProgress = onProgress
         }
 
-        func setContinuation(_ cont: CheckedContinuation<Void, Error>) {
+        func wait() throws {
+            sem.wait()
             lock.lock()
-            // Cancellation may reach the delegate before the operation registers its continuation.
-            if finished {
-                lock.unlock()
-                cont.resume(throwing: CancellationError())
-                return
-            }
-            continuation = cont
+            let r = result ?? .failure(UpdateError.downloadFailed)
             lock.unlock()
+            try r.get()
         }
 
-        private func complete(_ result: Result<Void, Error>) {
+        private func complete(_ next: Result<Void, Error>) {
             lock.lock()
-            guard !finished else {
+            guard result == nil else {
                 lock.unlock()
                 return
             }
-            finished = true
-            let cont = continuation
-            continuation = nil
+            result = next
             lock.unlock()
-            cont?.resume(with: result)
+            sem.signal()
         }
 
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
@@ -287,27 +315,26 @@ extension AppUpdater {
     }
 
     nonisolated static func downloadFile(from url: URL, to destination: URL, expectedHash: String?,
-                                                  onProgress: @escaping @Sendable (Int) -> Void) async throws {
+                                         token: OperationToken,
+                                         onProgress: @escaping @Sendable (Int) -> Void) throws {
+        if token.isCancelled { throw CancellationError() }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 15
         cfg.timeoutIntervalForResource = 180
         let delegate = DownloadDelegate(destination: destination, requireGitHub: expectedHash == nil, onProgress: onProgress)
         let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+        defer {
+            token.setCancel(nil)
+            session.finishTasksAndInvalidate()
+        }
 
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         req.setValue("Ticker/\(AppVersion.current.display)", forHTTPHeaderField: "User-Agent")
         let task = session.downloadTask(with: req)
-
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                delegate.setContinuation(cont)
-                task.resume()
-            }
-        } onCancel: {
-            task.cancel()
-        }
-        try Task.checkCancellation()
+        token.setCancel { task.cancel() }
+        task.resume()
+        try delegate.wait()
+        if token.isCancelled { throw CancellationError() }
         if let expectedHash, try sha256File(at: destination) != expectedHash {
             throw UpdateError.checksumMismatch
         }
@@ -379,22 +406,23 @@ extension AppUpdater {
         mirror: UpdateMirror,
         stagingRoot: URL,
         expectedBundleID: String,
+        token: OperationToken,
         onState: @escaping @Sendable (State) -> Void
-    ) async throws -> URL {
+    ) throws -> URL {
         try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
-        let expectedHash = await resolveSHA256(for: release)
+        let expectedHash = resolveSHA256(for: release, token: token)
         let zipURL = stagingRoot.appendingPathComponent("update.zip")
 
         var downloaded = false
         var lastError: Error?
         // An ad-hoc signature does not authenticate a mirror's content.
         for candidate in expectedHash == nil ? [.direct] : mirror.downloadChain {
-            try Task.checkCancellation()
+            if token.isCancelled { throw CancellationError() }
             let targetURL = candidate.rewrite(release.assetURL)
             let label = candidate.title
             onState(.downloading(release, mirror: label, progress: 0))
             do {
-                try await downloadFile(from: targetURL, to: zipURL, expectedHash: expectedHash) { percent in
+                try downloadFile(from: targetURL, to: zipURL, expectedHash: expectedHash, token: token) { percent in
                     onState(.downloading(release, mirror: label, progress: percent))
                 }
                 downloaded = true
@@ -409,10 +437,10 @@ extension AppUpdater {
             throw lastError ?? UpdateError.downloadFailed
         }
 
-        try Task.checkCancellation()
+        if token.isCancelled { throw CancellationError() }
         onState(.installing(version: release.version))
         let stagedApp = try extractAndVerify(zipURL: zipURL, stagingRoot: stagingRoot, expectedBundleID: expectedBundleID)
-        try Task.checkCancellation()
+        if token.isCancelled { throw CancellationError() }
         return stagedApp
     }
 

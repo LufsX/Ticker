@@ -64,7 +64,7 @@ final class AppUpdater: ObservableObject {
     static let shared = AppUpdater()
     nonisolated static let repo = "LufsX/Ticker"
 
-    struct ReleaseInfo {
+    final class ReleaseInfo: Sendable {
         let version: String
         let htmlURL: URL
         let assetName: String
@@ -72,6 +72,17 @@ final class AppUpdater: ObservableObject {
         let sha256: String?
         let checksumsURL: URL?
         let isNightly: Bool
+
+        init(version: String, htmlURL: URL, assetName: String, assetURL: URL,
+             sha256: String?, checksumsURL: URL?, isNightly: Bool) {
+            self.version = version
+            self.htmlURL = htmlURL
+            self.assetName = assetName
+            self.assetURL = assetURL
+            self.sha256 = sha256
+            self.checksumsURL = checksumsURL
+            self.isNightly = isNightly
+        }
     }
 
     enum State {
@@ -92,9 +103,37 @@ final class AppUpdater: ObservableObject {
     private static let lastNotifiedKey = "TickerNotifiedUpdateVersion"
     private static let autoCheckInterval: TimeInterval = 24 * 60 * 60
 
-    private final class WeakSelf: @unchecked Sendable {
-        weak var value: AppUpdater?
-        init(_ value: AppUpdater) { self.value = value }
+    final class OperationToken: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var onCancel: (() -> Void)?
+
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+
+        func setCancel(_ action: (() -> Void)?) {
+            lock.lock()
+            if cancelled {
+                lock.unlock()
+                action?()
+                return
+            }
+            onCancel = action
+            lock.unlock()
+        }
+
+        func cancel() {
+            lock.lock()
+            guard !cancelled else { lock.unlock(); return }
+            cancelled = true
+            let action = onCancel
+            onCancel = nil
+            lock.unlock()
+            action?()
+        }
     }
 
     private struct PendingInstall {
@@ -105,10 +144,8 @@ final class AppUpdater: ObservableObject {
 
     private var config = Config.Updates()
     private var nextAutoCheckAt: TimeInterval = .greatestFiniteMagnitude
-    private var activeTask: Task<Void, Never>?
-    private var activeTaskID: UUID?
+    private var activeOp: OperationToken?
     private var pendingInstall: PendingInstall?
-    private var downloadAttempt: UUID?
     private var cleanedOrphans = false
 
     private init() {}
@@ -152,7 +189,7 @@ final class AppUpdater: ObservableObject {
     /// Persists the check timestamp immediately so background checks run at most once per 24h
     /// even if offline or across restarts.
     func maybeAutoCheck() {
-        guard config.autoCheck, activeTask == nil, pendingInstall == nil else { return }
+        guard config.autoCheck, activeOp == nil, pendingInstall == nil else { return }
         let now = Date().timeIntervalSinceReferenceDate
         guard now >= nextAutoCheckAt else { return }
         UserDefaults.standard.set(now, forKey: Self.lastCheckKey)
@@ -169,10 +206,8 @@ final class AppUpdater: ObservableObject {
     }
 
     func cancel() {
-        activeTask?.cancel()
-        activeTask = nil
-        activeTaskID = nil
-        downloadAttempt = nil
+        activeOp?.cancel()
+        activeOp = nil
         if case .downloading(let release, _, _) = state {
             state = .available(release)
         } else if isBusy {
@@ -240,42 +275,46 @@ final class AppUpdater: ObservableObject {
     }
 
     func check(channel: UpdateChannel, silent: Bool = false) {
-        activeTask?.cancel()
+        activeOp?.cancel()
         clearPendingInstall()
         if !silent { state = .checking }
-        let taskID = UUID()
-        activeTaskID = taskID
-        activeTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                if self.activeTaskID == taskID {
-                    self.activeTask = nil
-                    self.activeTaskID = nil
-                }
-            }
+        let op = OperationToken()
+        activeOp = op
+        DispatchQueue.global(qos: silent ? .utility : .userInitiated).async {
+            let outcome: Result<ReleaseInfo, Error>
             do {
-                let release = try await Self.fetchRelease(channel: channel)
-                guard !Task.isCancelled else { return }
-                let now = Date().timeIntervalSinceReferenceDate
-                UserDefaults.standard.set(now, forKey: Self.lastCheckKey)
-                self.nextAutoCheckAt = now + Self.autoCheckInterval
-                if AppVersion.current.isOlder(than: release.version) {
-                    if silent, self.config.autoInstall, self.canInstallInPlace {
-                        let mirror = UpdateMirror(rawValue: self.config.mirror.lowercased()) ?? .direct
-                        self.install(release, mirror: mirror, silent: true)
-                    } else {
-                        self.state = .available(release)
-                        if silent { self.notifyUpdateAvailable(release) }
-                    }
-                } else if !silent {
-                    self.state = .upToDate(version: AppVersion.current.display)
-                }
-            } catch is CancellationError {
-                return
+                outcome = .success(try Self.fetchRelease(channel: channel, token: op))
             } catch {
-                if !silent && !Task.isCancelled {
-                    let page = URL(string: "https://github.com/\(Self.repo)/releases")
-                    self.state = .failed(message: error.localizedDescription, releaseURL: page)
+                outcome = .failure(error)
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let owner = AppUpdater.shared
+                    guard owner.activeOp === op else { return }
+                    owner.activeOp = nil
+                    guard !op.isCancelled else { return }
+                    switch outcome {
+                    case .success(let release):
+                        let now = Date().timeIntervalSinceReferenceDate
+                        UserDefaults.standard.set(now, forKey: Self.lastCheckKey)
+                        owner.nextAutoCheckAt = now + Self.autoCheckInterval
+                        if AppVersion.current.isOlder(than: release.version) {
+                            if silent, owner.config.autoInstall, owner.canInstallInPlace {
+                                let mirror = UpdateMirror(rawValue: owner.config.mirror.lowercased()) ?? .direct
+                                owner.install(release, mirror: mirror, silent: true)
+                            } else {
+                                owner.state = .available(release)
+                                if silent { owner.notifyUpdateAvailable(release) }
+                            }
+                        } else if !silent {
+                            owner.state = .upToDate(version: AppVersion.current.display)
+                        }
+                    case .failure(let error):
+                        if !(error is CancellationError), !silent {
+                            let page = URL(string: "https://github.com/\(Self.repo)/releases")
+                            owner.state = .failed(message: error.localizedDescription, releaseURL: page)
+                        }
+                    }
                 }
             }
         }
@@ -290,35 +329,27 @@ final class AppUpdater: ObservableObject {
             cleanedOrphans = true
             Self.cleanupStaleStagingDirectories()
         }
-        activeTask?.cancel()
+        activeOp?.cancel()
         clearPendingInstall()
-        downloadAttempt = nil
         state = .downloading(release, mirror: mirror.title, progress: 0)
-        let taskID = UUID()
-        activeTaskID = taskID
+        let op = OperationToken()
+        activeOp = op
         let expectedBundleID = Bundle.main.bundleIdentifier ?? "com.ticker.app"
         let stagingRoot = Self.stagingBaseDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let ref = WeakSelf(self)
-        activeTask = Task.detached(priority: .userInitiated) {
-            defer {
-                Task { @MainActor in
-                    if let owner = ref.value, owner.activeTaskID == taskID {
-                        owner.activeTask = nil
-                        owner.activeTaskID = nil
-                        owner.downloadAttempt = nil
-                    }
-                }
-            }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome: Result<URL, Error>
             do {
-                let stagedApp = try await Self.runInstallPipeline(
+                let stagedApp = try Self.runInstallPipeline(
                     release: release,
                     mirror: mirror,
                     stagingRoot: stagingRoot,
-                    expectedBundleID: expectedBundleID
+                    expectedBundleID: expectedBundleID,
+                    token: op
                 ) { nextState in
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
-                            guard let owner = ref.value, owner.activeTaskID == taskID else { return }
+                            let owner = AppUpdater.shared
+                            guard owner.activeOp === op else { return }
                             if case .downloading(_, let m, let p) = nextState,
                                case .downloading(_, let curM, let curP) = owner.state,
                                curM == m, p <= curP, p > 0 {
@@ -328,37 +359,41 @@ final class AppUpdater: ObservableObject {
                         }
                     }
                 }
-                await MainActor.run {
-                    guard let owner = ref.value, owner.activeTaskID == taskID else {
-                        try? FileManager.default.removeItem(at: stagingRoot)
-                        return
-                    }
-                    owner.pendingInstall = PendingInstall(
-                        version: release.version,
-                        stagedApp: stagedApp,
-                        stagingRoot: stagingRoot
-                    )
-                    if silent && !(owner.canAutoRelaunch?() ?? true) {
-                        owner.state = .readyToRelaunch(version: release.version)
-                    } else {
-                        owner.relaunchReadyUpdate(silent: silent)
-                    }
-                }
-            } catch is CancellationError {
-                try? FileManager.default.removeItem(at: stagingRoot)
-                await MainActor.run {
-                    guard let owner = ref.value, owner.activeTaskID == taskID, !Task.isCancelled else { return }
-                    owner.state = .available(release)
-                }
+                outcome = .success(stagedApp)
             } catch {
                 try? FileManager.default.removeItem(at: stagingRoot)
-                await MainActor.run {
-                    guard let owner = ref.value, owner.activeTaskID == taskID, !Task.isCancelled else { return }
-                    if silent {
-                        owner.state = .available(release)
-                        owner.notifyUpdateAvailable(release)
-                    } else {
-                        owner.state = .failed(message: error.localizedDescription, releaseURL: release.htmlURL)
+                outcome = .failure(error)
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let owner = AppUpdater.shared
+                    guard owner.activeOp === op else {
+                        if case .success = outcome { try? FileManager.default.removeItem(at: stagingRoot) }
+                        return
+                    }
+                    owner.activeOp = nil
+                    switch outcome {
+                    case .success(let stagedApp):
+                        owner.pendingInstall = PendingInstall(
+                            version: release.version,
+                            stagedApp: stagedApp,
+                            stagingRoot: stagingRoot
+                        )
+                        if silent && !(owner.canAutoRelaunch?() ?? true) {
+                            owner.state = .readyToRelaunch(version: release.version)
+                        } else {
+                            owner.relaunchReadyUpdate(silent: silent)
+                        }
+                    case .failure(let error):
+                        guard !op.isCancelled else { return }
+                        if error is CancellationError {
+                            owner.state = .available(release)
+                        } else if silent {
+                            owner.state = .available(release)
+                            owner.notifyUpdateAvailable(release)
+                        } else {
+                            owner.state = .failed(message: error.localizedDescription, releaseURL: release.htmlURL)
+                        }
                     }
                 }
             }
