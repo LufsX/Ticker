@@ -6,11 +6,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let sampler = Sampler()
     private var statusItem: StatusItem?
     @MainActor private var panel: PanelController?
+    @MainActor private var dashboard: DashboardWindowController?
+    private var launchedAt: TimeInterval = 0
     private var config = Config()
     private var configIssue: String?
     private var hotkeyIssue: String?
     private var issue: String? { configIssue ?? hotkeyIssue }
     private lazy var hotkeys = HotKeys()
+
+    @MainActor private func syncActivationPolicy() {
+        let target: NSApplication.ActivationPolicy = (dashboard?.isVisible == true) ? .regular : .accessory
+        if NSApp.activationPolicy() != target {
+            NSApp.setActivationPolicy(target)
+        }
+    }
+
+    @MainActor private func openDashboard(page: DashboardPage? = nil, historyMetric: String? = nil, processSort: ProcessSort? = nil) {
+        if dashboard == nil {
+            let controller = DashboardWindowController { [sampler] in
+                try await sampler.clearPersistedHistory()
+            }
+            controller.onSetRunnerPreview = { [sampler] playback, owner, restart, deliver in
+                sampler.setRunnerPreview(playback, owner: owner, restart: restart, inDashboard: true, deliver: deliver)
+            }
+            controller.onDemandChange = { [weak self] demand in
+                guard let self, let dash = self.dashboard else { return }
+                self.sampler.setDashboardDemand(demand)
+                if demand.overview {
+                    dash.telemetry.snapshot = self.sampler.store.snapshot(trendKeys: demand.trendKeys, window: demand.curveWindow)
+                }
+                if demand.settingsVisible {
+                    let snap = self.sampler.store.snapshot()
+                    dash.updateLivePreview(values: snap.values, trends: snap.recent, force: true)
+                }
+            }
+            controller.onRescanPorts = { [weak self] in self?.sampler.rescanPorts() }
+            controller.onRescanProcesses = { [weak self] in self?.sampler.rescanProcesses() }
+            controller.onSaved = { [weak self] in self?.sampler.reloadConfig() }
+            controller.onRecordingHotkey = { [weak self] _ in
+                guard let self else { return }
+                self.configureHotkey()
+                self.panel?.setIssue(self.issue)
+                self.dashboard?.setIssue(self.issue)
+            }
+            controller.onDidClose = { [weak self] in
+                guard let self else { return }
+                self.dashboard = nil
+                self.syncActivationPolicy()
+                if self.panel == nil {
+                    AppUpdater.shared.applyPendingInstallIfReady()
+                }
+                DispatchQueue.main.async {
+                    malloc_zone_pressure_relief(nil, 0)
+                }
+                self.sampler.queue.asyncAfter(deadline: .now() + 0.35) {
+                    malloc_zone_pressure_relief(nil, 0)
+                }
+            }
+            controller.configure(config, issue: issue)
+            dashboard = controller
+        }
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        dashboard?.show(page: page, historyMetric: historyMetric, processSort: processSort)
+    }
+
     @MainActor private func open(_ page: PanelPage, byKeyboard: Bool = false) {
         if let button = statusItem?.button { showPanel(button, page: page, byKeyboard: byKeyboard) }
     }
@@ -60,13 +121,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 self.configureHotkey()
                 self.panel?.setIssue(self.issue)
+                self.dashboard?.setIssue(self.issue)
+            }
+            controller.isDashboardVisible = { [weak self] in
+                self?.dashboard?.isVisible == true
+            }
+            controller.onWillOpen = { [weak self] in
+                guard let dash = self?.dashboard, dash.isVisible, !dash.isOnActiveSpace else { return }
+                dash.setOffSpaceKeyFocusSuppressed(true)
+            }
+            controller.onWillClose = { [weak self] in
+                guard let dash = self?.dashboard, dash.isVisible, !dash.isOnActiveSpace else { return false }
+                dash.setOffSpaceKeyFocusSuppressed(true)
+                return true
+            }
+            controller.onDidFinishClose = { [weak self] in
+                self?.dashboard?.releaseOffSpaceKeyFocusSoon()
             }
             controller.onDidClose = { [weak self] hasUnsavedDraft in
                 guard let self else { return }
                 self.sampler.setOverviewTrendKeys(nil)
                 if !hasUnsavedDraft {
                     self.panel = nil
-                    AppUpdater.shared.applyPendingInstallIfReady()
+                    if self.dashboard == nil {
+                        AppUpdater.shared.applyPendingInstallIfReady()
+                    }
                 }
                 DispatchQueue.main.async {
                     malloc_zone_pressure_relief(nil, 0)
@@ -92,10 +171,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var observations: [(NotificationCenter, NSObjectProtocol)] = []
     private var powerSourceRunLoopSource: CFRunLoopSource?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        launchedAt = ProcessInfo.processInfo.systemUptime
         AlertNotifications.installDelegate()
         installMainMenu()
         let item = StatusItem()
         statusItem = item
+        item.onOpenDashboard = { [weak self] in self?.openDashboard() }
         item.onPorts = { [weak self] in self?.openActivity(.ports) }
         item.onProcesses = { [weak self] in self?.openActivity(.processes) }
         item.onHistory = { [weak self] in self?.open(.history) }
@@ -118,14 +199,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.quickMutateConfig { try ConfigFile.applySavedMenuPreset(saved, in: &$0) }
         }
         sampler.onPorts = { [weak self] rows, forced in
-            guard let panel = self?.panel, panel.showing(.ports), panel.shell.activitySubPage == .ports else { return }
-            if let rows, forced || !panel.ports.isPaused { panel.ports.update(rows) }
-            panel.ports.tick()
+            if let panel = self?.panel, panel.showing(.ports), panel.shell.activitySubPage == .ports {
+                if let rows, forced || !panel.ports.isPaused { panel.ports.update(rows) }
+                panel.ports.tick()
+            }
+            if let dash = self?.dashboard, dash.showing(.ports), let ports = dash.portsModel {
+                if let rows, forced || !ports.isPaused { ports.update(rows) }
+                ports.tick()
+            }
         }
         sampler.onProcesses = { [weak self] rows, forced in
-            guard let panel = self?.panel, panel.showing(.ports), panel.shell.activitySubPage == .processes else { return }
-            if let rows, forced || !panel.processes.isPaused { panel.processes.update(rows) }
-            panel.processes.tick()
+            if let panel = self?.panel, panel.showing(.ports), panel.shell.activitySubPage == .processes {
+                if let rows, forced || !panel.processes.isPaused { panel.processes.update(rows) }
+                panel.processes.tick()
+            }
+            if let dash = self?.dashboard,
+               dash.showing(.processes) || (dash.showing(.dashboard) && dash.model.showProcesses && !dash.model.isPaused),
+               let procs = dash.processesModel {
+                if let rows, forced || !procs.isPaused { procs.update(rows) }
+                procs.tick()
+            }
         }
         sampler.onConfig = { [weak self] config, issue in
             guard let self else { return }
@@ -141,9 +234,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if NSApp.appearance != nil { NSApp.appearance = nil }
             item.configure(config.menubar, theme: config.theme)
             AlertNotifications.configure(runner: config.menubar.runner)
-            AppUpdater.shared.canAutoRelaunch = { [weak self] in self?.panel == nil }
+            AppUpdater.shared.canAutoRelaunch = { [weak self] in self?.panel == nil && self?.dashboard == nil }
             AppUpdater.shared.configure(config.updates)
             self.panel?.configure(config, issue: self.issue)
+            self.dashboard?.configure(config, issue: self.issue)
         }
         sampler.onRunnerFrame = { frame in
             item.updateRunnerFrame(frame)
@@ -158,8 +252,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 else { panel.processes.tick() }
             }
             if self?.panel?.showing(.settings) == true { self?.panel?.updateLivePreview(values: values, trends: trends) }
+            if let dash = self?.dashboard {
+                if dash.showing(.ports) { dash.portsModel?.tick() }
+                else if dash.showing(.processes) { dash.processesModel?.tick() }
+                if dash.showing(.settings) { dash.updateLivePreview(values: values, trends: trends) }
+            }
             self?.panel?.checkIdleAutoClose()
             AppUpdater.shared.maybeAutoCheck()
+        }
+        sampler.onDashboardSample = { [weak self] snapshot, history in
+            guard let dash = self?.dashboard else { return }
+            if let snapshot, dash.showing(.dashboard), !dash.model.isPaused {
+                dash.telemetry.snapshot = snapshot
+            }
+            if let history, dash.showing(.history) {
+                dash.historyModel?.update(history)
+            }
         }
         let workspace = NSWorkspace.shared.notificationCenter
         observe(workspace, NSWorkspace.willSleepNotification, "sleep", true)
@@ -172,6 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observations.append((distributed, distributed.addObserver(forName: .init("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.panel?.refreshSystemTheme()
+                self?.dashboard?.refreshSystemTheme()
             }
         }))
         observations.append((distributed, distributed.addObserver(forName: AlertNotifications.cliNotifyName, object: nil, queue: .main) { note in
@@ -198,6 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let target = ((note.userInfo?["page"] as? String) ?? "").lowercased()
             MainActor.assumeIsolated {
                 switch target {
+                case "dashboard": self?.openDashboard()
                 case "ports": self?.openActivity(.ports)
                 case "processes": self?.openActivity(.processes)
                 case "history": self?.open(.history)
@@ -217,6 +327,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sampler.setPowerNotificationInstalled(true)
         }
         sampler.start()
+        if CommandLine.arguments.contains("--dashboard") {
+            DispatchQueue.main.async { self.openDashboard() }
+        }
         if CommandLine.arguments.contains("--settings") { open(.settings) }
         if CommandLine.arguments.contains("--history") { open(.history) }
         if CommandLine.arguments.contains("--ports") { openActivity(.ports) }
@@ -224,6 +337,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--open-panel") {
             DispatchQueue.main.async { item.openPanel() }
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Protect cold launch from duplicate launcher reopen events; all subsequent opens show the Dashboard.
+        guard ProcessInfo.processInfo.systemUptime - launchedAt >= 0.8 else { return false }
+        MainActor.assumeIsolated {
+            self.openDashboard()
+        }
+        return true
     }
     @inline(never)
     @MainActor private func quickMutateConfig(_ mutate: (inout [String: Any]) throws -> Void) {
@@ -239,7 +361,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @MainActor private func configureHotkey() {
-        let spec = panel?.isRecordingHotkey == true ? "" : config.hotkey
+        let recording = panel?.isRecordingHotkey == true || dashboard?.isRecordingHotkey == true
+        let spec = recording ? "" : config.hotkey
         hotkeyIssue = hotkeys.configure(spec) { [weak self] in self?.statusItem?.openPanel(byKeyboard: true) }
         statusItem?.setIssue(issue)
     }
@@ -273,11 +396,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: L("视图"))
+        let dashEntry = viewMenu.addItem(withTitle: L("打开监控面板…"), action: #selector(menuOpenDashboard), keyEquivalent: "0")
+        dashEntry.target = self
+        viewMenu.addItem(.separator())
         for (title, action, key) in [
             (L("概览"), #selector(menuOpenMetrics), "1"),
             (L("活动"), #selector(menuOpenPorts), "2"),
             (L("历史"), #selector(menuOpenHistory), "3"),
-            (L("设置"), #selector(menuOpenSettings), "4"),
+            (L("设置"), #selector(menuOpenTab4), "4"),
         ] {
             let entry = viewMenu.addItem(withTitle: title, action: action, keyEquivalent: key)
             entry.target = self
@@ -288,11 +414,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = main
     }
 
-    @MainActor @objc private func menuOpenMetrics() { open(.metrics, byKeyboard: true) }
-    @MainActor @objc private func menuOpenPorts() { open(.ports, byKeyboard: true) }
-    @MainActor @objc private func menuOpenHistory() { open(.history, byKeyboard: true) }
-    @MainActor @objc private func menuOpenSettings() { open(.settings, byKeyboard: true) }
-    @MainActor @objc private func menuClosePanel() { panel?.close() }
+    @MainActor @objc private func menuOpenDashboard() { openDashboard() }
+    @MainActor @objc private func menuOpenMetrics() {
+        if dashboard?.isKeyWindow == true { dashboard?.selectPage(.dashboard, viaKeyboard: true) }
+        else { open(.metrics, byKeyboard: true) }
+    }
+    @MainActor @objc private func menuOpenPorts() {
+        if dashboard?.isKeyWindow == true { dashboard?.selectPage(.processes, viaKeyboard: true) }
+        else { open(.ports, byKeyboard: true) }
+    }
+    @MainActor @objc private func menuOpenHistory() {
+        if dashboard?.isKeyWindow == true { dashboard?.selectPage(.ports, viaKeyboard: true) }
+        else { open(.history, byKeyboard: true) }
+    }
+    @MainActor @objc private func menuOpenTab4() {
+        if dashboard?.isKeyWindow == true { dashboard?.selectPage(.history, viaKeyboard: true) }
+        else { open(.settings, byKeyboard: true) }
+    }
+    @MainActor @objc private func menuOpenSettings() {
+        if dashboard?.isKeyWindow == true { dashboard?.selectPage(.settings, viaKeyboard: true) }
+        else { open(.settings, byKeyboard: true) }
+    }
+    @MainActor @objc private func menuClosePanel() {
+        if dashboard?.isKeyWindow == true { dashboard?.close() }
+        else { panel?.close() }
+    }
     private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ reason: String, _ paused: Bool) {
         observations.append((center, center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.sampler.setPaused(reason, paused) }))
     }

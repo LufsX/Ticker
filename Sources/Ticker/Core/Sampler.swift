@@ -62,6 +62,24 @@ final class Sampler {
             onBattery = (type as String) == kIOPSBatteryPowerValue
         }
     }
+    struct DashboardDemand: Equatable {
+        var overview = false
+        var history = false
+        var ports = false
+        var portsPaused = false
+        var processes = false
+        var processesPaused = false
+        var settings = false
+        var settingsVisible = false
+        var trendKeys: [String] = []
+        var curveWindow: Int = 60
+        var historyMetric: String = "cpu.usage"
+        var historyWindow: Int = HistoryWindows.defaults[0]
+
+        var isOpen: Bool { overview || history || ports || processes || settingsVisible }
+    }
+
+    private var dashboard = DashboardDemand()
     private var panelOpen = false
     private var historyOpen = false
     private var historyMetric = "cpu.usage"
@@ -117,13 +135,18 @@ final class Sampler {
     private var previewFrame = 0
     private var lastPreviewStep = 0.0
     private var previewOwner: ObjectIdentifier?
+    private var previewInDashboard = false
     private var deliverPreviewFrame: ((Int) -> Void)?
 
-    func setRunnerPreview(_ playback: RunnerPreviewPlayback?, owner: ObjectIdentifier, restart: Bool, deliver: @escaping (Int) -> Void) {
+    func setRunnerPreview(_ playback: RunnerPreviewPlayback?, owner: ObjectIdentifier, restart: Bool, inDashboard: Bool = false, deliver: @escaping (Int) -> Void) {
         queue.async {
-            guard self.settingsOpen else { return }
-            if playback == nil, self.previewOwner != owner { return }
+            if playback == nil {
+                guard self.previewOwner == owner else { return }
+            } else {
+                guard inDashboard ? self.dashboard.settings : self.settingsOpen else { return }
+            }
             self.previewPlayback = playback
+            self.previewInDashboard = inDashboard
             self.deliverPreviewFrame = playback == nil ? nil : deliver
             if restart || self.previewOwner != owner {
                 self.previewFrame = 0
@@ -154,22 +177,70 @@ final class Sampler {
     var onPorts: (([PortRow]?, Bool) -> Void)?
     var onProcesses: (([ProcessRow]?, Bool) -> Void)?
 
-    private var portsScanActive: Bool { portsOpen && activitySubPage == .ports && !portsRefreshPaused && !isScreenInactive }
-    private var processesScanActive: Bool { portsOpen && activitySubPage == .processes && !processesRefreshPaused && !isScreenInactive }
+    private var panelWantsPorts: Bool { portsOpen && activitySubPage == .ports }
+    private var panelWantsProcesses: Bool { portsOpen && activitySubPage == .processes }
+    private var wantsPorts: Bool { panelWantsPorts || dashboard.ports }
+    private var wantsProcesses: Bool { panelWantsProcesses || dashboard.processes }
+    private var portsScanActive: Bool {
+        !isScreenInactive && ((panelWantsPorts && !portsRefreshPaused) || (dashboard.ports && !dashboard.portsPaused))
+    }
+    private var processesScanActive: Bool {
+        !isScreenInactive && ((panelWantsProcesses && !processesRefreshPaused) || (dashboard.processes && !dashboard.processesPaused))
+    }
     private var nextProcessScan: Double {
         let refresh = min(Config.Sampling.maximumInterval, max(Config.Sampling.minimumInterval, file.config.sampling.processes))
         return lastProcessScan + (needsProcessDelta ? min(1, refresh) : refresh)
     }
 
+    func setDashboardDemand(_ next: DashboardDemand) {
+        queue.async {
+            guard next != self.dashboard else { return }
+            let hadPorts = self.wantsPorts
+            let hadProcesses = self.wantsProcesses
+            let wasScanningPorts = self.portsScanActive
+            let wasScanningProcesses = self.processesScanActive
+            let refreshHistory = next.history && (!self.dashboard.history
+                || self.dashboard.historyMetric != next.historyMetric || self.dashboard.historyWindow != next.historyWindow)
+            self.dashboard = next
+            if self.previewInDashboard && !next.settings {
+                self.previewPlayback = nil
+                self.previewOwner = nil
+                self.deliverPreviewFrame = nil
+            }
+            if hadPorts && !self.wantsPorts { self.rescanUntil = 0 }
+            if hadProcesses && !self.wantsProcesses {
+                self.lastProcessScan = -.infinity
+                self.processScanner.reset()
+            }
+            if !self.effectivelyPaused {
+                if !wasScanningPorts && self.portsScanActive {
+                    self.scanPorts(now: ProcessInfo.processInfo.systemUptime)
+                }
+                if !wasScanningProcesses && self.processesScanActive {
+                    self.processScanner.reset()
+                    self.scanProcesses(now: ProcessInfo.processInfo.systemUptime)
+                }
+                if self.interval > 0 { self.scheduleNextTick() }
+            }
+            if refreshHistory {
+                let snapshot = self.store.historySnapshot(for: next.historyMetric, window: next.historyWindow)
+                DispatchQueue.main.async { self.onDashboardSample?(nil, snapshot) }
+            }
+        }
+    }
+
     func setPage(_ page: PanelPage?, activity subPage: ActivitySubPage) {
         queue.async {
+            let hadProcesses = self.wantsProcesses
+            let wasScanningPorts = self.portsScanActive
+            let wasScanningProcesses = self.processesScanActive
             let previous = self.portsOpen ? self.activitySubPage : nil
             let next = page == .ports ? subPage : nil
             self.panelOpen = page == .metrics
             self.historyOpen = page == .history
             self.portsOpen = page == .ports
             self.settingsOpen = page == .settings
-            if !self.settingsOpen {
+            if !self.settingsOpen && !self.previewInDashboard {
                 self.previewPlayback = nil
                 self.previewOwner = nil
                 self.deliverPreviewFrame = nil
@@ -178,13 +249,18 @@ final class Sampler {
             if previous != next {
                 self.portsRefreshPaused = false
                 self.processesRefreshPaused = false
-                self.rescanUntil = 0
-                self.lastProcessScan = -.infinity
-                if previous == .processes { self.processScanner.reset() }
-                if !self.effectivelyPaused && !self.isScreenInactive {
+                if !self.wantsPorts { self.rescanUntil = 0 }
+                if hadProcesses && !self.wantsProcesses {
+                    self.lastProcessScan = -.infinity
+                    self.processScanner.reset()
+                }
+                if !self.effectivelyPaused {
                     let now = ProcessInfo.processInfo.systemUptime
-                    if next == .ports { self.scanPorts(now: now) }
-                    if next == .processes { self.scanProcesses(now: now) }
+                    if !wasScanningPorts && self.portsScanActive { self.scanPorts(now: now) }
+                    if !wasScanningProcesses && self.processesScanActive {
+                        self.processScanner.reset()
+                        self.scanProcesses(now: now)
+                    }
                 }
             }
             if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
@@ -194,8 +270,9 @@ final class Sampler {
     func setPortsPaused(_ value: Bool) {
         queue.async {
             guard self.portsRefreshPaused != value else { return }
+            let wasScanning = self.portsScanActive
             self.portsRefreshPaused = value
-            if !value, self.portsScanActive, !self.effectivelyPaused {
+            if !wasScanning, self.portsScanActive, !self.effectivelyPaused {
                 self.scanPorts(now: ProcessInfo.processInfo.systemUptime)
             }
             if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
@@ -205,8 +282,9 @@ final class Sampler {
     func setProcessesPaused(_ value: Bool) {
         queue.async {
             guard self.processesRefreshPaused != value else { return }
+            let wasScanning = self.processesScanActive
             self.processesRefreshPaused = value
-            if !value, self.processesScanActive, !self.effectivelyPaused {
+            if !wasScanning, self.processesScanActive, !self.effectivelyPaused {
                 let now = ProcessInfo.processInfo.systemUptime
                 self.processScanner.reset()
                 self.scanProcesses(now: now)
@@ -217,9 +295,9 @@ final class Sampler {
 
     func rescanPorts() {
         queue.async {
-            guard self.portsOpen, self.activitySubPage == .ports, !self.effectivelyPaused, !self.isScreenInactive else { return }
+            guard self.wantsPorts, !self.effectivelyPaused, !self.isScreenInactive else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            if !self.portsRefreshPaused { self.rescanUntil = now + 4 }
+            if self.portsScanActive { self.rescanUntil = now + 4 }
             self.scanPorts(now: now, forced: true)
             self.scheduleNextTick()
         }
@@ -227,7 +305,7 @@ final class Sampler {
 
     func rescanProcesses() {
         queue.async {
-            guard self.portsOpen, self.activitySubPage == .processes, !self.effectivelyPaused, !self.isScreenInactive else { return }
+            guard self.wantsProcesses, !self.effectivelyPaused, !self.isScreenInactive else { return }
             let now = ProcessInfo.processInfo.systemUptime
             self.scanProcesses(now: now, forced: true)
             self.scheduleNextTick()
@@ -250,6 +328,7 @@ final class Sampler {
     }
     var onConfig: ((Config, String?) -> Void)?
     var onSample: (([String:Double], [String:[MetricPoint]], Bool, ResolvedRunner?, PanelSnapshot?, HistorySnapshot?) -> Void)?
+    var onDashboardSample: ((PanelSnapshot?, HistorySnapshot?) -> Void)?
     var onAlert: ((AlertEvent) -> Void)?
 
     func setPowerNotificationInstalled(_ installed: Bool) {
@@ -402,7 +481,8 @@ final class Sampler {
         runnerTiming.interval(for: resolvedRunner, frame: runnerFrame, load: runnerLoad, onBattery: onBattery, idle: idle)
     }
     private var previewStepInterval: Double? {
-        guard !isScreenInactive, let previewPlayback, previewPlayback.isAnimated else { return nil }
+        guard !isScreenInactive, previewInDashboard ? dashboard.settingsVisible : settingsOpen,
+              let previewPlayback, previewPlayback.isAnimated else { return nil }
         return previewPlayback.timing.interval(
             for: previewPlayback.runner, frame: previewFrame % max(1, previewPlayback.timing.count),
             load: previewPlayback.load, onBattery: onBattery, idle: false
@@ -461,11 +541,13 @@ final class Sampler {
                 return
             }
         }
-        let fastPower = panelOpen || settingsOpen
+        let fastPower = panelOpen || settingsOpen || dashboard.overview || dashboard.settingsVisible
             || (historyOpen && historyMetric.hasPrefix("battery."))
+            || (dashboard.history && dashboard.historyMetric.hasPrefix("battery."))
             || configNeedsFastPower
-        let fastThermal = panelOpen || settingsOpen
+        let fastThermal = panelOpen || settingsOpen || dashboard.overview || dashboard.settingsVisible
             || (historyOpen && (historyMetric == "battery.temp" || historyMetric.hasPrefix("temp.") || historyMetric.hasPrefix("fan.")))
+            || (dashboard.history && (dashboard.historyMetric == "battery.temp" || dashboard.historyMetric.hasPrefix("temp.") || dashboard.historyMetric.hasPrefix("fan.")))
             || configNeedsFastThermal
         let values = providers.sample(at: now, cadence: interval, fastPower: fastPower, fastThermal: fastThermal)
         let screenInactive = isScreenInactive
@@ -510,10 +592,19 @@ final class Sampler {
         }
         let history = historyOpen ? store.historySnapshot(for: historyMetric, window: historyWindow) : nil
         let snapshot = panelOpen ? store.snapshot(trendKeys: overviewTrendKeys) : nil
+        let dashSnapshot = dashboard.overview
+            ? store.snapshot(trendKeys: dashboard.trendKeys, window: dashboard.curveWindow)
+            : nil
+        let dashHistory = dashboard.history
+            ? store.historySnapshot(for: dashboard.historyMetric, window: dashboard.historyWindow)
+            : nil
         let trends = store.menuTrends(keys: trendKeys), isIdle = idle
         let activeRunner: ResolvedRunner? = runnerConfig.enabled ? resolvedRunner : nil
         DispatchQueue.main.async {
             self.onSample?(values, trends, isIdle, activeRunner, snapshot, history)
+            if dashSnapshot != nil || dashHistory != nil {
+                self.onDashboardSample?(dashSnapshot, dashHistory)
+            }
             for event in events { self.onAlert?(event) }
         }
     }
@@ -547,7 +638,8 @@ final class Sampler {
             preferred = max(sampling.idle, onBattery ? sampling.onBattery : sampling.active)
         } else {
             idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!) >= 60
-            preferred = panelOpen || historyOpen || portsOpen ? sampling.panelOpen : idle ? sampling.idle : onBattery ? sampling.onBattery : sampling.active
+            let anyLivePanel = panelOpen || historyOpen || portsOpen || dashboard.isOpen
+            preferred = anyLivePanel ? sampling.panelOpen : idle ? sampling.idle : onBattery ? sampling.onBattery : sampling.active
         }
         interval = min(60, max(0.25, preferred))
     }

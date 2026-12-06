@@ -886,8 +886,45 @@ Ticker 已自动更新	Ticker 已自動更新	Ticker Updated
 阈值 %@ 的颜色须为 #RRGGBB 格式。	閾值 %@ 的顏色須為 #RRGGBB 格式。	Threshold %@ color must use #RRGGBB format.
 阈值 %@ 须包含 1 至 8 个有效色档（颜色为 null 或 #RRGGBB）。	閾值 %@ 須包含 1 至 8 個有效色檔（顏色為 null 或 #RRGGBB）。	Threshold %@ requires 1 to 8 valid stops (color null or #RRGGBB).
 Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker --set-state <state|auto>
+打开监控面板…	開啟監控面板…	Open Monitor Window…
+暂停或恢复实时数据刷新	暫停或恢復即時資料重新整理	Pause or resume live updates
+取消窗口置顶	取消視窗置頂	Unpin window
+窗口置顶	視窗置頂	Keep Window on Top
+在概览显示 Top 进程	在概覽顯示 Top 程序	Show Top Processes in Overview
+健康度	健康度	Health
+正在采集进程数据…	正在擷取程序資料…	Collecting processes…
+放弃未保存的设置更改？	放棄未儲存的設定變更？	Discard unsaved settings changes?
+当前在设置中编辑的内容尚未保存，关闭监控面板将丢弃这些更改。	目前在設定中編輯的內容尚未儲存，關閉監控面板將丟棄這些變更。	You have unsaved settings changes. Closing the monitor window will discard them.
+放弃并关闭	放棄並關閉	Discard & Close
+继续	繼續	Resume
 处理器	處理器	Processors
+切换占用率与频率视图	切換佔用率與頻率檢視	Switch between usage and frequency
 性能核	效能核心	Performance cores
 能效核	節能核心	Efficiency cores
 性能核占用	效能核心佔用	Performance Cores
 能效核占用	節能核心佔用	Efficiency Cores
+统一内存	統一記憶體	Unified memory
+内存压力：正常	記憶體壓力：正常	Pressure normal
+内存压力：%@	記憶體壓力：%@	Pressure %@
+物理已用	實體已用	Physical
+功耗	功耗	Power consumption
+均值 / 峰值	均值 / 峰值	AVG / MAX
+平均 %.2f W   峰值 %.2f W	平均 %.2f W   峰值 %.2f W	Avg %.2f W   Max %.2f W
+输入	輸入	In
+温度	溫度	Thermal
+目标	目標	Target
+累计下行	累計下行	Total Down
+累计上行	累計上行	Total Up
+读	讀	R
+写	寫	W
+总吞吐	總吞吐	Total I/O
+存储	儲存空間	Storage
+可释放	可釋放	Purgeable
+总容量	總容量	Total
+预计充满	預計充滿	To full
+预计可用	預計可用	Remaining
+循环	循環	Cycles
+运行时间	執行時間	Uptime
+已运行	已執行	Elapsed
+Top 进程	Top 程序	Top processes
+查看全部	查看全部	View all

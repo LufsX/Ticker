@@ -79,6 +79,7 @@ private final class StatusDrawingView: NSView {
 
 final class StatusItem: NSObject {
     var onOpen: ((NSStatusBarButton, Bool) -> Void)?
+    var onOpenDashboard: (() -> Void)?
     var onPorts: (() -> Void)?
     var onProcesses: (() -> Void)?
     var onHistory: (() -> Void)?
@@ -140,6 +141,8 @@ final class StatusItem: NSObject {
 
     func rebuildMenu() {
         menu.removeAllItems()
+        add(L("打开监控面板…"), #selector(openDashboard))
+        menu.addItem(.separator())
         add(L("概览…"), #selector(openOverview))
         add(L("端口占用…"), #selector(openPorts))
         add(L("进程占用…"), #selector(openProcesses))
@@ -393,6 +396,7 @@ final class StatusItem: NSObject {
         } else { openPanel() }
     }
 
+    @objc private func openDashboard() { onOpenDashboard?() }
     @objc private func openOverview() { openPanel() }
     @objc private func openPorts() { onPorts?() }
     @objc private func openProcesses() { onProcesses?() }

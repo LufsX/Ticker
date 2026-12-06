@@ -19,6 +19,10 @@ final class PanelController: NSObject, NSPopoverDelegate {
     var onOverviewTrendKeys: (([String]) -> Void)?
     var onSaved: (() -> Void)?
     var onRecordingHotkey: (() -> Void)?
+    var isDashboardVisible: (() -> Bool)?
+    var onWillOpen: (() -> Void)?
+    var onWillClose: (() -> Bool)?
+    var onDidFinishClose: (() -> Void)?
     var onDidClose: ((_ hasUnsavedDraft: Bool) -> Void)?
 
     let ports = PortsModel()
@@ -32,6 +36,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
     var hasUnsavedDraft: Bool { settings.dirty }
 
     private weak var anchorButton: NSStatusBarButton?
+    private weak var previousApp: NSRunningApplication?
+    private var closedByOutsideClick = false
     private var openedViaKeyboard = false
     private(set) var isRecordingHotkey = false
     private var closeOnClickOutside = true
@@ -40,6 +46,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     private var interactionMonitor: Any?
     private var globalClickMonitor: Any?
     private var resignActiveObserver: NSObjectProtocol?
+    private var workspaceActivateObserver: NSObjectProtocol?
 
     private var popover: NSPopover?
     private var host: NSHostingController<PanelShellView>?
@@ -186,6 +193,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 let screenRect = btnWin.convertToScreen(rectInWin)
                 if screenRect.contains(pt) { return }
             }
+            self.closedByOutsideClick = true
             activePopover.performClose(nil)
         }
         resignActiveObserver = NotificationCenter.default.addObserver(
@@ -199,6 +207,20 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 activePopover.performClose(nil)
             }
         }
+        workspaceActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            MainActor.assumeIsolated {
+                guard let self, let activePopover = self.popover, activePopover.isShown,
+                      self.closeOnClickOutside, !self.hasActiveModalOrFilePanel,
+                      pid != ProcessInfo.processInfo.processIdentifier else { return }
+                self.closedByOutsideClick = true
+                activePopover.performClose(nil)
+            }
+        }
     }
 
     private func removeOutsideCloseMonitors() {
@@ -209,6 +231,10 @@ final class PanelController: NSObject, NSPopoverDelegate {
         if let observer = resignActiveObserver {
             NotificationCenter.default.removeObserver(observer)
             resignActiveObserver = nil
+        }
+        if let observer = workspaceActivateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            workspaceActivateObserver = nil
         }
     }
 
@@ -250,6 +276,13 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
         anchorButton = button
         openedViaKeyboard = byKeyboard
+        closedByOutsideClick = false
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousApp = front
+        } else {
+            previousApp = nil
+        }
         shell.page = target ?? .metrics
         shell.historyOriginMetric = nil
         if let screen = button.window?.screen { shell.screenSize = screen.visibleFrame.size }
@@ -264,16 +297,31 @@ final class PanelController: NSObject, NSPopoverDelegate {
         activePopover.behavior = closeOnClickOutside ? .transient : .applicationDefined
         activePopover.contentSize = shell.preferredSize
         activePopover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        onWillOpen?()
         activePopover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         if activePopover.isShown {
-            NSApp.activate(ignoringOtherApps: true)
+            let hasDashboard = isDashboardVisible?() ?? false
+            if let popWin = host?.view.window {
+                // Float the menu bar popover across all Spaces and full-screen apps.
+                popWin.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
+                if hasDashboard {
+                    // _NSPopoverWindow is already a .nonactivatingPanel NSPanel: make it key
+                    // WITHOUT activating NSApp so a background Dashboard window never floats up
+                    // over the currently focused app or triggers a Space switch.
+                    popWin.makeKey()
+                } else {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                // Preserve keyboard/VoiceOver initial focus for accessibility (§5),
+                // while avoiding unwanted mouse-click focus bezels.
+                if !byKeyboard && !NSWorkspace.shared.isVoiceOverEnabled {
+                    popWin.makeFirstResponder(nil)
+                }
+            } else if !hasDashboard {
+                NSApp.activate(ignoringOtherApps: true)
+            }
             updateIdleMonitor()
             updateOutsideCloseMonitors()
-            // Preserve keyboard/VoiceOver initial focus for accessibility (§5),
-            // while avoiding unwanted mouse-click focus bezels.
-            if !byKeyboard && !NSWorkspace.shared.isVoiceOverEnabled {
-                host?.view.window?.makeFirstResponder(nil)
-            }
         } else {
             onPage?(nil)
         }
@@ -416,6 +464,33 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
     }
 
+    func popoverWillClose(_ notification: Notification) {
+        guard onWillClose?() == true else { return }
+        let targetApp = previousApp
+        let outsideClick = closedByOutsideClick
+        if !outsideClick, NSApp.isActive {
+            if let prev = targetApp, !prev.isTerminated {
+                NSApp.yieldActivation(to: prev)
+                prev.activate()
+            } else {
+                NSApp.deactivate()
+            }
+        } else if outsideClick {
+            // If the outside click landed on a non-activating surface (e.g. menu bar blank area)
+            // and Ticker stayed active, yield back to the previous app on this Space instead of
+            // letting macOS jump back to the Dashboard's Space.
+            DispatchQueue.main.async {
+                guard NSApp.isActive else { return }
+                if let prev = targetApp, !prev.isTerminated {
+                    NSApp.yieldActivation(to: prev)
+                    prev.activate()
+                } else {
+                    NSApp.deactivate()
+                }
+            }
+        }
+    }
+
     func popoverDidClose(_ notification: Notification) {
         if isRecordingHotkey {
             isRecordingHotkey = false
@@ -443,7 +518,10 @@ final class PanelController: NSObject, NSPopoverDelegate {
             button.window?.makeFirstResponder(button)
         }
         anchorButton = nil
+        previousApp = nil
+        closedByOutsideClick = false
         openedViaKeyboard = false
+        onDidFinishClose?()
         onDidClose?(hasUnsavedDraft)
     }
 }

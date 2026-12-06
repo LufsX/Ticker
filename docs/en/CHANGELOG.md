@@ -16,6 +16,10 @@
 - Library items now show their icon ID with one-click copy.
 - Added an **About Ticker** card in Settings to view and copy the app version.
 - The menu bar and charts can now show performance-core and efficiency-core usage separately.
+- New standalone monitor window with roomier Overview, Activity, History, and Settings pages.
+- The monitor window can stay on top and pause live updates, and closing it stops the matching sampling.
+- Overview gains separate performance/efficiency core curves, memory pressure, average and peak power, total network traffic, disk throughput, and top processes.
+- `Ticker --open dashboard` opens the monitor window from the terminal, and a repeat run hands the request to the instance already running.
 - Power, charging wattage, and battery temperature now update in real time instead of lagging by tens of seconds.
 - Cards in Settings light up on hover, so it is obvious which one you are editing.
 - Coming back from History or Activity keeps the Overview list where you left it.
@@ -28,6 +32,7 @@
 - Long-window history charts no longer jitter, even when only a few dozen points span 7 or 30 days.
 - Power, voltage, and current metrics now use the correct units in the History chart.
 - The confirm prompt for ending a process or closing a port now floats above the list instead of shoving the page around.
+- With the menu bar popover and the monitor window both open, clicking elsewhere no longer jumps you back to the window's Space.
 - Animations across the app share one rhythm, and Reduce Motion is respected everywhere.
 - Hidden Overview cards no longer keep collecting trend data, which saves power.
 - Editing Settings redraws only the card you touched, so sliders and text fields keep up with your input.

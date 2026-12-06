@@ -188,17 +188,21 @@ final class MetricsStore {
     ]
     private static let overviewTrends = ["cpu.usage", "cpu.system", "mem.used", "swap.used", "net.down", "net.up", "gpu.usage", "gpu.power", "temp.cpu", "temp.gpu", "fan.rpm", "disk.free", "battery.pct"]
 
-    func snapshot(trendKeys: [String]? = nil) -> PanelSnapshot {
+    func snapshot(trendKeys: [String]? = nil, window: Int = 60) -> PanelSnapshot {
         lock.lock()
         defer { lock.unlock() }
         let requested = trendKeys ?? Self.overviewTrends
         var recent = [String: [MetricPoint]](minimumCapacity: requested.count)
+        let now = timestamp.isFinite ? timestamp : 0
         for key in requested where current[key] != nil {
-            if let pts = series[key]?.recent.points(at: timestamp), !pts.isEmpty {
+            let pts = window <= 60
+                ? (series[key]?.recent.points(at: now) ?? [])
+                : extractSeries(for: key, window: window, now: now).points
+            if !pts.isEmpty {
                 recent[key] = pts
             }
         }
-        return PanelSnapshot(timestamp: timestamp.isFinite ? timestamp : 0, values: current, recent: recent)
+        return PanelSnapshot(timestamp: now, values: current, recent: recent)
     }
 
     private func extractSeries(for key: String, window: Int, now: Double) -> (points: [MetricPoint], bucketSeconds: Double) {

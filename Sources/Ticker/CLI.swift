@@ -21,7 +21,8 @@ enum CLI {
       --runner [on|off|toggle]      Show or toggle menu bar dynamic icon
       --preset [name] [--json]      List or apply a saved / built-in menu bar preset (alias: --presets)
       --theme [system|light|dark]   Show or switch appearance theme
-      --open [page]                 Open popover in running Ticker (overview|ports|processes|history|settings)
+      --open [page]                 Open popover or dashboard in running Ticker
+                                    (overview|dashboard|ports|processes|history|settings)
       --sample [count] [ms]         Stream hardware metrics as JSON lines (default: 5 samples, 1000 ms)
     """
 
@@ -61,7 +62,7 @@ enum CLI {
         case "--sample", "sample":
             runSample(Array(args.dropFirst()))
             return true
-        case "--open-panel", "--settings", "--history", "--ports", "--processes":
+        case "--open-panel", "--dashboard", "--settings", "--history", "--ports", "--processes", "--allow-multiple":
             return false
         default:
             if first.hasPrefix("-psn_") || first.hasPrefix("-NS") || first.hasPrefix("-Apple") {
@@ -102,6 +103,31 @@ enum CLI {
             print(String(decoding: data, as: UTF8.self))
             fflush(stdout)
         }
+    }
+
+    @inline(never)
+    static func forwardToExistingInstanceIfNeeded() -> Bool {
+        if ProcessInfo.processInfo.environment["TICKER_CONFIG"] != nil
+            || CommandLine.arguments.contains("--allow-multiple") {
+            return false
+        }
+        guard hasRunningApp() else { return false }
+        let args = CommandLine.arguments
+        let page: String
+        if args.contains("--settings") { page = "settings" }
+        else if args.contains("--history") { page = "history" }
+        else if args.contains("--ports") { page = "ports" }
+        else if args.contains("--processes") { page = "processes" }
+        else if args.contains("--open-panel") { page = "overview" }
+        else { page = "dashboard" }
+        DistributedNotificationCenter.default().postNotificationName(
+            openPanelNotification,
+            object: nil,
+            userInfo: ["page": page],
+            deliverImmediately: true
+        )
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.06))
+        return true
     }
 
     @inline(never)
@@ -300,8 +326,8 @@ enum CLI {
     @inline(never)
     private static func runOpen(_ tail: [String]) {
         let page = (tail.first ?? "overview").lowercased()
-        guard tickerInDelimitedSet(page, "overview metrics ports processes history settings") else {
-            fputs("Usage: Ticker --open [overview|ports|processes|history|settings]\n", stderr)
+        guard tickerInDelimitedSet(page, "overview metrics dashboard ports processes history settings") else {
+            fputs("Usage: Ticker --open [overview|dashboard|ports|processes|history|settings]\n", stderr)
             exit(2)
         }
         if hasRunningApp() {
@@ -319,6 +345,7 @@ enum CLI {
         }
         let launchFlag: String
         switch page {
+        case "dashboard": launchFlag = "--dashboard"
         case "ports": launchFlag = "--ports"
         case "processes": launchFlag = "--processes"
         case "history": launchFlag = "--history"

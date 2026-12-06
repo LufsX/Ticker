@@ -1,6 +1,6 @@
 import Foundation
 
-struct MetricPoint {
+struct MetricPoint: Equatable {
     let timestamp: Double
     let value: Double
     let min: Double

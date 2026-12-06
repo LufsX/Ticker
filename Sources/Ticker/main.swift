@@ -1,6 +1,6 @@
 import AppKit
 
-if MainActor.assumeIsolated({ CLI.runIfRequested() }) {
+if MainActor.assumeIsolated({ CLI.runIfRequested() || CLI.forwardToExistingInstanceIfNeeded() }) {
     exit(0)
 }
 
