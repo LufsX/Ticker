@@ -14,6 +14,7 @@
 - Update checks can be cancelled, so a stalled network no longer leaves you waiting.
 - Menu bar drawing, pet pack decoding, and history writes cost less.
 - Lists scroll smoothly now: content refreshes wait until scrolling stops, and app icons decode in the background.
+- Update checks can use a mirror, fall back to the next one automatically, and show a hint when they do.
 
 #### Experience & Performance
 

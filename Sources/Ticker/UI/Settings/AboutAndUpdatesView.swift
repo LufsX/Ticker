@@ -8,6 +8,7 @@ private final class AboutUIState {
     var copiedVersion = false
     var copyResetTask: Task<Void, Never>?
     var lastBannerState: AppUpdater.State?
+    var lastMirrorHint: String?
 }
 
 struct AboutAndUpdatesView: View {
@@ -77,20 +78,38 @@ struct AboutAndUpdatesView: View {
         }
     }
 
+    private var isChecking: Bool {
+        if case .checking = updater.state { return true }
+        return false
+    }
+
+    private var actionStateKey: Int {
+        switch updater.state {
+        case .idle, .upToDate, .failed: return 0
+        case .checking, .downloading: return 1
+        case .available: return 2
+        case .installing: return 3
+        case .readyToRelaunch: return 4
+        }
+    }
+
     @inline(never)
     var body: some View {
         let ver = AppVersion.current
         let labelWidth: CGFloat = L10n.resolved == .en ? 96 : 64
+        let status = headerStatus
         VStack(alignment: .leading, spacing: 9) {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .center, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        HStack(spacing: 5) {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .center, spacing: 6) {
                             Button { copyVersion(ver.display) } label: {
                                 HStack(spacing: 4) {
                                     Text(ver.display)
                                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                         .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
                                     Image(systemName: ui.copiedVersion ? "checkmark" : "doc.on.doc")
                                         .font(.system(size: 9.5, weight: .medium))
                                         .foregroundStyle(ui.copiedVersion ? Color.green : Color.secondary.opacity(0.75))
@@ -101,20 +120,38 @@ struct AboutAndUpdatesView: View {
                             .buttonStyle(.plain)
                             .help(L("复制版本号"))
 
-                            headerStatusPill
+                            if let status {
+                                StatusPill(text: status.text, color: status.color)
+                                    .layoutPriority(1)
+                                    .transition(PanelMotion.badge(reduced: reduced))
+                            }
                         }
-                        .animation(PanelMotion.micro(reduced: reduced), value: headerStatus?.text)
+                        .frame(height: 20, alignment: .leading)
+                        .animation(PanelMotion.quick(reduced: reduced), value: status?.text)
 
-                        Text(headerSubtitle)
-                            .font(.caption2)
-                            .foregroundStyle(subtitleColor)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        HStack(spacing: 5) {
+                            if isChecking {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.72)
+                                    .frame(width: 11, height: 11)
+                                    .transition(PanelMotion.badge(reduced: reduced))
+                            }
+                            Text(headerSubtitle)
+                                .font(.caption2)
+                                .foregroundStyle(subtitleColor)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .contentTransition(.opacity)
+                        }
+                        .frame(height: 15, alignment: .leading)
+                        .animation(PanelMotion.quick(reduced: reduced), value: headerSubtitle)
                     }
-
-                    Spacer(minLength: 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     primaryActionControl
+                        .frame(minHeight: 26, alignment: .trailing)
+                        .animation(PanelMotion.quick(reduced: reduced), value: actionStateKey)
                 }
 
                 StagedDisclosure(isExpanded: hasBanner) {
@@ -133,6 +170,12 @@ struct AboutAndUpdatesView: View {
             if Self.isBannerState(next) {
                 ui.lastBannerState = next
             }
+        }
+        .onAppear {
+            if let hint = mirrorHint { ui.lastMirrorHint = hint }
+        }
+        .onChange(of: mirror) { _, _ in
+            if let hint = mirrorHint { ui.lastMirrorHint = hint }
         }
         .onDisappear {
             ui.copyResetTask?.cancel()
@@ -170,21 +213,23 @@ struct AboutAndUpdatesView: View {
                             .foregroundStyle(.primary)
                             .frame(width: labelWidth, alignment: .leading)
                             .padding(.top, 4)
-                        VStack(alignment: .leading, spacing: 5) {
+                        VStack(alignment: .leading, spacing: 0) {
                             FlowChipRow(spacing: 5) {
                                 ForEach(UpdateMirror.allCases) { item in
                                     FilterChipButton(title: item.title, active: selectedMirror == item) {
-                                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                        withAnimation(PanelMotion.standard(reduced: reduced)) {
                                             mirror = item.rawValue
                                         }
                                     }
                                 }
                             }
-                            if let mirrorHint {
-                                Text(mirrorHint)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .transition(.opacity)
+                            StagedDisclosure(isExpanded: mirrorHint != nil) {
+                                if let hint = mirrorHint ?? ui.lastMirrorHint {
+                                    Text(hint)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.top, 5)
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -193,14 +238,6 @@ struct AboutAndUpdatesView: View {
                 .padding(.top, 9)
             }
         })
-    }
-
-    private var headerStatusPill: AnyView {
-        guard let status = headerStatus else { return AnyView(EmptyView()) }
-        return AnyView(
-            StatusPill(text: status.text, color: status.color)
-                .transition(PanelMotion.badge(reduced: reduced))
-        )
     }
 
     private var headerStatus: (text: String, color: Color)? {
@@ -250,7 +287,7 @@ struct AboutAndUpdatesView: View {
         switch updater.state {
         case .idle, .upToDate, .failed:
             return ActionButton(title: L("检查更新"), icon: "arrow.triangle.2.circlepath") {
-                updater.check(channel: selectedChannel)
+                updater.check(channel: selectedChannel, mirror: selectedMirror)
             }
         case .checking, .downloading:
             return ActionButton(title: L("取消"), icon: "xmark") {
@@ -309,7 +346,7 @@ struct AboutAndUpdatesView: View {
                     NSWorkspace.shared.open(release.htmlURL)
                 }
                 ActionButton(title: L("重新检查"), icon: "arrow.triangle.2.circlepath", mini: true) {
-                    updater.check(channel: selectedChannel)
+                    updater.check(channel: selectedChannel, mirror: selectedMirror)
                 }
             })
         case .downloading(_, _, let progress):

@@ -274,16 +274,17 @@ final class AppUpdater: ObservableObject {
         ))
     }
 
-    func check(channel: UpdateChannel, silent: Bool = false) {
+    func check(channel: UpdateChannel, mirror: UpdateMirror? = nil, silent: Bool = false) {
         activeOp?.cancel()
         clearPendingInstall()
         if !silent { state = .checking }
+        let effectiveMirror = mirror ?? UpdateMirror(rawValue: config.mirror.lowercased()) ?? .direct
         let op = OperationToken()
         activeOp = op
         DispatchQueue.global(qos: silent ? .utility : .userInitiated).async {
             let outcome: Result<ReleaseInfo, Error>
             do {
-                outcome = .success(try Self.fetchRelease(channel: channel, token: op))
+                outcome = .success(try Self.fetchRelease(channel: channel, mirror: effectiveMirror, token: op))
             } catch {
                 outcome = .failure(error)
             }

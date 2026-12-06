@@ -76,7 +76,115 @@ extension AppUpdater {
         return try (box.result ?? .failure(UpdateError.downloadFailed)).get()
     }
 
-    nonisolated static func fetchRelease(channel: UpdateChannel, token: OperationToken) throws -> ReleaseInfo {
+    private nonisolated static func isTrustedRepoReleaseURL(_ url: URL) -> Bool {
+        guard isTrustedGitHubHost(url) else { return false }
+        if url.host?.lowercased() == "github.com" {
+            return url.path.lowercased().hasPrefix("/\(repo.lowercased())/releases/")
+        }
+        return true
+    }
+
+    private nonisolated static func parseManifest(_ data: Data, channel: UpdateChannel) -> ReleaseInfo? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let version = (obj["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !version.isEmpty,
+              let assetName = obj["asset"] as? String,
+              assetName.hasPrefix("Ticker-"), assetName.hasSuffix("-macos-arm64.zip"),
+              let urlStr = obj["url"] as? String,
+              let assetURL = URL(string: urlStr),
+              isTrustedRepoReleaseURL(assetURL) else {
+            return nil
+        }
+
+        let fallbackPage = URL(string: "https://github.com/\(repo)/releases")!
+        let htmlURL: URL
+        if let pageStr = obj["page"] as? String,
+           let parsed = URL(string: pageStr),
+           isTrustedRepoReleaseURL(parsed) {
+            htmlURL = parsed
+        } else {
+            htmlURL = fallbackPage
+        }
+
+        var sha: String?
+        if let rawSHA = (obj["sha256"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           isHexSHA256(rawSHA) {
+            sha = rawSHA
+        }
+
+        let checksumsURL = assetURL.deletingLastPathComponent().appendingPathComponent("SHA256SUMS.txt")
+        let isNightly = (obj["channel"] as? String)?.lowercased() == "nightly" || channel == .nightly
+        return ReleaseInfo(
+            version: version,
+            htmlURL: htmlURL,
+            assetName: assetName,
+            assetURL: assetURL,
+            sha256: sha,
+            checksumsURL: checksumsURL,
+            isNightly: isNightly
+        )
+    }
+
+    nonisolated static func fetchRelease(channel: UpdateChannel, mirror: UpdateMirror, token: OperationToken) throws -> ReleaseInfo {
+        let manifestEndpoint: String
+        switch channel {
+        case .stable: manifestEndpoint = "https://github.com/\(repo)/releases/latest/download/latest.json"
+        case .nightly: manifestEndpoint = "https://github.com/\(repo)/releases/download/nightly/latest.json"
+        }
+        guard let manifestURL = URL(string: manifestEndpoint) else { throw UpdateError.invalidRelease }
+
+        var sawNotFound = false
+        var lastError: Error?
+        for candidate in mirror.downloadChain {
+            if token.isCancelled { throw CancellationError() }
+            let targetURL = candidate.rewrite(manifestURL)
+            var req = URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            req.setValue("no-cache", forHTTPHeaderField: "Pragma")
+            req.setValue("Ticker/\(AppVersion.current.display)", forHTTPHeaderField: "User-Agent")
+
+            do {
+                let (data, response) = try fetchData(for: req, token: token)
+                if let http = response as? HTTPURLResponse {
+                    if http.statusCode == 404 {
+                        sawNotFound = true
+                        if candidate == .direct { break }
+                        continue
+                    }
+                    guard (200..<300).contains(http.statusCode) else {
+                        lastError = UpdateError.httpStatus(http.statusCode)
+                        continue
+                    }
+                }
+                if let release = parseManifest(data, channel: channel) {
+                    return release
+                }
+                lastError = UpdateError.invalidRelease
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+
+        // Backward-compatible fallback for older releases published before latest.json existed.
+        if sawNotFound {
+            do {
+                return try fetchReleaseFromGitHubAPI(channel: channel, token: token)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch UpdateError.noRelease {
+                throw UpdateError.noRelease
+            } catch {
+                throw lastError ?? UpdateError.noRelease
+            }
+        }
+
+        throw lastError ?? UpdateError.downloadFailed
+    }
+
+    private nonisolated static func fetchReleaseFromGitHubAPI(channel: UpdateChannel, token: OperationToken) throws -> ReleaseInfo {
         let endpoint: String
         switch channel {
         case .stable: endpoint = "https://api.github.com/repos/\(repo)/releases/latest"
