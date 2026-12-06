@@ -31,29 +31,18 @@ struct Rules {
         case idle, pending(since: Double), fired(lastNotified: Double)
     }
 
-    private struct Identity: Hashable {
-        let metric: String
-        let op: String
-        let number: Double?
-        let text: String?
-        let duration: Double
-        let action: String
-        let cooldown: Double
-        let notifyRecovery: Bool
-        let sound: Bool
-
-        init(_ rule: Config.Alert) {
-            metric = rule.metric
-            op = rule.op
-            duration = rule.duration ?? 0
-            action = rule.action
-            cooldown = rule.cooldown ?? 0
-            notifyRecovery = rule.notifyRecovery ?? false
-            sound = rule.sound ?? false
-            switch rule.value {
-            case .number(let value): number = value; text = nil
-            case .text(let value): number = nil; text = value.lowercased()
-            }
+    private static func sameRule(_ lhs: Config.Alert, _ rhs: Config.Alert) -> Bool {
+        guard lhs.metric == rhs.metric,
+              lhs.op == rhs.op,
+              (lhs.duration ?? 0) == (rhs.duration ?? 0),
+              lhs.action == rhs.action,
+              (lhs.cooldown ?? 0) == (rhs.cooldown ?? 0),
+              (lhs.notifyRecovery ?? false) == (rhs.notifyRecovery ?? false),
+              (lhs.sound ?? false) == (rhs.sound ?? false) else { return false }
+        switch (lhs.value, rhs.value) {
+        case (.number(let a), .number(let b)): return a == b
+        case (.text(let a), .text(let b)): return a.caseInsensitiveCompare(b) == .orderedSame
+        default: return false
         }
     }
 
@@ -162,11 +151,19 @@ struct Rules {
             previous.withUnsafeBufferPointer { $0.baseAddress == current.baseAddress }
         }) { return }
 
-        var available: [Identity: [State]] = [:]
-        for index in previous.indices.reversed() {
-            available[Identity(previous[index]), default: []].append(states[index])
+        var used = [Bool](repeating: false, count: previous.count)
+        var nextStates: [State] = []
+        nextStates.reserveCapacity(rules.count)
+        for rule in rules {
+            var matched: State = .idle
+            for index in previous.indices where !used[index] && Self.sameRule(rule, previous[index]) {
+                used[index] = true
+                matched = states[index]
+                break
+            }
+            nextStates.append(matched)
         }
-        states = rules.map { available[Identity($0)]?.popLast() ?? .idle }
+        states = nextStates
         previous = rules
     }
 

@@ -13,18 +13,19 @@ final class ConfigFile {
     private(set) var config = Config()
     private(set) var issue: String?
 
-    static func defaults() throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(Config())
+    enum QuickAction {
+        case runnerEnabled(Bool?)
+        case runnerActiveState(String?)
+        case theme(String)
+        case builtinPreset(MenuBarPreset)
+        case savedPreset(Config.Menu.SavedPreset)
     }
 
-    private static let cachedDefaultDocument: [String: Any] = {
-        (try? JSONSerialization.jsonObject(with: defaults()) as? [String: Any]) ?? [:]
-    }()
-
-    static func jsonObject<T: Encodable>(from value: T) throws -> Any {
-        try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+    static func defaults() throws -> Data {
+        try JSONSerialization.data(
+            withJSONObject: Config.defaultDocument(),
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        )
     }
 
     static func rawDocument(_ data: Data) throws -> [String: Any] {
@@ -35,15 +36,32 @@ final class ConfigFile {
     }
 
     @inline(never)
-    static func updateDocument(_ mutate: (inout [String: Any]) throws -> Void) throws {
+    @discardableResult
+    static func performQuickAction(_ action: QuickAction) throws -> String {
         let baseline = try contents()
-        var document = try rawDocument(try baseline ?? defaults())
-        try mutate(&document)
+        var document = try baseline.map { try rawDocument($0) } ?? Config.defaultDocument()
+        var outcome = ""
+        switch action {
+        case .runnerEnabled(let target):
+            outcome = mutateRunnerEnabled(target, in: &document) ? "on" : "off"
+        case .runnerActiveState(let rawState):
+            outcome = mutateRunnerActiveState(rawState, in: &document)
+        case .theme(let theme):
+            document["theme"] = theme
+            outcome = theme
+        case .builtinPreset(let preset):
+            applyBuiltinMenuPreset(preset, in: &document)
+            outcome = preset.rawValue
+        case .savedPreset(let saved):
+            applySavedMenuPreset(saved, in: &document)
+            outcome = saved.name
+        }
         let data = try JSONSerialization.data(
             withJSONObject: document,
             options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         )
         try save(data, replacing: baseline)
+        return outcome
     }
 
     static func document(_ data: Data, migratingLegacyValues: Bool = true) throws -> [String: Any] {
@@ -58,7 +76,7 @@ final class ConfigFile {
             return result
         }
         let overrides = try rawDocument(data)
-        var result = merged(cachedDefaultDocument, overrides)
+        var result = merged(Config.defaultDocument(), overrides)
         if var sampling = result["sampling"] as? [String: Any] {
             let savedInterval = (overrides["sampling"] as? [String: Any])?["processes"]
             // Older files used the port interval for both Activity pages; adopt 3s unless longer.
@@ -150,17 +168,7 @@ final class ConfigFile {
             object["menubar"] = menu
         }
         if let alerts = object["alerts"] as? [Any] { object["alerts"] = alerts.filter(supportedEntry) }
-        let json = try JSONSerialization.data(withJSONObject: object)
-        let c: Config
-        do { c = try JSONDecoder().decode(Config.self, from: json) }
-        catch let error as DecodingError {
-            let context: DecodingError.Context
-            switch error {
-            case .typeMismatch(_, let value), .valueNotFound(_, let value), .keyNotFound(_, let value), .dataCorrupted(let value): context = value
-            @unknown default: throw error
-            }
-            throw Problem(message: context.codingPath.map { $0.stringValue }.joined(separator: ".") + " — " + context.debugDescription)
-        }
+        let c = try Config.fromDocument(object)
         @inline(never)
         func check(_ condition: Bool, _ key: UnsafePointer<CChar>) throws {
             if !condition { throw Problem(message: L(key)) }
@@ -399,7 +407,7 @@ final class ConfigFile {
     }
 
     @inline(never)
-    static func applyBuiltinMenuPreset(_ preset: MenuBarPreset, in document: inout [String: Any]) throws {
+    static func applyBuiltinMenuPreset(_ preset: MenuBarPreset, in document: inout [String: Any]) {
         var menu = document["menubar"] as? [String: Any] ?? [:]
         let layout = preset.makeMenu()
         var font = menu["font"] as? [String: Any] ?? [:]
@@ -412,22 +420,22 @@ final class ConfigFile {
         menu["leftPadding"] = layout.leftPadding
         menu["rightPadding"] = layout.rightPadding
         menu["itemSpacing"] = layout.itemSpacing
-        menu["items"] = try jsonObject(from: layout.items)
+        menu["items"] = layout.items.map { $0.toDict() }
         document["menubar"] = menu
     }
 
     @inline(never)
-    static func applySavedMenuPreset(_ saved: Config.Menu.SavedPreset, in document: inout [String: Any]) throws {
+    static func applySavedMenuPreset(_ saved: Config.Menu.SavedPreset, in document: inout [String: Any]) {
         var menu = document["menubar"] as? [String: Any] ?? [:]
         menu["layout"] = saved.layout
-        menu["font"] = try jsonObject(from: saved.font)
+        menu["font"] = saved.font.toDict()
         menu["separator"] = saved.separator
         menu["leftPadding"] = saved.leftPadding
         menu["rightPadding"] = saved.rightPadding
         menu["itemSpacing"] = saved.itemSpacing
         if let hideWhenIdle = saved.hideWhenIdle { menu["hideWhenIdle"] = hideWhenIdle }
-        menu["items"] = try jsonObject(from: saved.items)
-        if let runner = saved.runner { menu["runner"] = try jsonObject(from: runner) }
+        menu["items"] = saved.items.map { $0.toDict() }
+        if let runner = saved.runner { menu["runner"] = runner.toDict() }
         document["menubar"] = menu
     }
 
