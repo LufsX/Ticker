@@ -184,13 +184,21 @@ struct MetricRing {
     func pointIndices(at now: Double, since start: Double? = nil) -> Range<Int> {
         guard capacity > 0, !slots.isEmpty else { return 0..<0 }
         let earliest = max(start ?? -.infinity, (floor(now / seconds) - Double(capacity - 1)) * seconds)
-        var low = 0, high = slots.count
+        return lowerBound(for: earliest, in: 0..<slots.count)..<slots.count
+    }
+
+    func timestamp(at pointIndex: Int) -> Double {
+        decodeTimestamp(slots[slotIndex(for: pointIndex)])
+    }
+
+    func lowerBound(for boundary: Double, in indices: Range<Int>) -> Int {
+        var low = indices.lowerBound, high = indices.upperBound
         while low < high {
             let mid = (low + high) / 2
-            if decodeTimestamp(slots[slotIndex(for: mid)]) < earliest { low = mid + 1 }
+            if timestamp(at: mid) < boundary { low = mid + 1 }
             else { high = mid }
         }
-        return low..<slots.count
+        return low
     }
 
     private func slotIndex(for pointIndex: Int) -> Int {
@@ -244,11 +252,19 @@ struct MetricRing {
     }
 
     func points(at now: Double, since start: Double? = nil) -> [MetricPoint] {
-        let indices = pointIndices(at: now, since: start)
+        points(in: pointIndices(at: now, since: start))
+    }
+
+    func points(in indices: Range<Int>) -> [MetricPoint] {
         var result: [MetricPoint] = []
         result.reserveCapacity(indices.count)
-        forEachPoint(in: indices) { result.append($0) }
+        appendPoints(in: indices, to: &result)
         return result
+    }
+
+    @inline(never)
+    func appendPoints(in indices: Range<Int>, to result: inout [MetricPoint]) {
+        forEachPoint(in: indices) { result.append($0) }
     }
 
     mutating func seed(from coarse: [MetricPoint], before first: MetricPoint?, now: Double, cutoff: Double = -.infinity) {

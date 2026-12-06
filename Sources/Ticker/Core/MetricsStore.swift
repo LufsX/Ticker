@@ -245,24 +245,50 @@ final class MetricsStore {
             }
             // Use a coarser tier on its own once it can draw a meaningful curve.
             // While it fills, keep its older points and use finer samples for the tail.
-            let extended = window > HistoryWindows.longMaximum || (window > HistoryWindows.mediumMaximum && samples.longTerm.capacity == 0)
-                ? samples.extended.points(at: now, since: start) : []
+            let extendedRing = samples.extended
+            let longRing = samples.longTerm
+            let extended = window > HistoryWindows.longMaximum || (window > HistoryWindows.mediumMaximum && longRing.capacity == 0)
+                ? extendedRing.pointIndices(at: now, since: start) : 0..<0
             if extended.count >= 24 && window > HistoryWindows.longMaximum {
-                return (extended, samples.extended.seconds)
+                return (extendedRing.points(in: extended), extendedRing.seconds)
             }
-            let long = window > HistoryWindows.mediumMaximum ? samples.longTerm.points(at: now, since: start) : []
+            let long = window > HistoryWindows.mediumMaximum ? longRing.pointIndices(at: now, since: start) : 0..<0
+            var medium = 0..<0
+            var recent = 0..<0
+            let bucket: Double
             if long.count >= 24 {
-                return (Self.merging(extended, with: long), samples.longTerm.seconds)
+                bucket = longRing.seconds
+            } else {
+                medium = samples.history.pointIndices(at: now, since: start)
+                if medium.count >= 8 {
+                    if extended.isEmpty && long.isEmpty {
+                        return (samples.history.points(in: medium), samples.history.seconds)
+                    }
+                } else {
+                    recent = samples.recent.pointIndices(at: now, since: start)
+                }
+                bucket = medium.isEmpty ? samples.recent.seconds : samples.history.seconds
             }
-            let medium = samples.history.points(at: now, since: start)
-            if medium.count >= 8 {
-                return (Self.merging(extended, with: Self.merging(long, with: medium)), samples.history.seconds)
+
+            // Trim overlaps before decoding points. Finer tiers replace the coarse tail.
+            var boundary = Double.infinity
+            func prefix(_ indices: Range<Int>, in ring: MetricRing) -> Range<Int> {
+                guard !indices.isEmpty else { return indices }
+                let end = ring.lowerBound(for: boundary, in: indices)
+                boundary = min(boundary, ring.timestamp(at: indices.lowerBound))
+                return indices.lowerBound..<end
             }
-            let recent = samples.recent.points(at: now, since: start)
-            let detail = Self.merging(medium, with: recent)
-            let merged = Self.merging(extended, with: Self.merging(long, with: detail))
-            let bucket = extended.count >= 24 ? samples.extended.seconds : (medium.isEmpty ? 1 : samples.history.seconds)
-            return (merged, bucket)
+            if let first = recent.first { boundary = samples.recent.timestamp(at: first) }
+            medium = prefix(medium, in: samples.history)
+            let longPrefix = prefix(long, in: longRing)
+            let extendedPrefix = prefix(extended, in: extendedRing)
+            var points: [MetricPoint] = []
+            points.reserveCapacity(extendedPrefix.count + longPrefix.count + medium.count + recent.count)
+            extendedRing.appendPoints(in: extendedPrefix, to: &points)
+            longRing.appendPoints(in: longPrefix, to: &points)
+            samples.history.appendPoints(in: medium, to: &points)
+            samples.recent.appendPoints(in: recent, to: &points)
+            return (points, bucket)
         }
         let fallbackBucket = window <= 60 ? 1 : window <= HistoryWindows.mediumMaximum ? 10 : window <= HistoryWindows.longMaximum ? Double(HistoryWindows.longTermBucketSeconds) : Double(HistoryWindows.extendedBucketSeconds)
         return ([], fallbackBucket)
@@ -309,12 +335,6 @@ final class MetricsStore {
         return HistorySnapshot(currentValue: current[key], requested: requested, metric: key, window: window,
                                timestamp: now, wallTimestamp: wallNow, bucketSeconds: primary.bucketSeconds,
                                keys: keys, points: primary.points, secondaryPoints: secondary)
-    }
-
-    private static func merging(_ coarse: [MetricPoint], with finer: [MetricPoint]) -> [MetricPoint] {
-        guard let boundary = finer.first?.timestamp else { return coarse }
-        guard let first = coarse.first, first.timestamp < boundary else { return finer }
-        return coarse.prefix { $0.timestamp < boundary } + finer
     }
 
 
