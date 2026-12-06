@@ -15,7 +15,14 @@ struct ProcessesSubView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
             ProcessList(model: model, reduced: reduced)
-            processActionBanners(state: $model.processAction, detail: L("该进程及其占用资源将被终止。"), reduced: reduced, onRescan: model.onRescan)
+                .overlay(alignment: .bottom) {
+                    ProcessActionBannersView(
+                        state: $model.processAction,
+                        detail: L("该进程及其占用资源将被终止。"),
+                        reduced: reduced,
+                        onRescan: model.onRescan
+                    )
+                }
             userScopeFooter(
                 text: (model.sort == .name || model.displayLimit == 0)
                     ? L("仅显示当前用户 %@ 的全部进程", ProcessIconCache.currentUserName)
@@ -24,7 +31,6 @@ struct ProcessesSubView: View {
                 reduced: reduced
             )
         }
-        .animation(PanelMotion.snappy(reduced: reduced), value: model.processAction)
     }
 
     private var toolbar: some View {
@@ -162,7 +168,7 @@ private struct ProcessRowCard: View, Equatable {
     private var memoryKey: Int { memoryDisplayKey(item.memoryBytes) }
 
     private func end(_ row: ProcessRow) {
-        withAnimation(PanelMotion.snappy(reduced: reduced)) { model.requestEnd(row) }
+        model.requestEnd(row)
     }
 
     var body: some View {

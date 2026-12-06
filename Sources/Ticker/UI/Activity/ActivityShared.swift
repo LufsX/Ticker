@@ -351,12 +351,31 @@ func userScopeFooter(text: String, paused: Bool = false, reduced: Bool) -> some 
     .padding(.horizontal, 10)
 }
 
-@inline(never)
-func processActionBanners(state: Binding<ProcessActionState>, detail: String,
-                          reduced: Bool, onRescan: (() -> Void)?) -> AnyView {
-    let cur = state.wrappedValue
-    guard cur.isBusy || cur.error != nil else { return AnyView(EmptyView()) }
-    return AnyView(
+struct ProcessActionBannersView: View {
+    @Binding var state: ProcessActionState
+    let detail: String
+    let reduced: Bool
+    let onRescan: (() -> Void)?
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var bannerTransition: AnyTransition {
+        reduced
+            ? .opacity
+            : .opacity.combined(with: .offset(y: 8)).combined(with: .scale(scale: 0.98))
+    }
+
+    private func bannerCardBackground(tint: Color, strokeAlpha: Double) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return shape
+            .fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.94 : 0.96))
+            .overlay(shape.fill(tint.opacity(colorScheme == .dark ? 0.14 : 0.09)))
+            .overlay(shape.strokeBorder(tint.opacity(strokeAlpha), lineWidth: 0.75))
+            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.12), radius: 10, x: 0, y: 4)
+    }
+
+    var body: some View {
+        let cur = state
         VStack(alignment: .leading, spacing: 6) {
             if let row = cur.confirmation {
                 let color: Color = cur.force ? .red : .orange
@@ -366,23 +385,26 @@ func processActionBanners(state: Binding<ProcessActionState>, detail: String,
                             .foregroundStyle(color)
                         Text("\(cur.force ? L("强制结束 (SIGKILL)") : L("请求退出 (SIGTERM)")) \(row.name)")
                             .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                     Text("PID \(row.pid) · " + detail)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     HStack(spacing: 6) {
                         Spacer()
-                        Button(L("取消")) { state.wrappedValue.confirmation = nil }
+                        Button(L("取消")) { state.confirmation = nil }
                             .buttonStyle(TickerButtonStyle())
                         Button(cur.force ? L("强制结束") : L("确认结束"), role: .destructive) {
-                            if state.wrappedValue.confirm() { onRescan?() }
+                            if state.confirm() { onRescan?() }
                         }
                         .buttonStyle(TickerButtonStyle(prominent: true, tint: color))
                     }
                 }
                 .padding(10)
-                .cardSurface(radius: 9, fill: color.opacity(0.10), stroke: color.opacity(0.32))
-                .transition(PanelMotion.banner(reduced: reduced))
+                .background(bannerCardBackground(tint: color, strokeAlpha: 0.36))
+                .id("confirm-\(row.pid)-\(cur.force)")
+                .transition(bannerTransition)
             }
 
             if let row = cur.waitingFor {
@@ -390,14 +412,17 @@ func processActionBanners(state: Binding<ProcessActionState>, detail: String,
                     ProgressView().controlSize(.small)
                     Text(L("正在等待 %@（PID %d）退出…", row.name, Int(row.pid)))
                         .font(.caption)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                     Spacer()
-                    Button(L("立即强制")) { state.wrappedValue.requestForce() }
+                    Button(L("立即强制")) { state.requestForce() }
                         .buttonStyle(TickerButtonStyle(destructive: true, mini: true))
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .transition(.opacity)
+                .padding(.vertical, 8)
+                .background(bannerCardBackground(tint: .accentColor, strokeAlpha: 0.30))
+                .id("wait-\(row.pid)")
+                .transition(bannerTransition)
             }
 
             if let error = cur.error {
@@ -405,19 +430,20 @@ func processActionBanners(state: Binding<ProcessActionState>, detail: String,
                     Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
                     Text(error).font(.caption).foregroundStyle(.red)
                     Spacer()
-                    Button(action: { state.wrappedValue.error = nil }) {
+                    Button(action: { state.error = nil }) {
                         Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.vertical, 8)
+                .background(bannerCardBackground(tint: .red, strokeAlpha: 0.34))
+                .id("err-\(error)")
+                .transition(bannerTransition)
             }
         }
-        .animation(PanelMotion.standard(reduced: reduced), value: cur)
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .transition(PanelMotion.banner(reduced: reduced))
-    )
+        .padding(.bottom, 8)
+        .animation(PanelMotion.tactile(reduced: reduced), value: cur)
+    }
 }

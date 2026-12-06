@@ -14,10 +14,16 @@ struct PortSubView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
             portList
-            processActionBanners(state: $model.processAction, detail: L("该进程的全部网络连接将被关闭。"), reduced: reduced, onRescan: model.onRescan)
+                .overlay(alignment: .bottom) {
+                    ProcessActionBannersView(
+                        state: $model.processAction,
+                        detail: L("该进程的全部网络连接将被关闭。"),
+                        reduced: reduced,
+                        onRescan: model.onRescan
+                    )
+                }
             userScopeFooter(text: L("仅显示当前用户 %@ 的端口", ProcessIconCache.currentUserName), paused: model.isPaused, reduced: reduced)
         }
-        .animation(PanelMotion.snappy(reduced: reduced), value: model.processAction)
     }
 
     private var filterToolbar: some View {
@@ -60,44 +66,45 @@ struct PortSubView: View {
         }
     }
 
-    private var portListBody: AnyView {
+    @ViewBuilder
+    private var portListBody: some View {
         if model.visibleRows.isEmpty {
             let hasFilter = model.filters != .all
-            return AnyView(EmptyStateView(
+            EmptyStateView(
                 icon: model.filters.devOnly ? "hammer" : (model.filters.query.isEmpty ? "network.slash" : "magnifyingglass"),
                 title: model.emptyMessage,
                 detail: model.filters.devOnly ? L("自动识别开发服务与自定义监听，过滤系统及临时回环端口") : (model.filters.query.isEmpty ? L("可切换筛选或检查排除端口") : L("支持进程名、路径、PID 或 port:3000 / port:10000-20000")),
                 actionTitle: hasFilter ? L("显示全部") : nil,
                 action: hasFilter ? { model.filters = .all } : nil
-            ))
-        }
-        return AnyView(ForEach(model.visibleRows) { row in
-            let expanded = model.selection == row.id
-            PortRowCard(
-                row: row,
-                icon: model.icon(for: row),
-                expanded: expanded,
-                directory: expanded ? model.directory : "",
-                commandLine: expanded ? model.commandLine : "",
-                processRSS: expanded ? model.processRSS : 0,
-                copiedField: expanded ? model.copiedField : nil,
-                busy: expanded && model.processAction.isBusy,
-                onToggle: {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        model.select(row)
-                    }
-                },
-                onCopy: { text, field in model.copy(text, field: field) },
-                onOpenBrowser: { model.openInBrowser(row.localPort) },
-                onReveal: { model.revealInFinder(row.path) },
-                onEnd: {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) { model.requestEnd(row) }
-                }
             )
-            .equatable()
-            .zIndex(expanded ? 2 : 0)
             .transition(.opacity)
-        })
+        } else {
+            ForEach(model.visibleRows) { row in
+                let expanded = model.selection == row.id
+                PortRowCard(
+                    row: row,
+                    icon: model.icon(for: row),
+                    expanded: expanded,
+                    directory: expanded ? model.directory : "",
+                    commandLine: expanded ? model.commandLine : "",
+                    processRSS: expanded ? model.processRSS : 0,
+                    copiedField: expanded ? model.copiedField : nil,
+                    busy: expanded && model.processAction.isBusy,
+                    onToggle: {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            model.select(row)
+                        }
+                    },
+                    onCopy: { text, field in model.copy(text, field: field) },
+                    onOpenBrowser: { model.openInBrowser(row.localPort) },
+                    onReveal: { model.revealInFinder(row.path) },
+                    onEnd: { model.requestEnd(row) }
+                )
+                .equatable()
+                .zIndex(expanded ? 2 : 0)
+                .transition(.opacity)
+            }
+        }
     }
 }
 

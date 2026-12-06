@@ -27,6 +27,7 @@
 - Notifications now play a sound: after the first grant, Ticker asks once more if sound is still off, and falls back to the system alert tone when the system will not play it.
 - Long-window history charts no longer jitter, even when only a few dozen points span 7 or 30 days.
 - Power, voltage, and current metrics now use the correct units in the History chart.
+- The confirm prompt for ending a process or closing a port now floats above the list instead of shoving the page around.
 - Animations across the app share one rhythm, and Reduce Motion is respected everywhere.
 - Hidden Overview cards no longer keep collecting trend data, which saves power.
 - Editing Settings redraws only the card you touched, so sliders and text fields keep up with your input.
