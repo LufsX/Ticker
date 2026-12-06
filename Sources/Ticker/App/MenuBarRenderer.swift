@@ -311,6 +311,10 @@ final class MenuBarRenderer {
     }
 
     private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private var cachedPaletteKey: (UInt32, UInt32, UInt32, Int)?
+    private var cachedPaletteGrad: CGGradient?
+    private var cachedWashRGB: UInt32?
+    private var cachedWashGrad: CGGradient?
 
     private static func cgColor(_ rgb: UInt32, alpha: CGFloat = 1) -> CGColor {
         CGColor(srgbRed: CGFloat(rgb >> 16) / 255,
@@ -338,11 +342,33 @@ final class MenuBarRenderer {
         return CGColor(srgbRed: r / 255, green: g / 255, blue: bl / 255, alpha: alpha)
     }
 
-    private static func makeGradient(palette: [UInt32], alpha: CGFloat = 1) -> CGGradient? {
+    private func paletteGradient(palette: [UInt32], alpha: CGFloat = 1) -> CGGradient? {
         guard palette.count == 3 else { return nil }
-        let colors = [cgColor(palette[0], alpha: alpha), cgColor(palette[1], alpha: alpha), cgColor(palette[2], alpha: alpha)] as CFArray
+        let alphaKey = Int((alpha * 1000).rounded())
+        if let key = cachedPaletteKey, key == (palette[0], palette[1], palette[2], alphaKey), let grad = cachedPaletteGrad {
+            return grad
+        }
+        let colors = [Self.cgColor(palette[0], alpha: alpha), Self.cgColor(palette[1], alpha: alpha), Self.cgColor(palette[2], alpha: alpha)] as CFArray
         let locs: [CGFloat] = [0, 0.5, 1]
-        return CGGradient(colorsSpace: srgbSpace, colors: colors, locations: locs)
+        let grad = CGGradient(colorsSpace: Self.srgbSpace, colors: colors, locations: locs)
+        cachedPaletteKey = (palette[0], palette[1], palette[2], alphaKey)
+        cachedPaletteGrad = grad
+        return grad
+    }
+
+    private func washGradient(rgb: UInt32?) -> CGGradient? {
+        if let rgb, cachedWashRGB == rgb, let grad = cachedWashGrad {
+            return grad
+        }
+        let baseColor: CGColor = rgb.map { Self.cgColor($0, alpha: 0.16) }
+            ?? NSColor.labelColor.withAlphaComponent(0.14).cgColor
+        let clearColor = baseColor.copy(alpha: 0.01) ?? baseColor
+        let grad = CGGradient(colorsSpace: Self.srgbSpace, colors: [clearColor, baseColor] as CFArray, locations: [0, 1])
+        if let rgb {
+            cachedWashRGB = rgb
+            cachedWashGrad = grad
+        }
+        return grad
     }
 
     private static func setFillRGB(_ rgb: UInt32?, in context: CGContext, alpha: CGFloat = 1) {
@@ -451,15 +477,10 @@ final class MenuBarRenderer {
                         context.saveGState()
                         context.addPath(fillPath)
                         context.clip()
-                        if useGradient, let fillGrad = Self.makeGradient(palette: segment.palette, alpha: 0.24) {
+                        if useGradient, let fillGrad = paletteGradient(palette: segment.palette, alpha: 0.24) {
                             context.drawLinearGradient(fillGrad, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
-                        } else {
-                            let baseColor: CGColor = segment.rgb.map { Self.cgColor($0, alpha: 0.16) }
-                                ?? NSColor.labelColor.withAlphaComponent(0.14).cgColor
-                            let clearColor = baseColor.copy(alpha: 0.01) ?? baseColor
-                            if let wash = CGGradient(colorsSpace: Self.srgbSpace, colors: [clearColor, baseColor] as CFArray, locations: [0, 1]) {
-                                context.drawLinearGradient(wash, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
-                            }
+                        } else if let wash = washGradient(rgb: segment.rgb) {
+                            context.drawLinearGradient(wash, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
                         }
                         context.restoreGState()
 
@@ -469,7 +490,7 @@ final class MenuBarRenderer {
                         context.setLineCap(.round)
                         context.setLineJoin(.round)
                         context.addPath(strokePath)
-                        if useGradient, let lineGrad = Self.makeGradient(palette: segment.palette, alpha: 1) {
+                        if useGradient, let lineGrad = paletteGradient(palette: segment.palette, alpha: 1) {
                             context.replacePathWithStrokedPath()
                             context.clip()
                             context.drawLinearGradient(lineGrad, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
@@ -504,7 +525,7 @@ final class MenuBarRenderer {
                     if fillH > 0 {
                         let fillRect = CGRect(x: rect.minX, y: rect.minY, width: barW, height: fillH)
                         let pill = CGPath(roundedRect: fillRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-                        if useGradient, let grad = Self.makeGradient(palette: segment.palette, alpha: 1) {
+                        if useGradient, let grad = paletteGradient(palette: segment.palette, alpha: 1) {
                             context.saveGState()
                             context.addPath(pill)
                             context.clip()

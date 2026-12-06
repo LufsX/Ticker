@@ -34,7 +34,7 @@ extension MenuBarRunner {
         }
     }
 
-    struct RunnerMetadata: Decodable {
+    struct RunnerMetadata {
         let displayName: [String: String]?
         let type: String?
     }
@@ -243,7 +243,7 @@ extension MenuBarRunner {
         cache.removeAll {
             $0.key.path == key.path && $0.key.animation == key.animation && $0.key.maxWidth == key.maxWidth && $0.key != key
         }
-        let limit = thumbnailOnly ? 24 : (previewAllExpanded ? 20 : 6)
+        let limit = thumbnailOnly ? 24 : (previewAllExpanded ? 20 : 2)
         if cache.count(where: { $0.thumbnailOnly == thumbnailOnly }) >= limit,
            let oldest = cache.firstIndex(where: { $0.thumbnailOnly == thumbnailOnly }) {
             cache.remove(at: oldest)

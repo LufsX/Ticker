@@ -106,7 +106,7 @@ extension PetPack {
         try require(!data.starts(with: [0xEF, 0xBB, 0xBF]), "pack.json 不能包含 UTF-8 BOM。")
         let manifest: PetPackManifest
         do {
-            manifest = try JSONDecoder().decode(PetPackManifest.self, from: data)
+            manifest = try PetPackManifest.decode(from: data)
         } catch {
             try fail(L("%@ 解析失败：%@", "pack.json", error.localizedDescription))
         }
@@ -374,9 +374,10 @@ extension PetPack {
             } else {
                 try fm.copyItem(at: sheetURL, to: destSheet)
             }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            let packData = try encoder.encode(manifest)
+            let packData = try JSONSerialization.data(
+                withJSONObject: manifest.toJSONObject(),
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
             try packData.write(to: destination.appendingPathComponent("pack.json"), options: .atomic)
         } catch {
             try? fm.removeItem(at: destination)

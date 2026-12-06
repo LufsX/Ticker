@@ -4,26 +4,26 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-struct PetPackManifest: Codable {
-    struct Size: Codable {
+final class PetPackManifest {
+    struct Size {
         let w: Double
         let h: Double
     }
-    struct Box: Codable {
+    struct Box {
         let x: Double
         let y: Double
         let w: Double
         let h: Double
     }
-    struct Anchor: Codable {
+    struct Anchor {
         let x: Double?
         let baseline: Double?
     }
-    struct FrameRef: Codable {
+    struct FrameRef {
         let i: Int
         let ms: Int
     }
-    struct Animation: Codable {
+    struct Animation {
         let sheet: String
         let frameW: Int
         let frameH: Int
@@ -32,11 +32,11 @@ struct PetPackManifest: Codable {
         let loop: Bool?
         let frames: [FrameRef]
     }
-    struct Tier: Codable {
+    struct Tier {
         let min: Int?
         let anim: String
     }
-    struct Roam: Codable {
+    struct Roam {
         let anim: String
         let faces: String?
     }
@@ -58,6 +58,19 @@ struct PetPackManifest: Codable {
     let reactions: [String: String]?
     let roam: Roam?
 
+    init(
+        schema: Int, id: String, name: String?, author: String?, license: String?, source: String?,
+        pixelArt: Bool?, scale: Double?, canvas: Size, anchor: Anchor?, contentBox: Box,
+        animations: [String: Animation], states: [String: [String]],
+        tiers: [String: [Tier]]?, reactions: [String: String]?, roam: Roam?
+    ) {
+        self.schema = schema; self.id = id; self.name = name; self.author = author
+        self.license = license; self.source = source; self.pixelArt = pixelArt; self.scale = scale
+        self.canvas = canvas; self.anchor = anchor; self.contentBox = contentBox
+        self.animations = animations; self.states = states; self.tiers = tiers
+        self.reactions = reactions; self.roam = roam
+    }
+
     var displayName: String {
         let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? id : trimmed
@@ -67,6 +80,194 @@ struct PetPackManifest: Codable {
     var resolvedScale: Double {
         let s = scale ?? 1
         return s.isFinite && s > 0 ? s : 1
+    }
+
+    @inline(never)
+    static func decode(from data: Data) throws -> PetPackManifest {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        func strictBool(_ v: Any?) -> Bool? {
+            guard let num = v as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else { return nil }
+            return num.boolValue
+        }
+        func strictInt(_ v: Any?) -> Int? {
+            guard let num = v as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+            return Int(exactly: num.doubleValue)
+        }
+        func strictDouble(_ v: Any?) -> Double? {
+            guard let num = v as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+            return num.doubleValue
+        }
+        func parseBox(_ v: Any?) -> Box? {
+            guard let d = v as? [String: Any],
+                  let x = strictDouble(d["x"]), let y = strictDouble(d["y"]),
+                  let w = strictDouble(d["w"]), let h = strictDouble(d["h"]) else { return nil }
+            return Box(x: x, y: y, w: w, h: h)
+        }
+
+        guard let schema = strictInt(root["schema"]),
+              let id = root["id"] as? String,
+              let canvasObj = root["canvas"] as? [String: Any],
+              let cw = strictDouble(canvasObj["w"]), let ch = strictDouble(canvasObj["h"]),
+              let contentBox = parseBox(root["contentBox"]),
+              let rawAnims = root["animations"] as? [String: Any],
+              let rawStates = root["states"] as? [String: Any] else {
+            throw CocoaError(.coderValueNotFound)
+        }
+
+        var anims: [String: Animation] = [:]
+        anims.reserveCapacity(rawAnims.count)
+        for (k, v) in rawAnims {
+            guard let d = v as? [String: Any],
+                  let sheet = d["sheet"] as? String,
+                  let fw = strictInt(d["frameW"]),
+                  let fh = strictInt(d["frameH"]),
+                  let cols = strictInt(d["cols"]),
+                  let rawFrames = d["frames"] as? [Any] else {
+                throw CocoaError(.coderReadCorrupt)
+            }
+            let box: Box?
+            if let bVal = d["box"], !(bVal is NSNull) {
+                guard let parsed = parseBox(bVal) else { throw CocoaError(.coderReadCorrupt) }
+                box = parsed
+            } else {
+                box = nil
+            }
+            var frames: [FrameRef] = []
+            frames.reserveCapacity(rawFrames.count)
+            for item in rawFrames {
+                guard let fd = item as? [String: Any],
+                      let fi = strictInt(fd["i"]),
+                      let fms = strictInt(fd["ms"]) else {
+                    throw CocoaError(.coderReadCorrupt)
+                }
+                frames.append(FrameRef(i: fi, ms: fms))
+            }
+            let loopVal: Bool?
+            if let lv = d["loop"], !(lv is NSNull) {
+                guard let b = strictBool(lv) else { throw CocoaError(.coderReadCorrupt) }
+                loopVal = b
+            } else {
+                loopVal = nil
+            }
+            anims[k] = Animation(sheet: sheet, frameW: fw, frameH: fh, cols: cols, box: box, loop: loopVal, frames: frames)
+        }
+
+        var states: [String: [String]] = [:]
+        states.reserveCapacity(rawStates.count)
+        for (k, v) in rawStates {
+            guard let arr = v as? [Any] else { throw CocoaError(.coderReadCorrupt) }
+            var names: [String] = []
+            names.reserveCapacity(arr.count)
+            for elem in arr {
+                guard let s = elem as? String else { throw CocoaError(.coderReadCorrupt) }
+                names.append(s)
+            }
+            states[k] = names
+        }
+
+        var anchor: Anchor?
+        if let av = root["anchor"], !(av is NSNull) {
+            guard let ad = av as? [String: Any] else { throw CocoaError(.coderReadCorrupt) }
+            anchor = Anchor(x: strictDouble(ad["x"]), baseline: strictDouble(ad["baseline"]))
+        }
+
+        var tiers: [String: [Tier]]?
+        if let tv = root["tiers"], !(tv is NSNull) {
+            guard let td = tv as? [String: Any] else { throw CocoaError(.coderReadCorrupt) }
+            var map: [String: [Tier]] = [:]
+            for (tk, listVal) in td {
+                guard let arr = listVal as? [Any] else { throw CocoaError(.coderReadCorrupt) }
+                var tList: [Tier] = []
+                for item in arr {
+                    guard let obj = item as? [String: Any], let anim = obj["anim"] as? String else {
+                        throw CocoaError(.coderReadCorrupt)
+                    }
+                    tList.append(Tier(min: strictInt(obj["min"]), anim: anim))
+                }
+                map[tk] = tList
+            }
+            tiers = map
+        }
+
+        var reactions: [String: String]?
+        if let rv = root["reactions"], !(rv is NSNull) {
+            guard let rd = rv as? [String: String] else { throw CocoaError(.coderReadCorrupt) }
+            reactions = rd
+        }
+
+        var roam: Roam?
+        if let rmv = root["roam"], !(rmv is NSNull) {
+            guard let rmd = rmv as? [String: Any], let rAnim = rmd["anim"] as? String else {
+                throw CocoaError(.coderReadCorrupt)
+            }
+            roam = Roam(anim: rAnim, faces: rmd["faces"] as? String)
+        }
+
+        return PetPackManifest(
+            schema: schema,
+            id: id,
+            name: root["name"] as? String,
+            author: root["author"] as? String,
+            license: root["license"] as? String,
+            source: root["source"] as? String,
+            pixelArt: strictBool(root["pixelArt"]),
+            scale: strictDouble(root["scale"]),
+            canvas: Size(w: cw, h: ch),
+            anchor: anchor,
+            contentBox: contentBox,
+            animations: anims,
+            states: states,
+            tiers: tiers,
+            reactions: reactions,
+            roam: roam
+        )
+    }
+
+    @inline(never)
+    func toJSONObject() -> [String: Any] {
+        func boxObj(_ b: Box) -> [String: Any] { ["x": b.x, "y": b.y, "w": b.w, "h": b.h] }
+        var out: [String: Any] = [
+            "schema": schema,
+            "id": id,
+            "canvas": ["w": canvas.w, "h": canvas.h],
+            "contentBox": boxObj(contentBox),
+            "states": states
+        ]
+        if let name { out["name"] = name }
+        if let author { out["author"] = author }
+        if let license { out["license"] = license }
+        if let source { out["source"] = source }
+        if let pixelArt { out["pixelArt"] = pixelArt }
+        if let scale { out["scale"] = scale }
+        if let anchor {
+            var a: [String: Any] = [:]
+            if let x = anchor.x { a["x"] = x }
+            if let b = anchor.baseline { a["baseline"] = b }
+            out["anchor"] = a
+        }
+        var animObj: [String: Any] = [:]
+        for (k, anim) in animations {
+            var d: [String: Any] = [
+                "sheet": anim.sheet,
+                "frameW": anim.frameW,
+                "frameH": anim.frameH,
+                "cols": anim.cols,
+                "frames": anim.frames.map { ["i": $0.i, "ms": $0.ms] }
+            ]
+            if let box = anim.box { d["box"] = boxObj(box) }
+            if let loop = anim.loop { d["loop"] = loop }
+            animObj[k] = d
+        }
+        out["animations"] = animObj
+        if let reactions { out["reactions"] = reactions }
+        if let roam {
+            var r: [String: Any] = ["anim": roam.anim]
+            if let f = roam.faces { r["faces"] = f }
+            out["roam"] = r
+        }
+        return out
     }
 }
 
@@ -110,6 +311,7 @@ enum PetPack {
         manifestCacheLock.lock()
         manifestCache.removeAll()
         manifestCacheLock.unlock()
+        clearSheetDecodeCache()
     }
 
     static func cachedLogicalWidth(in directory: URL) -> CGFloat? {
@@ -179,7 +381,7 @@ enum PetPack {
         if st.st_size <= maxPackJSONBytes,
            let data = try? Data(contentsOf: activeURL), data.count <= maxPackJSONBytes {
             if isPack {
-                if let manifest = try? JSONDecoder().decode(PetPackManifest.self, from: data),
+                if let manifest = try? PetPackManifest.decode(from: data),
                    manifest.schema == 1, !manifest.animations.isEmpty {
                     decoded = manifest
                 }

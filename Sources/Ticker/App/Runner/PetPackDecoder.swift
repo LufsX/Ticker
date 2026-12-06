@@ -174,10 +174,55 @@ extension PetPack {
 
     // MARK: - Lazy Animation Decoding
 
-    private static let decodedSheetOptions: CFDictionary = [
-        kCGImageSourceShouldCache: true,
-        kCGImageSourceShouldCacheImmediately: true
-    ] as CFDictionary
+    private struct CachedSheet {
+        let path: String
+        let mtimeSec: Int
+        let size: off_t
+        let image: CGImage
+    }
+    private static let sheetCacheLock = NSLock()
+    private static var lastDecodedSheet: CachedSheet?
+
+    static func clearSheetDecodeCache() {
+        sheetCacheLock.lock()
+        lastDecodedSheet = nil
+        sheetCacheLock.unlock()
+    }
+
+    private static func loadSheetImage(at sheetURL: URL) -> CGImage? {
+        let path = sheetURL.path
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        sheetCacheLock.lock()
+        if let hit = lastDecodedSheet,
+           hit.path == path, hit.mtimeSec == st.st_mtimespec.tv_sec, hit.size == st.st_size {
+            let img = hit.image
+            sheetCacheLock.unlock()
+            return img
+        }
+        sheetCacheLock.unlock()
+
+        // Decode into our own bitmap context with uncached CGImageSource so ImageIO never retains
+        // a permanent multi-megabyte sheet cache in phys_footprint, while consecutive badge loads
+        // from the same pack reuse `lastDecodedSheet` until `clearManifestCache()` trims it.
+        guard let src = CGImageSourceCreateWithURL(sheetURL as CFURL, MenuBarRunner.uncachedSourceOptions),
+              let raw = CGImageSourceCreateImageAtIndex(src, 0, MenuBarRunner.uncachedSourceOptions) else { return nil }
+        let w = raw.width, h = raw.height
+        guard w > 0, h > 0 else { return nil }
+        let image: CGImage
+        if w <= maxSheetDimension, h <= maxSheetDimension,
+           let ctx = MenuBarRunner.makeRGBContext(width: w, height: h) {
+            ctx.interpolationQuality = .none
+            ctx.draw(raw, in: CGRect(x: 0, y: 0, width: w, height: h))
+            image = ctx.makeImage() ?? raw
+        } else {
+            image = raw
+        }
+        sheetCacheLock.lock()
+        lastDecodedSheet = CachedSheet(path: path, mtimeSec: st.st_mtimespec.tv_sec, size: st.st_size, image: image)
+        sheetCacheLock.unlock()
+        return image
+    }
 
     static func decodeAnimation(
         at directory: URL,
@@ -195,17 +240,7 @@ extension PetPack {
             return decodeFileAnimation(at: sheetURL, manifest: manifest, thumbnailOnly: thumbnailOnly)
         }
         guard !anim.frames.isEmpty, anim.frameW > 0, anim.frameH > 0, anim.cols > 0 else { return nil }
-        guard let src = CGImageSourceCreateWithURL(sheetURL as CFURL, MenuBarRunner.uncachedSourceOptions) else { return nil }
-        var options = MenuBarRunner.uncachedSourceOptions
-        // Lazy crops repeatedly decode the same PNG. Keep decoded pixels only for this
-        // animation, and only for sheets within the normal import size limit.
-        if !thumbnailOnly, anim.frames.count > 1,
-           let properties = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-           let width = properties[kCGImagePropertyPixelWidth] as? Int, width <= maxSheetDimension,
-           let height = properties[kCGImagePropertyPixelHeight] as? Int, height <= maxSheetDimension {
-            options = decodedSheetOptions
-        }
-        guard let sheet = CGImageSourceCreateImageAtIndex(src, 0, options) else { return nil }
+        guard let sheet = loadSheetImage(at: sheetURL) else { return nil }
 
         let stage = stageRect(in: manifest)
         let box = anim.box ?? manifest.contentBox

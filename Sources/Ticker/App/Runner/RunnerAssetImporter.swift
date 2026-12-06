@@ -133,8 +133,12 @@ extension MenuBarRunner {
 
     static func loadMetadata(in directory: URL) -> RunnerMetadata? {
         let url = directory.appendingPathComponent("metadata.json")
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(RunnerMetadata.self, from: data)
+        guard let data = try? Data(contentsOf: url),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return RunnerMetadata(
+            displayName: obj["displayName"] as? [String: String],
+            type: obj["type"] as? String
+        )
     }
 
     static func decodeAsset(at url: URL, animation: String? = nil, thumbnailOnly: Bool = false) -> CustomAsset? {
