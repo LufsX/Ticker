@@ -512,13 +512,8 @@ extension RunnerSettingsSection {
                         }
                     }
                 )
-                HStack(spacing: 8) {
-                    SmoothSlider(value: fpsBinding, range: 0.5...15, step: 0.5)
-                    Text("\(cleanFps(fpsBinding.wrappedValue)) fps")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .frame(width: 48, alignment: .trailing)
-                }
-                .transition(.opacity)
+                fixedFpsSliderRow(binding: fpsBinding)
+                    .transition(.opacity)
             } else if speedMode == "metric" {
                 let effMetric = hasMetric ? explicitMetric! : store.metric
                 let scale = MenuBarRunner.metricScale(for: effMetric)

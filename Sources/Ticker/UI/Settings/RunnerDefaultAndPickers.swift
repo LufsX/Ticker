@@ -167,18 +167,8 @@ extension RunnerSettingsSection {
                             get: { store.baseFixedFps },
                             set: { store.setBaseFixedSpeed($0) }
                         )
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
-                                SmoothSlider(value: fpsBinding, range: 0.5...15, step: 0.5)
-                                Text("\(cleanFps(fpsBinding.wrappedValue)) fps")
-                                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                    .frame(width: 48, alignment: .trailing)
-                            }
-                            Text(L("恒定速度循环播放，不随系统负载变化"))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .transition(.opacity)
+                        fixedFpsSliderRow(binding: fpsBinding, subtitle: L("恒定速度循环播放，不随系统负载变化"))
+                            .transition(.opacity)
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
                             metricSpeedFields(
@@ -202,6 +192,23 @@ extension RunnerSettingsSection {
 
 
     // MARK: - Shared Visual Building Blocks
+
+    @inline(never)
+    func fixedFpsSliderRow(binding: Binding<Double>, subtitle: String? = nil) -> AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                SmoothSlider(value: binding, range: 0.5...15, step: 0.5)
+                Text("\(cleanFps(binding.wrappedValue)) fps")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .frame(width: 48, alignment: .trailing)
+            }
+            if let subtitle {
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        })
+    }
 
     @inline(__always)
     func editorGroup<Content: View>(title: String, icon: String, @ViewBuilder content: () -> Content) -> CardBox {

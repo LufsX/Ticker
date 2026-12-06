@@ -438,9 +438,19 @@ struct RunnerAssetThumb: NSViewRepresentable {
             NSColor.labelColor.setFill()
             ctx.fill(rect)
         }
+        func teardown() {
+            subscription?.cancel()
+            subscription = nil
+            frameUpdates = nil
+            frames.removeAll(keepingCapacity: false)
+            image = nil
+            spriteLayer.contents = nil
+            spriteLayer.isHidden = true
+        }
     }
 
     func makeNSView(context: Context) -> ThumbView { ThumbView(frame: .zero) }
+    static func dismantleNSView(_ view: ThumbView, coordinator: ()) { view.teardown() }
     func updateNSView(_ view: ThumbView, context: Context) {
         view.frames = frames
         var modeChanged = false

@@ -253,15 +253,16 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
             view.needsDisplay = true
             needsSpriteSync = true
         }
-        let textChanged = view.renderer !== renderer || view.segments != segments
-        let runnerChanged = view.runnerRGB != runnerRGB
+        let rendererChanged = view.renderer !== renderer
+        let textChanged = rendererChanged || view.segments != segments
+        let runnerChanged = rendererChanged || view.runnerRGB != runnerRGB
             || view.playback?.runner != playback?.runner || view.playback?.firstFrame != playback?.firstFrame
         if textChanged || runnerChanged {
             view.renderer = renderer
             view.segments = segments
             view.runnerRGB = runnerRGB
             if textChanged { view.needsDisplay = true }
-            needsSpriteSync = true
+            if runnerChanged { needsSpriteSync = true }
         }
         view.playback = playback
         view.syncPlayback()

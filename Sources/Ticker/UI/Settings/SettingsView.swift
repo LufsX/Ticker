@@ -56,6 +56,7 @@ struct SettingsView: View {
     let onPreviewTheme: (String) -> Void
     let onClearHistoryCache: () async throws -> Void
     let onSaved: () -> Void
+    var windowMode: Bool = false
 
     @State private var category: SettingsCategory = .menu
     @State private var categoryDirection: Int = 1
@@ -87,14 +88,20 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            mainStage
-            Divider().opacity(0.6)
-            SettingsFooterBar(
-                draft: draft,
-                confirmReload: $confirmReload,
-                onSaved: onSaved
-            )
+        Group {
+            if windowMode {
+                windowLayout
+            } else {
+                VStack(spacing: 0) {
+                    mainStage
+                    Divider().opacity(0.6)
+                    SettingsFooterBar(
+                        draft: draft,
+                        confirmReload: $confirmReload,
+                        onSaved: onSaved
+                    )
+                }
+            }
         }
         .alert(L("放弃未保存的更改并重新载入？"), isPresented: $confirmReload) {
             Button(L("取消"), role: .cancel) {}
@@ -109,75 +116,173 @@ struct SettingsView: View {
         }
     }
 
+    @inline(never)
+    private var windowLayout: AnyView {
+        AnyView(HStack(spacing: 0) {
+            windowSidebar
+                .frame(width: 184)
+                .frame(maxHeight: .infinity, alignment: .top)
+            Divider().opacity(0.38)
+            VStack(spacing: 0) {
+                if draft.repair {
+                    repairView.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    settingsContentStage(constrainedWidth: 640, horizontalPadding: 24, verticalPadding: 14, verticalTransition: true)
+                }
+                Divider().opacity(0.45)
+                SettingsFooterBar(
+                    draft: draft,
+                    confirmReload: $confirmReload,
+                    onSaved: onSaved,
+                    horizontalPadding: 20
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        })
+    }
+
+    @inline(never)
+    private var windowSidebar: AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 3) {
+            ForEach(SettingsCategory.allCases) { item in
+                let selected = category == item
+                let isHovered = hoveredCategory == item && !selected
+                let titleColor: Color = selected ? .primary : (isHovered ? .primary.opacity(0.9) : .secondary)
+                Button {
+                    let all = SettingsCategory.allCases
+                    let oldIdx = all.firstIndex(of: category) ?? 0
+                    let newIdx = all.firstIndex(of: item) ?? 0
+                    categoryDirection = newIdx >= oldIdx ? 1 : -1
+                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
+                        category = item
+                    }
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+                            .frame(width: 18, alignment: .center)
+                        Text(item.title)
+                            .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(titleColor)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7.5)
+                    .background {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                .fill(Color.accentColor.opacity(0.14))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                        .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.6)
+                                )
+                                .matchedGeometryEffect(id: "settings-sidebar-pill", in: categoryNamespace)
+                        } else if isHovered {
+                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                .fill(Color.primary.opacity(0.05))
+                        }
+                    }
+                    .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { over in hoveredCategory = over ? item : (hoveredCategory == item ? nil : hoveredCategory) }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 12)
+        .animation(PanelMotion.tactile(reduced: reduced), value: category))
+    }
+
     private var mainStage: AnyView {
         if draft.repair {
             return AnyView(repairView.frame(maxWidth: .infinity, maxHeight: .infinity))
         }
-        let slide = PanelMotion.slide(direction: categoryDirection, distance: 14, reduced: reduced)
-        let showPreview = category == .menu
         return AnyView(VStack(spacing: 0) {
             categoryBar
                 .zIndex(2)
             Divider().opacity(0.5)
                 .zIndex(2)
-            ZStack(alignment: .top) {
-                // Keep ScrollView at constant full height so NSScrollView NEVER reflows/resizes during tab switches.
-                ZStack(alignment: .topLeading) {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            if category == .menu {
-                                Color.clear.frame(height: max(0, previewSamples.headerHeight - 10))
-                            }
-                            ForEach(0..<cardCount(for: category), id: \.self) { index in
-                                categoryCard(category, index: index)
-                            }
-                        }
-                        .padding(12)
-                    }
-                    .id(category)
-                    .transition(slide)
-                }
-                .disabled(!draft.loaded)
+            settingsContentStage(constrainedWidth: nil, horizontalPadding: 12, verticalPadding: 12, verticalTransition: false)
+        })
+    }
 
-                // Floating preview header animates with pure GPU transform + opacity (zero ScrollView layout thrash)
-                // and keeps MenuBarPreviewCache warm while immediately pausing playback when inactive.
-                VStack(spacing: 0) {
-                    MenuBarPreviewCard(
-                        draft: draft,
-                        samples: previewSamples,
-                        isActive: showPreview
-                    )
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    Divider().opacity(0.45)
-                }
-                .background(
-                    Color(nsColor: .windowBackgroundColor)
-                        .opacity(colorScheme == .light ? 0.88 : 0.78)
-                )
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(key: PreviewHeightKey.self, value: geo.size.height)
-                    }
-                )
-                .opacity(showPreview ? 1 : 0)
-                .offset(y: showPreview || reduced ? 0 : -12)
-                .allowsHitTesting(showPreview)
-                .accessibilityHidden(!showPreview)
-                .animation(PanelMotion.stage(reduced: reduced), value: showPreview)
-            }
-            .clipped()
-            .onPreferenceChange(PreviewHeightKey.self) { next in
-                if next > 20, abs(next - previewSamples.headerHeight) > 0.5 {
-                    previewSamples.headerHeight = next
-                }
-            }
-            .onChange(of: showPreview) { _, visible in
-                if !visible {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
-                        if category != .menu {
-                            MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true)
+    @inline(never)
+    private func settingsContentStage(
+        constrainedWidth: CGFloat?,
+        horizontalPadding: CGFloat,
+        verticalPadding: CGFloat,
+        verticalTransition: Bool
+    ) -> AnyView {
+        let transition: AnyTransition = verticalTransition
+            ? PanelMotion.card(reduced: reduced)
+            : PanelMotion.slide(direction: categoryDirection, distance: 14, reduced: reduced)
+        let showPreview = category == .menu
+        return AnyView(ZStack(alignment: .top) {
+            // Keep ScrollView at constant full height so NSScrollView NEVER reflows/resizes during tab switches.
+            ZStack(alignment: .topLeading) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: verticalTransition ? 12 : 10) {
+                        if category == .menu {
+                            Color.clear.frame(height: max(0, previewSamples.headerHeight - 10))
                         }
+                        ForEach(0..<cardCount(for: category), id: \.self) { index in
+                            categoryCard(category, index: index)
+                        }
+                    }
+                    .frame(maxWidth: constrainedWidth ?? .infinity, alignment: .leading)
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.vertical, verticalPadding)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .id(category)
+                .transition(transition)
+            }
+            .disabled(!draft.loaded)
+
+            // Floating preview header animates with pure GPU transform + opacity (zero ScrollView layout thrash)
+            // and keeps MenuBarPreviewCache warm while immediately pausing playback when inactive.
+            VStack(spacing: 0) {
+                MenuBarPreviewCard(
+                    draft: draft,
+                    samples: previewSamples,
+                    isActive: showPreview
+                )
+                .frame(maxWidth: constrainedWidth ?? .infinity)
+                .padding(.horizontal, horizontalPadding)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .center)
+                Divider().opacity(0.45)
+            }
+            .background(
+                Color(nsColor: .windowBackgroundColor)
+                    .opacity(colorScheme == .light ? 0.88 : 0.78)
+            )
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(key: PreviewHeightKey.self, value: geo.size.height)
+                }
+            )
+            .opacity(showPreview ? 1 : 0)
+            .offset(y: showPreview || reduced ? 0 : -12)
+            .allowsHitTesting(showPreview)
+            .accessibilityHidden(!showPreview)
+            .animation(PanelMotion.stage(reduced: reduced), value: showPreview)
+        }
+        .clipped()
+        .onPreferenceChange(PreviewHeightKey.self) { next in
+            if next > 20, abs(next - previewSamples.headerHeight) > 0.5 {
+                previewSamples.headerHeight = next
+            }
+        }
+        .onChange(of: showPreview) { _, visible in
+            if !visible {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                    if category != .menu {
+                        MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true)
                     }
                 }
             }
@@ -278,6 +383,7 @@ private struct SettingsFooterBar: View {
     let draft: SettingsDraft
     @Binding var confirmReload: Bool
     let onSaved: () -> Void
+    var horizontalPadding: CGFloat = 12
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
@@ -307,7 +413,7 @@ private struct SettingsFooterBar: View {
             .keyboardShortcut("s")
             .disabled(!draft.dirty && !draft.repair)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, horizontalPadding)
         .padding(.vertical, 9)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
         .animation(PanelMotion.micro(reduced: reduced), value: statusKey)

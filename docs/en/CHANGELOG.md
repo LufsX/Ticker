@@ -12,6 +12,7 @@
 - History gains a metric sidebar with search, categories, and an order toggle.
 - Overview cards render from a compact spec, so refreshes cost less.
 - Update checks can be cancelled, so a stalled network no longer leaves you waiting.
+- Menu bar drawing, pet pack decoding, and history writes cost less.
 
 #### Experience & Performance
 
