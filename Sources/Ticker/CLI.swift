@@ -26,16 +26,30 @@ enum CLI {
     """
 
     @inline(never)
+    private static func writeLine(_ text: String, flush: Bool = false) {
+        fputs(text, stdout)
+        fputc(10, stdout)
+        if flush { fflush(stdout) }
+    }
+
+    @inline(never)
+    private static func die(_ message: String, code: Int32 = 1) -> Never {
+        fputs(message, stderr)
+        fputc(10, stderr)
+        exit(code)
+    }
+
+    @inline(never)
     static func runIfRequested() -> Bool {
         let args = Array(CommandLine.arguments.dropFirst())
         guard let first = args.first else { return false }
 
         switch first {
         case "-h", "--help", "help":
-            print("Ticker \(AppVersion.current.display) — macOS menu bar system monitor" + helpBody)
+            writeLine("Ticker \(AppVersion.current.display) — macOS menu bar system monitor" + helpBody)
             return true
         case "-v", "--version", "version":
-            print(AppVersion.current.display)
+            writeLine(AppVersion.current.display)
             return true
         case "--icons", "--list-icons", "icons":
             runIcons(Array(args.dropFirst()))
@@ -67,8 +81,7 @@ enum CLI {
             if first.hasPrefix("-psn_") || first.hasPrefix("-NS") || first.hasPrefix("-Apple") {
                 return false
             }
-            fputs("error: unknown command '\(first)' (run `Ticker --help` for usage)\n", stderr)
-            exit(2)
+            die("error: unknown command '\(first)' (run `Ticker --help` for usage)", code: 2)
         }
     }
 
@@ -91,8 +104,7 @@ enum CLI {
             _ = d
             return ""
         } catch {
-            fputs("error: \(error.localizedDescription)\n", stderr)
-            exit(1)
+            die("error: \(error.localizedDescription)")
         }
     }
 
@@ -102,8 +114,7 @@ enum CLI {
             withJSONObject: object,
             options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         ) {
-            print(String(decoding: data, as: UTF8.self))
-            fflush(stdout)
+            writeLine(String(decoding: data, as: UTF8.self), flush: true)
         }
     }
 
@@ -163,22 +174,21 @@ enum CLI {
                 if asJSON {
                     printJSON(["id": style.rawValue, "name": style.title, "type": "builtin", "actions": [] as [String]])
                 } else {
-                    print("\(style.rawValue)\t[builtin]\t\(style.title)")
+                    writeLine("\(style.rawValue)\t[builtin]\t\(style.title)")
                 }
                 return
             }
             guard let url = AlertNotifications.findLibraryAsset(matching: query) else {
-                fputs("error: icon '\(query)' not found (run `Ticker --icons` to list available icons)\n", stderr)
-                exit(1)
+                die("error: icon '\(query)' not found (run `Ticker --icons` to list available icons)")
             }
             let info = inspectLibraryIcon(at: url)
             let kind = info.isPack ? "petpack" : "asset"
             if asJSON {
                 printJSON(["id": info.id, "name": info.name, "type": kind, "states": info.states, "actions": info.actions])
             } else {
-                print("\(info.id)\t[\(kind)]\t\(info.name)")
-                if !info.states.isEmpty { print("states:  \(info.states.joined(separator: ", "))") }
-                if !info.actions.isEmpty { print("actions: \(info.actions.joined(separator: ", "))") }
+                writeLine("\(info.id)\t[\(kind)]\t\(info.name)")
+                if !info.states.isEmpty { writeLine("states:  \(info.states.joined(separator: ", "))") }
+                if !info.actions.isEmpty { writeLine("actions: \(info.actions.joined(separator: ", "))") }
             }
             return
         }
@@ -196,21 +206,21 @@ enum CLI {
             return
         }
 
-        print("Built-in:")
+        writeLine("Built-in:")
         for b in builtinStyles {
-            print("  \(b.rawValue)\t\(b.title)")
+            writeLine("  \(b.rawValue)\t\(b.title)")
         }
-        print("\nLibrary:")
+        writeLine("\nLibrary:")
         if libraryItems.isEmpty {
-            print("  (empty)")
+            writeLine("  (empty)")
         } else {
             for item in libraryItems {
                 if item.isPack {
                     let preview = item.actions.prefix(6).joined(separator: ", ")
                     let suffix = item.actions.count > 6 ? ", ..." : ""
-                    print("  \(item.id)\t[petpack · \(item.actions.count)]\t\(item.name)\t(\(preview)\(suffix))")
+                    writeLine("  \(item.id)\t[petpack · \(item.actions.count)]\t\(item.name)\t(\(preview)\(suffix))")
                 } else {
-                    print("  \(item.id)\t[asset]\t\(item.name)")
+                    writeLine("  \(item.id)\t[asset]\t\(item.name)")
                 }
             }
         }
@@ -222,18 +232,18 @@ enum CLI {
     private static func runSetState(_ tail: [String]) {
         guard let rawArg = tail.first else {
             let current = readConfig().menubar.runner.activeState?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            print(current.isEmpty ? "auto" : current)
+            writeLine(current.isEmpty ? "auto" : current)
             return
         }
         let applied = applyConfigAction(.runnerActiveState(rawArg))
         let resolved = rawArg.trimmingCharacters(in: .whitespacesAndNewlines)
-        print(applied.isEmpty ? ((resolved.isEmpty || resolved.lowercased() == "auto") ? "auto" : resolved) : applied)
+        writeLine(applied.isEmpty ? ((resolved.isEmpty || resolved.lowercased() == "auto") ? "auto" : resolved) : applied)
     }
 
     @inline(never)
     private static func runRunner(_ tail: [String]) {
         guard let mode = tail.first?.lowercased() else {
-            print(readConfig().menubar.runner.enabled ? "on" : "off")
+            writeLine(readConfig().menubar.runner.enabled ? "on" : "off")
             return
         }
         let target: Bool?
@@ -242,11 +252,10 @@ enum CLI {
         case "off", "false", "0", "disable": target = false
         case "toggle": target = nil
         default:
-            fputs("Usage: Ticker --runner [on|off|toggle]\n", stderr)
-            exit(2)
+            die("Usage: Ticker --runner [on|off|toggle]", code: 2)
         }
         let res = applyConfigAction(.runnerEnabled(target))
-        print(res.isEmpty ? (readConfig().menubar.runner.enabled ? "on" : "off") : res)
+        writeLine(res.isEmpty ? (readConfig().menubar.runner.enabled ? "on" : "off") : res)
     }
 
     @inline(never)
@@ -264,24 +273,24 @@ enum CLI {
                 printJSON(["saved": saved, "builtin": builtins])
                 return
             }
-            print("Saved presets:")
+            writeLine("Saved presets:")
             if savedList.isEmpty {
-                print("  (none)")
+                writeLine("  (none)")
             } else {
                 for p in savedList {
-                    print("  \(p.name)\t(\(p.items.count) items · \(p.layout))")
+                    writeLine("  \(p.name)\t(\(p.items.count) items · \(p.layout))")
                 }
             }
-            print("\nBuilt-in layouts:")
+            writeLine("\nBuilt-in layouts:")
             for b in MenuBarPreset.allCases {
-                print("  \(b.rawValue)\t\(b.title)")
+                writeLine("  \(b.rawValue)\t\(b.title)")
             }
             return
         }
 
         if let saved = savedList.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
             applyConfigAction(.savedPreset(saved))
-            print(saved.name)
+            writeLine(saved.name)
             return
         }
 
@@ -289,34 +298,31 @@ enum CLI {
             $0.rawValue.caseInsensitiveCompare(name) == .orderedSame || $0.title == name
         }) {
             applyConfigAction(.builtinPreset(builtin))
-            print(builtin.rawValue)
+            writeLine(builtin.rawValue)
             return
         }
 
-        fputs("error: preset '\(name)' not found (run `Ticker --preset` to list presets)\n", stderr)
-        exit(1)
+        die("error: preset '\(name)' not found (run `Ticker --preset` to list presets)")
     }
 
     @inline(never)
     private static func runTheme(_ tail: [String]) {
         guard let next = tail.first?.lowercased() else {
-            print(readConfig().theme)
+            writeLine(readConfig().theme)
             return
         }
         guard next == "system" || next == "light" || next == "dark" else {
-            fputs("Usage: Ticker --theme [system|light|dark]\n", stderr)
-            exit(2)
+            die("Usage: Ticker --theme [system|light|dark]", code: 2)
         }
         applyConfigAction(.theme(next))
-        print(next)
+        writeLine(next)
     }
 
     @inline(never)
     private static func runOpen(_ tail: [String]) {
         let page = (tail.first ?? "overview").lowercased()
         guard tickerInDelimitedSet(page, "overview metrics dashboard ports processes history settings") else {
-            fputs("Usage: Ticker --open [overview|dashboard|ports|processes|history|settings]\n", stderr)
-            exit(2)
+            die("Usage: Ticker --open [overview|dashboard|ports|processes|history|settings]", code: 2)
         }
         if hasRunningApp() {
             DistributedNotificationCenter.default().postNotificationName(
@@ -328,8 +334,7 @@ enum CLI {
             return
         }
         guard Bundle.main.bundleURL.pathExtension == "app" else {
-            fputs("error: Ticker.app is not running\n", stderr)
-            exit(1)
+            die("error: Ticker.app is not running")
         }
         let launchFlag: String
         switch page {
@@ -347,8 +352,7 @@ enum CLI {
             try proc.run()
             proc.waitUntilExit()
         } catch {
-            fputs("error: failed to launch Ticker.app: \(error.localizedDescription)\n", stderr)
-            exit(1)
+            die("error: failed to launch Ticker.app: \(error.localizedDescription)")
         }
     }
 
@@ -364,8 +368,7 @@ enum CLI {
             Thread.sleep(forTimeInterval: Double(milliseconds) / 1000)
             let values = providers.sample(at: ProcessInfo.processInfo.systemUptime)
             if let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) {
-                print(String(decoding: data, as: UTF8.self))
-                fflush(stdout)
+                writeLine(String(decoding: data, as: UTF8.self), flush: true)
             }
         }
     }
@@ -385,8 +388,7 @@ enum CLI {
 
         func nextValue(for flag: String) -> String {
             guard idx + 1 < tail.count else {
-                fputs("error: missing value for \(flag)\n\(usage)\n", stderr)
-                exit(2)
+                die("error: missing value for \(flag)\n\(usage)", code: 2)
             }
             idx += 1
             return tail[idx]
@@ -397,7 +399,7 @@ enum CLI {
             if parsingFlags {
                 switch arg {
                 case "-h", "--help":
-                    print(usage)
+                    writeLine(usage)
                     return
                 case "--":
                     parsingFlags = false
@@ -411,8 +413,7 @@ enum CLI {
                 case "--sound": sound = true
                 default:
                     if arg.hasPrefix("-") {
-                        fputs("error: unknown option \(arg)\n\(usage)\n", stderr)
-                        exit(2)
+                        die("error: unknown option \(arg)\n\(usage)", code: 2)
                     }
                     positionals.append(arg)
                 }
@@ -437,8 +438,7 @@ enum CLI {
         icon = icon.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !title.isEmpty || !body.isEmpty else {
-            fputs("error: notification title or body is required\n\(usage)\n", stderr)
-            exit(2)
+            die("error: notification title or body is required\n\(usage)", code: 2)
         }
         if title.isEmpty { title = "Ticker" }
 
@@ -462,8 +462,7 @@ enum CLI {
         }
 
         guard Bundle.main.bundleURL.pathExtension == "app" else {
-            fputs("error: Ticker.app is not running; launch Ticker.app or invoke Ticker.app/Contents/MacOS/Ticker --notify ...\n", stderr)
-            exit(1)
+            die("error: Ticker.app is not running; launch Ticker.app or invoke Ticker.app/Contents/MacOS/Ticker --notify ...")
         }
 
         let event = AlertEvent(
@@ -477,8 +476,7 @@ enum CLI {
         )
         let result = AlertNotifications.sendSynchronously(event, timeout: 3.0)
         if !result.ok {
-            fputs("error: \(result.message)\n", stderr)
-            exit(1)
+            die("error: \(result.message)")
         }
     }
 }
