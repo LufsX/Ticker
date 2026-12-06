@@ -236,269 +236,205 @@ struct MetricsPanel: View {
     private func show(_ key: String) -> Bool { !hiddenMetrics.contains(key) }
 
     @inline(never)
+    private func miniCardBar(fraction: Double, tint: Color) -> AnyView {
+        AnyView(MiniProgressBar(fraction: fraction, tint: tint, height: 4.5)
+            .padding(.horizontal, 6)
+            .padding(.bottom, 3))
+    }
+
+    @inline(never)
     private func metricCardRows(_ card: String, value: Double?, heroColor: Color) -> AnyView {
-        let coreKeys = model.coreKeys
         switch card {
-        case "cpu":
-            return AnyView(Group {
-                if show("cpu.summary") {
-                    if let user = snapshot?.values["cpu.user"], let sys = snapshot?.values["cpu.system"] {
-                        SegmentedProgressBar(
-                            segments: [
-                                ProgressBarSegment(fraction: sys / 100, color: .red),
-                                ProgressBarSegment(fraction: user / 100, color: .blue)
-                            ],
-                            height: 4.5
-                        )
-                        .padding(.horizontal, 6)
-                        cpuSummaryStrip(system: sys, user: user, uptimeSeconds: OverviewExtras.systemUptimeSeconds())
-                            .padding(.horizontal, 6)
-                            .padding(.bottom, 2)
-                    } else if let usage = value {
-                        MiniProgressBar(fraction: usage / 100, tint: heroColor, height: 4.5)
-                            .padding(.horizontal, 6)
-                            .padding(.bottom, 3)
-                    }
-                }
-                if show("cpu.usage") {
-                    metricRow("cpu.usage", label: L("总占用率"), percent: true,
-                              tint: snapshot?.recent["cpu.system"]?.isEmpty == false ? .blue : heroColor,
-                              overlayKey: "cpu.system", overlayTint: .red)
-                }
-                if show("cpu.load"),
-                   let l1 = snapshot?.values["cpu.load1"],
-                   let l5 = snapshot?.values["cpu.load5"],
-                   let l15 = snapshot?.values["cpu.load15"] {
-                    SummaryMetricRow(
-                        title: L("平均负载"),
-                        trailingText: String(format: "%.2f · %.2f · %.2f", l1, l5, l15),
-                        helpText: L("点击查看「%@」历史曲线", L("1 分钟负载"))
-                    ) {
-                        onInspectMetric("cpu.load1")
-                    }
-                }
-                detailRows([
-                    ("cpu.freq.p", "性能核频率"),
-                    ("cpu.freq.e", "能效核频率"),
-                    ("cpu.power", "CPU 功耗")
-                ])
-                if show("cpu.cores"), !coreKeys.isEmpty {
-                    let percents = coreKeys.map { Int((snapshot?.values[$0] ?? 0).rounded()) }
-                    CoreGridCanvas(percents: percents)
-                        .equatable()
-                        .padding(.horizontal, 6)
-                        .padding(.top, 4)
-                }
-                if show("cpu.processes") {
-                    overviewDivider()
-                        .padding(.top, 4)
-                    CardFooterActionRow(title: L("查看 CPU 占用排行"), icon: "list.bullet.indent") {
-                        onInspectProcesses(.cpu)
-                    }
-                }
-            })
+        case "cpu": return cpuCardRows(value: value, heroColor: heroColor)
         case "gpu":
             return AnyView(Group {
-                if show("gpu.bar"), let usage = value {
-                    MiniProgressBar(fraction: usage / 100, tint: heroColor, height: 4.5)
-                        .padding(.horizontal, 6)
-                        .padding(.bottom, 3)
-                }
-                if show("gpu.usage") {
-                    metricRow("gpu.usage", label: L("图形占用"), percent: true, tint: heroColor)
-                }
-                if show("gpu.freq") {
-                    detailRow("gpu.freq", label: L("GPU 频率"))
-                }
-                if show("gpu.power") {
-                    metricRow("gpu.power", label: L("GPU 功耗"), tint: .purple, subtle: true)
-                }
-                if show("ane.power") {
-                    detailRow("ane.power", label: L("神经引擎功耗"))
-                }
+                if show("gpu.bar"), let usage = value { miniCardBar(fraction: usage / 100, tint: heroColor) }
+                if show("gpu.usage") { metricRow("gpu.usage", label: L("图形占用"), percent: true, tint: heroColor) }
+                if show("gpu.freq") { detailRow("gpu.freq", label: L("GPU 频率")) }
+                if show("gpu.power") { metricRow("gpu.power", label: L("GPU 功耗"), tint: .purple, subtle: true) }
+                if show("ane.power") { detailRow("ane.power", label: L("神经引擎功耗")) }
             })
-        case "memory":
-            return AnyView(Group {
-                if show("mem.bar") {
-                    if let total = snapshot?.values["mem.total"], total > 0,
-                       snapshot?.values["mem.app"] != nil || snapshot?.values["mem.wired"] != nil || snapshot?.values["mem.compressed"] != nil {
-                        let app = snapshot?.values["mem.app"] ?? 0
-                        let wired = snapshot?.values["mem.wired"] ?? 0
-                        let comp = snapshot?.values["mem.compressed"] ?? 0
-                        SegmentedProgressBar(
-                            segments: [
-                                ProgressBarSegment(fraction: app / total, color: .teal),
-                                ProgressBarSegment(fraction: wired / total, color: .orange),
-                                ProgressBarSegment(fraction: comp / total, color: .purple)
-                            ],
-                            height: 4.5
-                        )
-                        .padding(.horizontal, 6)
-                        memoryLegendStrip()
-                            .padding(.horizontal, 6)
-                            .padding(.bottom, 2)
-                    } else if let pct = value {
-                        MiniProgressBar(fraction: pct / 100, tint: heroColor, height: 4.5)
-                            .padding(.horizontal, 6)
-                            .padding(.bottom, 3)
-                    }
-                }
-                if show("mem.used") {
-                    metricRow("mem.used", label: L("已用内存"), tint: .teal)
-                }
-                detailRows([
-                    ("mem.app", "应用内存"),
-                    ("mem.wired", "固定内存"),
-                    ("mem.compressed", "压缩内存")
-                ])
-                if show("mem.pressure"), let pressure = snapshot?.values["mem.pressure"] {
-                    let info = TickerMeta.pressureInfo(pressure)
-                    SummaryMetricRow(
-                        title: L("内存压力"),
-                        trailingText: info.label,
-                        pillColor: info.color,
-                        helpText: L("点击查看「内存压力」历史曲线")
-                    ) {
-                        onInspectMetric("mem.pressure")
-                    }
-                }
-                if !cards.contains("swap"), show("swap.used") {
-                    metricRow("swap.used", label: L("交换空间"), tint: .indigo)
-                }
-                if show("mem.processes") {
-                    overviewDivider()
-                        .padding(.top, 2)
-                    CardFooterActionRow(title: L("查看内存占用排行"), icon: "list.bullet.indent") {
-                        onInspectProcesses(.memory)
-                    }
-                }
-            })
+        case "memory": return memoryCardRows(value: value, heroColor: heroColor)
         case "swap":
             return AnyView(Group {
-                if show("swap.used") {
-                    metricRow("swap.used", label: L("已用交换"), tint: .indigo)
-                }
-                if show("swap.total") {
-                    detailRow("swap.total", label: L("交换总量"))
-                }
+                if show("swap.used") { metricRow("swap.used", label: L("已用交换"), tint: .indigo) }
+                if show("swap.total") { detailRow("swap.total", label: L("交换总量")) }
             })
         case "network":
             return AnyView(Group {
-                if show("net.down") {
-                    metricRow("net.down", label: L("下行速率"), tint: .cyan)
-                }
-                if show("net.up") {
-                    metricRow("net.up", label: L("上行速率"), tint: .blue)
-                }
-                detailRows([
-                    ("net.sessionDown", "本次累计下行"),
-                    ("net.sessionUp", "本次累计上行")
-                ])
-                if show("net.interface") {
-                    ActiveNetworkRow(tick: Int((snapshot?.timestamp ?? 0) / 5))
-                }
+                if show("net.down") { metricRow("net.down", label: L("下行速率"), tint: .cyan) }
+                if show("net.up") { metricRow("net.up", label: L("上行速率"), tint: .blue) }
+                detailRows("net.sessionDown=本次累计下行|net.sessionUp=本次累计上行")
+                if show("net.interface") { ActiveNetworkRow(tick: Int((snapshot?.timestamp ?? 0) / 5)) }
             })
         case "thermal":
             return AnyView(Group {
-                if show("temp.cpu") {
-                    metricRow("temp.cpu", label: L("CPU 芯片"), tint: heroColor)
-                }
-                if show("temp.gpu") {
-                    metricRow("temp.gpu", label: L("GPU 传感器"), tint: .orange)
-                }
-                detailRows([
-                    ("temp.soc", "SoC 封装"),
-                    ("temp.ane", "神经引擎"),
-                    ("power.total", "总计算功耗")
-                ])
+                if show("temp.cpu") { metricRow("temp.cpu", label: L("CPU 芯片"), tint: heroColor) }
+                if show("temp.gpu") { metricRow("temp.gpu", label: L("GPU 传感器"), tint: .orange) }
+                detailRows("temp.soc=SoC 封装|temp.ane=神经引擎|power.total=总计算功耗")
                 if show("thermal.sensors") {
-                    overviewDivider()
-                        .padding(.top, 2)
+                    overviewDivider().padding(.top, 2)
                     AllSensorsDisclosure(tick: Int((snapshot?.timestamp ?? 0) / 5))
                 }
             })
         case "fan":
             return AnyView(Group {
-                if show("fan.rpm") {
-                    metricRow("fan.rpm", label: L("当前转速"), tint: .mint)
-                }
-                detailRows([
-                    ("fan.target", "目标转速"),
-                    ("fan.min", "最低转速"),
-                    ("fan.max", "最高转速")
-                ])
+                if show("fan.rpm") { metricRow("fan.rpm", label: L("当前转速"), tint: .mint) }
+                detailRows("fan.target=目标转速|fan.min=最低转速|fan.max=最高转速")
             })
         case "disk":
             return AnyView(Group {
                 if show("disk.bar"), let total = snapshot?.values["disk.total"], total > 0, let free = value {
-                    MiniProgressBar(fraction: (total - free) / total, tint: heroColor, height: 4.5)
-                        .padding(.horizontal, 6)
-                        .padding(.bottom, 3)
+                    miniCardBar(fraction: (total - free) / total, tint: heroColor)
                 }
-                if show("disk.free") {
-                    metricRow("disk.free", label: L("可用空间"), tint: heroColor)
-                }
+                if show("disk.free") { metricRow("disk.free", label: L("可用空间"), tint: heroColor) }
                 if let purgeable = snapshot?.values["disk.purgeable"], purgeable >= 1_000_000 {
-                    detailRows([
-                        ("disk.physicalFree", "直接剩余"),
-                        ("disk.purgeable", "可释放空间")
-                    ])
+                    detailRows("disk.physicalFree=直接剩余|disk.purgeable=可释放空间")
                 }
-                detailRows([
-                    ("disk.read", "读取速率"),
-                    ("disk.write", "写入速率")
-                ])
-                if show("disk.volumes") {
-                    MountedVolumesStrip(tick: Int((snapshot?.timestamp ?? 0) / 15))
-                }
+                detailRows("disk.read=读取速率|disk.write=写入速率")
+                if show("disk.volumes") { MountedVolumesStrip(tick: Int((snapshot?.timestamp ?? 0) / 15)) }
             })
-        case "battery":
-            return AnyView(Group {
-                if show("battery.bar"), let pct = value {
-                    MiniProgressBar(fraction: pct / 100, tint: heroColor, height: 4.5)
-                        .padding(.horizontal, 6)
-                        .padding(.bottom, 3)
-                }
-                if show("battery.status"), let state = snapshot?.values["battery.state"] {
-                    batteryStatusStrip(
-                        state: Int(state.rounded()),
-                        minutes: snapshot?.values["battery.time"],
-                        adapterWatts: snapshot?.values["battery.adapter"]
-                    )
-                    .padding(.horizontal, 6)
-                }
-                if show("battery.pct") {
-                    metricRow("battery.pct", label: L("剩余电量"), percent: true, tint: heroColor)
-                }
-                detailRows([
-                    ("battery.inputPower", "输入功率"),
-                    ("battery.inputVoltage", "输入电压"),
-                    ("battery.inputCurrent", "输入电流"),
-                    ("battery.systemLoad", "整机功耗"),
-                    ("battery.watt", "电池功率"),
-                    ("battery.health", "电池健康度"),
-                    ("battery.cycles", "循环次数"),
-                    ("battery.temp", "电池温度")
-                ])
-                if show("battery.capacity"),
-                   let maxCap = snapshot?.values["battery.maxCap"],
-                   let designCap = snapshot?.values["battery.designCap"],
-                   maxCap > 0, designCap > 0 {
-                    HStack(spacing: 6) {
-                        Text(L("最大容量"))
-                            .foregroundStyle(.secondary)
-                        Spacer(minLength: 4)
-                        Text("\(Int(maxCap.rounded())) / \(Int(designCap.rounded())) mAh")
-                            .font(.system(size: 11.5))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3.5)
-                }
-            })
+        case "battery": return batteryCardRows(value: value, heroColor: heroColor)
         default: return AnyView(EmptyView())
         }
+    }
+
+    @inline(never)
+    private func cpuCardRows(value: Double?, heroColor: Color) -> AnyView {
+        let coreKeys = model.coreKeys
+        return AnyView(Group {
+            if show("cpu.summary") {
+                if let user = snapshot?.values["cpu.user"], let sys = snapshot?.values["cpu.system"] {
+                    SegmentedProgressBar(
+                        segments: [
+                            ProgressBarSegment(fraction: sys / 100, color: .red),
+                            ProgressBarSegment(fraction: user / 100, color: .blue)
+                        ],
+                        height: 4.5
+                    )
+                    .padding(.horizontal, 6)
+                    cpuSummaryStrip(system: sys, user: user, uptimeSeconds: OverviewExtras.systemUptimeSeconds())
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 2)
+                } else if let usage = value {
+                    miniCardBar(fraction: usage / 100, tint: heroColor)
+                }
+            }
+            if show("cpu.usage") {
+                metricRow("cpu.usage", label: L("总占用率"), percent: true,
+                          tint: snapshot?.recent["cpu.system"]?.isEmpty == false ? .blue : heroColor,
+                          overlayKey: "cpu.system", overlayTint: .red)
+            }
+            if show("cpu.load"),
+               let l1 = snapshot?.values["cpu.load1"],
+               let l5 = snapshot?.values["cpu.load5"],
+               let l15 = snapshot?.values["cpu.load15"] {
+                SummaryMetricRow(
+                    title: L("平均负载"),
+                    trailingText: String(format: "%.2f · %.2f · %.2f", l1, l5, l15),
+                    helpText: L("点击查看「%@」历史曲线", L("1 分钟负载"))
+                ) {
+                    onInspectMetric("cpu.load1")
+                }
+            }
+            detailRows("cpu.freq.p=性能核频率|cpu.freq.e=能效核频率|cpu.power=CPU 功耗")
+            if show("cpu.cores"), !coreKeys.isEmpty {
+                let percents = coreKeys.map { Int((snapshot?.values[$0] ?? 0).rounded()) }
+                CoreGridCanvas(percents: percents)
+                    .equatable()
+                    .padding(.horizontal, 6)
+                    .padding(.top, 4)
+            }
+            if show("cpu.processes") {
+                overviewDivider().padding(.top, 4)
+                CardFooterActionRow(title: L("查看 CPU 占用排行"), icon: "list.bullet.indent") {
+                    onInspectProcesses(.cpu)
+                }
+            }
+        })
+    }
+
+    @inline(never)
+    private func memoryCardRows(value: Double?, heroColor: Color) -> AnyView {
+        AnyView(Group {
+            if show("mem.bar") {
+                if let total = snapshot?.values["mem.total"], total > 0,
+                   snapshot?.values["mem.app"] != nil || snapshot?.values["mem.wired"] != nil || snapshot?.values["mem.compressed"] != nil {
+                    let app = snapshot?.values["mem.app"] ?? 0
+                    let wired = snapshot?.values["mem.wired"] ?? 0
+                    let comp = snapshot?.values["mem.compressed"] ?? 0
+                    SegmentedProgressBar(
+                        segments: [
+                            ProgressBarSegment(fraction: app / total, color: .teal),
+                            ProgressBarSegment(fraction: wired / total, color: .orange),
+                            ProgressBarSegment(fraction: comp / total, color: .purple)
+                        ],
+                        height: 4.5
+                    )
+                    .padding(.horizontal, 6)
+                    memoryLegendStrip()
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 2)
+                } else if let pct = value {
+                    miniCardBar(fraction: pct / 100, tint: heroColor)
+                }
+            }
+            if show("mem.used") { metricRow("mem.used", label: L("已用内存"), tint: .teal) }
+            detailRows("mem.app=应用内存|mem.wired=固定内存|mem.compressed=压缩内存")
+            if show("mem.pressure"), let pressure = snapshot?.values["mem.pressure"] {
+                let info = TickerMeta.pressureInfo(pressure)
+                SummaryMetricRow(
+                    title: L("内存压力"),
+                    trailingText: info.label,
+                    pillColor: info.color,
+                    helpText: L("点击查看「内存压力」历史曲线")
+                ) {
+                    onInspectMetric("mem.pressure")
+                }
+            }
+            if !cards.contains("swap"), show("swap.used") {
+                metricRow("swap.used", label: L("交换空间"), tint: .indigo)
+            }
+            if show("mem.processes") {
+                overviewDivider().padding(.top, 2)
+                CardFooterActionRow(title: L("查看内存占用排行"), icon: "list.bullet.indent") {
+                    onInspectProcesses(.memory)
+                }
+            }
+        })
+    }
+
+    @inline(never)
+    private func batteryCardRows(value: Double?, heroColor: Color) -> AnyView {
+        AnyView(Group {
+            if show("battery.bar"), let pct = value { miniCardBar(fraction: pct / 100, tint: heroColor) }
+            if show("battery.status"), let state = snapshot?.values["battery.state"] {
+                batteryStatusStrip(
+                    state: Int(state.rounded()),
+                    minutes: snapshot?.values["battery.time"],
+                    adapterWatts: snapshot?.values["battery.adapter"]
+                )
+                .padding(.horizontal, 6)
+            }
+            if show("battery.pct") { metricRow("battery.pct", label: L("剩余电量"), percent: true, tint: heroColor) }
+            detailRows("battery.inputPower=输入功率|battery.inputVoltage=输入电压|battery.inputCurrent=输入电流|battery.systemLoad=整机功耗|battery.watt=电池功率|battery.health=电池健康度|battery.cycles=循环次数|battery.temp=电池温度")
+            if show("battery.capacity"),
+               let maxCap = snapshot?.values["battery.maxCap"],
+               let designCap = snapshot?.values["battery.designCap"],
+               maxCap > 0, designCap > 0 {
+                HStack(spacing: 6) {
+                    Text(L("最大容量"))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Text("\(Int(maxCap.rounded())) / \(Int(designCap.rounded())) mAh")
+                        .font(.system(size: 11.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3.5)
+            }
+        })
     }
 
     @inline(never)
@@ -523,11 +459,16 @@ struct MetricsPanel: View {
     }
 
     @inline(never)
-    private func detailRows(_ metrics: [(key: String, label: String)]) -> AnyView {
-        AnyView(ForEach(metrics, id: \.key) { metric in
-            if show(metric.key) {
-                detailRow(metric.key, label: L10n.string(metric.label))
-            }
+    private func detailRows(_ spec: String) -> AnyView {
+        let pairs: [(key: String, label: String)] = spec.split(separator: "|").compactMap { entry in
+            let kv = entry.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2 else { return nil }
+            let key = String(kv[0])
+            guard show(key) else { return nil }
+            return (key, L10n.string(String(kv[1])))
+        }
+        return AnyView(ForEach(pairs, id: \.key) { metric in
+            detailRow(metric.key, label: metric.label)
         })
     }
 
