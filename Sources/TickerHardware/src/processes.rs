@@ -6,7 +6,7 @@ use core::ptr;
 const SZOMB: u32 = 5;
 
 /// Callback ABI using pure C primitive arrays so Swift `@_extern(c)` needs zero C headers:
-/// - `meta[0..5]`: `[pid, start_time, cpu_time_ns, memory_bytes, thread_count]`
+/// - `meta[0..5]`: `[pid, start_time, cpu_time_ns, resident_bytes, thread_count]`
 /// - `name`, `name_len`: NUL-terminated UTF-8 process name
 pub type ProcessCallback = unsafe extern "C" fn(
     meta: *const u64,
@@ -60,15 +60,20 @@ fn scan(callback: ProcessCallback, context: *mut c_void) -> Result<(), c_int> {
         }
         let cpu_ticks = all.task.total_user.saturating_add(all.task.total_system);
         let cpu_ns = ticks_to_ns(cpu_ticks, tb);
-        let memory = match pid_rusage(pid) {
-            Some(ru) if ru.phys_footprint > 0 => ru.phys_footprint,
-            _ => all.task.resident_size,
-        };
+        let resident = all.task.resident_size;
         let threads = all.task.threadnum.max(0) as u64;
-        let meta: [u64; 5] = [pid as u64, all.bsd.start_time(), cpu_ns, memory, threads];
+        let meta: [u64; 5] = [pid as u64, all.bsd.start_time(), cpu_ns, resident, threads];
         unsafe { callback(meta.as_ptr(), name.as_ptr(), name.len(), context) };
     }
     Ok(())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_process_footprint(pid: Pid) -> u64 {
+    if pid <= 0 {
+        return 0;
+    }
+    pid_rusage(pid).map_or(0, |ru| ru.phys_footprint)
 }
 
 #[unsafe(no_mangle)]
@@ -159,5 +164,6 @@ mod tests {
         assert_eq!(rc, 0);
         assert!(state.found);
         assert!(state.memory > 0);
+        assert!(unsafe { ticker_process_footprint(getpid()) } > 0);
     }
 }

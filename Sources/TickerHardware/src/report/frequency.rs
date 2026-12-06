@@ -76,10 +76,11 @@ impl Frequency {
         api: &FrequencyApi,
         idle: &CfObject,
         gpu_off: Option<&CfObject>,
+        verified: &mut u8,
         channel: CfRef,
         table: &FreqTable,
     ) {
-        if table.len == 0 {
+        if table.len == 0 || *verified == 2 {
             return;
         }
         unsafe {
@@ -91,9 +92,13 @@ impl Frequency {
             if gpu_off.is_none() && count != table_end {
                 return;
             }
-            let state = (api.state)(channel, 0);
-            if !gpu_off.is_some_and(|off| off.equals(state)) && !idle.equals(state) {
-                return;
+            if *verified == 0 {
+                let state = (api.state)(channel, 0);
+                if !gpu_off.is_some_and(|off| off.equals(state)) && !idle.equals(state) {
+                    *verified = 2;
+                    return;
+                }
+                *verified = 1;
             }
             if gpu_off.is_some() && (api.residency)(channel, 0) > 0 {
                 self.seen_off = true;

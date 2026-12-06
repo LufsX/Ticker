@@ -108,8 +108,10 @@ pub(super) enum SlotKind {
 pub(super) struct Slot {
     pub(super) driver_id: u64,
     pub(super) channel_id: u64,
-    pub(super) kind: SlotKind,
     pub(super) scale: f64,
+    pub(super) kind: SlotKind,
+    // 0 = unverified, 1 = verified valid state-0 label, 2 = invalid state-0 label.
+    pub(super) verified: u8,
 }
 
 pub(super) fn cluster_name(name: CfRef, prefix: &CfObject) -> bool {

@@ -343,8 +343,18 @@ impl<T> RawBuf<T> {
     }
 
     #[inline]
+    pub const fn cap(&self) -> usize {
+        self.cap
+    }
+
+    #[inline]
     pub fn as_slice(&self) -> &[T] {
         unsafe { slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+
+    #[inline]
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        unsafe { slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
     }
 }
 

@@ -215,38 +215,19 @@ pub unsafe extern "C" fn ticker_process_details(
 
 #[inline]
 fn write_u16_dec(mut n: u16, out: &mut [u8]) -> usize {
-    if n >= 10000 {
-        out[0] = b'0' + (n / 10000) as u8;
-        n %= 10000;
-        out[1] = b'0' + (n / 1000) as u8;
-        n %= 1000;
-        out[2] = b'0' + (n / 100) as u8;
-        n %= 100;
-        out[3] = b'0' + (n / 10) as u8;
-        out[4] = b'0' + (n % 10) as u8;
-        5
-    } else if n >= 1000 {
-        out[0] = b'0' + (n / 1000) as u8;
-        n %= 1000;
-        out[1] = b'0' + (n / 100) as u8;
-        n %= 100;
-        out[2] = b'0' + (n / 10) as u8;
-        out[3] = b'0' + (n % 10) as u8;
-        4
-    } else if n >= 100 {
-        out[0] = b'0' + (n / 100) as u8;
-        n %= 100;
-        out[1] = b'0' + (n / 10) as u8;
-        out[2] = b'0' + (n % 10) as u8;
-        3
-    } else if n >= 10 {
-        out[0] = b'0' + (n / 10) as u8;
-        out[1] = b'0' + (n % 10) as u8;
-        2
-    } else {
-        out[0] = b'0' + n as u8;
-        1
+    let mut digits = [0u8; 5];
+    let mut i = 5usize;
+    loop {
+        i -= 1;
+        digits[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
     }
+    let len = 5 - i;
+    out[..len].copy_from_slice(&digits[i..]);
+    len
 }
 
 fn format_address(
@@ -351,7 +332,10 @@ fn scan_pid(
     context: *mut c_void,
 ) -> Result<(), c_int> {
     let owner = identity(pid, uid)?;
-    pid_fds(pid, fds)?;
+    if owner.nfiles == 0 {
+        return Ok(());
+    }
+    pid_fds(pid, (owner.nfiles as usize).saturating_add(16), fds)?;
     let fd_slice = fds.as_slice();
     if !fd_slice.iter().any(|fd| fd.fd_type == PROX_FDTYPE_SOCKET) {
         return Ok(());
@@ -394,13 +378,26 @@ fn scan_pid(
         ) else {
             continue;
         };
+        let remote_port = u16::from_be(socket.foreign_port as u16);
+        let duplicate = pending.as_slice().iter().any(|item| {
+            item.protocol == socket.protocol
+                && item.local_port == local_port
+                && item.remote_port == remote_port
+                && usize::from(item.local_len) == local_len
+                && usize::from(item.remote_len) == remote_len
+                && item.local_buf[..local_len] == local_buf[..local_len]
+                && item.remote_buf[..remote_len] == remote_buf[..remote_len]
+        });
+        if duplicate {
+            continue;
+        }
         if !pending.push(PendingSocket {
             fd: fd.fd,
             family,
             protocol: socket.protocol,
             state,
             local_port,
-            remote_port: u16::from_be(socket.foreign_port as u16),
+            remote_port,
             local_len: local_len as u8,
             remote_len: remote_len as u8,
             local_buf,

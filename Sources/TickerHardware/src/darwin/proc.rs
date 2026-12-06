@@ -42,7 +42,7 @@ pub struct BsdInfo {
     _reserved: u32,
     pub comm: [c_char; 16],
     pub name: [c_char; 32],
-    _nfiles: u32,
+    pub nfiles: u32,
     _pgid: u32,
     _pjobc: u32,
     _tty_device: u32,
@@ -317,11 +317,19 @@ pub fn pid_path(pid: Pid, path: &mut [u8; PROC_PIDPATHINFO_MAXSIZE]) -> usize {
 }
 
 pub fn user_pids(uid: Uid, buf: &mut RawBuf<Pid>) -> Result<(), c_int> {
-    unsafe { read_list(buf, |ptr, size| proc_listpids(PROC_UID_ONLY, uid, ptr, size)) }
+    unsafe {
+        read_list(buf, 512, |ptr, size| {
+            proc_listpids(PROC_UID_ONLY, uid, ptr, size)
+        })
+    }
 }
 
-pub fn pid_fds(pid: Pid, buf: &mut RawBuf<FdInfo>) -> Result<(), c_int> {
-    unsafe { read_list(buf, |ptr, size| proc_pidinfo(pid, PROC_PIDLISTFDS, 0, ptr, size)) }
+pub fn pid_fds(pid: Pid, min_hint: usize, buf: &mut RawBuf<FdInfo>) -> Result<(), c_int> {
+    unsafe {
+        read_list(buf, min_hint, |ptr, size| {
+            proc_pidinfo(pid, PROC_PIDLISTFDS, 0, ptr, size)
+        })
+    }
 }
 
 #[inline]
@@ -332,10 +340,11 @@ pub fn errno_or(default: c_int) -> c_int {
 
 unsafe fn read_list<T: Copy>(
     buffer: &mut RawBuf<T>,
+    min_hint: usize,
     read: impl Fn(*mut c_void, c_int) -> c_int,
 ) -> Result<(), c_int> {
     unsafe { buffer.set_len(0) };
-    let mut capacity = 128usize;
+    let mut capacity = buffer.cap().max(min_hint).max(32);
     let stride = size_of::<T>();
     while capacity <= c_int::MAX as usize / stride {
         if !buffer.reserve_total(capacity) {

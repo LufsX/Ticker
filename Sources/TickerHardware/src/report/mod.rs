@@ -85,26 +85,38 @@ impl Report {
                 if CFArrayGetCount(selected.as_ref()) == 0 {
                     return None;
                 }
-                let request = CfObject::from_owned(CFDictionaryCreateMutableCopy(
-                    null(),
-                    0,
-                    catalog.as_ref(),
-                ))?;
-                CFDictionarySetValue(
-                    request.as_mut_ptr(),
-                    labels.channels.as_ref(),
-                    selected.as_ref(),
-                );
-                let mut chosen = null_mut();
-                let sub = CfObject::from_owned(subscribe_fn(
-                    null_mut(),
-                    request.as_mut_ptr(),
-                    &mut chosen,
-                    0,
-                    null_mut(),
-                ));
-                let subbed = CfObject::from_owned(chosen);
-                let (sub, subbed) = (sub?, subbed?);
+                unsafe fn subscribe_subset(
+                    catalog: &CfObject,
+                    channels_key: &CfObject,
+                    selected: &CfObject,
+                    subscribe_fn: Subscribe,
+                ) -> Option<(CfObject, CfObject)> {
+                    unsafe {
+                        let request = CfObject::from_owned(CFDictionaryCreateMutableCopy(
+                            null(),
+                            0,
+                            catalog.as_ref(),
+                        ))?;
+                        CFDictionarySetValue(
+                            request.as_mut_ptr(),
+                            channels_key.as_ref(),
+                            selected.as_ref(),
+                        );
+                        let mut chosen = null_mut();
+                        let sub = CfObject::from_owned(subscribe_fn(
+                            null_mut(),
+                            request.as_mut_ptr(),
+                            &mut chosen,
+                            0,
+                            null_mut(),
+                        ));
+                        let subbed = CfObject::from_owned(chosen);
+                        Some((sub?, subbed?))
+                    }
+                }
+
+                let (sub, subbed) =
+                    subscribe_subset(&catalog, &labels.channels, &selected, subscribe_fn)?;
                 let subbed_arr = channel_array(&subbed, &labels.channels)?;
                 let subbed_len = CFArrayGetCount(subbed_arr) as usize;
                 let mut slots = RawBuf::new();
@@ -131,8 +143,9 @@ impl Report {
                     let _ = slots.push(Slot {
                         driver_id: driver_id(ch),
                         channel_id: channel_id(ch),
-                        kind,
                         scale,
+                        kind,
+                        verified: 0,
                     });
                 }
 
@@ -145,26 +158,8 @@ impl Report {
                             &kCFTypeArrayCallBacks,
                         ))?;
                         CFArrayAppendValue(pmp_sel.as_mut_ptr(), pmp_channel);
-                        let pmp_req = CfObject::from_owned(CFDictionaryCreateMutableCopy(
-                            null(),
-                            0,
-                            catalog.as_ref(),
-                        ))?;
-                        CFDictionarySetValue(
-                            pmp_req.as_mut_ptr(),
-                            labels.channels.as_ref(),
-                            pmp_sel.as_ref(),
-                        );
-                        let mut pmp_chosen = null_mut();
-                        let pmp_sub = CfObject::from_owned(subscribe_fn(
-                            null_mut(),
-                            pmp_req.as_mut_ptr(),
-                            &mut pmp_chosen,
-                            0,
-                            null_mut(),
-                        ));
-                        let pmp_subbed = CfObject::from_owned(pmp_chosen);
-                        let (pmp_sub, pmp_subbed) = (pmp_sub?, pmp_subbed?);
+                        let (pmp_sub, pmp_subbed) =
+                            subscribe_subset(&catalog, &labels.channels, &pmp_sel, subscribe_fn)?;
                         let pmp_arr = channel_array(&pmp_subbed, &labels.channels)?;
                         if CFArrayGetCount(pmp_arr) <= 0 {
                             return None;
@@ -223,18 +218,17 @@ impl Report {
     }
 
     #[inline]
-    fn find_slot(&self, index: usize, drv: u64, cid: u64) -> Option<Slot> {
+    fn find_slot_index(&self, index: usize, drv: u64, cid: u64) -> Option<usize> {
         let slice = self.slots.as_slice();
-        if let Some(&s) = slice.get(index)
+        if let Some(s) = slice.get(index)
             && s.driver_id == drv
             && s.channel_id == cid
         {
-            return Some(s);
+            return Some(index);
         }
         slice
             .iter()
-            .copied()
-            .find(|s| s.driver_id == drv && s.channel_id == cid)
+            .position(|s| s.driver_id == drv && s.channel_id == cid)
     }
 
     fn read(&mut self, out: &mut [f64; 7]) {
@@ -280,9 +274,10 @@ impl Report {
             let channel = unsafe { CFArrayGetValueAtIndex(channels, index as CfIndex) };
             let drv = unsafe { (self.api.driver_id)(channel) };
             let cid = unsafe { (self.api.channel_id)(channel) };
-            let Some(slot) = self.find_slot(index, drv, cid) else {
+            let Some(slot_idx) = self.find_slot_index(index, drv, cid) else {
                 continue;
             };
+            let slot = self.slots.as_slice()[slot_idx];
             match slot.kind {
                 SlotKind::Cpu | SlotKind::Gpu | SlotKind::Ane => {
                     if let Some(api) = &self.api.energy {
@@ -302,23 +297,44 @@ impl Report {
                 }
                 SlotKind::Efficiency => {
                     if let Some(api) = &self.api.frequency {
-                        efficiency.add(api, &self.idle_key, None, channel, &self.e_table);
+                        let mut verified = slot.verified;
+                        efficiency.add(
+                            api,
+                            &self.idle_key,
+                            None,
+                            &mut verified,
+                            channel,
+                            &self.e_table,
+                        );
+                        self.slots.as_mut_slice()[slot_idx].verified = verified;
                     }
                 }
                 SlotKind::Performance => {
                     if let Some(api) = &self.api.frequency {
-                        performance.add(api, &self.idle_key, None, channel, &self.p_table);
+                        let mut verified = slot.verified;
+                        performance.add(
+                            api,
+                            &self.idle_key,
+                            None,
+                            &mut verified,
+                            channel,
+                            &self.p_table,
+                        );
+                        self.slots.as_mut_slice()[slot_idx].verified = verified;
                     }
                 }
                 SlotKind::GpuFreq => {
                     if let Some(api) = &self.api.frequency {
+                        let mut verified = slot.verified;
                         gpu_freq.add(
                             api,
                             &self.idle_key,
                             Some(&self.off_key),
+                            &mut verified,
                             channel,
                             &self.gpu_table,
                         );
+                        self.slots.as_mut_slice()[slot_idx].verified = verified;
                     }
                 }
                 SlotKind::PmpAne | SlotKind::Unknown => {}

@@ -38,6 +38,7 @@
 - Hidden Overview cards no longer keep collecting trend data, which saves power.
 - Editing Settings redraws only the card you touched, so sliders and text fields keep up with your input.
 - Settings opens faster, and the icon library is only counted when you open it.
+- Frequency readings are now label-checked, so a few machines stop showing bogus values.
 
 ---
 
