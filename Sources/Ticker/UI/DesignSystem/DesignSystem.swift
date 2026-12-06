@@ -1,6 +1,290 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+final class ScrollRowHoverTracker {
+    private struct HoverSlot {
+        let id: AnyHashable
+        let isHovered: Binding<Bool>
+    }
+
+    private static let settleDelay: TimeInterval = 0.12
+    private(set) var isScrolling = false
+    var onScrollingChanged: ((Bool) -> Void)?
+
+    private var inLiveScroll = false
+    private var settleWorkItem: DispatchWorkItem?
+    private var activeHover: HoverSlot?
+    private var pendingHover: HoverSlot?
+
+    func scrollWillStartLive() {
+        inLiveScroll = true
+        markScrolling()
+    }
+
+    func scrollDidEndLive() {
+        inLiveScroll = false
+        scheduleSettle()
+    }
+
+    func scrollBoundsDidChange() {
+        markScrolling()
+    }
+
+    private func markScrolling() {
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+        if !isScrolling {
+            isScrolling = true
+            if let current = activeHover {
+                activeHover = nil
+                pendingHover = current
+                setHoveredImmediate(current.isHovered, false)
+            }
+            onScrollingChanged?(true)
+        }
+        if !inLiveScroll {
+            scheduleSettle()
+        }
+    }
+
+    private func scheduleSettle() {
+        settleWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.inLiveScroll else { return }
+                self.settleWorkItem = nil
+                if self.isScrolling {
+                    self.isScrolling = false
+                    self.onScrollingChanged?(false)
+                }
+                if let pending = self.pendingHover {
+                    self.pendingHover = nil
+                    self.activeHover = pending
+                    if !pending.isHovered.wrappedValue {
+                        pending.isHovered.wrappedValue = true
+                    }
+                }
+            }
+        }
+        settleWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleDelay, execute: work)
+    }
+
+    func rowHover(id: AnyHashable, isHovered: Binding<Bool>, hovering: Bool) {
+        if hovering {
+            let slot = HoverSlot(id: id, isHovered: isHovered)
+            if isScrolling {
+                pendingHover = slot
+                return
+            }
+            if let prev = activeHover, prev.id != id {
+                if prev.isHovered.wrappedValue { prev.isHovered.wrappedValue = false }
+            }
+            activeHover = slot
+            pendingHover = nil
+            if !isHovered.wrappedValue {
+                isHovered.wrappedValue = true
+            }
+        } else {
+            if pendingHover?.id == id { pendingHover = nil }
+            if activeHover?.id == id { activeHover = nil }
+            if isHovered.wrappedValue {
+                if isScrolling {
+                    setHoveredImmediate(isHovered, false)
+                } else {
+                    isHovered.wrappedValue = false
+                }
+            }
+        }
+    }
+
+    func reset() {
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+        inLiveScroll = false
+        if let active = activeHover {
+            activeHover = nil
+            setHoveredImmediate(active.isHovered, false)
+        }
+        pendingHover = nil
+        if isScrolling {
+            isScrolling = false
+            onScrollingChanged?(false)
+        }
+    }
+
+    private func setHoveredImmediate(_ binding: Binding<Bool>, _ value: Bool) {
+        guard binding.wrappedValue != value else { return }
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            binding.wrappedValue = value
+        }
+    }
+}
+
+private struct ScrollRowHoverTrackerKey: EnvironmentKey {
+    static let defaultValue: ScrollRowHoverTracker? = nil
+}
+
+extension EnvironmentValues {
+    var scrollRowHoverTracker: ScrollRowHoverTracker? {
+        get { self[ScrollRowHoverTrackerKey.self] }
+        set { self[ScrollRowHoverTrackerKey.self] = newValue }
+    }
+}
+
+/// Observes the enclosing `NSScrollView`'s live-scroll and momentum-scroll events once per scroll container,
+/// avoiding expensive per-row `onContinuousHover(coordinateSpace: .global)` tracking areas.
+private struct ScrollActivityMonitor: NSViewRepresentable {
+    let tracker: ScrollRowHoverTracker
+
+    final class ProbeView: NSView {
+        weak var tracker: ScrollRowHoverTracker?
+        private weak var scrollView: NSScrollView?
+        private var startObserver: NSObjectProtocol?
+        private var endObserver: NSObjectProtocol?
+        private var boundsObserver: NSObjectProtocol?
+        private var lastOrigin: NSPoint = .zero
+        private var hasOrigin = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { attachIfNeeded() } else { detach() }
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            if superview != nil, window != nil { attachIfNeeded() }
+        }
+
+        private func attachIfNeeded() {
+            guard scrollView == nil else { return }
+            var cursor = superview
+            while let current = cursor {
+                if let sv = current as? NSScrollView {
+                    scrollView = sv
+                    let clip = sv.contentView
+                    clip.postsBoundsChangedNotifications = true
+                    lastOrigin = clip.bounds.origin
+                    hasOrigin = true
+                    let nc = NotificationCenter.default
+                    startObserver = nc.addObserver(
+                        forName: NSScrollView.willStartLiveScrollNotification,
+                        object: sv,
+                        queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.tracker?.scrollWillStartLive() }
+                    }
+                    endObserver = nc.addObserver(
+                        forName: NSScrollView.didEndLiveScrollNotification,
+                        object: sv,
+                        queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.tracker?.scrollDidEndLive() }
+                    }
+                    boundsObserver = nc.addObserver(
+                        forName: NSView.boundsDidChangeNotification,
+                        object: clip,
+                        queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.handleBoundsChanged() }
+                    }
+                    break
+                }
+                cursor = current.superview
+            }
+        }
+
+        private func handleBoundsChanged() {
+            guard let sv = scrollView else { return }
+            let origin = sv.contentView.bounds.origin
+            if hasOrigin, abs(origin.y - lastOrigin.y) < 0.5, abs(origin.x - lastOrigin.x) < 0.5 {
+                return
+            }
+            lastOrigin = origin
+            hasOrigin = true
+            tracker?.scrollBoundsDidChange()
+        }
+
+        func detach() {
+            let nc = NotificationCenter.default
+            if let obs = startObserver { nc.removeObserver(obs); startObserver = nil }
+            if let obs = endObserver { nc.removeObserver(obs); endObserver = nil }
+            if let obs = boundsObserver { nc.removeObserver(obs); boundsObserver = nil }
+            scrollView = nil
+            hasOrigin = false
+        }
+
+        deinit { detach() }
+    }
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView(frame: .zero)
+        view.tracker = tracker
+        return view
+    }
+
+    func updateNSView(_ view: ProbeView, context: Context) {
+        view.tracker = tracker
+    }
+
+    static func dismantleNSView(_ view: ProbeView, coordinator: ()) {
+        view.detach()
+    }
+}
+
+private struct EnvironmentScrollHoverModifier: ViewModifier {
+    let id: AnyHashable
+    @Binding var isHovered: Bool
+    @Environment(\.scrollRowHoverTracker) private var tracker
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { over in
+                if let tracker {
+                    tracker.rowHover(id: id, isHovered: $isHovered, hovering: over)
+                } else if isHovered != over {
+                    isHovered = over
+                }
+            }
+            .onDisappear {
+                tracker?.rowHover(id: id, isHovered: $isHovered, hovering: false)
+            }
+    }
+}
+
+extension View {
+    @MainActor
+    func trackScrollActivity(_ tracker: ScrollRowHoverTracker) -> some View {
+        background(
+            ScrollActivityMonitor(tracker: tracker)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        )
+        .environment(\.scrollRowHoverTracker, tracker)
+        .onDisappear(perform: tracker.reset)
+    }
+
+    @MainActor
+    func onScrollRowHover(_ tracker: ScrollRowHoverTracker, id: AnyHashable, isHovered: Binding<Bool>) -> some View {
+        onHover { over in
+            tracker.rowHover(id: id, isHovered: isHovered, hovering: over)
+        }
+        .onDisappear {
+            tracker.rowHover(id: id, isHovered: isHovered, hovering: false)
+        }
+    }
+
+    @MainActor
+    func onEnvironmentScrollHover(id: AnyHashable, isHovered: Binding<Bool>) -> some View {
+        modifier(EnvironmentScrollHoverModifier(id: id, isHovered: isHovered))
+    }
+}
+
 // MARK: - Motion Tokens (Unified Apple-Native Fluid Spec)
 
 enum PanelMotion {
