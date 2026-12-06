@@ -205,16 +205,8 @@ extension PetPack {
 
     // MARK: - Codex pet.json Compatibility (§7 of dsh-Go pets guide)
 
-    private static func strictInt(_ value: Any?) -> Int? {
-        guard let num = value as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
-        return Int(exactly: num.doubleValue)
-    }
-
-    private static func strictDouble(_ value: Any?) -> Double? {
-        guard let num = value as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
-        let d = num.doubleValue
-        return d.isFinite ? d : nil
-    }
+    private static func strictInt(_ value: Any?) -> Int? { PetPackManifest.strictInt(value) }
+    private static func strictDouble(_ value: Any?) -> Double? { PetPackManifest.strictDouble(value) }
 
     @inline(never)
     private static func splitColonItems(_ spec: String) -> [[String]] {

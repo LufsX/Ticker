@@ -83,27 +83,36 @@ final class PetPackManifest {
     }
 
     @inline(never)
+    static func strictBool(_ v: Any?) -> Bool? {
+        guard let num = v as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else { return nil }
+        return num.boolValue
+    }
+
+    @inline(never)
+    static func strictInt(_ v: Any?) -> Int? {
+        guard let num = v as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+        return Int(exactly: num.doubleValue)
+    }
+
+    @inline(never)
+    static func strictDouble(_ v: Any?) -> Double? {
+        guard let num = v as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+        let d = num.doubleValue
+        return d.isFinite ? d : nil
+    }
+
+    @inline(never)
+    private static func parseBox(_ v: Any?) -> Box? {
+        guard let d = v as? [String: Any],
+              let x = strictDouble(d["x"]), let y = strictDouble(d["y"]),
+              let w = strictDouble(d["w"]), let h = strictDouble(d["h"]) else { return nil }
+        return Box(x: x, y: y, w: w, h: h)
+    }
+
+    @inline(never)
     static func decode(from data: Data) throws -> PetPackManifest {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw CocoaError(.coderReadCorrupt)
-        }
-        func strictBool(_ v: Any?) -> Bool? {
-            guard let num = v as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else { return nil }
-            return num.boolValue
-        }
-        func strictInt(_ v: Any?) -> Int? {
-            guard let num = v as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
-            return Int(exactly: num.doubleValue)
-        }
-        func strictDouble(_ v: Any?) -> Double? {
-            guard let num = v as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
-            return num.doubleValue
-        }
-        func parseBox(_ v: Any?) -> Box? {
-            guard let d = v as? [String: Any],
-                  let x = strictDouble(d["x"]), let y = strictDouble(d["y"]),
-                  let w = strictDouble(d["w"]), let h = strictDouble(d["h"]) else { return nil }
-            return Box(x: x, y: y, w: w, h: h)
         }
 
         guard let schema = strictInt(root["schema"]),

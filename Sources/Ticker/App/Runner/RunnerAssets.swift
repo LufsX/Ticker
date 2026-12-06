@@ -76,11 +76,18 @@ extension MenuBarRunner {
     static var cache: [CacheEntry] = []
     private static var previewAllExpanded = false
 
+    static var isPreviewAllActive: Bool {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return previewAllExpanded
+    }
+
     static func setPreviewAllActive(_ active: Bool) {
         cacheLock.lock()
         previewAllExpanded = active
         cacheLock.unlock()
         if !active {
+            PetPack.clearSheetDecodeCache()
             trimCache(relieveMemory: true)
         }
     }
@@ -107,6 +114,7 @@ extension MenuBarRunner {
            max(properties[kCGImagePropertyPixelWidth] as? Int ?? 0,
                properties[kCGImagePropertyPixelHeight] as? Int ?? 0) > limit {
             let options = [
+                kCGImageSourceShouldCache: false,
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: limit,
                 kCGImageSourceShouldCacheImmediately: true
@@ -356,6 +364,10 @@ extension MenuBarRunner {
         let dated: [(Date, URL)] = items.map { url in
             let d = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             return (d, url)
+        }
+        defer {
+            PetPack.clearSheetDecodeCache()
+            malloc_zone_pressure_relief(nil, 0)
         }
         return dated.sorted { $0.0 > $1.0 }.compactMap { _, url in
             guard !Task.isCancelled else { return nil }

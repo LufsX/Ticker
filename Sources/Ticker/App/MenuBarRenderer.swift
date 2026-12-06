@@ -311,10 +311,8 @@ final class MenuBarRenderer {
     }
 
     private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-    private var cachedPaletteKey: (UInt32, UInt32, UInt32, Int)?
-    private var cachedPaletteGrad: CGGradient?
-    private var cachedWashRGB: UInt32?
-    private var cachedWashGrad: CGGradient?
+    private var paletteGradCache: [(UInt32, UInt32, UInt32, Int, CGGradient)] = []
+    private var washGradCache: [(UInt32, Bool, CGGradient)] = []
 
     private static func cgColor(_ rgb: UInt32, alpha: CGFloat = 1) -> CGColor {
         CGColor(srgbRed: CGFloat(rgb >> 16) / 255,
@@ -323,57 +321,85 @@ final class MenuBarRenderer {
                 alpha: alpha)
     }
 
-    private static func interpolatedColor(palette: [UInt32], fraction: CGFloat, alpha: CGFloat = 1) -> CGColor {
-        guard palette.count == 3 else {
-            return cgColor(palette.first ?? 0x34C759, alpha: alpha)
-        }
-        let t = min(1, max(0, fraction))
-        let a: UInt32
-        let b: UInt32
-        let u: CGFloat
-        if t < 0.5 {
-            a = palette[0]; b = palette[1]; u = t * 2
+    private static func setInterpolatedColor(
+        palette: [UInt32], fraction: CGFloat, alpha: CGFloat = 1, in context: CGContext, stroke: Bool
+    ) {
+        let r, g, b: CGFloat
+        if palette.count == 3 {
+            let t = min(1, max(0, fraction))
+            let cA: UInt32, cB: UInt32, u: CGFloat
+            if t < 0.5 {
+                cA = palette[0]; cB = palette[1]; u = t * 2
+            } else {
+                cA = palette[1]; cB = palette[2]; u = (t - 0.5) * 2
+            }
+            r = (CGFloat(cA >> 16) + (CGFloat(cB >> 16) - CGFloat(cA >> 16)) * u) / 255
+            g = (CGFloat((cA >> 8) & 255) + (CGFloat((cB >> 8) & 255) - CGFloat((cA >> 8) & 255)) * u) / 255
+            b = (CGFloat(cA & 255) + (CGFloat(cB & 255) - CGFloat(cA & 255)) * u) / 255
         } else {
-            a = palette[1]; b = palette[2]; u = (t - 0.5) * 2
+            let c = palette.first ?? 0x34C759
+            r = CGFloat(c >> 16) / 255
+            g = CGFloat((c >> 8) & 255) / 255
+            b = CGFloat(c & 255) / 255
         }
-        let r = CGFloat(a >> 16) + (CGFloat(b >> 16) - CGFloat(a >> 16)) * u
-        let g = CGFloat((a >> 8) & 255) + (CGFloat((b >> 8) & 255) - CGFloat((a >> 8) & 255)) * u
-        let bl = CGFloat(a & 255) + (CGFloat(b & 255) - CGFloat(a & 255)) * u
-        return CGColor(srgbRed: r / 255, green: g / 255, blue: bl / 255, alpha: alpha)
+        var comps: (CGFloat, CGFloat, CGFloat, CGFloat) = (r, g, b, alpha)
+        withUnsafePointer(to: &comps) {
+            $0.withMemoryRebound(to: CGFloat.self, capacity: 4) { ptr in
+                if stroke {
+                    context.setStrokeColorSpace(Self.srgbSpace)
+                    context.setStrokeColor(ptr)
+                } else {
+                    context.setFillColorSpace(Self.srgbSpace)
+                    context.setFillColor(ptr)
+                }
+            }
+        }
     }
 
+    @inline(never)
     private func paletteGradient(palette: [UInt32], alpha: CGFloat = 1) -> CGGradient? {
         guard palette.count == 3 else { return nil }
-        let alphaKey = Int((alpha * 1000).rounded())
-        if let key = cachedPaletteKey, key == (palette[0], palette[1], palette[2], alphaKey), let grad = cachedPaletteGrad {
-            return grad
+        let c0 = palette[0], c1 = palette[1], c2 = palette[2]
+        let am = Int((alpha * 1000).rounded())
+        for entry in paletteGradCache where entry.0 == c0 && entry.1 == c1 && entry.2 == c2 && entry.3 == am {
+            return entry.4
         }
-        let colors = [Self.cgColor(palette[0], alpha: alpha), Self.cgColor(palette[1], alpha: alpha), Self.cgColor(palette[2], alpha: alpha)] as CFArray
+        let colors = [Self.cgColor(c0, alpha: alpha), Self.cgColor(c1, alpha: alpha), Self.cgColor(c2, alpha: alpha)] as CFArray
         let locs: [CGFloat] = [0, 0.5, 1]
-        let grad = CGGradient(colorsSpace: Self.srgbSpace, colors: colors, locations: locs)
-        cachedPaletteKey = (palette[0], palette[1], palette[2], alphaKey)
-        cachedPaletteGrad = grad
+        guard let grad = CGGradient(colorsSpace: Self.srgbSpace, colors: colors, locations: locs) else { return nil }
+        if paletteGradCache.count >= 8 { paletteGradCache.removeAll(keepingCapacity: true) }
+        paletteGradCache.append((c0, c1, c2, am, grad))
         return grad
     }
 
+    @inline(never)
     private func washGradient(rgb: UInt32?) -> CGGradient? {
-        if let rgb, cachedWashRGB == rgb, let grad = cachedWashGrad {
-            return grad
+        let isDark = rgb == nil && (NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        let keyRGB = rgb ?? UInt32.max
+        for entry in washGradCache where entry.0 == keyRGB && entry.1 == isDark {
+            return entry.2
         }
         let baseColor: CGColor = rgb.map { Self.cgColor($0, alpha: 0.16) }
             ?? NSColor.labelColor.withAlphaComponent(0.14).cgColor
         let clearColor = baseColor.copy(alpha: 0.01) ?? baseColor
-        let grad = CGGradient(colorsSpace: Self.srgbSpace, colors: [clearColor, baseColor] as CFArray, locations: [0, 1])
-        if let rgb {
-            cachedWashRGB = rgb
-            cachedWashGrad = grad
-        }
+        guard let grad = CGGradient(colorsSpace: Self.srgbSpace, colors: [clearColor, baseColor] as CFArray, locations: [0, 1]) else { return nil }
+        if washGradCache.count >= 8 { washGradCache.removeAll(keepingCapacity: true) }
+        washGradCache.append((keyRGB, isDark, grad))
         return grad
     }
 
     private static func setFillRGB(_ rgb: UInt32?, in context: CGContext, alpha: CGFloat = 1) {
         if let rgb {
-            context.setFillColor(cgColor(rgb, alpha: alpha))
+            var comps: (CGFloat, CGFloat, CGFloat, CGFloat) = (
+                CGFloat(rgb >> 16) / 255,
+                CGFloat((rgb >> 8) & 255) / 255,
+                CGFloat(rgb & 255) / 255,
+                alpha
+            )
+            context.setFillColorSpace(Self.srgbSpace)
+            withUnsafePointer(to: &comps) {
+                $0.withMemoryRebound(to: CGFloat.self, capacity: 4) { context.setFillColor($0) }
+            }
         } else {
             (alpha < 1 ? NSColor.labelColor.withAlphaComponent(alpha) : NSColor.labelColor).setFill()
         }
@@ -381,7 +407,16 @@ final class MenuBarRenderer {
 
     private static func setStrokeRGB(_ rgb: UInt32?, in context: CGContext, alpha: CGFloat = 1) {
         if let rgb {
-            context.setStrokeColor(cgColor(rgb, alpha: alpha))
+            var comps: (CGFloat, CGFloat, CGFloat, CGFloat) = (
+                CGFloat(rgb >> 16) / 255,
+                CGFloat((rgb >> 8) & 255) / 255,
+                CGFloat(rgb & 255) / 255,
+                alpha
+            )
+            context.setStrokeColorSpace(Self.srgbSpace)
+            withUnsafePointer(to: &comps) {
+                $0.withMemoryRebound(to: CGFloat.self, capacity: 4) { context.setStrokeColor($0) }
+            }
         } else {
             (alpha < 1 ? NSColor.labelColor.withAlphaComponent(alpha) : NSColor.labelColor).setStroke()
         }
@@ -451,31 +486,21 @@ final class MenuBarRenderer {
                         let topY = midY + plotH / 2
                         let leftX = graphX + 1.5
                         let plotW = max(2, row.graphWidth - 3.5)
-                        let denom = CGFloat(segment.heights.count - 1)
-                        let strokePath = CGMutablePath()
-                        let fillPath = CGMutablePath()
-                        var lastPt = CGPoint.zero
-                        for (i, h) in segment.heights.enumerated() {
-                            let frac = CGFloat(min(20, max(0, h))) / 20.0
-                            let p = CGPoint(x: leftX + CGFloat(i) * plotW / denom, y: bottomY + frac * plotH)
-                            if i == 0 {
-                                strokePath.move(to: p)
-                                fillPath.move(to: CGPoint(x: p.x, y: bottomY))
-                                fillPath.addLine(to: p)
-                            } else {
-                                strokePath.addLine(to: p)
-                                fillPath.addLine(to: p)
-                            }
-                            lastPt = p
-                        }
-                        fillPath.addLine(to: CGPoint(x: lastPt.x, y: bottomY))
-                        fillPath.closeSubpath()
+                        let count = segment.heights.count
+                        let stepX = plotW / CGFloat(count - 1)
+                        let lastFrac = CGFloat(min(20, max(0, segment.heights[count - 1]))) / 20.0
+                        let lastPt = CGPoint(x: leftX + CGFloat(count - 1) * stepX, y: bottomY + lastFrac * plotH)
 
-                        let lastFrac = CGFloat(min(20, max(0, segment.heights.last ?? 0))) / 20.0
-
-                        // Subtle area wash under curve for immediate readability
+                        // Subtle area wash under curve for immediate readability (zero CGMutablePath allocations)
                         context.saveGState()
-                        context.addPath(fillPath)
+                        context.beginPath()
+                        context.move(to: CGPoint(x: leftX, y: bottomY))
+                        for i in 0..<count {
+                            let frac = CGFloat(min(20, max(0, segment.heights[i]))) / 20.0
+                            context.addLine(to: CGPoint(x: leftX + CGFloat(i) * stepX, y: bottomY + frac * plotH))
+                        }
+                        context.addLine(to: CGPoint(x: lastPt.x, y: bottomY))
+                        context.closePath()
                         context.clip()
                         if useGradient, let fillGrad = paletteGradient(palette: segment.palette, alpha: 0.24) {
                             context.drawLinearGradient(fillGrad, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
@@ -489,7 +514,12 @@ final class MenuBarRenderer {
                         context.setLineWidth(1.2)
                         context.setLineCap(.round)
                         context.setLineJoin(.round)
-                        context.addPath(strokePath)
+                        context.beginPath()
+                        for i in 0..<count {
+                            let frac = CGFloat(min(20, max(0, segment.heights[i]))) / 20.0
+                            let p = CGPoint(x: leftX + CGFloat(i) * stepX, y: bottomY + frac * plotH)
+                            if i == 0 { context.move(to: p) } else { context.addLine(to: p) }
+                        }
                         if useGradient, let lineGrad = paletteGradient(palette: segment.palette, alpha: 1) {
                             context.replacePathWithStrokedPath()
                             context.clip()
@@ -505,7 +535,7 @@ final class MenuBarRenderer {
                         let dotRect = CGRect(x: lastPt.x - dotR, y: lastPt.y - dotR, width: dotR * 2, height: dotR * 2)
                         context.saveGState()
                         if useGradient {
-                            context.setFillColor(Self.interpolatedColor(palette: segment.palette, fraction: lastFrac, alpha: 1))
+                            Self.setInterpolatedColor(palette: segment.palette, fraction: lastFrac, alpha: 1, in: context, stroke: false)
                         } else {
                             Self.setFillRGB(segment.rgb, in: context)
                         }
@@ -562,7 +592,7 @@ final class MenuBarRenderer {
                                 let a0 = start - totalSweep * t0
                                 let a1 = start - totalSweep * t1
                                 let colorFrac = frac * ((t0 + t1) * 0.5)
-                                context.setStrokeColor(Self.interpolatedColor(palette: segment.palette, fraction: colorFrac, alpha: 1))
+                                Self.setInterpolatedColor(palette: segment.palette, fraction: colorFrac, alpha: 1, in: context, stroke: true)
                                 context.addArc(center: center, radius: arcR, startAngle: a0, endAngle: a1, clockwise: true)
                                 context.strokePath()
                             }
