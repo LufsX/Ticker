@@ -319,6 +319,70 @@ struct SectionIconBadge: View {
     }
 }
 
+/// Concrete card container that seals nested SwiftUI generic view trees before modifiers like `.draggable` / `.transition`.
+struct CardBox: View {
+    let radius: CGFloat
+    let fill: Color
+    let stroke: Color
+    let lineWidth: CGFloat
+    let hPad: CGFloat
+    let vPad: CGFloat
+    let expandWidth: Bool
+    let content: AnyView
+
+    init(
+        erasedRadius radius: CGFloat = 8,
+        fill: Color = Color.primary.opacity(0.035),
+        stroke: Color = Color.primary.opacity(0.07),
+        lineWidth: CGFloat = 0.75,
+        hPad: CGFloat = 0,
+        vPad: CGFloat = 0,
+        expandWidth: Bool = false,
+        content: AnyView
+    ) {
+        self.radius = radius
+        self.fill = fill
+        self.stroke = stroke
+        self.lineWidth = lineWidth
+        self.hPad = hPad
+        self.vPad = vPad
+        self.expandWidth = expandWidth
+        self.content = content
+    }
+
+    @inline(__always)
+    init<Content: View>(
+        radius: CGFloat = 8,
+        fill: Color = Color.primary.opacity(0.035),
+        stroke: Color = Color.primary.opacity(0.07),
+        lineWidth: CGFloat = 0.75,
+        hPad: CGFloat = 0,
+        vPad: CGFloat = 0,
+        expandWidth: Bool = false,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(
+            erasedRadius: radius,
+            fill: fill,
+            stroke: stroke,
+            lineWidth: lineWidth,
+            hPad: hPad,
+            vPad: vPad,
+            expandWidth: expandWidth,
+            content: AnyView(content())
+        )
+    }
+
+    @inline(never)
+    var body: some View {
+        let base = expandWidth ? AnyView(content.frame(maxWidth: .infinity, alignment: .leading)) : content
+        base
+            .padding(.horizontal, hPad)
+            .padding(.vertical, vPad)
+            .background(RoundedCardSurface(radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth))
+    }
+}
+
 struct SurfaceCard: View {
     let padding: CGFloat
     let cornerRadius: CGFloat
@@ -326,18 +390,29 @@ struct SurfaceCard: View {
     let content: AnyView
     @Environment(\.colorScheme) private var colorScheme
 
+    fileprivate init(
+        erasedPadding padding: CGFloat,
+        cornerRadius: CGFloat,
+        highlighted: Bool,
+        content: AnyView
+    ) {
+        self.padding = padding
+        self.cornerRadius = cornerRadius
+        self.highlighted = highlighted
+        self.content = content
+    }
+
+    @inline(__always)
     init<Content: View>(
         padding: CGFloat = 10,
         cornerRadius: CGFloat = 10,
         highlighted: Bool = false,
         @ViewBuilder content: () -> Content
     ) {
-        self.padding = padding
-        self.cornerRadius = cornerRadius
-        self.highlighted = highlighted
-        self.content = AnyView(content())
+        self.init(erasedPadding: padding, cornerRadius: cornerRadius, highlighted: highlighted, content: AnyView(content()))
     }
 
+    @inline(never)
     var body: some View {
         let isLight = colorScheme == .light
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)

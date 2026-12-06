@@ -168,7 +168,7 @@ final class PortsModel: ObservableObject {
     }
 
     private enum SearchTerm {
-        case port(ClosedRange<Int>?), user(UInt32?, currentUser: Bool), text(String)
+        case port(ClosedRange<Int>?), user(UInt32?, currentUser: Bool), text(String, number: Int?)
 
         init(_ term: Substring, username: String) {
             if term.hasPrefix("port:") {
@@ -184,7 +184,10 @@ final class PortsModel: ObservableObject {
             } else if term.hasPrefix("user:") {
                 let user = term.dropFirst(5)
                 self = .user(UInt32(user), currentUser: user == username)
-            } else { self = .text(String(term)) }
+            } else {
+                let s = String(term)
+                self = .text(s, number: Int(s))
+            }
         }
 
         func matches(_ row: PortRow, uid: UInt32) -> Bool {
@@ -194,10 +197,10 @@ final class PortsModel: ObservableObject {
                 return range.contains(row.localPort) || (row.remotePort > 0 && range.contains(row.remotePort))
             case .user(let id, let currentUser):
                 return row.uid == id || (currentUser && row.uid == uid)
-            case .text(let text):
+            case .text(let text, let num):
+                if let num, Int(row.pid) == num || row.localPort == num { return true }
                 return row.name == text || row.name.localizedCaseInsensitiveContains(text)
                     || row.path.localizedCaseInsensitiveContains(text)
-                    || String(row.pid) == text || String(row.localPort) == text
             }
         }
     }

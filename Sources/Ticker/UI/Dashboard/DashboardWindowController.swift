@@ -107,7 +107,14 @@ struct ChipProfile {
 }
 
 @MainActor
+final class DashboardStatusModel: ObservableObject {
+    @Published fileprivate(set) var text: String = DashboardTelemetry.formatStatus(from: nil)
+}
+
+@MainActor
 final class DashboardTelemetry: ObservableObject {
+    let status = DashboardStatusModel()
+
     @Published var snapshot: PanelSnapshot? {
         didSet {
             if coreKeys.isEmpty, let keys = snapshot?.values.keys {
@@ -123,11 +130,30 @@ final class DashboardTelemetry: ObservableObject {
                     }
                 }
             }
+            if let snapshot {
+                let nextStatus = Self.formatStatus(from: snapshot.values)
+                if status.text != nextStatus {
+                    status.text = nextStatus
+                }
+            }
         }
     }
     private(set) var coreKeys: [String] = []
     private(set) var effCoreKeys: [String] = []
     private(set) var perfCoreKeys: [String] = []
+
+    static func formatStatus(from vals: [String: Double]?) -> String {
+        let vals = vals ?? [:]
+        if vals["battery.pct"] != nil {
+            let state = Int(vals["battery.state"] ?? 0)
+            let prefix: String = state == 1 ? L("充电中") : (state == 2 ? L("电源供电") : L("使用电池"))
+            if let mins = vals["battery.time"], mins > 0 {
+                return "\(prefix) \(L10n.duration(Int(mins.rounded()) * 60))"
+            }
+            return prefix
+        }
+        return L("运行 %@", L10n.duration(OverviewExtras.systemUptimeSeconds()))
+    }
 }
 
 enum ProcessorDisplayMode: String, CaseIterable {
@@ -141,22 +167,33 @@ final class DashboardModel: ObservableObject {
     private static let curveWindowKey = "ticker.dashboard.curveWindow"
     private static let processorModeKey = "ticker.dashboard.processorMode"
 
-    private static let usageTrendKeys: [String] = [
-        "cpu.usage.p", "cpu.usage.e", "cpu.usage",
-        "gpu.usage",
+    private static let clusterUsageTrendKeys: [String] = [
+        "cpu.usage.p", "cpu.usage.e", "gpu.usage",
         "battery.systemLoad", "power.total",
         "cpu.power", "gpu.power", "ane.power"
     ]
-
-    private static let frequencyTrendKeys: [String] = [
-        "cpu.freq.p", "cpu.freq.e", "cpu.freq",
-        "gpu.freq",
+    private static let singleUsageTrendKeys: [String] = [
+        "cpu.usage", "gpu.usage",
+        "battery.systemLoad", "power.total",
+        "cpu.power", "gpu.power", "ane.power"
+    ]
+    private static let clusterFrequencyTrendKeys: [String] = [
+        "cpu.freq.p", "cpu.freq.e", "gpu.freq",
+        "battery.systemLoad", "power.total",
+        "cpu.power", "gpu.power", "ane.power"
+    ]
+    private static let singleFrequencyTrendKeys: [String] = [
+        "cpu.freq", "gpu.freq",
         "battery.systemLoad", "power.total",
         "cpu.power", "gpu.power", "ane.power"
     ]
 
     var activeTrendKeys: [String] {
-        processorMode == .frequency ? Self.frequencyTrendKeys : Self.usageTrendKeys
+        let hasClusters = chip.perfCores > 0 && chip.effCores > 0
+        if processorMode == .frequency {
+            return hasClusters ? Self.clusterFrequencyTrendKeys : Self.singleFrequencyTrendKeys
+        }
+        return hasClusters ? Self.clusterUsageTrendKeys : Self.singleUsageTrendKeys
     }
 
     @Published var page: DashboardPage = .dashboard
@@ -304,6 +341,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     private var activeTheme = "system"
     private var isClosingConfirmed = false
     private var suppressFocusWorkItem: DispatchWorkItem?
+    private var pageReleaseWorkItem: DispatchWorkItem?
     private var publishedDemand = Sampler.DashboardDemand()
 
     init(onClearHistoryCache: @escaping () async throws -> Void) {
@@ -545,8 +583,53 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             model.direction = target.order >= model.page.order ? 1 : -1
             model.keyboardTriggered = viaKeyboard
             model.page = target
+            scheduleInactivePageRelease()
         }
         publishDemand()
+    }
+
+    private func scheduleInactivePageRelease(delay: TimeInterval = 0.32) {
+        pageReleaseWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.releaseInactivePages()
+            }
+        }
+        pageReleaseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func releaseInactivePages(miniaturized: Bool = false) {
+        pageReleaseWorkItem?.cancel()
+        pageReleaseWorkItem = nil
+        let active: DashboardPage? = miniaturized ? nil : model.page
+        if active != .dashboard {
+            telemetry.snapshot = nil
+        }
+        if active != .history {
+            historyModel?.snapshot = nil
+            HistoryTextMetrics.clearCache()
+        }
+        if active != .ports {
+            portsModel?.close()
+            portsModel = nil
+        }
+        let needsProcesses = active == .processes || (active == .dashboard && model.showProcesses)
+        if !needsProcesses {
+            processesModel?.close()
+            processesModel = nil
+            ProcessIconCache.shared.clear()
+        }
+        if active != .settings {
+            previewSamplesModel?.frame = ([:], [:])
+            previewSamplesModel?.previewAllAnimations = false
+            if !hasDirtySettings {
+                settingsDraft = nil
+                previewSamplesModel = nil
+            }
+            MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true)
+        }
+        malloc_zone_pressure_relief(nil, 0)
     }
 
     private func ensureWindow() -> DashboardWindow {
@@ -643,6 +726,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
 
     func windowDidMiniaturize(_ notification: Notification) {
         publishDemand()
+        releaseInactivePages(miniaturized: true)
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -668,6 +752,8 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         suppressFocusWorkItem?.cancel()
         suppressFocusWorkItem = nil
+        pageReleaseWorkItem?.cancel()
+        pageReleaseWorkItem = nil
         if isRecordingHotkey {
             isRecordingHotkey = false
             onRecordingHotkey?(false)

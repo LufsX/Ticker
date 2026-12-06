@@ -303,107 +303,8 @@ struct MenuBarPreviewCard: View {
         let totalWidth = width + CGFloat(config.leftPadding + config.rightPadding)
         SurfaceCard(padding: 10, cornerRadius: 10, highlighted: true) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 5) {
-                    SectionIconBadge(icon: "eye.fill", tint: .accentColor)
-                        .layoutPriority(2)
-                    Text(L("菜单栏预览"))
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(2)
-                    StatusPill(text: "\(Int(totalWidth.rounded())) pt", color: .secondary)
-                        .layoutPriority(2)
-                    if let previewState = previewRunnerState, !previewState.isEmpty {
-                        Button {
-                            withAnimation(PanelMotion.micro(reduced: reduced)) { draft.previewRunnerState = nil }
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "eye.fill")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                Text(previewState)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 8, weight: .bold))
-                            }
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Color.purple)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2.5)
-                            .background(CapsuleSurface(fill: Color.purple.opacity(0.14), stroke: Color.purple.opacity(0.35)))
-                        }
-                        .buttonStyle(.plain)
-                        .layoutPriority(1)
-                        .transition(PanelMotion.badge(reduced: reduced))
-                        .help(L("正在预览「%@」，点击退出", previewState))
-                    }
-                    Spacer(minLength: 2)
-                    if !config.thresholds.isEmpty {
-                        alertChip(title: L("警告"), icon: "exclamationmark.triangle.fill", tint: .orange, level: .warn, help: L("预览警告色"))
-                            .layoutPriority(2)
-                        alertChip(title: L("严重"), icon: "flame.fill", tint: .red, level: .crit, help: L("预览严重色"))
-                            .layoutPriority(2)
-                    }
-                    HStack(spacing: 2) {
-                        backdropButton(isDark: true, icon: "moon.fill", helpText: L("深色背景"))
-                        backdropButton(isDark: false, icon: "sun.max.fill", helpText: L("浅色背景"))
-                    }
-                    .padding(2)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .layoutPriority(2)
-                }
-                .animation(PanelMotion.standard(reduced: reduced), value: previewRunnerState)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        Spacer(minLength: 10)
-                        if width * displayScale <= 16384 {
-                            MenuBarPreviewDrawing(
-                                renderer: preview.renderer,
-                                segments: preview.segments,
-                                samples: samples,
-                                playback: preview.playback.map {
-                                    var playback = $0
-                                    playback.playsBadges = samples.previewAllAnimations
-                                    return playback
-                                },
-                                runnerRGB: preview.runnerRGB,
-                                dark: darkBackdrop
-                            )
-                                .frame(width: width, height: MenuBarRenderer.barHeight)
-                                .padding(.leading, CGFloat(config.leftPadding))
-                                .padding(.trailing, CGFloat(config.rightPadding))
-                                .frame(height: 24)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(darkBackdrop ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-                                )
-                        }
-                        HStack(spacing: 8) {
-                            Image(systemName: "wifi")
-                            Image(systemName: "battery.75percent")
-                            Text("12:30").monospacedDigit()
-                        }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(darkBackdrop ? Color.white.opacity(0.85) : Color.black.opacity(0.82))
-                        .padding(.trailing, 10)
-                    }
-                    .frame(minWidth: 374, minHeight: 28, alignment: .trailing)
-                }
-                .background {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(LinearGradient(colors: [Color(red: 0.89, green: 0.91, blue: 0.95), Color(red: 0.94, green: 0.95, blue: 0.97)], startPoint: .leading, endPoint: .trailing))
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(LinearGradient(colors: [Color(red: 0.13, green: 0.15, blue: 0.20), Color(red: 0.17, green: 0.19, blue: 0.24)], startPoint: .leading, endPoint: .trailing))
-                            .opacity(darkBackdrop ? 1 : 0)
-                    }
-                }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
-                )
-                .animation(PanelMotion.standard(reduced: reduced), value: darkBackdrop)
+                previewHeaderBar(totalWidth: totalWidth, previewRunnerState: previewRunnerState, hasThresholds: !config.thresholds.isEmpty)
+                previewBarStrip(config: config, preview: preview, width: width)
             }
         }
         .task(id: widthKey, priority: .utility) {
@@ -431,9 +332,117 @@ struct MenuBarPreviewCard: View {
     }
 
     @inline(never)
-    private func backdropButton(isDark: Bool, icon: String, helpText: String) -> some View {
+    private func previewHeaderBar(totalWidth: CGFloat, previewRunnerState: String?, hasThresholds: Bool) -> AnyView {
+        AnyView(HStack(spacing: 5) {
+            SectionIconBadge(icon: "eye.fill", tint: .accentColor)
+                .layoutPriority(2)
+            Text(L("菜单栏预览"))
+                .font(.system(size: 12.5, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
+            StatusPill(text: "\(Int(totalWidth.rounded())) pt", color: .secondary)
+                .layoutPriority(2)
+            if let previewState = previewRunnerState, !previewState.isEmpty {
+                Button {
+                    withAnimation(PanelMotion.micro(reduced: reduced)) { draft.previewRunnerState = nil }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "eye.fill")
+                            .font(.system(size: 8.5, weight: .semibold))
+                        Text(previewState)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8, weight: .bold))
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color.purple)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(CapsuleSurface(fill: Color.purple.opacity(0.14), stroke: Color.purple.opacity(0.35)))
+                }
+                .buttonStyle(.plain)
+                .layoutPriority(1)
+                .transition(PanelMotion.badge(reduced: reduced))
+                .help(L("正在预览「%@」，点击退出", previewState))
+            }
+            Spacer(minLength: 2)
+            if hasThresholds {
+                alertChip(title: L("警告"), icon: "exclamationmark.triangle.fill", tint: .orange, level: .warn, help: L("预览警告色"))
+                    .layoutPriority(2)
+                alertChip(title: L("严重"), icon: "flame.fill", tint: .red, level: .crit, help: L("预览严重色"))
+                    .layoutPriority(2)
+            }
+            HStack(spacing: 2) {
+                backdropButton(isDark: true, icon: "moon.fill", helpText: L("深色背景"))
+                backdropButton(isDark: false, icon: "sun.max.fill", helpText: L("浅色背景"))
+            }
+            .padding(2)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .layoutPriority(2)
+        }
+        .animation(PanelMotion.standard(reduced: reduced), value: previewRunnerState))
+    }
+
+    @inline(never)
+    private func previewBarStrip(config: Config.Menu, preview: MenuBarPreviewCache.Output, width: CGFloat) -> AnyView {
+        AnyView(ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                Spacer(minLength: 10)
+                if width * displayScale <= 16384 {
+                    MenuBarPreviewDrawing(
+                        renderer: preview.renderer,
+                        segments: preview.segments,
+                        samples: samples,
+                        playback: preview.playback.map {
+                            var playback = $0
+                            playback.playsBadges = samples.previewAllAnimations
+                            return playback
+                        },
+                        runnerRGB: preview.runnerRGB,
+                        dark: darkBackdrop
+                    )
+                    .frame(width: width, height: MenuBarRenderer.barHeight)
+                    .padding(.leading, CGFloat(config.leftPadding))
+                    .padding(.trailing, CGFloat(config.rightPadding))
+                    .frame(height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(darkBackdrop ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                    )
+                }
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi")
+                    Image(systemName: "battery.75percent")
+                    Text("12:30").monospacedDigit()
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(darkBackdrop ? Color.white.opacity(0.85) : Color.black.opacity(0.82))
+                .padding(.trailing, 10)
+            }
+            .frame(minWidth: 374, minHeight: 28, alignment: .trailing)
+        }
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(red: 0.89, green: 0.91, blue: 0.95), Color(red: 0.94, green: 0.95, blue: 0.97)], startPoint: .leading, endPoint: .trailing))
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(red: 0.13, green: 0.15, blue: 0.20), Color(red: 0.17, green: 0.19, blue: 0.24)], startPoint: .leading, endPoint: .trailing))
+                    .opacity(darkBackdrop ? 1 : 0)
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+        )
+        .animation(PanelMotion.standard(reduced: reduced), value: darkBackdrop))
+    }
+
+    @inline(never)
+    private func backdropButton(isDark: Bool, icon: String, helpText: String) -> AnyView {
         let active = darkBackdrop == isDark
-        return Button {
+        return AnyView(Button {
             withAnimation(PanelMotion.tactile(reduced: reduced)) { darkBackdrop = isDark }
         } label: {
             Image(systemName: icon)
@@ -451,13 +460,13 @@ struct MenuBarPreviewCard: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(helpText)
+        .help(helpText))
     }
 
     @inline(never)
-    private func alertChip(title: String, icon: String, tint: Color, level: PreviewAlertLevel, help: String) -> some View {
+    private func alertChip(title: String, icon: String, tint: Color, level: PreviewAlertLevel, help: String) -> AnyView {
         let active = alertLevel == level
-        return Button {
+        return AnyView(Button {
             withAnimation(PanelMotion.quick(reduced: reduced)) {
                 alertLevel = active ? .none : level
             }
@@ -480,6 +489,6 @@ struct MenuBarPreviewCard: View {
         }
         .buttonStyle(.plain)
         .animation(PanelMotion.quick(reduced: reduced), value: active)
-        .help(help)
+        .help(help))
     }
 }

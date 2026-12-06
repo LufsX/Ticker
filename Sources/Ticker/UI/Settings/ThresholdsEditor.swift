@@ -120,7 +120,7 @@ struct ThresholdsEditor: View {
     }
 
     @inline(never)
-    private func thresholdCard(metric: String, rule: Entry) -> some View {
+    private func thresholdCard(metric: String, rule: Entry) -> CardBox {
         let parsed = parsedRule(rule)
         let unit = ThresholdUnit.forMetric(metric)
         let expanded = expandedMetric == metric
@@ -131,81 +131,7 @@ struct ThresholdsEditor: View {
         let orderedStops = parsed.stops.sorted { parsed.direction == .above ? $0.value < $1.value : $0.value > $1.value }
         let outOfOrder = zip(parsed.stops, orderedStops).contains { $0.value != $1.value }
 
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 7) {
-                Toggle("", isOn: Binding(
-                    get: { parsed.enabled },
-                    set: { on in editRule(metric) { $0.enabled = on } }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-
-                Button {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        expandedMetric = expanded ? nil : metric
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(TickerMeta.metricColor(for: metric).opacity(parsed.enabled ? 1 : 0.4))
-                            .frame(width: 7, height: 7)
-                        VStack(alignment: .leading, spacing: 1.5) {
-                            HStack(spacing: 5) {
-                                Text(MetricFormat.label(metric).name)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(parsed.enabled ? .primary : .secondary)
-                                    .lineLimit(1)
-                                if parsed.mode == .smooth {
-                                    StatusPill(text: L("渐变"), color: .accentColor)
-                                }
-                            }
-                            Text(summary)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        Spacer(minLength: 4)
-                        ThresholdRampBar(baseHex: parsed.baseColor, stopColors: orderedStops.map(\.color), smooth: parsed.mode == .smooth, height: 6)
-                            .equatable()
-                            .frame(width: 54)
-                            .opacity(parsed.enabled ? 1 : 0.4)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(expanded ? Color.accentColor : (isHovered ? Color.secondary : Color(nsColor: .tertiaryLabelColor)))
-                            .rotationEffect(.degrees(expanded ? 90 : 0))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                EditorIconButton(systemName: "trash", help: L("移除此阈值规则"), destructive: true) {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        var edited = rules
-                        edited.removeValue(forKey: metric)
-                        write(edited)
-                        if expandedMetric == metric { expandedMetric = nil }
-                    }
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 8)
-            .onHover { over in
-                hoveredMetric = over ? metric : (hoveredMetric == metric ? nil : hoveredMetric)
-            }
-
-            expandableCardDrawer(isExpanded: expanded, radius: 9, padding: 10) {
-                thresholdDrawer(
-                    metric: metric,
-                    parsed: parsed,
-                    orderedStops: orderedStops,
-                    outOfOrder: outOfOrder,
-                    unit: unit
-                )
-            }
-        }
-        .cardSurface(
+        return CardBox(
             radius: 9,
             fill: expanded
                 ? Color(nsColor: .controlBackgroundColor).opacity(0.88)
@@ -213,8 +139,83 @@ struct ThresholdsEditor: View {
             stroke: expanded
                 ? Color.accentColor.opacity(0.38)
                 : Color.primary.opacity(isHovered ? 0.15 : 0.08)
-        )
-        .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
+        ) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 7) {
+                    Toggle("", isOn: Binding(
+                        get: { parsed.enabled },
+                        set: { on in editRule(metric) { $0.enabled = on } }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+
+                    Button {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            expandedMetric = expanded ? nil : metric
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(TickerMeta.metricColor(for: metric).opacity(parsed.enabled ? 1 : 0.4))
+                                .frame(width: 7, height: 7)
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                HStack(spacing: 5) {
+                                    Text(MetricFormat.label(metric).name)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(parsed.enabled ? .primary : .secondary)
+                                        .lineLimit(1)
+                                    if parsed.mode == .smooth {
+                                        StatusPill(text: L("渐变"), color: .accentColor)
+                                    }
+                                }
+                                Text(summary)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Spacer(minLength: 4)
+                            ThresholdRampBar(baseHex: parsed.baseColor, stopColors: orderedStops.map(\.color), smooth: parsed.mode == .smooth, height: 6)
+                                .equatable()
+                                .frame(width: 54)
+                                .opacity(parsed.enabled ? 1 : 0.4)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(expanded ? Color.accentColor : (isHovered ? Color.secondary : Color(nsColor: .tertiaryLabelColor)))
+                                .rotationEffect(.degrees(expanded ? 90 : 0))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    EditorIconButton(systemName: "trash", help: L("移除此阈值规则"), destructive: true) {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            var edited = rules
+                            edited.removeValue(forKey: metric)
+                            write(edited)
+                            if expandedMetric == metric { expandedMetric = nil }
+                        }
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 8)
+                .onHover { over in
+                    hoveredMetric = over ? metric : (hoveredMetric == metric ? nil : hoveredMetric)
+                }
+
+                expandableCardDrawer(isExpanded: expanded, radius: 9, padding: 10) {
+                    thresholdDrawer(
+                        metric: metric,
+                        parsed: parsed,
+                        orderedStops: orderedStops,
+                        outOfOrder: outOfOrder,
+                        unit: unit
+                    )
+                }
+            }
+            .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
+        }
     }
 
     @inline(never)
@@ -224,11 +225,11 @@ struct ThresholdsEditor: View {
         orderedStops: [(value: Double, color: String?)],
         outOfOrder: Bool,
         unit: ThresholdUnit
-    ) -> some View {
+    ) -> AnyView {
         let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 56
         let opSymbol = parsed.direction == .above ? "≥" : "≤"
 
-        return VStack(alignment: .leading, spacing: 9) {
+        return AnyView(VStack(alignment: .leading, spacing: 9) {
             ThresholdRampBar(baseHex: parsed.baseColor, stopColors: orderedStops.map(\.color), smooth: parsed.mode == .smooth, height: 8)
                 .equatable()
 
@@ -379,7 +380,7 @@ struct ThresholdsEditor: View {
                     }
                 }
             }
-        }
+        })
     }
 
     @inline(never)
@@ -390,9 +391,9 @@ struct ThresholdsEditor: View {
         opSymbol: String,
         unit: ThresholdUnit,
         canRemove: Bool
-    ) -> some View {
+    ) -> AnyView {
         let fallbackHex = Self.stopPalette[index % Self.stopPalette.count]
-        return HStack(spacing: 6) {
+        return AnyView(HStack(spacing: 6) {
             Text(opSymbol)
                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.secondary)
@@ -458,6 +459,6 @@ struct ThresholdsEditor: View {
                     }
                 }
             }
-        }
+        })
     }
 }

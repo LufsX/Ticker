@@ -9,7 +9,7 @@ struct WindowGlassBackground: NSViewRepresentable {
         let view = NSVisualEffectView()
         view.material = .popover
         view.blendingMode = .behindWindow
-        view.state = .active
+        view.state = .followsWindowActiveState
         return view
     }
 
@@ -164,14 +164,6 @@ struct VectorSparkline: NSViewRepresentable {
     var filled: Bool = true
 
     final class SparkView: NSView {
-        private let gridLayer = CAShapeLayer()
-        private let fillGrad = CAGradientLayer()
-        private let fillMask = CAShapeLayer()
-        private let strokeLayer = CAShapeLayer()
-        private let topLabel = CATextLayer()
-        private let midLabel = CATextLayer()
-        private let bottomLabel = CATextLayer()
-
         private typealias HoverLayers = (line: CAShapeLayer, dot: CALayer, pill: CALayer, text: CATextLayer)
         private var hoverLayers: HoverLayers?
         private var hoverIndex: Int?
@@ -181,6 +173,13 @@ struct VectorSparkline: NSViewRepresentable {
         private var lastSize: CGSize = .zero
         private var lastPoints: [MetricPoint] = []
         private var screenPoints: [CGPoint] = []
+        private var curveScratch = ChartCurve.Scratch()
+        private var cachedStrokePath: CGPath?
+        private var cachedAreaPath: CGPath?
+        private var cachedFillGradient: CGGradient?
+        private var topLabelText = ""
+        private var midLabelText = ""
+
         private var lastScale: Double = 1
         private var lastFixedMax: Double?
         private var lastMinCeiling: Double = 1
@@ -193,14 +192,20 @@ struct VectorSparkline: NSViewRepresentable {
         private var lastColor: NSColor = .systemBlue
         private var currentCeiling: Double = 100
         private var currentPlotW: CGFloat = 0
-        private var gridDirty = true
+
+        private static let axisFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
+        private static let axisParaStyle: NSParagraphStyle = {
+            let p = NSMutableParagraphStyle()
+            p.alignment = .right
+            return p
+        }()
+        private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
         private static let layerActions: [String: any CAAction] = {
             let null = NSNull()
             return [
                 "path": null, "bounds": null, "position": null, "frame": null,
-                "colors": null, "strokeColor": null, "fillColor": null,
-                "backgroundColor": null, "borderColor": null,
+                "strokeColor": null, "backgroundColor": null, "borderColor": null,
                 "string": null, "hidden": null, "foregroundColor": null
             ]
         }()
@@ -210,37 +215,7 @@ struct VectorSparkline: NSViewRepresentable {
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
             wantsLayer = true
-            guard let root = layer else { return }
-
-            gridLayer.fillColor = nil
-            gridLayer.lineWidth = 0.5
-            gridLayer.actions = Self.layerActions
-            root.addSublayer(gridLayer)
-
-            fillGrad.startPoint = CGPoint(x: 0.5, y: 0)
-            fillGrad.endPoint = CGPoint(x: 0.5, y: 1)
-            fillGrad.mask = fillMask
-            fillGrad.actions = Self.layerActions
-            fillMask.actions = Self.layerActions
-            root.addSublayer(fillGrad)
-
-            strokeLayer.fillColor = nil
-            strokeLayer.lineWidth = 1.5
-            strokeLayer.lineCap = .round
-            strokeLayer.lineJoin = .round
-            strokeLayer.actions = Self.layerActions
-            root.addSublayer(strokeLayer)
-
-            let font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
-            let scale = NSScreen.main?.backingScaleFactor ?? 2
-            for label in [topLabel, midLabel, bottomLabel] {
-                label.font = font
-                label.fontSize = 9.5
-                label.alignmentMode = .right
-                label.contentsScale = scale
-                label.actions = Self.layerActions
-                root.addSublayer(label)
-            }
+            layerContentsRedrawPolicy = .onSetNeedsDisplay
         }
 
         private func makeHoverLayers(in root: CALayer) -> HoverLayers {
@@ -252,6 +227,7 @@ struct VectorSparkline: NSViewRepresentable {
             hoverLine.lineWidth = 0.75
             hoverLine.lineDashPattern = [2, 2]
             hoverLine.isHidden = true
+            hoverLine.zPosition = 8
             hoverLine.actions = Self.layerActions
             root.addSublayer(hoverLine)
 
@@ -259,6 +235,7 @@ struct VectorSparkline: NSViewRepresentable {
             hoverDot.cornerRadius = 3
             hoverDot.borderWidth = 1.25
             hoverDot.isHidden = true
+            hoverDot.zPosition = 9
             hoverDot.actions = Self.layerActions
             root.addSublayer(hoverDot)
 
@@ -271,13 +248,13 @@ struct VectorSparkline: NSViewRepresentable {
             hoverText.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
             hoverText.fontSize = 9.5
             hoverText.alignmentMode = .center
-            hoverText.contentsScale = topLabel.contentsScale
+            hoverText.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
             hoverText.actions = Self.layerActions
             hoverPill.addSublayer(hoverText)
             root.addSublayer(hoverPill)
             let layers = (hoverLine, hoverDot, hoverPill, hoverText)
             hoverLayers = layers
-            applyColors()
+            applyHoverColors()
             return layers
         }
 
@@ -315,19 +292,25 @@ struct VectorSparkline: NSViewRepresentable {
 
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
-            applyColors()
+            cachedFillGradient = nil
+            applyHoverColors()
+            needsDisplay = true
         }
 
         override func layout() {
             super.layout()
-            let s = window?.backingScaleFactor ?? 2
-            if topLabel.contentsScale != s {
-                topLabel.contentsScale = s
-                midLabel.contentsScale = s
-                bottomLabel.contentsScale = s
-                hoverLayers?.text.contentsScale = s
+            if let s = window?.backingScaleFactor, let hoverLayers, hoverLayers.text.contentsScale != s {
+                hoverLayers.text.contentsScale = s
             }
-            if bounds.size != lastSize { redraw() }
+            if bounds.size != lastSize {
+                rebuildPaths()
+                needsDisplay = true
+            }
+        }
+
+        @inline(__always)
+        private static func sameSeries(_ lhs: [MetricPoint], _ rhs: [MetricPoint]) -> Bool {
+            lhs.count == rhs.count && lhs.last == rhs.last && lhs.first == rhs.first
         }
 
         func update(_ chart: VectorSparkline) {
@@ -336,55 +319,44 @@ struct VectorSparkline: NSViewRepresentable {
             let gridChanged = lastShowMid != chart.showMidAxis || lastShowBottom != chart.showBottomAxis
                 || lastAxisWidth != chart.axisWidth || lastAxisUnit != chart.axisUnit
             let hoverUnit = chart.hoverUnit.isEmpty ? chart.axisUnit : chart.hoverUnit
+            let seriesChanged = !Self.sameSeries(lastPoints, chart.points)
             let curveChanged = gridChanged || lastScale != chart.valueScale || lastFixedMax != chart.fixedMax
                 || lastMinCeiling != chart.minCeiling || lastFilled != chart.filled
-                || lastHoverUnit != hoverUnit || lastPoints != chart.points
+                || lastHoverUnit != hoverUnit || seriesChanged
             if colorChanged {
                 lastColor = color
                 lastFilled = chart.filled
-                applyColors()
+                cachedFillGradient = nil
+                applyHoverColors()
             }
-            guard curveChanged else { return }
+            guard curveChanged || colorChanged else { return }
 
-            lastPoints = chart.points
-            lastScale = chart.valueScale
-            lastFixedMax = chart.fixedMax
-            lastMinCeiling = chart.minCeiling
-            lastShowMid = chart.showMidAxis
-            lastShowBottom = chart.showBottomAxis
-            lastAxisWidth = chart.axisWidth
-            lastAxisUnit = chart.axisUnit
-            lastHoverUnit = hoverUnit
-            gridDirty = gridDirty || gridChanged
-            redraw()
+            if curveChanged {
+                lastPoints = chart.points
+                lastScale = chart.valueScale
+                lastFixedMax = chart.fixedMax
+                lastMinCeiling = chart.minCeiling
+                lastShowMid = chart.showMidAxis
+                lastShowBottom = chart.showBottomAxis
+                lastAxisWidth = chart.axisWidth
+                lastAxisUnit = chart.axisUnit
+                lastHoverUnit = hoverUnit
+                rebuildPaths()
+            }
+            needsDisplay = true
         }
 
-        private func applyColors() {
+        private func applyHoverColors() {
+            guard let hoverLayers else { return }
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                gridLayer.strokeColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
-                strokeLayer.strokeColor = lastColor.cgColor
-                fillGrad.isHidden = !lastFilled
-                if lastFilled {
-                    fillGrad.colors = [
-                        lastColor.withAlphaComponent(0.16).cgColor,
-                        lastColor.withAlphaComponent(0.01).cgColor
-                    ]
-                }
-                let axisColor = NSColor.secondaryLabelColor.withAlphaComponent(0.75).cgColor
-                topLabel.foregroundColor = axisColor
-                midLabel.foregroundColor = axisColor
-                bottomLabel.foregroundColor = axisColor
-
-                if let hoverLayers {
-                    hoverLayers.line.strokeColor = lastColor.withAlphaComponent(0.45).cgColor
-                    hoverLayers.dot.backgroundColor = lastColor.cgColor
-                    hoverLayers.dot.borderColor = NSColor.windowBackgroundColor.cgColor
-                    hoverLayers.pill.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.92).cgColor
-                    hoverLayers.pill.borderColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
-                    hoverLayers.text.foregroundColor = NSColor.labelColor.cgColor
-                }
+                hoverLayers.line.strokeColor = lastColor.withAlphaComponent(0.45).cgColor
+                hoverLayers.dot.backgroundColor = lastColor.cgColor
+                hoverLayers.dot.borderColor = NSColor.windowBackgroundColor.cgColor
+                hoverLayers.pill.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.92).cgColor
+                hoverLayers.pill.borderColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
+                hoverLayers.text.foregroundColor = NSColor.labelColor.cgColor
                 CATransaction.commit()
             }
         }
@@ -400,6 +372,20 @@ struct VectorSparkline: NSViewRepresentable {
             CATransaction.commit()
         }
 
+        private func nearestPointIndex(to targetT: Double) -> Int {
+            var lo = 0, hi = lastPoints.count
+            while lo < hi {
+                let mid = (lo + hi) >> 1
+                if lastPoints[mid].timestamp < targetT { lo = mid + 1 }
+                else { hi = mid }
+            }
+            if lo <= 0 { return 0 }
+            if lo >= lastPoints.count { return lastPoints.count - 1 }
+            let dPrev = abs(lastPoints[lo - 1].timestamp - targetT)
+            let dCurr = abs(lastPoints[lo].timestamp - targetT)
+            return dPrev <= dCurr ? (lo - 1) : lo
+        }
+
         private func updateHoverOverlay() {
             guard let hx = hoverX, currentPlotW > 10, hx >= -2, hx <= currentPlotW + 2,
                   lastPoints.count >= 2,
@@ -412,15 +398,7 @@ struct VectorSparkline: NSViewRepresentable {
             let clampedX = min(max(hx, 0), currentPlotW)
             let targetT = firstT + Double(clampedX / currentPlotW) * span
 
-            var best = 0
-            var bestDist = abs(lastPoints[0].timestamp - targetT)
-            for i in lastPoints.indices.dropFirst() {
-                let distance = abs(lastPoints[i].timestamp - targetT)
-                if distance < bestDist {
-                    best = i
-                    bestDist = distance
-                }
-            }
+            let best = nearestPointIndex(to: targetT)
             guard hoverIndex != best, let root = layer else { return }
             hoverIndex = best
             let (hoverLine, hoverDot, hoverPill, hoverText) = hoverLayers ?? makeHoverLayers(in: root)
@@ -464,13 +442,14 @@ struct VectorSparkline: NSViewRepresentable {
             CATransaction.commit()
         }
 
-        private func redraw() {
+        private func rebuildPaths() {
             let w = bounds.width
             let h = bounds.height
-            gridDirty = gridDirty || bounds.size != lastSize
             lastSize = bounds.size
             guard w > lastAxisWidth + 10, h > 8 else {
                 currentPlotW = 0
+                cachedStrokePath = nil
+                cachedAreaPath = nil
                 hideHoverOverlay()
                 return
             }
@@ -482,47 +461,23 @@ struct VectorSparkline: NSViewRepresentable {
             let plotH = max(4, h - padTop - padBottom)
             let baseline = h - padBottom
 
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-
-            if gridDirty {
-                gridLayer.frame = bounds
-                fillGrad.frame = bounds
-                fillMask.frame = bounds
-                strokeLayer.frame = bounds
-
-                let grid = CGMutablePath()
-                grid.move(to: CGPoint(x: 0, y: padTop))
-                grid.addLine(to: CGPoint(x: plotW, y: padTop))
-                if lastShowMid {
-                    let midY = padTop + plotH * 0.5
-                    grid.move(to: CGPoint(x: 0, y: midY))
-                    grid.addLine(to: CGPoint(x: plotW, y: midY))
-                }
-                grid.move(to: CGPoint(x: 0, y: baseline))
-                grid.addLine(to: CGPoint(x: plotW, y: baseline))
-                gridLayer.path = grid
-
-                let axisX = plotW + 4
-                topLabel.frame = CGRect(x: axisX, y: max(0, padTop - 6), width: lastAxisWidth, height: 12)
-                midLabel.frame = CGRect(x: axisX, y: padTop + plotH * 0.5 - 6, width: lastAxisWidth, height: 12)
-                midLabel.isHidden = !lastShowMid
-                bottomLabel.frame = CGRect(x: axisX, y: max(0, baseline - 7), width: lastAxisWidth, height: 12)
-                bottomLabel.string = "0"
-                bottomLabel.isHidden = !lastShowBottom
-            }
-
             let scale = lastScale
-            let ceiling = lastFixedMax ?? niceChartCeiling(
-                lastPoints.lazy.map { $0.value * scale }.max() ?? 0,
-                minimum: lastMinCeiling
-            )
-            if gridDirty || ceiling != currentCeiling {
-                topLabel.string = formatAxisTick(ceiling, unit: lastAxisUnit)
-                if lastShowMid { midLabel.string = formatAxisTick(ceiling * 0.5, unit: "") }
-                currentCeiling = ceiling
+            var maxScaled = 0.0
+            if lastFixedMax == nil {
+                for p in lastPoints {
+                    let v = p.value * scale
+                    if v > maxScaled { maxScaled = v }
+                }
             }
-            gridDirty = false
+            let ceiling = lastFixedMax ?? niceChartCeiling(maxScaled, minimum: lastMinCeiling)
+            if ceiling != currentCeiling || topLabelText.isEmpty {
+                topLabelText = formatAxisTick(ceiling, unit: lastAxisUnit)
+                midLabelText = lastShowMid ? formatAxisTick(ceiling * 0.5, unit: "") : ""
+                currentCeiling = ceiling
+            } else {
+                topLabelText = formatAxisTick(ceiling, unit: lastAxisUnit)
+                midLabelText = lastShowMid ? formatAxisTick(ceiling * 0.5, unit: "") : ""
+            }
 
             screenPoints.removeAll(keepingCapacity: true)
             if lastPoints.count >= 2, let firstT = lastPoints.first?.timestamp, let lastT = lastPoints.last?.timestamp {
@@ -535,17 +490,90 @@ struct VectorSparkline: NSViewRepresentable {
                     let y = baseline - CGFloat(frac) * plotH
                     screenPoints.append(CGPoint(x: x, y: y))
                 }
-                let paths = ChartCurve.makeCGPaths(screenPoints, baseline: baseline, filled: lastFilled)
-                strokeLayer.path = paths.stroke
-                fillMask.path = paths.area
+                let paths = ChartCurve.makeCGPaths(screenPoints, baseline: baseline, filled: lastFilled, scratch: &curveScratch)
+                cachedStrokePath = paths.stroke
+                cachedAreaPath = paths.area
             } else {
-                strokeLayer.path = nil
-                fillMask.path = nil
+                cachedStrokePath = nil
+                cachedAreaPath = nil
             }
 
-            CATransaction.commit()
             hoverIndex = nil
             if hoverX != nil { updateHoverOverlay() }
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            let w = bounds.width
+            let h = bounds.height
+            guard w > lastAxisWidth + 10, h > 8, let ctx = NSGraphicsContext.current?.cgContext else { return }
+
+            let plotW = w - lastAxisWidth - 6
+            let padTop: CGFloat = 5
+            let padBottom: CGFloat = 4
+            let plotH = max(4, h - padTop - padBottom)
+            let baseline = h - padBottom
+
+            // 1. Horizontal grid lines
+            ctx.saveGState()
+            ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.08).cgColor)
+            ctx.setLineWidth(0.5)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: 0, y: padTop))
+            ctx.addLine(to: CGPoint(x: plotW, y: padTop))
+            if lastShowMid {
+                let midY = padTop + plotH * 0.5
+                ctx.move(to: CGPoint(x: 0, y: midY))
+                ctx.addLine(to: CGPoint(x: plotW, y: midY))
+            }
+            ctx.move(to: CGPoint(x: 0, y: baseline))
+            ctx.addLine(to: CGPoint(x: plotW, y: baseline))
+            ctx.strokePath()
+            ctx.restoreGState()
+
+            // 2. Area fill gradient (direct CGContext clip, zero offscreen mask layers)
+            if lastFilled, let area = cachedAreaPath {
+                if cachedFillGradient == nil {
+                    let topCG = lastColor.withAlphaComponent(0.16).cgColor
+                    let botCG = lastColor.withAlphaComponent(0.01).cgColor
+                    cachedFillGradient = CGGradient(colorsSpace: Self.srgbSpace, colors: [topCG, botCG] as CFArray, locations: [0, 1])
+                }
+                if let grad = cachedFillGradient {
+                    ctx.saveGState()
+                    ctx.addPath(area)
+                    ctx.clip()
+                    ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: padTop), end: CGPoint(x: 0, y: baseline), options: [])
+                    ctx.restoreGState()
+                }
+            }
+
+            // 3. Curve stroke
+            if let stroke = cachedStrokePath {
+                ctx.saveGState()
+                ctx.addPath(stroke)
+                ctx.setStrokeColor(lastColor.cgColor)
+                ctx.setLineWidth(1.5)
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+
+            // 4. Right-aligned axis labels
+            let axisX = plotW + 4
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: Self.axisFont,
+                .foregroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.75),
+                .paragraphStyle: Self.axisParaStyle
+            ]
+            if !topLabelText.isEmpty {
+                (topLabelText as NSString).draw(in: NSRect(x: axisX, y: max(0, padTop - 6), width: lastAxisWidth, height: 12), withAttributes: attrs)
+            }
+            if lastShowMid && !midLabelText.isEmpty {
+                (midLabelText as NSString).draw(in: NSRect(x: axisX, y: padTop + plotH * 0.5 - 6, width: lastAxisWidth, height: 12), withAttributes: attrs)
+            }
+            if lastShowBottom {
+                ("0" as NSString).draw(in: NSRect(x: axisX, y: max(0, baseline - 7), width: lastAxisWidth, height: 12), withAttributes: attrs)
+            }
         }
     }
 
@@ -755,13 +783,11 @@ struct ProcessorClusterRow: View {
                                 .frame(height: 26, alignment: .leading)
                         }
                     }
-                    .contentTransition(.numericText())
 
                     Text(showFrequency ? pctStr : fullFreqStr)
                         .font(.system(size: 11.5, weight: .regular).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .contentTransition(.numericText())
 
                     if !corePercents.isEmpty {
                         MicroCoreBarsView(percents: corePercents, tint: accent)
@@ -1112,10 +1138,12 @@ struct DashboardBottomModules: View {
 
             DashboardCompactModule(
                 title: L("网络"),
-                value: Text("↓ \(MetricFormat.display("net.down", down))")
-                    .font(.system(size: 12.5, weight: .medium).monospacedDigit()),
-                detail: Text("↑ \(MetricFormat.display("net.up", up))")
-                    .font(.system(size: 12, weight: .regular).monospacedDigit()),
+                value: "↓ \(MetricFormat.display("net.down", down))",
+                valueSize: 12.5,
+                valueWeight: .medium,
+                detail: "↑ \(MetricFormat.display("net.up", up))",
+                detailSize: 12,
+                detailMonospaced: true,
                 onHoverChange: { hoverState.set(.network, hovering: $0) },
                 onTap: { onInspect("net.down") }
             )
@@ -1125,10 +1153,12 @@ struct DashboardBottomModules: View {
 
             DashboardCompactModule(
                 title: L("磁盘"),
-                value: Text("\(L("读")) \(MetricFormat.display("disk.read", read))")
-                    .font(.system(size: 12.5, weight: .medium).monospacedDigit()),
-                detail: Text("\(L("写")) \(MetricFormat.display("disk.write", write))")
-                    .font(.system(size: 12, weight: .regular).monospacedDigit()),
+                value: "\(L("读")) \(MetricFormat.display("disk.read", read))",
+                valueSize: 12.5,
+                valueWeight: .medium,
+                detail: "\(L("写")) \(MetricFormat.display("disk.write", write))",
+                detailSize: 12,
+                detailMonospaced: true,
                 onHoverChange: { hoverState.set(.disk, hovering: $0) },
                 onTap: { onInspect("disk.read") }
             )
@@ -1138,9 +1168,12 @@ struct DashboardBottomModules: View {
 
             DashboardCompactModule(
                 title: L("存储"),
-                value: Text(free.map { MetricFormat.display("disk.free", $0) } ?? "—")
-                    .font(.system(size: 15, weight: .semibold).monospacedDigit()),
-                detail: Text(L("可用空间")).font(.system(size: 11)),
+                value: free.map { MetricFormat.display("disk.free", $0) } ?? "—",
+                valueSize: 15,
+                valueWeight: .semibold,
+                detail: L("可用空间"),
+                detailSize: 11,
+                detailMonospaced: false,
                 onHoverChange: { hoverState.set(.storage, hovering: $0) },
                 onTap: { onInspect("disk.free") }
             )
@@ -1151,10 +1184,12 @@ struct DashboardBottomModules: View {
             if let battPct {
                 DashboardCompactModule(
                     title: L("电池"),
-                    value: Text("\(Int(battPct.rounded()))%")
-                        .font(.system(size: 15, weight: .semibold).monospacedDigit()),
-                    detail: Text(battHealth.map { "\(L("健康度")) \(Int($0.rounded()))%" } ?? "—")
-                        .font(.system(size: 11).monospacedDigit()),
+                    value: "\(Int(battPct.rounded()))%",
+                    valueSize: 15,
+                    valueWeight: .semibold,
+                    detail: battHealth.map { "\(L("健康度")) \(Int($0.rounded()))%" } ?? "—",
+                    detailSize: 11,
+                    detailMonospaced: true,
                     onHoverChange: { hoverState.set(.battery, hovering: $0) },
                     onTap: { onInspect("battery.pct") }
                 )
@@ -1162,9 +1197,12 @@ struct DashboardBottomModules: View {
             } else {
                 DashboardCompactModule(
                     title: L("运行时间"),
-                    value: Text(L10n.duration(OverviewExtras.systemUptimeSeconds()))
-                        .font(.system(size: 14, weight: .semibold).monospacedDigit()),
-                    detail: Text(L("已运行")).font(.system(size: 11)),
+                    value: L10n.duration(OverviewExtras.systemUptimeSeconds()),
+                    valueSize: 14,
+                    valueWeight: .semibold,
+                    detail: L("已运行"),
+                    detailSize: 11,
+                    detailMonospaced: false,
                     onHoverChange: { hoverState.set(.cpu, hovering: $0) },
                     onTap: { onInspect("cpu.usage") }
                 )
@@ -1210,8 +1248,12 @@ private struct DashboardThermalCell: View {
 
 private struct DashboardCompactModule: View {
     let title: String
-    let value: Text
-    let detail: Text
+    let value: String
+    let valueSize: CGFloat
+    let valueWeight: Font.Weight
+    let detail: String
+    let detailSize: CGFloat
+    let detailMonospaced: Bool
     let onHoverChange: (Bool) -> Void
     let onTap: () -> Void
 
@@ -1225,8 +1267,14 @@ private struct DashboardCompactModule: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary)
                 VStack(alignment: .leading, spacing: 3) {
-                    value.foregroundStyle(.primary).lineLimit(1)
-                    detail.foregroundStyle(.secondary).lineLimit(1)
+                    Text(value)
+                        .font(.system(size: valueSize, weight: valueWeight).monospacedDigit())
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(detail)
+                        .font(detailMonospaced ? .system(size: detailSize).monospacedDigit() : .system(size: detailSize))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1247,40 +1295,19 @@ private struct DashboardCompactModule: View {
     }
 }
 
-// MARK: - Floating Hover Detail Inspector Pill (Zero Layout Shift, Never Sinks Content)
+// MARK: - Floating Hover Detail Inspector Pill (Zero Layout Shift, Zero Idle Telemetry Subscription)
 
 struct DashboardFloatingInspectorPill: View {
     @ObservedObject var hover: DashboardHoverState
-    @ObservedObject var telemetry: DashboardTelemetry
+    let telemetry: DashboardTelemetry
     let scheme: ColorScheme
 
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        let target = hover.target
-        let line = target.flatMap { detailText(for: $0) }
-
         Group {
-            if let line {
-                Text(line)
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.primary.opacity(0.92))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(
-                        CapsuleSurface(
-                            fill: scheme == .dark
-                                ? Color(white: 0.16).opacity(0.92)
-                                : Color.white.opacity(0.92),
-                            stroke: Color.primary.opacity(scheme == .dark ? 0.16 : 0.12),
-                            lineWidth: 0.6
-                        )
-                    )
-                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.34 : 0.10), radius: 10, x: 0, y: 4)
-                    .padding(.horizontal, 22)
-                    .padding(.bottom, 10)
+            if let target = hover.target {
+                ActiveInspectorPillBody(target: target, telemetry: telemetry, scheme: scheme)
                     .transition(
                         reduced
                             ? .opacity
@@ -1288,67 +1315,90 @@ struct DashboardFloatingInspectorPill: View {
                     )
             }
         }
-        .animation(PanelMotion.micro(reduced: reduced), value: line != nil)
+        .animation(PanelMotion.micro(reduced: reduced), value: hover.target != nil)
         .allowsHitTesting(false)
     }
+}
 
-    private func detailText(for target: DashboardHoverTarget) -> String? {
+private struct ActiveInspectorPillBody: View {
+    let target: DashboardHoverTarget
+    @ObservedObject var telemetry: DashboardTelemetry
+    let scheme: ColorScheme
+
+    var body: some View {
+        if let line = Self.detailText(for: target, telemetry: telemetry), !line.isEmpty {
+            Text(line)
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(.primary.opacity(0.92))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(
+                    CapsuleSurface(
+                        fill: scheme == .dark
+                            ? Color(white: 0.16).opacity(0.92)
+                            : Color.white.opacity(0.92),
+                        stroke: Color.primary.opacity(scheme == .dark ? 0.16 : 0.12),
+                        lineWidth: 0.6
+                    )
+                )
+                .shadow(color: Color.black.opacity(scheme == .dark ? 0.34 : 0.10), radius: 10, x: 0, y: 4)
+                .padding(.horizontal, 22)
+                .padding(.bottom, 10)
+        }
+    }
+
+    @inline(never)
+    private static func detailText(for target: DashboardHoverTarget, telemetry: DashboardTelemetry) -> String? {
         guard let vals = telemetry.snapshot?.values else { return nil }
+        func coreSummary(_ prefix: String, _ keys: ArraySlice<String>) -> String {
+            keys.enumerated().map { "\(prefix)\($0.offset) \(Int((vals[$0.element] ?? 0).rounded()))%" }.joined(separator: "  ")
+        }
+        func addMetric(_ parts: inout [String], _ title: String, _ key: String) {
+            if let v = vals[key] { parts.append("\(title) \(MetricFormat.display(key, v))") }
+        }
+        func addTemp(_ parts: inout [String], _ title: String, _ key: String) {
+            if let v = vals[key] { parts.append(String(format: "%@ %.1f°C", title, v)) }
+        }
+
+        var parts: [String] = []
         switch target {
-        case .perfCores:
-            let cores = telemetry.perfCoreKeys.enumerated().map { idx, k in
-                "P\(idx) \(Int((vals[k] ?? 0).rounded()))%"
-            }.joined(separator: "  ")
-            var parts: [String] = []
-            if !cores.isEmpty { parts.append("\(L("性能核"))：\(cores)") }
+        case .perfCores, .effCores:
+            let isPerf = target == .perfCores
+            let keys = isPerf ? telemetry.perfCoreKeys[...] : telemetry.effCoreKeys[...]
+            let cores = coreSummary(isPerf ? "P" : "E", keys)
+            if !cores.isEmpty { parts.append("\(isPerf ? L("性能核") : L("能效核"))：\(cores)") }
             if let u = vals["cpu.user"], let s = vals["cpu.system"] {
                 parts.append("\(L("用户")) \(Int(u.rounded()))% · \(L("系统")) \(Int(s.rounded()))%")
             }
-            if let l1 = vals["cpu.load1"], let l5 = vals["cpu.load5"], let l15 = vals["cpu.load15"] {
+            if isPerf, let l1 = vals["cpu.load1"], let l5 = vals["cpu.load5"], let l15 = vals["cpu.load15"] {
                 parts.append(String(format: "Load %.2f / %.2f / %.2f", l1, l5, l15))
             }
             return parts.joined(separator: "   |   ")
 
-        case .effCores:
-            let cores = telemetry.effCoreKeys.enumerated().map { idx, k in
-                "E\(idx) \(Int((vals[k] ?? 0).rounded()))%"
-            }.joined(separator: "  ")
-            var parts: [String] = []
-            if !cores.isEmpty { parts.append("\(L("能效核"))：\(cores)") }
-            if let u = vals["cpu.user"], let s = vals["cpu.system"] {
-                parts.append("\(L("用户")) \(Int(u.rounded()))% · \(L("系统")) \(Int(s.rounded()))%")
-            }
-            return parts.joined(separator: "   |   ")
-
         case .cpu:
-            let cores = telemetry.coreKeys.prefix(8).enumerated().map { idx, k in
-                "C\(idx) \(Int((vals[k] ?? 0).rounded()))%"
-            }.joined(separator: "  ")
+            let cores = coreSummary("C", telemetry.coreKeys.prefix(8))
             return cores.isEmpty ? nil : "CPU：\(cores)"
 
         case .gpu:
-            var parts: [String] = []
             if let u = vals["gpu.usage"] { parts.append(String(format: "GPU %.1f%%", u)) }
             if let f = vals["gpu.freq"] { parts.append(MetricFormat.display("gpu.freq", f)) }
             if let w = vals["gpu.power"] { parts.append(String(format: "%.2f W", w / 1000)) }
             if let t = vals["temp.gpu"] { parts.append(String(format: "%.1f°C", t)) }
-            return parts.joined(separator: "  ·  ")
 
         case .memory:
-            var parts: [String] = []
             if let phys = vals["mem.physicalUsed"] { parts.append("\(L("物理已用")) \(MetricFormat.display("mem.used", phys))") }
-            if let app = vals["mem.app"] { parts.append("\(L("应用")) \(MetricFormat.display("mem.app", app))") }
-            if let wired = vals["mem.wired"] { parts.append("\(L("固定")) \(MetricFormat.display("mem.wired", wired))") }
-            if let comp = vals["mem.compressed"] { parts.append("\(L("压缩")) \(MetricFormat.display("mem.compressed", comp))") }
+            addMetric(&parts, L("应用"), "mem.app")
+            addMetric(&parts, L("固定"), "mem.wired")
+            addMetric(&parts, L("压缩"), "mem.compressed")
             if let su = vals["swap.used"], let st = vals["swap.total"], st > 0 {
                 parts.append("Swap \(MetricFormat.display("swap.used", su)) / \(MetricFormat.display("swap.total", st))")
             }
-            return parts.joined(separator: "  ·  ")
 
         case .systemPower:
-            var parts: [String] = []
-            if let load = vals["battery.systemLoad"] { parts.append("\(L("整机功耗")) \(String(format: "%.2f W", load))") }
-            if let bw = vals["battery.watt"] { parts.append("\(L("电池功率")) \(MetricFormat.display("battery.watt", bw))") }
+            if let load = vals["battery.systemLoad"] { parts.append(String(format: "%@ %.2f W", L("整机功耗"), load)) }
+            addMetric(&parts, L("电池功率"), "battery.watt")
             if let inp = vals["battery.inputPower"] {
                 if let v = vals["battery.inputVoltage"], let a = vals["battery.inputCurrent"] {
                     parts.append(String(format: "%@ %.2f W (%.1fV × %.2fA)", L("输入"), inp, v, a))
@@ -1356,7 +1406,6 @@ struct DashboardFloatingInspectorPill: View {
                     parts.append(String(format: "%@ %.2f W", L("输入"), inp))
                 }
             }
-            return parts.joined(separator: "  ·  ")
 
         case .computePower, .cpuPower, .gpuPower, .anePower:
             let cw = (vals["cpu.power"] ?? 0) / 1000
@@ -1366,44 +1415,35 @@ struct DashboardFloatingInspectorPill: View {
             return String(format: "%@ %.2f W   |   CPU %.2f W  ·  GPU %.2f W  ·  ANE %.2f W", L("计算功耗"), tot, cw, gw, aw)
 
         case .thermal:
-            var parts: [String] = []
-            if let c = vals["temp.cpu"] { parts.append(String(format: "CPU %.1f°C", c)) }
-            if let g = vals["temp.gpu"] { parts.append(String(format: "GPU %.1f°C", g)) }
-            if let s = vals["temp.soc"] { parts.append(String(format: "SoC %.1f°C", s)) }
-            if let a = vals["temp.ane"] { parts.append(String(format: "ANE %.1f°C", a)) }
-            if let b = vals["battery.temp"] { parts.append(String(format: "%@ %.1f°C", L("电池"), b)) }
+            addTemp(&parts, "CPU", "temp.cpu")
+            addTemp(&parts, "GPU", "temp.gpu")
+            addTemp(&parts, "SoC", "temp.soc")
+            addTemp(&parts, "ANE", "temp.ane")
+            addTemp(&parts, L("电池"), "battery.temp")
             if let rpm = vals["fan.rpm"] {
-                let target = vals["fan.target"].map { " / \(L("目标")) \(Int($0.rounded()))" } ?? ""
-                parts.append("\(L("风扇")) \(Int(rpm.rounded()))\(target) RPM")
+                let targetStr = vals["fan.target"].map { " / \(L("目标")) \(Int($0.rounded()))" } ?? ""
+                parts.append("\(L("风扇")) \(Int(rpm.rounded()))\(targetStr) RPM")
             }
-            return parts.joined(separator: "  ·  ")
 
         case .network:
-            var parts: [String] = []
             if let d = vals["net.down"] { parts.append("↓ \(MetricFormat.display("net.down", d))") }
             if let u = vals["net.up"] { parts.append("↑ \(MetricFormat.display("net.up", u))") }
-            if let sd = vals["net.sessionDown"] { parts.append("\(L("累计下行")) \(MetricFormat.display("net.sessionDown", sd))") }
-            if let su = vals["net.sessionUp"] { parts.append("\(L("累计上行")) \(MetricFormat.display("net.sessionUp", su))") }
-            return parts.joined(separator: "  ·  ")
+            addMetric(&parts, L("累计下行"), "net.sessionDown")
+            addMetric(&parts, L("累计上行"), "net.sessionUp")
 
         case .disk:
-            var parts: [String] = []
-            if let r = vals["disk.read"] { parts.append("\(L("读")) \(MetricFormat.display("disk.read", r))") }
-            if let w = vals["disk.write"] { parts.append("\(L("写")) \(MetricFormat.display("disk.write", w))") }
-            if let io = vals["disk.io"] { parts.append("\(L("总吞吐")) \(MetricFormat.display("disk.io", io))") }
-            return parts.joined(separator: "  ·  ")
+            addMetric(&parts, L("读"), "disk.read")
+            addMetric(&parts, L("写"), "disk.write")
+            addMetric(&parts, L("总吞吐"), "disk.io")
 
         case .storage:
-            var parts: [String] = []
-            if let f = vals["disk.free"] { parts.append("\(L("可用空间")) \(MetricFormat.display("disk.free", f))") }
-            if let pf = vals["disk.physicalFree"] { parts.append("\(L("直接剩余")) \(MetricFormat.display("disk.physicalFree", pf))") }
+            addMetric(&parts, L("可用空间"), "disk.free")
+            addMetric(&parts, L("直接剩余"), "disk.physicalFree")
             if let p = vals["disk.purgeable"], p > 1_000_000 { parts.append("\(L("可释放")) \(MetricFormat.display("disk.purgeable", p))") }
-            if let t = vals["disk.total"] { parts.append("\(L("总容量")) \(MetricFormat.display("disk.total", t))") }
-            return parts.joined(separator: "  ·  ")
+            addMetric(&parts, L("总容量"), "disk.total")
 
         case .battery:
-            var parts: [String] = []
-            if let w = vals["battery.watt"] { parts.append("\(L("电池功率")) \(MetricFormat.display("battery.watt", w))") }
+            addMetric(&parts, L("电池功率"), "battery.watt")
             if let inp = vals["battery.inputPower"], (vals["battery.state"] ?? 0) > 0 {
                 if let v = vals["battery.inputVoltage"], let a = vals["battery.inputCurrent"] {
                     parts.append(String(format: "%@ %.1fW (%.1fV×%.2fA)", L("输入"), inp, v, a))
@@ -1417,8 +1457,8 @@ struct DashboardFloatingInspectorPill: View {
             }
             if let cyc = vals["battery.cycles"] { parts.append("\(L("循环")) \(Int(cyc.rounded())) \(L("次"))") }
             if let bt = vals["battery.temp"] { parts.append(String(format: "%.1f°C", bt)) }
-            return parts.joined(separator: "  ·  ")
         }
+        return parts.joined(separator: "  ·  ")
     }
 }
 

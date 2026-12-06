@@ -446,9 +446,10 @@ final class SettingsDraft {
         bumpAllDomains()
     }
 
+    @inline(never)
     func applyMenuPreset(_ preset: MenuBarPreset) {
         let menu = preset.makeMenu()
-        guard let items = try? ConfigFile.jsonObject(from: menu.items) else { return }
+        let items = menu.items.map { $0.toDict() }
         setValues([
             "menubar.items": items,
             "menubar.font.name": menu.font.name,
@@ -467,6 +468,7 @@ final class SettingsDraft {
         return storage["menubar.presets"] as? [[String: Any]] ?? []
     }
 
+    @inline(never)
     func saveCurrentMenuPreset(named rawName: String) {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
@@ -483,7 +485,7 @@ final class SettingsDraft {
             items: menu.items,
             runner: menu.runner
         )
-        guard let dict = (try? ConfigFile.jsonObject(from: preset)) as? [String: Any] else { return }
+        let dict = preset.toDict()
         var list = storage["menubar.presets"] as? [[String: Any]] ?? []
         if let idx = list.firstIndex(where: { ($0["name"] as? String) == name }) {
             list[idx] = dict
@@ -493,6 +495,7 @@ final class SettingsDraft {
         setValue(list, forKey: "menubar.presets")
     }
 
+    @inline(never)
     func applySavedMenuPreset(at index: Int) {
         let list = storage["menubar.presets"] as? [[String: Any]] ?? []
         guard list.indices.contains(index) else { return }
@@ -540,6 +543,7 @@ final class SettingsDraft {
         setValue(list.isEmpty ? nil : list, forKey: "menubar.presets")
     }
 
+    @inline(never)
     func applySamplingPreset(_ preset: SamplingPreset) {
         let p = preset.intervals
         setValues([
@@ -552,6 +556,7 @@ final class SettingsDraft {
         ])
     }
 
+    @inline(never)
     func matchesSamplingPreset(_ preset: SamplingPreset) -> Bool {
         _ = samplingRev
         _ = portsRev
@@ -570,18 +575,8 @@ final class SettingsDraft {
         }
     }
 
-    @inline(never)
-    private static func jsonData(for object: Any) -> Data? {
-        guard JSONSerialization.isValidJSONObject(object) else { return nil }
-        return try? JSONSerialization.data(withJSONObject: object)
-    }
-
-    private static func decodeFragment<T: Decodable>(_ type: T.Type, from object: Any) -> T? {
-        guard let data = jsonData(for: object) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
-    }
-
     /// Direct in-memory conversion for threshold dictionaries (avoids JSONSerialization + JSONDecoder on every edit).
+    @inline(never)
     private static func parseThresholds(_ rawRules: [String: [String: Any]]) -> [String: Config.Menu.Threshold] {
         var out: [String: Config.Menu.Threshold] = [:]
         out.reserveCapacity(rawRules.count)
@@ -613,6 +608,7 @@ final class SettingsDraft {
     }
 
     /// Builds a resilient `Config.Menu` from in-progress edits for real-time preview.
+    @inline(never)
     func previewMenuConfig() -> Config.Menu {
         _ = menuPreviewRev
         if let cachedPreviewMenu { return cachedPreviewMenu }
@@ -640,47 +636,39 @@ final class SettingsDraft {
         menu.rightPadding = clampPad("menubar.rightPadding")
         menu.itemSpacing = clampPad("menubar.itemSpacing")
         menu.hideWhenIdle = str("menubar.hideWhenIdle") == "true"
-        menu.runner.enabled = str("menubar.runner.enabled") == "true"
-        if let style = str("menubar.runner.style"), RunnerStyle(rawValue: style) != nil { menu.runner.style = style }
-        if let metric = str("menubar.runner.metric"), ConfigFile.isKnownMetric(metric) { menu.runner.metric = metric }
-        if let pos = str("menubar.runner.position"), RunnerPosition(rawValue: pos) != nil { menu.runner.position = pos }
-        menu.runner.minValue = num("menubar.runner.minValue")
-        menu.runner.maxValue = num("menubar.runner.maxValue")
-        if let v = num("menubar.runner.minSpeed"), MenuBarRunner.speedRange.contains(v) { menu.runner.minSpeed = v }
-        if let v = num("menubar.runner.maxSpeed"), MenuBarRunner.speedRange.contains(v) { menu.runner.maxSpeed = v }
-        if let p = str("menubar.runner.pauseBelowMin") { menu.runner.pauseBelowMin = (p == "true") }
-        if let p = str("menubar.runner.customPath"), !p.isEmpty { menu.runner.customPath = p }
-        if let a = str("menubar.runner.defaultAnimation"), !a.isEmpty { menu.runner.defaultAnimation = a }
-        if let s = str("menubar.runner.activeState"), !s.isEmpty { menu.runner.activeState = s }
+        var runner = Config.Menu.Runner()
+        runner.enabled = str("menubar.runner.enabled") == "true"
+        if let style = str("menubar.runner.style"), RunnerStyle(rawValue: style) != nil { runner.style = style }
+        if let metric = str("menubar.runner.metric"), ConfigFile.isKnownMetric(metric) { runner.metric = metric }
+        if let pos = str("menubar.runner.position"), RunnerPosition(rawValue: pos) != nil { runner.position = pos }
+        runner.minValue = num("menubar.runner.minValue")
+        runner.maxValue = num("menubar.runner.maxValue")
+        if let v = num("menubar.runner.minSpeed"), MenuBarRunner.speedRange.contains(v) { runner.minSpeed = v }
+        if let v = num("menubar.runner.maxSpeed"), MenuBarRunner.speedRange.contains(v) { runner.maxSpeed = v }
+        if let p = str("menubar.runner.pauseBelowMin") { runner.pauseBelowMin = (p == "true") }
+        if let p = str("menubar.runner.customPath"), !p.isEmpty { runner.customPath = p }
+        if let a = str("menubar.runner.defaultAnimation"), !a.isEmpty { runner.defaultAnimation = a }
+        if let s = str("menubar.runner.activeState"), !s.isEmpty { runner.activeState = s }
 
         if cachedStatesRev != menuRunnerRev {
             cachedStatesRev = menuRunnerRev
             if let rawStates = storage["menubar.runner.states"] as? [[String: Any]], !rawStates.isEmpty {
-                let normalizedStates = rawStates.compactMap { entry -> [String: Any]? in
-                    guard let name = (entry["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
-                    var normalized = entry
-                    normalized["name"] = name
-                    if let s = entry["value"] as? String, let n = Double(s), n.isFinite {
-                        normalized["value"] = n
-                    }
-                    return normalized
-                }
-                cachedStates = Self.decodeFragment([Config.Menu.Runner.StateRule].self, from: normalizedStates)
-                    ?? normalizedStates.compactMap { Self.decodeFragment(Config.Menu.Runner.StateRule.self, from: $0) }
+                let parsed = rawStates.compactMap(Config.Menu.Runner.StateRule.fromResilientDict)
+                cachedStates = parsed.isEmpty ? nil : parsed
             } else {
                 cachedStates = nil
             }
         }
-        menu.runner.states = cachedStates
+        runner.states = cachedStates
 
-        if let t = str("menubar.runner.template") { menu.runner.template = (t == "true") }
-        if let c = str("menubar.runner.color")?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty { menu.runner.color = c }
+        if let t = str("menubar.runner.template") { runner.template = (t == "true") }
+        if let c = str("menubar.runner.color")?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty { runner.color = c }
+        menu.runner = runner
 
         if cachedItemsRev != menuItemsRev {
             cachedItemsRev = menuItemsRev
             if let rawItems = storage["menubar.items"] as? [[String: Any]] {
-                cachedItems = Self.decodeFragment([Config.Menu.Item].self, from: rawItems)
-                    ?? rawItems.compactMap { Self.decodeFragment(Config.Menu.Item.self, from: $0) }
+                cachedItems = rawItems.compactMap(Config.Menu.Item.fromResilientDict)
             } else {
                 cachedItems = []
             }

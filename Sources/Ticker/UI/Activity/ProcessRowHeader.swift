@@ -358,15 +358,32 @@ final class ProcessHeaderButton: NSButton {
         let primaryColor: NSColor = memoryFirst ? .labelColor : cpuColor
         let secondaryColor: NSColor = memoryFirst ? cpuColor : .secondaryLabelColor
 
-        drawText(primaryText, font: Self.primaryMetricFont, color: primaryColor,
-                 at: NSPoint(x: metricRight - primaryWidth, y: 6.5))
-        drawText(secondaryText, font: Self.secondaryMetricFont, color: secondaryColor,
-                 at: NSPoint(x: metricRight - secondaryWidth, y: 24.5))
+        drawMetricText(primaryText, primary: true, color: primaryColor,
+                       at: NSPoint(x: metricRight - primaryWidth, y: 6.5))
+        drawMetricText(secondaryText, primary: false, color: secondaryColor,
+                       at: NSPoint(x: metricRight - secondaryWidth, y: 24.5))
     }
 
-    private func drawText(_ text: String, font: NSFont, color: NSColor, at point: NSPoint) {
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-        (text as NSString).draw(at: point, withAttributes: attributes)
+    private static let primaryLabelAttrs: [NSAttributedString.Key: Any] = [.font: primaryMetricFont, .foregroundColor: NSColor.labelColor]
+    private static let primaryOrangeAttrs: [NSAttributedString.Key: Any] = [.font: primaryMetricFont, .foregroundColor: NSColor.systemOrange]
+    private static let primaryRedAttrs: [NSAttributedString.Key: Any] = [.font: primaryMetricFont, .foregroundColor: NSColor.systemRed]
+    private static let secondaryMutedAttrs: [NSAttributedString.Key: Any] = [.font: secondaryMetricFont, .foregroundColor: NSColor.secondaryLabelColor]
+    private static let secondaryOrangeAttrs: [NSAttributedString.Key: Any] = [.font: secondaryMetricFont, .foregroundColor: NSColor.systemOrange]
+    private static let secondaryRedAttrs: [NSAttributedString.Key: Any] = [.font: secondaryMetricFont, .foregroundColor: NSColor.systemRed]
+    private static let badgeMeasureAttrs: [NSAttributedString.Key: Any] = [.font: badgeFont]
+
+    private func drawMetricText(_ text: String, primary: Bool, color: NSColor, at point: NSPoint) {
+        let attrs: [NSAttributedString.Key: Any]
+        if primary {
+            attrs = color === NSColor.systemRed ? Self.primaryRedAttrs
+                : color === NSColor.systemOrange ? Self.primaryOrangeAttrs
+                : Self.primaryLabelAttrs
+        } else {
+            attrs = color === NSColor.systemRed ? Self.secondaryRedAttrs
+                : color === NSColor.systemOrange ? Self.secondaryOrangeAttrs
+                : Self.secondaryMutedAttrs
+        }
+        (text as NSString).draw(at: point, withAttributes: attrs)
     }
 
     private func drawIcon(_ icon: ProcessIcon, in rect: NSRect) {
@@ -380,8 +397,9 @@ final class ProcessHeaderButton: NSButton {
         case .badge(let text, let tint, _):
             let color = NSColor(tint)
             drawIconBackground(color, in: rect)
-            let width = (text as NSString).size(withAttributes: [.font: Self.badgeFont]).width
-            drawText(text, font: Self.badgeFont, color: color, at: NSPoint(x: rect.midX - width / 2, y: rect.minY + 3.5))
+            let width = (text as NSString).size(withAttributes: Self.badgeMeasureAttrs).width
+            (text as NSString).draw(at: NSPoint(x: rect.midX - width / 2, y: rect.minY + 3.5),
+                                    withAttributes: [.font: Self.badgeFont, .foregroundColor: color])
         }
     }
 

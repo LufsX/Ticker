@@ -96,126 +96,132 @@ struct PanelCardsEditor: View {
             ForEach(list, id: \.self) { id in
                 let i = list.firstIndex(of: id) ?? 0
                 let meta = TickerMeta.card(id)
-                let visible = isVisible(id)
-                let params = PanelCardCatalog.parameters(for: id)
-                let hiddenCount = params.filter { hiddenMetrics.contains($0.id) }.count
-                let expanded = expandedID == id && !params.isEmpty
-
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                            .help(L("拖拽调整顺序"))
-
-                        SectionIconBadge(icon: meta.icon, tint: visible ? meta.tint : .secondary, size: 22)
-
-                        Button {
-                            guard !params.isEmpty else { return }
-                            withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                expandedID = expanded ? nil : id
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 1.5) {
-                                HStack(spacing: 5) {
-                                    Text(meta.title)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(visible ? .primary : .secondary)
-                                    if hiddenCount > 0 {
-                                        StatusPill(text: L("已隐藏 %d 项", hiddenCount), color: .orange)
-                                    }
-                                }
-                                if !meta.subtitle.isEmpty {
-                                    Text(meta.subtitle)
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.tertiary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        HStack(spacing: 2) {
-                            EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveCard(from: i, to: i - 1) }
-                            EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == list.count) { moveCard(from: i, to: i + 1) }
-                            if !params.isEmpty {
-                                Button {
-                                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                        expandedID = expanded ? nil : id
-                                    }
-                                } label: {
-                                    Image(systemName: "slider.horizontal.3")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .foregroundStyle(expanded ? Color.accentColor : Color.secondary)
-                                        .frame(width: 22, height: 22)
-                                        .background(expanded ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-                                }
-                                .buttonStyle(.plain)
-                                .help(expanded ? L("收起参数设置") : L("展开自定义显示参数"))
-                            }
-                        }
-
-                        Toggle("", isOn: Binding(get: { visible }, set: { setVisible(id, $0) }))
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
+                let expanded = expandedID == id && !PanelCardCatalog.parameters(for: id).isEmpty
+                panelCardRow(id: id, index: i, total: list.count, meta: meta, hiddenMetrics: hiddenMetrics)
+                    .zIndex(expanded || dropTargetID == id ? 2 : 0)
+                    .draggable(id) {
+                        settingsDragPill(meta.title, icon: meta.icon)
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
+                    .dropDestination(for: String.self) { payloads, _ in
+                        dropTargetID = nil
+                        guard let sourceID = payloads.first,
+                              let source = orderedCards.firstIndex(of: sourceID),
+                              let dest = orderedCards.firstIndex(of: id) else { return false }
+                        moveCard(from: source, to: dest)
+                        return true
+                    } isTargeted: { targeted in
+                        dropTargetID = targeted ? id : (dropTargetID == id ? nil : dropTargetID)
+                    }
+            }
+        }
+    }
 
-                    if !params.isEmpty {
-                        expandableCardDrawer(isExpanded: expanded, radius: 8, padding: 9) {
-                            parameterDrawer(
-                                cardID: id,
-                                params: params,
-                                hiddenMetrics: hiddenMetrics,
-                                hiddenCount: hiddenCount,
-                                cardVisible: visible
-                            )
+    @inline(never)
+    private func panelCardRow(id: String, index i: Int, total: Int, meta: CardMeta, hiddenMetrics: Set<String>) -> CardBox {
+        let visible = isVisible(id)
+        let params = PanelCardCatalog.parameters(for: id)
+        let hiddenCount = params.filter { hiddenMetrics.contains($0.id) }.count
+        let expanded = expandedID == id && !params.isEmpty
+
+        return CardBox(
+            radius: 8,
+            fill: expanded
+                ? Color(nsColor: .controlBackgroundColor).opacity(0.92)
+                : Color(nsColor: .controlBackgroundColor).opacity(visible ? 0.65 : 0.30),
+            stroke: dropTargetID == id
+                ? Color.accentColor
+                : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(visible ? 0.08 : 0.04)),
+            lineWidth: dropTargetID == id ? 1.5 : 0.75
+        ) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .help(L("拖拽调整顺序"))
+
+                    SectionIconBadge(icon: meta.icon, tint: visible ? meta.tint : .secondary, size: 22)
+
+                    Button {
+                        guard !params.isEmpty else { return }
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            expandedID = expanded ? nil : id
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            HStack(spacing: 5) {
+                                Text(meta.title)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(visible ? .primary : .secondary)
+                                if hiddenCount > 0 {
+                                    StatusPill(text: L("已隐藏 %d 项", hiddenCount), color: .orange)
+                                }
+                            }
+                            if !meta.subtitle.isEmpty {
+                                Text(meta.subtitle)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    HStack(spacing: 2) {
+                        EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveCard(from: i, to: i - 1) }
+                        EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == total) { moveCard(from: i, to: i + 1) }
+                        if !params.isEmpty {
+                            Button {
+                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                    expandedID = expanded ? nil : id
+                                }
+                            } label: {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(expanded ? Color.accentColor : Color.secondary)
+                                    .frame(width: 22, height: 22)
+                                    .background(expanded ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                            }
+                            .buttonStyle(.plain)
+                            .help(expanded ? L("收起参数设置") : L("展开自定义显示参数"))
                         }
                     }
+
+                    Toggle("", isOn: Binding(get: { visible }, set: { setVisible(id, $0) }))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
                 }
-                .cardSurface(
-                    radius: 8,
-                    fill: expanded
-                        ? Color(nsColor: .controlBackgroundColor).opacity(0.92)
-                        : Color(nsColor: .controlBackgroundColor).opacity(visible ? 0.65 : 0.30),
-                    stroke: dropTargetID == id
-                        ? Color.accentColor
-                        : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(visible ? 0.08 : 0.04)),
-                    lineWidth: dropTargetID == id ? 1.5 : 0.75
-                )
-                .zIndex(expanded || dropTargetID == id ? 2 : 0)
-                .draggable(id) {
-                    settingsDragPill(meta.title, icon: meta.icon)
-                }
-                .dropDestination(for: String.self) { payloads, _ in
-                    dropTargetID = nil
-                    guard let sourceID = payloads.first,
-                          let source = orderedCards.firstIndex(of: sourceID),
-                          let dest = orderedCards.firstIndex(of: id) else { return false }
-                    moveCard(from: source, to: dest)
-                    return true
-                } isTargeted: { targeted in
-                    dropTargetID = targeted ? id : (dropTargetID == id ? nil : dropTargetID)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+
+                if !params.isEmpty {
+                    expandableCardDrawer(isExpanded: expanded, radius: 8, padding: 9) {
+                        parameterDrawer(
+                            cardID: id,
+                            params: params,
+                            hiddenMetrics: hiddenMetrics,
+                            hiddenCount: hiddenCount,
+                            cardVisible: visible
+                        )
+                    }
                 }
             }
         }
     }
 
     @inline(never)
-    @ViewBuilder
     private func parameterDrawer(
         cardID: String,
         params: [PanelCardParam],
         hiddenMetrics: Set<String>,
         hiddenCount: Int,
         cardVisible: Bool
-    ) -> some View {
+    ) -> AnyView {
         let shownCount = params.count - hiddenCount
-        VStack(alignment: .leading, spacing: 7) {
+        return AnyView(VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text(L("显示参数"))
                     .font(.system(size: 11, weight: .semibold))
@@ -223,10 +229,9 @@ struct PanelCardsEditor: View {
                 StatusPill(text: "\(shownCount)/\(params.count)", color: hiddenCount > 0 ? .orange : .secondary)
                 Spacer(minLength: 4)
                 if hiddenCount > 0 {
-                    Button(L("全部显示")) {
+                    ActionButton(title: L("全部显示"), mini: true) {
                         showAllMetrics(in: cardID)
                     }
-                    .buttonStyle(TickerButtonStyle(mini: true))
                 }
             }
 
@@ -240,7 +245,7 @@ struct PanelCardsEditor: View {
                 }
             }
             .opacity(cardVisible ? 1 : 0.6)
-        }
+        })
     }
 }
 

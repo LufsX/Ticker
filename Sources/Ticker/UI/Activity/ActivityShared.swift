@@ -192,9 +192,9 @@ func processIconView(_ icon: ProcessIcon) -> AnyView {
 
 @inline(never)
 func processDetailLine(title: String, value: String, copyKey: String?, copiedField: String?,
-                       reduced: Bool, onCopy: @escaping (String, String) -> Void) -> some View {
+                       reduced: Bool, onCopy: @escaping (String, String) -> Void) -> AnyView {
     let copied = copyKey != nil && copiedField == copyKey
-    return HStack(alignment: .top, spacing: 6) {
+    return AnyView(HStack(alignment: .top, spacing: 6) {
         Text(title)
             .font(.system(size: 10.5))
             .foregroundStyle(.secondary)
@@ -221,35 +221,40 @@ func processDetailLine(title: String, value: String, copyKey: String?, copiedFie
             .animation(PanelMotion.quick(reduced: reduced), value: copied)
             .help(copied ? L("已复制") : L("复制%@", title))
         }
-    }
+    })
 }
 
 @inline(never)
-func searchFieldBar(placeholder: String, text: Binding<String>, reduced: Bool) -> some View {
-    HStack(spacing: 6) {
-        Image(systemName: "magnifyingglass")
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(.secondary)
-        TextField(placeholder, text: text)
-            .textFieldStyle(.plain)
-            .font(.system(size: 12))
-        if !text.wrappedValue.isEmpty {
-            Button {
-                withAnimation(PanelMotion.quick(reduced: reduced)) { text.wrappedValue = "" }
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+func searchFieldBar(placeholder: String, text: Binding<String>, reduced: Bool) -> CardBox {
+    CardBox(
+        radius: 8.5,
+        fill: Color(nsColor: .textBackgroundColor).opacity(0.85),
+        stroke: Color.primary.opacity(0.11),
+        hPad: 9,
+        vPad: 6.5
+    ) {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+            if !text.wrappedValue.isEmpty {
+                Button {
+                    withAnimation(PanelMotion.quick(reduced: reduced)) { text.wrappedValue = "" }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .transition(PanelMotion.badge(reduced: reduced))
+                .help(L("清空搜索"))
             }
-            .buttonStyle(.plain)
-            .transition(PanelMotion.badge(reduced: reduced))
-            .help(L("清空搜索"))
         }
+        .animation(PanelMotion.quick(reduced: reduced), value: text.wrappedValue.isEmpty)
     }
-    .animation(PanelMotion.quick(reduced: reduced), value: text.wrappedValue.isEmpty)
-    .padding(.horizontal, 9)
-    .padding(.vertical, 6.5)
-    .cardSurface(radius: 8.5, fill: Color(nsColor: .textBackgroundColor).opacity(0.85), stroke: Color.primary.opacity(0.11))
 }
 
 struct ActivityToolbarTrailing: View {
@@ -329,8 +334,8 @@ struct ActivityToolbarTrailing: View {
 }
 
 @inline(never)
-func userScopeFooter(text: String, paused: Bool = false, reduced: Bool) -> some View {
-    VStack(spacing: 6) {
+func userScopeFooter(text: String, paused: Bool = false, reduced: Bool) -> AnyView {
+    AnyView(VStack(spacing: 6) {
         Divider().opacity(0.45)
         HStack(spacing: 5) {
             Image(systemName: "person.crop.circle")
@@ -348,7 +353,7 @@ func userScopeFooter(text: String, paused: Bool = false, reduced: Bool) -> some 
         }
         .animation(PanelMotion.quick(reduced: reduced), value: paused)
     }
-    .padding(.horizontal, 10)
+    .padding(.horizontal, 10))
 }
 
 struct ProcessActionBannersView: View {
@@ -365,15 +370,17 @@ struct ProcessActionBannersView: View {
             : .opacity.combined(with: .offset(y: 8)).combined(with: .scale(scale: 0.98))
     }
 
-    private func bannerCardBackground(tint: Color, strokeAlpha: Double) -> some View {
+    @inline(never)
+    private func bannerCardBackground(tint: Color, strokeAlpha: Double) -> AnyView {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return shape
+        return AnyView(shape
             .fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.94 : 0.96))
             .overlay(shape.fill(tint.opacity(colorScheme == .dark ? 0.14 : 0.09)))
             .overlay(shape.strokeBorder(tint.opacity(strokeAlpha), lineWidth: 0.75))
-            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.12), radius: 10, x: 0, y: 4)
+            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.12), radius: 10, x: 0, y: 4))
     }
 
+    @inline(never)
     var body: some View {
         let cur = state
         VStack(alignment: .leading, spacing: 6) {

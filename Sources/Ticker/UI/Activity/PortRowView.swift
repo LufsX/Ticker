@@ -146,116 +146,110 @@ private struct PortRowCard: View, Equatable {
         Killer.isProtected(pid: row.pid, start: row.start)
     }
 
+    @inline(never)
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button(action: onToggle) {
-                HStack(spacing: 8) {
-                    processIconView(icon)
-
-                    let isListener = row.state == "LISTEN" || row.state == "BOUND"
-                    VStack(alignment: .leading, spacing: 1.5) {
-                        Text(row.name)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .lineLimit(1)
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(isListener ? Color.green : Color.blue)
-                                .frame(width: 5, height: 5)
-                            let scopeSuffix = isListener ? " · " + PortsModel.bindScope(for: row.localAddress) : ""
-                            Text("PID " + String(row.pid) + " · " + row.state + scopeSuffix)
-                                .font(.system(size: 10))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    Spacer(minLength: 6)
-
-                    StatusPill(text: row.transport, color: transportColor)
-                    Text(":" + String(row.localPort))
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        .frame(minWidth: 50, alignment: .trailing)
-
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(hovered ? .secondary : .tertiary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .animation(PanelMotion.snappy(reduced: reduced), value: expanded)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            StagedDisclosure(isExpanded: expanded) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Divider().opacity(0.5).padding(.horizontal, 9)
-                    VStack(alignment: .leading, spacing: 6) {
-                        detailLine(L("本地端点"), value: row.localEndpoint, copyKey: "local")
-                        if row.remotePort != 0 {
-                            detailLine(L("远程端点"), value: row.remoteEndpoint, copyKey: "remote")
-                        }
-                        if processRSS > 0 {
-                            detailLine(L("内存占用"), value: MetricFormat.display("mem.used", Double(processRSS)), copyKey: nil)
-                        }
-                        if !commandLine.isEmpty {
-                            detailLine(L("启动命令"), value: commandLine, copyKey: "cmd")
-                        }
-                        detailLine(L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory, copyKey: directory.isEmpty ? nil : "cwd")
-                        detailLine(L("可执行文件"), value: row.path.isEmpty ? L("无法读取") : row.path, copyKey: row.path.isEmpty ? nil : "path")
-
-                        HStack(spacing: 6) {
-                            if row.state == "LISTEN" && row.transport.hasPrefix("TCP") && row.localPort > 0 {
-                                ActionButton(title: L("打开网页"), icon: "safari", action: onOpenBrowser)
-                                    .help("http://localhost:\(row.localPort)")
-                            }
-                            if !row.path.isEmpty {
-                                ActionButton(title: L("在访达中显示"), icon: "folder", action: onReveal)
-                            }
-                            Spacer()
-                            if isProtected {
-                                Label(L("系统保护进程"), systemImage: "lock.shield")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(Color.primary.opacity(0.05), in: Capsule())
-                            } else {
-                                ActionButton(title: L("结束进程…"), icon: "xmark.circle", destructive: true, action: onEnd)
-                                    .tint(.red)
-                                    .disabled(busy)
-                            }
-                        }
-                        .padding(.top, 2)
-                    }
-                    .padding(9)
-                    .background(
-                        UnevenRoundedRectangle(
-                            topLeadingRadius: 0, bottomLeadingRadius: 9,
-                            bottomTrailingRadius: 9, topTrailingRadius: 0,
-                            style: .continuous
-                        )
-                        .fill(Color.primary.opacity(0.025))
-                    )
-                }
-            }
-        }
-        .cardSurface(
+        CardBox(
             radius: 9,
             fill: expanded ? Color(nsColor: .controlBackgroundColor).opacity(0.88) : (hovered ? Color(nsColor: .controlBackgroundColor).opacity(0.75) : Color(nsColor: .controlBackgroundColor).opacity(0.58)),
             stroke: expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.13 : 0.08)
-        )
+        ) {
+            VStack(alignment: .leading, spacing: 0) {
+                Button(action: onToggle) {
+                    HStack(spacing: 8) {
+                        processIconView(icon)
+
+                        let isListener = row.state == "LISTEN" || row.state == "BOUND"
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text(row.name)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .lineLimit(1)
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(isListener ? Color.green : Color.blue)
+                                    .frame(width: 5, height: 5)
+                                let scopeSuffix = isListener ? " · " + PortsModel.bindScope(for: row.localAddress) : ""
+                                Text("PID " + String(row.pid) + " · " + row.state + scopeSuffix)
+                                    .font(.system(size: 10))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        Spacer(minLength: 6)
+
+                        StatusPill(text: row.transport, color: transportColor)
+                        Text(":" + String(row.localPort))
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .frame(minWidth: 50, alignment: .trailing)
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(hovered ? .secondary : .tertiary)
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .animation(PanelMotion.snappy(reduced: reduced), value: expanded)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                expandableCardDrawer(isExpanded: expanded, radius: 9, padding: 9) {
+                    expandedDetails
+                }
+            }
+        }
         .animation(PanelMotion.micro(reduced: reduced), value: hovered)
         .onHover { hovered = $0 }
     }
 
-    private func detailLine(_ title: String, value: String, copyKey: String?) -> some View {
+    @inline(never)
+    private var expandedDetails: AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 6) {
+            detailLine(L("本地端点"), value: row.localEndpoint, copyKey: "local")
+            if row.remotePort != 0 {
+                detailLine(L("远程端点"), value: row.remoteEndpoint, copyKey: "remote")
+            }
+            if processRSS > 0 {
+                detailLine(L("内存占用"), value: MetricFormat.display("mem.used", Double(processRSS)), copyKey: nil)
+            }
+            if !commandLine.isEmpty {
+                detailLine(L("启动命令"), value: commandLine, copyKey: "cmd")
+            }
+            detailLine(L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory, copyKey: directory.isEmpty ? nil : "cwd")
+            detailLine(L("可执行文件"), value: row.path.isEmpty ? L("无法读取") : row.path, copyKey: row.path.isEmpty ? nil : "path")
+
+            HStack(spacing: 6) {
+                if row.state == "LISTEN" && row.transport.hasPrefix("TCP") && row.localPort > 0 {
+                    ActionButton(title: L("打开网页"), icon: "safari", action: onOpenBrowser)
+                        .help("http://localhost:\(row.localPort)")
+                }
+                if !row.path.isEmpty {
+                    ActionButton(title: L("在访达中显示"), icon: "folder", action: onReveal)
+                }
+                Spacer()
+                if isProtected {
+                    Label(L("系统保护进程"), systemImage: "lock.shield")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.05), in: Capsule())
+                } else {
+                    ActionButton(title: L("结束进程…"), icon: "xmark.circle", destructive: true, action: onEnd)
+                        .disabled(busy)
+                }
+            }
+            .padding(.top, 2)
+        })
+    }
+
+    private func detailLine(_ title: String, value: String, copyKey: String?) -> AnyView {
         processDetailLine(title: title, value: value, copyKey: copyKey, copiedField: copiedField, reduced: reduced, onCopy: onCopy)
     }
 }

@@ -235,47 +235,52 @@ struct SavedMenuPresetsSection: View {
             if !list.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(list.indices, id: \.self) { i in
-                        let entry = list[i]
-                        let name = entry["name"] as? String ?? ""
-                        HStack(spacing: 7) {
-                            Image(systemName: "bookmark.fill")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(Color.accentColor)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(name)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .lineLimit(1)
-                                Text(summary(for: entry))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 4)
-                            ActionButton(title: L("使用"), mini: true) {
-                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                    draft.applySavedMenuPreset(at: i)
-                                }
-                            }
-                            ActionButton(title: L("覆盖"), mini: true) {
-                                withAnimation(PanelMotion.quick(reduced: reduced)) {
-                                    draft.saveCurrentMenuPreset(named: name)
-                                }
-                            }
-                            .help(L("用当前菜单栏和动态图标更新此预设"))
-                            EditorIconButton(systemName: "trash", help: L("删除预设"), destructive: true) {
-                                withAnimation(PanelMotion.reorder(reduced: reduced)) {
-                                    draft.deleteSavedMenuPreset(at: i)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .cardSurface(
-                            radius: 7.5,
-                            fill: Color(nsColor: .controlBackgroundColor).opacity(0.72),
-                            stroke: Color.primary.opacity(0.09)
-                        )
-                        .transition(PanelMotion.card(reduced: reduced))
+                        savedPresetRow(index: i, entry: list[i])
+                            .transition(PanelMotion.card(reduced: reduced))
+                    }
+                }
+            }
+        }
+    }
+
+    @inline(never)
+    private func savedPresetRow(index i: Int, entry: [String: Any]) -> CardBox {
+        let name = entry["name"] as? String ?? ""
+        return CardBox(
+            radius: 7.5,
+            fill: Color(nsColor: .controlBackgroundColor).opacity(0.72),
+            stroke: Color.primary.opacity(0.09),
+            hPad: 8,
+            vPad: 6
+        ) {
+            HStack(spacing: 7) {
+                Image(systemName: "bookmark.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                    Text(summary(for: entry))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                ActionButton(title: L("使用"), mini: true) {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                        draft.applySavedMenuPreset(at: i)
+                    }
+                }
+                ActionButton(title: L("覆盖"), mini: true) {
+                    withAnimation(PanelMotion.quick(reduced: reduced)) {
+                        draft.saveCurrentMenuPreset(named: name)
+                    }
+                }
+                .help(L("用当前菜单栏和动态图标更新此预设"))
+                EditorIconButton(systemName: "trash", help: L("删除预设"), destructive: true) {
+                    withAnimation(PanelMotion.reorder(reduced: reduced)) {
+                        draft.deleteSavedMenuPreset(at: i)
                     }
                 }
             }
@@ -335,13 +340,15 @@ func expandableCardDrawer<Content: View>(
 }
 
 @inline(never)
-func settingsDragPill(_ title: String, icon: String = "line.3.horizontal") -> some View {
-    Label(title, systemImage: icon)
-        .font(.system(size: 11.5, weight: .medium))
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-        .scaleEffect(0.84)
+func settingsDragPill(_ title: String, icon: String = "line.3.horizontal") -> AnyView {
+    AnyView(
+        Label(title, systemImage: icon)
+            .font(.system(size: 11.5, weight: .medium))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+            .scaleEffect(0.84)
+    )
 }
 
 

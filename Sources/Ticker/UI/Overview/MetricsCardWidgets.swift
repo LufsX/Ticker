@@ -50,7 +50,11 @@ struct CoreGridCanvas: View, Equatable {
         .padding(7)
         .cardSurface(radius: 7, fill: Color.primary.opacity(0.03), stroke: Color.primary.opacity(0.06), lineWidth: 0.5)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(percents.enumerated().map { L("核心 %d %d%%", $0.offset, $0.element) }.joined(separator: ", "))
+        .accessibilityLabel(
+            NSWorkspace.shared.isVoiceOverEnabled
+                ? percents.enumerated().map { L("核心 %d %d%%", $0.offset, $0.element) }.joined(separator: ", ")
+                : ""
+        )
     }
 }
 
@@ -281,7 +285,7 @@ struct InteractiveMetricRow: View, Equatable {
         let rhsHasPoints = !(rhs.points?.isEmpty ?? true)
         guard lhsHasPoints == rhsHasPoints else { return false }
         guard lhsHasPoints else { return true }
-        return lhs.end == rhs.end
+        return Int(lhs.end) == Int(rhs.end)
             && lhs.points?.count == rhs.points?.count
             && lhs.points?.last?.timestamp == rhs.points?.last?.timestamp
             && lhs.points?.last?.value == rhs.points?.last?.value
@@ -294,18 +298,13 @@ struct InteractiveMetricRow: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
+        let matchActive = isMatched && !reduced
         Button(action: onTap) {
             HStack(spacing: 6) {
-                if isMatched && !reduced {
-                    Text(label)
-                        .foregroundStyle(subtle ? .secondary : .primary)
-                        .lineLimit(1)
-                        .matchedGeometryEffect(id: "metric-label-\(metricKey)", in: metricNamespace)
-                } else {
-                    Text(label)
-                        .foregroundStyle(subtle ? .secondary : .primary)
-                        .lineLimit(1)
-                }
+                Text(label)
+                    .foregroundStyle(subtle ? .secondary : .primary)
+                    .lineLimit(1)
+                    .optionalMatchedGeometry(id: "metric-label-\(metricKey)", in: metricNamespace, active: matchActive)
                 if hovered {
                     Image(systemName: "chart.xyaxis.line")
                         .font(.system(size: 9.5))
@@ -315,20 +314,12 @@ struct InteractiveMetricRow: View, Equatable {
                 Spacer(minLength: 4)
                 if let points, !points.isEmpty {
                     let banded = metricKey.hasPrefix("temp.") || metricKey == "mem.used" || metricKey == "disk.free"
-                    if isMatched && !reduced {
-                        AreaSparkline(points: points, overlayPoints: overlayPoints, overlayTint: overlayTint,
-                                      end: end, percentage: percent, banded: banded, tint: tint)
-                            .equatable()
-                            .frame(width: 60, height: 17)
-                            .matchedGeometryEffect(id: "metric-plot-\(metricKey)", in: metricNamespace)
-                            .accessibilityHidden(true)
-                    } else {
-                        AreaSparkline(points: points, overlayPoints: overlayPoints, overlayTint: overlayTint,
-                                      end: end, percentage: percent, banded: banded, tint: tint)
-                            .equatable()
-                            .frame(width: 60, height: 17)
-                            .accessibilityHidden(true)
-                    }
+                    AreaSparkline(points: points, overlayPoints: overlayPoints, overlayTint: overlayTint,
+                                  end: end, percentage: percent, banded: banded, tint: tint)
+                        .equatable()
+                        .frame(width: 60, height: 17)
+                        .optionalMatchedGeometry(id: "metric-plot-\(metricKey)", in: metricNamespace, active: matchActive)
+                        .accessibilityHidden(true)
                 }
                 if let value {
                     Text(value)
@@ -358,6 +349,17 @@ struct InteractiveMetricRow: View, Equatable {
     }
 }
 
+private extension View {
+    @ViewBuilder
+    func optionalMatchedGeometry(id: String, in namespace: Namespace.ID, active: Bool) -> some View {
+        if active {
+            self.matchedGeometryEffect(id: id, in: namespace)
+        } else {
+            self
+        }
+    }
+}
+
 struct AreaSparkline: View, Equatable {
     let points: [MetricPoint]
     var overlayPoints: [MetricPoint]? = nil
@@ -368,7 +370,7 @@ struct AreaSparkline: View, Equatable {
     let tint: Color
 
     static func == (lhs: AreaSparkline, rhs: AreaSparkline) -> Bool {
-        lhs.end == rhs.end
+        Int(lhs.end) == Int(rhs.end)
             && lhs.percentage == rhs.percentage
             && lhs.banded == rhs.banded
             && lhs.tint == rhs.tint

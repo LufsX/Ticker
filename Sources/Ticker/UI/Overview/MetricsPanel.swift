@@ -503,8 +503,8 @@ struct MetricsPanel: View {
 
     @inline(never)
     private func metricRow(_ key: String, label: String, percent: Bool = false, tint: Color,
-                           subtle: Bool = false, overlayKey: String? = nil, overlayTint: Color = .red) -> some View {
-        InteractiveMetricRow(
+                           subtle: Bool = false, overlayKey: String? = nil, overlayTint: Color = .red) -> AnyView {
+        AnyView(InteractiveMetricRow(
             metricKey: key,
             label: label,
             value: snapshot?.values[key].map { MetricFormat.display(key, $0) },
@@ -519,37 +519,35 @@ struct MetricsPanel: View {
             subtle: subtle,
             onTap: { onInspectMetric(key) }
         )
-        .equatable()
+        .equatable())
     }
 
     @inline(never)
-    private func detailRows(_ metrics: [(key: String, label: String)]) -> some View {
-        ForEach(metrics, id: \.key) { metric in
+    private func detailRows(_ metrics: [(key: String, label: String)]) -> AnyView {
+        AnyView(ForEach(metrics, id: \.key) { metric in
             if show(metric.key) {
                 detailRow(metric.key, label: L10n.string(metric.label))
             }
-        }
+        })
     }
 
     @inline(never)
-    @ViewBuilder
-    private func detailRow(_ key: String, label: String) -> some View {
-        if let value = snapshot?.values[key] {
-            InteractiveMetricRow(
-                metricKey: key,
-                label: label,
-                value: MetricFormat.display(key, value),
-                points: nil,
-                end: 0,
-                percent: false,
-                tint: TickerMeta.metricColor(for: key),
-                isMatched: matchedMetric == key,
-                metricNamespace: metricNamespace,
-                subtle: true,
-                onTap: { onInspectMetric(key) }
-            )
-            .equatable()
-        }
+    private func detailRow(_ key: String, label: String) -> AnyView {
+        guard let value = snapshot?.values[key] else { return AnyView(EmptyView()) }
+        return AnyView(InteractiveMetricRow(
+            metricKey: key,
+            label: label,
+            value: MetricFormat.display(key, value),
+            points: nil,
+            end: 0,
+            percent: false,
+            tint: TickerMeta.metricColor(for: key),
+            isMatched: matchedMetric == key,
+            metricNamespace: metricNamespace,
+            subtle: true,
+            onTap: { onInspectMetric(key) }
+        )
+        .equatable())
     }
 }
 

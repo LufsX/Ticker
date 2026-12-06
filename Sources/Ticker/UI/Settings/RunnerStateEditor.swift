@@ -3,12 +3,13 @@ import SwiftUI
 extension RunnerSettingsSection {
     // MARK: - Tab 1: States & Icons Pipeline
 
-    var statesTab: some View {
+    @inline(never)
+    var statesTab: AnyView {
         let rows = store.states
         let ids = resolvedRowIDs(for: rows.count)
         let pack = store.basePetPack
 
-        return VStack(alignment: .leading, spacing: 9) {
+        return AnyView(VStack(alignment: .leading, spacing: 9) {
             pinnedStateBanner
 
             defaultFallbackCard
@@ -36,24 +37,24 @@ extension RunnerSettingsSection {
                 .padding(.top, 2)
 
                 if rows.isEmpty, let pack {
-                    HStack(spacing: 8) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.accentColor)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(L("已加载宠物包「%@」", pack.displayName))
-                                .font(.system(size: 11.5, weight: .semibold))
-                            Text(L("可一键生成高负载、高温、休眠等推荐规则"))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 4)
-                        ActionButton(title: L("一键生成"), prominent: true, mini: true) {
-                            generateRecommended(for: pack)
+                    CardBox(radius: 8, fill: Color.accentColor.opacity(0.08), stroke: Color.accentColor.opacity(0.28), hPad: 9, vPad: 9) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Color.accentColor)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(L("已加载宠物包「%@」", pack.displayName))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text(L("可一键生成高负载、高温、休眠等推荐规则"))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            ActionButton(title: L("一键生成"), prominent: true, mini: true) {
+                                generateRecommended(for: pack)
+                            }
                         }
                     }
-                    .padding(9)
-                    .cardSurface(radius: 8, fill: Color.accentColor.opacity(0.08), stroke: Color.accentColor.opacity(0.28))
                     .transition(.opacity)
                 }
 
@@ -62,13 +63,13 @@ extension RunnerSettingsSection {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(pairedRows, id: \.0) { id, idx in
                             stateCard(index: idx, id: id, row: rows[idx], total: rows.count)
-                                .zIndex(expandedStateID == id || dropTargetID == id ? 2 : 0)
+                                .zIndex(ui.expandedStateID == id || ui.dropTargetID == id ? 2 : 0)
                                 .transition(PanelMotion.card(reduced: reduced))
                                 .draggable(id.uuidString) {
                                     settingsDragPill(rows[idx]["name"] as? String ?? "")
                                 }
                                 .dropDestination(for: String.self) { payloads, _ in
-                                    dropTargetID = nil
+                                    ui.dropTargetID = nil
                                     guard let payload = payloads.first,
                                           let sourceID = UUID(uuidString: payload),
                                           let src = resolvedRowIDs(for: store.states.count).firstIndex(of: sourceID),
@@ -76,13 +77,13 @@ extension RunnerSettingsSection {
                                     moveState(from: src, to: dst)
                                     return true
                                 } isTargeted: { targeted in
-                                    dropTargetID = targeted ? id : (dropTargetID == id ? nil : dropTargetID)
+                                    ui.dropTargetID = targeted ? id : (ui.dropTargetID == id ? nil : ui.dropTargetID)
                                 }
                         }
                     }
                 }
 
-                if let importError {
+                if let importError = ui.importError {
                     Text(importError)
                         .font(.caption)
                         .foregroundStyle(.orange)
@@ -92,54 +93,56 @@ extension RunnerSettingsSection {
             }
         }
         .onAppear {
-            if rowIDs.count != ids.count { rowIDs = ids }
+            if ui.rowIDs.count != ids.count { ui.rowIDs = ids }
         }
         .onChange(of: rows.count) { _, _ in
-            if rowIDs.count != ids.count { rowIDs = ids }
-        }
+            if ui.rowIDs.count != ids.count { ui.rowIDs = ids }
+        })
     }
 
-    @ViewBuilder
-    private var pinnedStateBanner: some View {
+    @inline(never)
+    private var pinnedStateBanner: StagedDisclosure {
         let pinned = store.activeState
         let displayTitle: String = {
             if store.states.contains(where: { ($0["name"] as? String) == pinned }) { return pinned }
             let lbl = PetPack.stateLabel(pinned)
             return lbl == pinned ? pinned : "\(lbl) (\(pinned))"
         }()
-        StagedDisclosure(isExpanded: !pinned.isEmpty) {
-            HStack(spacing: 8) {
-                Image(systemName: "pin.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(L("当前已临时锁定为「%@」", displayTitle))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .lineLimit(1)
-                    Text(L("自动规则已暂停，随时可恢复或在状态栏右键切换"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                ActionButton(title: L("恢复自动"), mini: true) {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        store.setActiveState("")
+        return StagedDisclosure(isExpanded: !pinned.isEmpty) {
+            CardBox(
+                radius: 8,
+                fill: Color.accentColor.opacity(0.08),
+                stroke: Color.accentColor.opacity(0.28),
+                hPad: 9,
+                vPad: 7
+            ) {
+                HStack(spacing: 8) {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L("当前已临时锁定为「%@」", displayTitle))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                        Text(L("自动规则已暂停，随时可恢复或在状态栏右键切换"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    ActionButton(title: L("恢复自动"), mini: true) {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            store.setActiveState("")
+                        }
                     }
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .cardSurface(
-                radius: 8,
-                fill: Color.accentColor.opacity(0.08),
-                stroke: Color.accentColor.opacity(0.28)
-            )
         }
     }
 
-    private func quickAddBar(pack: PetPackManifest?) -> some View {
-        HStack(spacing: 5) {
+    @inline(never)
+    private func quickAddBar(pack: PetPackManifest?) -> AnyView {
+        AnyView(HStack(spacing: 5) {
             Button {
                 appendState(preset: .highCPU)
             } label: {
@@ -165,16 +168,15 @@ extension RunnerSettingsSection {
                 }
             }
         }
-        .padding(.top, 2)
+        .padding(.top, 2))
     }
 
     private enum QuickStatePreset {
         case highCPU, highTemp, highGPU, idleSleep, manual
     }
 
-    private func quickPresetChip(_ title: String, preset: QuickStatePreset) -> some View {
-        Button(title) { appendState(preset: preset) }
-            .buttonStyle(TickerButtonStyle(mini: true))
+    private func quickPresetChip(_ title: String, preset: QuickStatePreset) -> ActionButton {
+        ActionButton(title: title, mini: true) { appendState(preset: preset) }
     }
 
     private func appendState(preset: QuickStatePreset) {
@@ -224,9 +226,9 @@ extension RunnerSettingsSection {
         let newID = UUID()
         ids.append(newID)
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
-            rowIDs = ids
-            defaultExpanded = false
-            expandedStateID = newID
+            ui.rowIDs = ids
+            ui.defaultExpanded = false
+            ui.expandedStateID = newID
             store.writeStates(store.states + [entry])
         }
     }
@@ -239,7 +241,7 @@ extension RunnerSettingsSection {
         var ids = resolvedRowIDs(for: store.states.count)
         ids.append(contentsOf: (0..<toAdd.count).map { _ in UUID() })
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
-            rowIDs = ids
+            ui.rowIDs = ids
             store.writeStates(store.states + toAdd)
         }
     }
@@ -253,7 +255,7 @@ extension RunnerSettingsSection {
         copy.insert(moved, at: dst)
         ids.insert(movedID, at: dst)
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
-            rowIDs = ids
+            ui.rowIDs = ids
             store.writeStates(copy)
         }
     }
@@ -268,8 +270,8 @@ extension RunnerSettingsSection {
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
             copy.insert(dup, at: index + 1)
             ids.insert(newID, at: index + 1)
-            rowIDs = ids
-            expandedStateID = newID
+            ui.rowIDs = ids
+            ui.expandedStateID = newID
             store.writeStates(copy)
         }
     }
@@ -283,10 +285,10 @@ extension RunnerSettingsSection {
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
             copy.remove(at: index)
             ids.remove(at: index)
-            if expandedStateID == removedID { expandedStateID = nil }
+            if ui.expandedStateID == removedID { ui.expandedStateID = nil }
             if let removedName, draft.previewRunnerState == removedName { draft.previewRunnerState = nil }
             if let removedName, store.activeState == removedName { store.setActiveState("") }
-            rowIDs = ids
+            ui.rowIDs = ids
             store.writeStates(copy)
         }
     }

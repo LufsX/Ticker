@@ -66,14 +66,20 @@ struct FormRow: View {
     var primary: Bool = false
     let content: AnyView
 
-    init<Content: View>(_ label: String, width: CGFloat, spacing: CGFloat = 8, primary: Bool = false, @ViewBuilder content: () -> Content) {
+    fileprivate init(erasedLabel label: String, width: CGFloat, spacing: CGFloat, primary: Bool, content: AnyView) {
         self.label = label
         self.width = width
         self.spacing = spacing
         self.primary = primary
-        self.content = AnyView(content())
+        self.content = content
     }
 
+    @inline(__always)
+    init<Content: View>(_ label: String, width: CGFloat, spacing: CGFloat = 8, primary: Bool = false, @ViewBuilder content: () -> Content) {
+        self.init(erasedLabel: label, width: width, spacing: spacing, primary: primary, content: AnyView(content()))
+    }
+
+    @inline(never)
     var body: some View {
         HStack(spacing: spacing) {
             Text(label)
@@ -414,11 +420,17 @@ struct StagedDisclosure: View {
     let content: () -> AnyView
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    init<Content: View>(isExpanded: Bool, @ViewBuilder content: @escaping () -> Content) {
+    fileprivate init(erasedIsExpanded isExpanded: Bool, content: @escaping () -> AnyView) {
         self.isExpanded = isExpanded
-        self.content = { AnyView(content()) }
+        self.content = content
     }
 
+    @inline(__always)
+    init<Content: View>(isExpanded: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.init(erasedIsExpanded: isExpanded, content: { AnyView(content()) })
+    }
+
+    @inline(never)
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if isExpanded {

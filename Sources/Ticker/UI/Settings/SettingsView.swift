@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-private enum SettingsCategory: String, CaseIterable, Identifiable {
+enum SettingsCategory: String, CaseIterable, Identifiable {
     case menu
     case panel
     case general
@@ -111,7 +111,7 @@ struct SettingsView: View {
 
     private var mainStage: AnyView {
         if draft.repair {
-            return AnyView(repairView)
+            return AnyView(repairView.frame(maxWidth: .infinity, maxHeight: .infinity))
         }
         let slide = PanelMotion.slide(direction: categoryDirection, distance: 14, reduced: reduced)
         let showPreview = category == .menu
@@ -128,7 +128,9 @@ struct SettingsView: View {
                             if category == .menu {
                                 Color.clear.frame(height: max(0, previewSamples.headerHeight - 10))
                             }
-                            categoryContent
+                            ForEach(0..<cardCount(for: category), id: \.self) { index in
+                                categoryCard(category, index: index)
+                            }
                         }
                         .padding(12)
                     }
@@ -171,13 +173,20 @@ struct SettingsView: View {
                 }
             }
             .onChange(of: showPreview) { _, visible in
-                if !visible { MenuBarRunner.trimCache() }
+                if !visible {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                        if category != .menu {
+                            MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true)
+                        }
+                    }
+                }
             }
         })
     }
 
-    private var categoryBar: some View {
-        HStack(spacing: 3) {
+    @inline(never)
+    private var categoryBar: AnyView {
+        AnyView(HStack(spacing: 3) {
             ForEach(SettingsCategory.allCases) { item in
                 let selected = category == item
                 let isHovered = hoveredCategory == item && !selected
@@ -218,32 +227,43 @@ struct SettingsView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.vertical, 7))
     }
 
-    @ViewBuilder
-    private var categoryContent: some View {
+    private func cardCount(for category: SettingsCategory) -> Int {
         switch category {
-        case .general: generalSection
-        case .menu: menuSection
-        case .panel: panelSection
-        case .sampling: samplingSection
-        case .ports: portsSection
-        case .alerts: alertsSection
+        case .menu: return 5
+        case .panel: return 4
+        case .general: return 6
+        case .sampling: return 4
+        case .ports: return 4
+        case .alerts: return 2
+        }
+    }
+
+    @inline(never)
+    private func categoryCard(_ category: SettingsCategory, index: Int) -> SurfaceCard {
+        switch category {
+        case .general: return generalCard(at: index)
+        case .menu: return menuCard(at: index)
+        case .panel: return panelCard(at: index)
+        case .sampling: return samplingCard(at: index)
+        case .ports: return portsCard(at: index)
+        case .alerts: return alertsCard(at: index)
         }
     }
 
     // MARK: Repair & Footer
 
-    private var repairView: some View {
+    private var repairView: EmptyStateView {
         EmptyStateView(
             icon: "wrench.and.screwdriver",
             title: L("配置文件格式异常"),
             detail: draft.message.isEmpty ? L("配置文件无法解析。可一键恢复默认设置，原文件会自动保留为 .bak 备份。") : draft.message
         )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    @inline(__always)
     func sectionCard<Content: View>(
         title: String,
         icon: String,
@@ -293,30 +313,29 @@ private struct SettingsFooterBar: View {
         .animation(PanelMotion.micro(reduced: reduced), value: statusKey)
     }
 
-    @ViewBuilder
-    private func statusIndicator(errorText: String) -> some View {
+    @inline(never)
+    private func statusIndicator(errorText: String) -> AnyView {
         let state: (icon: String?, text: String, color: Color)? = {
             if !errorText.isEmpty { return ("exclamationmark.triangle.fill", errorText, .orange) }
             if draft.dirty { return (nil, L("未保存（⌘S）"), .secondary) }
             if draft.savedBanner { return ("checkmark.circle.fill", L("已保存"), .green) }
             return nil
         }()
-        if let state {
-            HStack(spacing: 5) {
-                if let icon = state.icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 11))
-                        .foregroundStyle(state.color)
-                } else {
-                    Circle().fill(Color.orange).frame(width: 6, height: 6)
-                }
-                Text(state.text)
-                    .font(.caption)
-                    .foregroundStyle(!errorText.isEmpty ? .primary : state.color)
-                    .lineLimit(2)
+        guard let state else { return AnyView(EmptyView()) }
+        return AnyView(HStack(spacing: 5) {
+            if let icon = state.icon {
+                Image(systemName: icon)
+                    .font(.system(size: 11))
+                    .foregroundStyle(state.color)
+            } else {
+                Circle().fill(Color.orange).frame(width: 6, height: 6)
             }
-            .transition(PanelMotion.badge(reduced: reduced))
+            Text(state.text)
+                .font(.caption)
+                .foregroundStyle(!errorText.isEmpty ? .primary : state.color)
+                .lineLimit(2)
         }
+        .transition(PanelMotion.badge(reduced: reduced)))
     }
 }
 

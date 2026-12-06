@@ -1,41 +1,49 @@
 import AppKit
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
+
+@MainActor
+@Observable
+final class RunnerEditorUI {
+    var tab: RunnerTab = .states
+    var tabDirection: Int = 1
+    var library: [MenuBarRunner.LibraryEntry] = []
+    var libraryCount = 0
+    var libraryRevision = 0
+    var loadedLibraryRevision: Int?
+    var rowIDs: [UUID] = []
+    var expandedStateID: UUID?
+    var defaultExpanded = false
+    var dropTargetID: UUID?
+    var importError: String?
+    var importBusy = false
+    var dropTargeted = false
+    var previewAllAnimations = false
+    var hoveredTab: RunnerTab?
+    var hoveredStateID: UUID?
+    var defaultHovered = false
+    var hoveredBuiltin: String?
+    var lastBuiltinIndex = 0
+    var hoveredAssetPath: String?
+}
 
 struct RunnerSettingsSection: View {
     let draft: SettingsDraft
     let labelWidth: CGFloat
     let previewSamples: PreviewSampleModel
 
-    @State var tab: RunnerTab = .states
-    @State var tabDirection: Int = 1
-    @State var library: [MenuBarRunner.LibraryEntry] = []
-    @State var libraryCount = 0
-    @State var libraryRevision = 0
-    @State private var loadedLibraryRevision: Int?
-    @State var rowIDs: [UUID] = []
-    @State var expandedStateID: UUID?
-    @State var defaultExpanded = false
-    @State var dropTargetID: UUID?
-    @State var importError: String?
-    @State var importBusy = false
-    @State var dropTargeted = false
-    @State var previewAllAnimations = false
-    @State var hoveredTab: RunnerTab?
-    @State var hoveredStateID: UUID?
-    @State var defaultHovered = false
-    @State var hoveredBuiltin: String?
-    @State var lastBuiltinIndex = 0
-    @State var hoveredAssetPath: String?
+    @State var ui = RunnerEditorUI()
     @Environment(\.accessibilityReduceMotion) var reduced
 
     var store: RunnerDraftStore { RunnerDraftStore(draft: draft) }
 
+    @inline(never)
     var body: some View {
         let enabled = store.enabled
-        let libraryRequest = enabled && (tab == .library || (tab == .states && (defaultExpanded || expandedStateID != nil)))
-            ? libraryRevision : nil
-        let countRequest = enabled && libraryRequest == nil && loadedLibraryRevision != libraryRevision ? libraryRevision : nil
+        let libraryRequest = enabled && (ui.tab == .library || (ui.tab == .states && (ui.defaultExpanded || ui.expandedStateID != nil)))
+            ? ui.libraryRevision : nil
+        let countRequest = enabled && libraryRequest == nil && ui.loadedLibraryRevision != ui.libraryRevision ? ui.libraryRevision : nil
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 1.5) {
@@ -48,13 +56,13 @@ struct RunnerSettingsSection: View {
                 Spacer(minLength: 6)
                 if enabled {
                     FilterChipButton(
-                        title: previewAllAnimations ? L("停止预览") : L("预览全部"),
-                        icon: previewAllAnimations ? "pause.fill" : "play.fill",
-                        active: previewAllAnimations,
+                        title: ui.previewAllAnimations ? L("停止预览") : L("预览全部"),
+                        icon: ui.previewAllAnimations ? "pause.fill" : "play.fill",
+                        active: ui.previewAllAnimations,
                         compact: true
                     ) {
                         withAnimation(PanelMotion.quick(reduced: reduced)) {
-                            previewAllAnimations.toggle()
+                            ui.previewAllAnimations.toggle()
                         }
                     }
                     .help(L("同时播放状态规则与素材库中的全部动画"))
@@ -65,7 +73,7 @@ struct RunnerSettingsSection: View {
                     set: { on in
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
                             store.setEnabled(on)
-                            if !on { previewAllAnimations = false }
+                            if !on { ui.previewAllAnimations = false }
                         }
                     }
                 ))
@@ -75,12 +83,12 @@ struct RunnerSettingsSection: View {
             }
 
             StagedDisclosure(isExpanded: enabled) {
-                let tabSlide = PanelMotion.slide(direction: tabDirection, distance: 14, reduced: reduced)
+                let tabSlide = PanelMotion.slide(direction: ui.tabDirection, distance: 14, reduced: reduced)
                 VStack(alignment: .leading, spacing: 10) {
                     Divider().opacity(0.45)
                     tabStrip
                     ZStack(alignment: .topLeading) {
-                        let currentTab = tab
+                        let currentTab = ui.tab
                         tabView(for: currentTab)
                             .id(currentTab)
                             .transition(tabSlide)
@@ -92,60 +100,63 @@ struct RunnerSettingsSection: View {
             }
         }
         .onAppear {
-            if store.states.isEmpty { defaultExpanded = true }
+            if store.states.isEmpty { ui.defaultExpanded = true }
         }
-        .onChange(of: previewAllAnimations) { _, on in
+        .onChange(of: ui.previewAllAnimations) { _, on in
             previewSamples.previewAllAnimations = on
             MenuBarRunner.setPreviewAllActive(on)
         }
         .onDisappear {
-            if previewAllAnimations {
-                previewAllAnimations = false
+            if ui.previewAllAnimations {
+                ui.previewAllAnimations = false
                 previewSamples.previewAllAnimations = false
                 MenuBarRunner.setPreviewAllActive(false)
             }
+            ui.library = []
+            ui.loadedLibraryRevision = nil
         }
         .task(id: countRequest, priority: .utility) {
             guard countRequest != nil else { return }
             let count = await MenuBarRunner.libraryCount()
-            if !Task.isCancelled, loadedLibraryRevision != libraryRevision { libraryCount = count }
+            if !Task.isCancelled, ui.loadedLibraryRevision != ui.libraryRevision { ui.libraryCount = count }
         }
         .onChange(of: enabled) { _, on in
             if !on {
-                library = []
-                loadedLibraryRevision = nil
+                ui.library = []
+                ui.loadedLibraryRevision = nil
             }
         }
         .task(id: libraryRequest, priority: .utility) {
-            guard let libraryRequest, loadedLibraryRevision != libraryRequest else { return }
+            guard let libraryRequest, ui.loadedLibraryRevision != libraryRequest else { return }
             let entries = await MenuBarRunner.listLibrary()
             if !Task.isCancelled {
-                loadedLibraryRevision = libraryRequest
-                library = entries
-                libraryCount = entries.count
+                ui.loadedLibraryRevision = libraryRequest
+                ui.library = entries
+                ui.libraryCount = entries.count
             }
         }
     }
 
     func resolvedRowIDs(for count: Int) -> [UUID] {
-        syncStableUUIDs(rowIDs, count: count)
+        syncStableUUIDs(ui.rowIDs, count: count)
     }
 
     private func tabView(for item: RunnerTab) -> AnyView {
         switch item {
-        case .states: return AnyView(statesTab)
-        case .library: return AnyView(libraryTab)
-        case .appearance: return AnyView(appearanceTab)
+        case .states: return statesTab
+        case .library: return libraryTab
+        case .appearance: return appearanceTab
         }
     }
 
     // MARK: - Segmented Tab Strip
 
-    private var tabStrip: some View {
+    @inline(never)
+    private var tabStrip: AnyView {
         let items = RunnerTab.allCases
-        let selectedIndex = items.firstIndex(of: tab) ?? 0
+        let selectedIndex = items.firstIndex(of: ui.tab) ?? 0
         let spacing: CGFloat = 3
-        return ZStack(alignment: .leading) {
+        return AnyView(ZStack(alignment: .leading) {
             GeometryReader { geo in
                 let slotWidth = max(1, (geo.size.width - spacing * CGFloat(items.count - 1)) / CGFloat(items.count))
                 SegmentSurface(radius: 6, selected: true)
@@ -157,21 +168,21 @@ struct RunnerSettingsSection: View {
 
             HStack(spacing: spacing) {
                 ForEach(items) { item in
-                    let selected = tab == item
-                    let isHovered = hoveredTab == item && !selected
+                    let selected = ui.tab == item
+                    let isHovered = ui.hoveredTab == item && !selected
                     let badge: Int? = {
                         switch item {
                         case .states: return store.states.isEmpty ? nil : store.states.count
                         case .library:
-                            let count = library.isEmpty ? libraryCount : library.count
+                            let count = ui.library.isEmpty ? ui.libraryCount : ui.library.count
                             return count == 0 ? nil : count
                         case .appearance: return nil
                         }
                     }()
                     Button {
-                        guard tab != item else { return }
-                        tabDirection = item.order >= tab.order ? 1 : -1
-                        withAnimation(PanelMotion.stage(reduced: reduced)) { tab = item }
+                        guard ui.tab != item else { return }
+                        ui.tabDirection = item.order >= ui.tab.order ? 1 : -1
+                        withAnimation(PanelMotion.stage(reduced: reduced)) { ui.tab = item }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: item.icon)
@@ -205,26 +216,27 @@ struct RunnerSettingsSection: View {
                     }
                     .buttonStyle(.plain)
                     .onHover { over in
-                        hoveredTab = over ? item : (hoveredTab == item ? nil : hoveredTab)
+                        ui.hoveredTab = over ? item : (ui.hoveredTab == item ? nil : ui.hoveredTab)
                     }
                 }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(2.5)
-        .background(SegmentSurface(radius: 8))
+        .background(SegmentSurface(radius: 8)))
     }
 
 
     // MARK: - Tab 2: Asset Library
 
     @inline(never)
-    private var libraryTab: some View {
-        VStack(alignment: .leading, spacing: 9) {
+    private var libraryTab: AnyView {
+        @Bindable var ui = ui
+        return AnyView(VStack(alignment: .leading, spacing: 9) {
             VStack(spacing: 7) {
-                Image(systemName: dropTargeted ? "arrow.down.doc.fill" : "square.and.arrow.down.on.square")
+                Image(systemName: ui.dropTargeted ? "arrow.down.doc.fill" : "square.and.arrow.down.on.square")
                     .font(.system(size: 18))
-                    .foregroundStyle(dropTargeted ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(ui.dropTargeted ? Color.accentColor : Color.secondary)
                 Text(L("拖入动图或宠物包，或点击导入"))
                     .font(.system(size: 12, weight: .semibold))
                 Text(L("支持 GIF / APNG / WebP、图片文件夹及 ZIP 动画/宠物包"))
@@ -248,25 +260,25 @@ struct RunnerSettingsSection: View {
             .padding(.horizontal, 10)
             .background(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(dropTargeted ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.035))
+                    .fill(ui.dropTargeted ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.035))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .strokeBorder(
-                        dropTargeted ? Color.accentColor : Color.primary.opacity(0.10),
-                        style: StrokeStyle(lineWidth: dropTargeted ? 1.5 : 0.75, dash: [4, 3])
+                        ui.dropTargeted ? Color.accentColor : Color.primary.opacity(0.10),
+                        style: StrokeStyle(lineWidth: ui.dropTargeted ? 1.5 : 0.75, dash: [4, 3])
                     )
             )
-            .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { handleDrop($0) }
-            .disabled(importBusy)
+            .onDrop(of: [.fileURL], isTargeted: $ui.dropTargeted) { handleDrop($0) }
+            .disabled(ui.importBusy)
 
-            if let importError {
+            if let importError = ui.importError {
                 Text(importError)
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
 
-            if library.isEmpty {
+            if ui.library.isEmpty {
                 EmptyStateView(
                     icon: "photo.stack",
                     title: L("素材库为空"),
@@ -274,119 +286,120 @@ struct RunnerSettingsSection: View {
                 )
             } else {
                 LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(library) { item in
+                    ForEach(ui.library) { item in
                         libraryRow(item)
                             .transition(PanelMotion.card(reduced: reduced))
                     }
                 }
             }
-        }
+        })
     }
 
     @inline(never)
-    private func libraryRow(_ item: MenuBarRunner.LibraryEntry) -> some View {
+    private func libraryRow(_ item: MenuBarRunner.LibraryEntry) -> CardBox {
         let usage = store.usage(for: item.storedPath)
         let inUse = usage.isDefault || usage.stateCount > 0
 
-        return HStack(spacing: 9) {
-            AsyncRunnerIconBadge(
-                style: RunnerStyle.custom.rawValue,
-                path: item.storedPath,
-                animation: nil,
-                template: item.isMonochrome,
-                playing: previewAllAnimations && tab == .library,
-                frameUpdates: previewSamples.runnerFrame,
-                fallbackImage: item.thumb,
-                badgeWidth: 38,
-                badgeHeight: 26,
-                batchPreview: true
-            )
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(item.displayName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    if item.isPetPack {
-                        StatusPill(text: L("宠物包 · %d 动作", item.animationCount), color: .purple)
-                    }
-                }
-                HStack(spacing: 5) {
-                    if usage.isDefault {
-                        Text(L("平时显示使用中")).font(.caption2).foregroundStyle(Color.accentColor)
-                    }
-                    if usage.stateCount > 0 {
-                        Text(L("%d 个状态引用", usage.stateCount)).font(.caption2).foregroundStyle(.secondary)
-                    }
-                    if !inUse {
-                        Text(L("未使用")).font(.caption2).foregroundStyle(.tertiary)
-                    }
-                    Text("·")
-                        .font(.caption2)
-                        .foregroundStyle(.quaternary)
-                    Text(item.cliID)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            CopyActionButton(title: L("复制 ID"), mini: true) { item.cliID }
-                .help(L("复制图标 ID（%@），可用于命令行 --icon 参数", item.cliID))
-
-            if !usage.isDefault {
-                ActionButton(title: L("设为默认"), mini: true) {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        store.setBaseAsset(item.storedPath, template: item.isMonochrome)
-                        importError = nil
-                    }
-                }
-                .transition(.opacity)
-            }
-
-            EditorIconButton(
-                systemName: "trash",
-                help: inUse ? L("当前正在使用，无法删除") : L("从素材库删除"),
-                disabled: inUse,
-                destructive: true
-            ) {
-                do {
-                    try MenuBarRunner.deleteFromLibrary(item.storedPath)
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        library.removeAll { $0.storedPath == item.storedPath }
-                        libraryCount = library.count
-                        libraryRevision &+= 1
-                        importError = nil
-                    }
-                } catch {
-                    importError = error.localizedDescription
-                }
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .cardSurface(
+        return CardBox(
             radius: 8,
             fill: usage.isDefault ? Color.accentColor.opacity(0.06) : Color(nsColor: .controlBackgroundColor).opacity(0.55),
-            stroke: usage.isDefault ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08)
-        )
-        .animation(PanelMotion.quick(reduced: reduced), value: usage.isDefault)
+            stroke: usage.isDefault ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08),
+            hPad: 9,
+            vPad: 7
+        ) {
+            HStack(spacing: 9) {
+                AsyncRunnerIconBadge(
+                    style: RunnerStyle.custom.rawValue,
+                    path: item.storedPath,
+                    animation: nil,
+                    template: item.isMonochrome,
+                    playing: ui.previewAllAnimations && ui.tab == .library,
+                    frameUpdates: previewSamples.runnerFrame,
+                    fallbackImage: item.thumb,
+                    badgeWidth: 38,
+                    badgeHeight: 26,
+                    batchPreview: true
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(item.displayName)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                        if item.isPetPack {
+                            StatusPill(text: L("宠物包 · %d 动作", item.animationCount), color: .purple)
+                        }
+                    }
+                    HStack(spacing: 5) {
+                        if usage.isDefault {
+                            Text(L("平时显示使用中")).font(.caption2).foregroundStyle(Color.accentColor)
+                        }
+                        if usage.stateCount > 0 {
+                            Text(L("%d 个状态引用", usage.stateCount)).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if !inUse {
+                            Text(L("未使用")).font(.caption2).foregroundStyle(.tertiary)
+                        }
+                        Text("·")
+                            .font(.caption2)
+                            .foregroundStyle(.quaternary)
+                        Text(item.cliID)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                CopyActionButton(title: L("复制 ID"), mini: true) { item.cliID }
+                    .help(L("复制图标 ID（%@），可用于命令行 --icon 参数", item.cliID))
+
+                if !usage.isDefault {
+                    ActionButton(title: L("设为默认"), mini: true) {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            store.setBaseAsset(item.storedPath, template: item.isMonochrome)
+                            ui.importError = nil
+                        }
+                    }
+                    .transition(.opacity)
+                }
+
+                EditorIconButton(
+                    systemName: "trash",
+                    help: inUse ? L("当前正在使用，无法删除") : L("从素材库删除"),
+                    disabled: inUse,
+                    destructive: true
+                ) {
+                    do {
+                        try MenuBarRunner.deleteFromLibrary(item.storedPath)
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            ui.library.removeAll { $0.storedPath == item.storedPath }
+                            ui.libraryCount = ui.library.count
+                            ui.libraryRevision &+= 1
+                            ui.importError = nil
+                        }
+                    } catch {
+                        ui.importError = error.localizedDescription
+                    }
+                }
+            }
+            .animation(PanelMotion.quick(reduced: reduced), value: usage.isDefault)
+        }
     }
 
     // MARK: - Tab 3: Appearance & Position
 
     @inline(never)
-    private var appearanceTab: some View {
+    private var appearanceTab: AnyView {
         let colorMode: String = {
             guard let raw = store.rawColor else { return "threshold" }
             return raw.lowercased() == "system" ? "system" : "custom"
         }()
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return AnyView(VStack(alignment: .leading, spacing: 10) {
             FormRow(L("显示位置"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
                     choices: RunnerPosition.allCases.map { ($0.rawValue, $0.title) },
@@ -452,7 +465,7 @@ struct RunnerSettingsSection: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-        }
+        })
     }
 
 
@@ -530,7 +543,7 @@ struct RunnerSettingsSection: View {
             return (RunnerStyle(rawValue: style) ?? .cat).title
         }
         let assetName = path.flatMap { p in
-            library.first(where: { $0.storedPath == p })?.displayName ?? MenuBarRunner.displayName(forStoredPath: p)
+            ui.library.first(where: { $0.storedPath == p })?.displayName ?? MenuBarRunner.displayName(forStoredPath: p)
         } ?? L("自定义")
         if let animation, !animation.isEmpty {
             return "\(assetName) · \(PetPack.stateLabel(animation))"
@@ -540,8 +553,8 @@ struct RunnerSettingsSection: View {
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard !importBusy, !matching.isEmpty else { return false }
-        importBusy = true
+        guard !ui.importBusy, !matching.isEmpty else { return false }
+        ui.importBusy = true
         let group = DispatchGroup()
         let lock = NSLock()
         var urls: [URL] = []
@@ -555,8 +568,8 @@ struct RunnerSettingsSection: View {
         }
         group.notify(queue: .main) {
             if urls.isEmpty {
-                importBusy = false
-                importError = L("未选择可导入的动画或图片文件。")
+                ui.importBusy = false
+                ui.importError = L("未选择可导入的动画或图片文件。")
             } else {
                 startImport(urls, forStateIndex: nil)
             }
@@ -581,11 +594,11 @@ struct RunnerSettingsSection: View {
     }
 
     private func startImport(_ urls: [URL], forStateIndex stateIndex: Int?) {
-        importBusy = true
+        ui.importBusy = true
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try MenuBarRunner.importSources(urls) }
             DispatchQueue.main.async {
-                importBusy = false
+                ui.importBusy = false
                 switch result {
                 case .success(let imported):
                     withAnimation(PanelMotion.snappy(reduced: reduced)) {
@@ -600,11 +613,11 @@ struct RunnerSettingsSection: View {
                         } else {
                             draft.useImportedRunner(imported.storedPath, template: imported.asset.isMonochrome)
                         }
-                        libraryRevision &+= 1
-                        importError = nil
+                        ui.libraryRevision &+= 1
+                        ui.importError = nil
                     }
                 case .failure(let error):
-                    importError = error.localizedDescription
+                    ui.importError = error.localizedDescription
                 }
             }
         }

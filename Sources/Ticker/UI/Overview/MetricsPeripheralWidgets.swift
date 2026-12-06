@@ -48,37 +48,39 @@ struct MountedVolumeRow: View {
     @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
+    @inline(never)
     var body: some View {
         let tint: Color = volume.usedFraction >= 0.90 ? .red : (volume.usedFraction >= 0.80 ? .orange : .secondary)
         Button {
             NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: volume.path)
         } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Image(systemName: volume.isInternal ? "internaldrive" : "externaldrive")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text(volume.name)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text("\(L("可用 %@", MetricFormat.display("disk.free", volume.available))) / \(MetricFormat.display("disk.total", volume.total))")
-                        .font(.system(size: 10.5))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                MiniProgressBar(fraction: volume.usedFraction, tint: tint, height: 3)
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
-            .cardSurface(
+            CardBox(
                 radius: 7,
                 fill: hovered ? Color.primary.opacity(0.06) : Color.primary.opacity(0.03),
                 stroke: Color.primary.opacity(hovered ? 0.11 : 0.06),
-                lineWidth: 0.5
-            )
+                lineWidth: 0.5,
+                hPad: 7,
+                vPad: 5
+            ) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Image(systemName: volume.isInternal ? "internaldrive" : "externaldrive")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        Text(volume.name)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text("\(L("可用 %@", MetricFormat.display("disk.free", volume.available))) / \(MetricFormat.display("disk.total", volume.total))")
+                            .font(.system(size: 10.5))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    MiniProgressBar(fraction: volume.usedFraction, tint: tint, height: 3)
+                }
+            }
             .animation(PanelMotion.micro(reduced: reduced), value: hovered)
             .contentShape(Rectangle())
         }
@@ -139,42 +141,9 @@ struct AllSensorsDisclosure: View {
             .onHover { hovered = $0 }
 
             StagedDisclosure(isExpanded: expanded) {
-                VStack(alignment: .leading, spacing: 4) {
-                    if !loaded {
-                        Text(L("正在读取传感器…"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                            .padding(.vertical, 4)
-                    } else if sensors.isEmpty {
-                        Text(L("暂无额外传感器"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                            .padding(.vertical, 4)
-                    } else {
-                        let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
-                            ForEach(sensors) { reading in
-                                HStack(spacing: 4) {
-                                    Text(reading.name)
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Spacer(minLength: 2)
-                                    Text(String(format: "%.0f°", reading.celsius))
-                                        .font(.system(size: 10, weight: .medium))
-                                        .monospacedDigit()
-                                        .foregroundStyle(TickerMeta.temperatureColor(reading.celsius))
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(7)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .cardSurface(radius: 7, fill: Color.primary.opacity(0.03), stroke: Color.primary.opacity(0.06), lineWidth: 0.5)
-                .padding(.horizontal, 6)
-                .padding(.top, 4)
+                sensorsDrawerCard
+                    .padding(.horizontal, 6)
+                    .padding(.top, 4)
             }
         }
         .onAppear { if expanded { startReading() } }
@@ -183,6 +152,43 @@ struct AllSensorsDisclosure: View {
             if isNowOpen { startReading() } else { stopReading() }
         }
         .onChange(of: tick) { _, _ in reload() }
+    }
+
+    @inline(never)
+    private var sensorsDrawerCard: CardBox {
+        CardBox(radius: 7, fill: Color.primary.opacity(0.03), stroke: Color.primary.opacity(0.06), lineWidth: 0.5, hPad: 7, vPad: 7, expandWidth: true) {
+            VStack(alignment: .leading, spacing: 4) {
+                if !loaded {
+                    Text(L("正在读取传感器…"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .padding(.vertical, 4)
+                } else if sensors.isEmpty {
+                    Text(L("暂无额外传感器"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .padding(.vertical, 4)
+                } else {
+                    let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
+                        ForEach(sensors) { reading in
+                            HStack(spacing: 4) {
+                                Text(reading.name)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 2)
+                                Text(String(format: "%.0f°", reading.celsius))
+                                    .font(.system(size: 10, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(TickerMeta.temperatureColor(reading.celsius))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func startReading() {
@@ -213,8 +219,8 @@ struct AllSensorsDisclosure: View {
 }
 
 @inline(never)
-func bluetoothDeviceRow(_ device: BluetoothDeviceBattery) -> some View {
-    HStack(spacing: 6) {
+func bluetoothDeviceRow(_ device: BluetoothDeviceBattery) -> AnyView {
+    AnyView(HStack(spacing: 6) {
         Image(systemName: device.icon)
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(.secondary)
@@ -232,7 +238,7 @@ func bluetoothDeviceRow(_ device: BluetoothDeviceBattery) -> some View {
             }
         }
     }
-    .padding(.vertical, 2)
+    .padding(.vertical, 2))
 }
 
 struct ActiveNetworkRow: View {

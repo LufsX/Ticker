@@ -156,11 +156,18 @@ struct AlertsEditor: View {
     }
 
     @inline(never)
-    private func alertRuleCard(_ i: Int, row: Entry) -> some View {
+    private func alertRuleCard(_ i: Int, row: Entry) -> CardBox {
         let metric = row["metric"] as? String ?? "cpu.usage"
         let isPressure = metric == "mem.pressure"
 
-        return VStack(alignment: .leading, spacing: 8) {
+        return CardBox(
+            radius: 9,
+            fill: Color(nsColor: .controlBackgroundColor).opacity(0.55),
+            stroke: Color.primary.opacity(0.08),
+            hPad: 9,
+            vPad: 9
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "bell.badge.fill")
                     .font(.system(size: 11))
@@ -281,7 +288,6 @@ struct AlertsEditor: View {
                 Spacer(minLength: 0)
             }
         }
-        .padding(9)
-        .cardSurface(radius: 9, fill: Color(nsColor: .controlBackgroundColor).opacity(0.55), stroke: Color.primary.opacity(0.08))
+        }
     }
 }

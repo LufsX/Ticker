@@ -264,9 +264,9 @@ struct MenuBarItemsEditor: View {
     }
 
     @inline(never)
-    private func networkPairConnector(at leadIndex: Int, rows list: [Entry]) -> some View {
+    private func networkPairConnector(at leadIndex: Int, rows list: [Entry]) -> AnyView {
         let paired = isNetworkPaired(at: leadIndex, in: list)
-        return HStack(spacing: 6) {
+        return AnyView(HStack(spacing: 6) {
             Rectangle()
                 .fill(paired ? Color.accentColor.opacity(0.28) : Color.primary.opacity(0.08))
                 .frame(height: 0.75)
@@ -300,7 +300,7 @@ struct MenuBarItemsEditor: View {
                 .frame(height: 0.75)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, -1)
+        .padding(.vertical, -1))
     }
 
     static func resolvedGraph(for row: Entry) -> MenuBarGraph {
@@ -309,7 +309,7 @@ struct MenuBarItemsEditor: View {
     }
 
     @inline(never)
-    private func itemCard(_ i: Int, id rowID: UUID, row: Entry, total: Int) -> some View {
+    private func itemCard(_ i: Int, id rowID: UUID, row: Entry, total: Int) -> CardBox {
         let key = row["metric"] as? String ?? ""
         let info = MetricFormat.label(key)
         let expanded = expandedID == rowID
@@ -321,77 +321,21 @@ struct MenuBarItemsEditor: View {
         let customLayout = (row["layout"] as? String)?.lowercased()
         let customWeight = ((row["fontWeight"] as? String)?.lowercased()).flatMap(MenuBarFontWeight.init(rawValue:))
 
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 7) {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
-                    .help(L("拖拽调整顺序"))
-
-                Circle()
-                    .fill(TickerMeta.metricColor(for: key))
-                    .frame(width: 7, height: 7)
-
-                Button {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        expandedID = expanded ? nil : rowID
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(info.name)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        StatusPill(text: template, color: .secondary)
-                        if let customLayout, customLayout == "single" || customLayout == "stacked" {
-                            StatusPill(text: customLayout == "stacked" ? L("双行") : L("单行"), color: .orange)
-                        }
-                        if let customUnit { StatusPill(text: customUnit, color: .blue) }
-                        if let customWeight { StatusPill(text: customWeight.title, color: .indigo) }
-                        if let customLabel {
-                            StatusPill(text: customLabel.isEmpty ? L("无标签") : customLabel, color: .teal)
-                        }
-                        if graph != .none {
-                            let isGrad = (row["gradient"] as? Bool) == true
-                            StatusPill(text: isGrad ? "\(graph.title)·\(L("渐变"))" : graph.title, color: .purple)
-                        }
-                        Spacer(minLength: 4)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                HStack(spacing: 3) {
-                    EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveItem(from: i, to: i - 1) }
-                    EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == total) { moveItem(from: i, to: i + 1) }
-                    EditorIconButton(systemName: "doc.on.doc", help: L("复制项目")) { duplicateItem(at: i) }
-                    EditorIconButton(systemName: "trash", help: L("移除项目"), destructive: true) { removeItem(at: i) }
-                    Button {
-                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                            expandedID = expanded ? nil : rowID
-                        }
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(expanded ? Color.accentColor : Color.secondary)
-                            .frame(width: 22, height: 22)
-                            .background(expanded ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-                    }
-                    .buttonStyle(.plain)
-                    .help(expanded ? L("收起样式设置") : L("展开样式与格式"))
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .onHover { over in
-                hoveredID = over ? rowID : (hoveredID == rowID ? nil : hoveredID)
-            }
-
-            expandableCardDrawer(isExpanded: expanded) {
-                itemInspector(i, row: row)
-            }
+        var pills: [(id: String, text: String, color: Color)] = [("tpl", template, .secondary)]
+        if let customLayout, customLayout == "single" || customLayout == "stacked" {
+            pills.append(("lay", customLayout == "stacked" ? L("双行") : L("单行"), .orange))
         }
-        .cardSurface(
+        if let customUnit { pills.append(("unit", customUnit, .blue)) }
+        if let customWeight { pills.append(("w", customWeight.title, .indigo)) }
+        if let customLabel {
+            pills.append(("lbl", customLabel.isEmpty ? L("无标签") : customLabel, .teal))
+        }
+        if graph != .none {
+            let isGrad = (row["gradient"] as? Bool) == true
+            pills.append(("gr", isGrad ? "\(graph.title)·\(L("渐变"))" : graph.title, .purple))
+        }
+
+        return CardBox(
             radius: 9,
             fill: expanded
                 ? Color(nsColor: .controlBackgroundColor).opacity(0.92)
@@ -400,7 +344,68 @@ struct MenuBarItemsEditor: View {
                 ? Color.accentColor
                 : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(isHovered ? 0.15 : 0.085)),
             lineWidth: dropTargetID == rowID ? 1.5 : 0.75
-        )
-        .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
+        ) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 7) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .help(L("拖拽调整顺序"))
+
+                    Circle()
+                        .fill(TickerMeta.metricColor(for: key))
+                        .frame(width: 7, height: 7)
+
+                    Button {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            expandedID = expanded ? nil : rowID
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(info.name)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            ForEach(pills, id: \.id) { pill in
+                                StatusPill(text: pill.text, color: pill.color)
+                            }
+                            Spacer(minLength: 4)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    HStack(spacing: 3) {
+                        EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveItem(from: i, to: i - 1) }
+                        EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == total) { moveItem(from: i, to: i + 1) }
+                        EditorIconButton(systemName: "doc.on.doc", help: L("复制项目")) { duplicateItem(at: i) }
+                        EditorIconButton(systemName: "trash", help: L("移除项目"), destructive: true) { removeItem(at: i) }
+                        Button {
+                            withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                expandedID = expanded ? nil : rowID
+                            }
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(expanded ? Color.accentColor : Color.secondary)
+                                .frame(width: 22, height: 22)
+                                .background(expanded ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                        }
+                        .buttonStyle(.plain)
+                        .help(expanded ? L("收起样式设置") : L("展开样式与格式"))
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .onHover { over in
+                    hoveredID = over ? rowID : (hoveredID == rowID ? nil : hoveredID)
+                }
+
+                expandableCardDrawer(isExpanded: expanded) {
+                    itemInspector(i, row: row)
+                }
+            }
+            .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
+        }
     }
 }

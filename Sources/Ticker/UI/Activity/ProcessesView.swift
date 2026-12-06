@@ -171,23 +171,25 @@ private struct ProcessRowCard: View, Equatable {
         model.requestEnd(row)
     }
 
+    @inline(never)
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ProcessRowHeader(item: item, model: model, expanded: expanded, sort: sort,
-                             barPercent: expanded ? 0 : barPercent,
-                             cpuTenths: cpuTenths, cpuBand: cpuBand, memoryKey: memoryKey, reduced: reduced) {
-                withAnimation(PanelMotion.snappy(reduced: reduced)) { model.select(item) }
-            }
-            .frame(height: 44)
-            StagedDisclosure(isExpanded: expanded) {
-                expandedContent
-            }
-        }
-        .cardSurface(
+        CardBox(
             radius: 9,
             fill: Color(nsColor: .controlBackgroundColor).opacity(expanded ? 0.88 : 0.58),
             stroke: expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.08)
-        )
+        ) {
+            VStack(alignment: .leading, spacing: 0) {
+                ProcessRowHeader(item: item, model: model, expanded: expanded, sort: sort,
+                                 barPercent: expanded ? 0 : barPercent,
+                                 cpuTenths: cpuTenths, cpuBand: cpuBand, memoryKey: memoryKey, reduced: reduced) {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) { model.select(item) }
+                }
+                .frame(height: 44)
+                StagedDisclosure(isExpanded: expanded) {
+                    expandedContent
+                }
+            }
+        }
     }
 
     private var expandedContent: AnyView {

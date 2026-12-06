@@ -459,8 +459,9 @@ final class PanelController: NSObject, NSPopoverDelegate {
             HistoryTextMetrics.clearCache()
         case .settings:
             if settings.savedBanner { settings.savedBanner = false }
+            if !settings.dirty { settings.releaseSavedValues() }
             previewSamples.frame = ([:], [:])
-            MenuBarRunner.trimCache(clearThumbnails: false)
+            MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true)
         }
     }
 

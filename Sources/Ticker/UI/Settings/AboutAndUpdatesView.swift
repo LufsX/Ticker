@@ -1,5 +1,14 @@
 import AppKit
+import Observation
 import SwiftUI
+
+@MainActor
+@Observable
+private final class AboutUIState {
+    var copiedVersion = false
+    var copyResetTask: Task<Void, Never>?
+    var lastBannerState: AppUpdater.State?
+}
 
 struct AboutAndUpdatesView: View {
     @Binding var autoCheck: Bool
@@ -8,9 +17,7 @@ struct AboutAndUpdatesView: View {
     @Binding var mirror: String
 
     @ObservedObject private var updater = AppUpdater.shared
-    @State private var copiedVersion = false
-    @State private var copyResetTask: Task<Void, Never>?
-    @State private var lastBannerState: AppUpdater.State?
+    @State private var ui = AboutUIState()
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var selectedChannel: UpdateChannel {
@@ -84,9 +91,9 @@ struct AboutAndUpdatesView: View {
                                     Text(ver.display)
                                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                         .foregroundStyle(.primary)
-                                    Image(systemName: copiedVersion ? "checkmark" : "doc.on.doc")
+                                    Image(systemName: ui.copiedVersion ? "checkmark" : "doc.on.doc")
                                         .font(.system(size: 9.5, weight: .medium))
-                                        .foregroundStyle(copiedVersion ? Color.green : Color.secondary.opacity(0.75))
+                                        .foregroundStyle(ui.copiedVersion ? Color.green : Color.secondary.opacity(0.75))
                                         .contentTransition(.symbolEffect(.replace))
                                 }
                                 .contentShape(Rectangle())
@@ -111,7 +118,7 @@ struct AboutAndUpdatesView: View {
                 }
 
                 StagedDisclosure(isExpanded: hasBanner) {
-                    if let bannerState = Self.isBannerState(updater.state) ? updater.state : lastBannerState {
+                    if let bannerState = Self.isBannerState(updater.state) ? updater.state : ui.lastBannerState {
                         updateBanner(for: bannerState)
                             .padding(.top, 9)
                     }
@@ -120,75 +127,80 @@ struct AboutAndUpdatesView: View {
 
             Divider().opacity(0.45)
 
-            VStack(alignment: .leading, spacing: 0) {
-                SwitchRow(
-                    title: L("自动检查更新"),
-                    detail: L("每天最多检查一次，发现新版时提醒"),
-                    isOn: autoCheckBinding
-                )
-
-                StagedDisclosure(isExpanded: autoCheck) {
-                    VStack(alignment: .leading, spacing: 9) {
-                        SwitchRow(
-                            title: L("自动安装更新"),
-                            detail: L("后台静默下载校验，空闲或关闭面板后自动重启生效"),
-                            isOn: $autoInstall
-                        )
-
-                        FormRow(L("更新通道"), width: labelWidth, primary: true) {
-                            ChoiceChipStrip(
-                                choices: UpdateChannel.allCases.map { ($0.rawValue, $0.title) },
-                                selection: channelBinding
-                            )
-                        }
-
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(L("下载线路"))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.primary)
-                                .frame(width: labelWidth, alignment: .leading)
-                                .padding(.top, 4)
-                            VStack(alignment: .leading, spacing: 5) {
-                                FlowChipRow(spacing: 5) {
-                                    ForEach(UpdateMirror.allCases) { item in
-                                        FilterChipButton(title: item.title, active: selectedMirror == item) {
-                                            withAnimation(PanelMotion.quick(reduced: reduced)) {
-                                                mirror = item.rawValue
-                                            }
-                                        }
-                                    }
-                                }
-                                if let mirrorHint {
-                                    Text(mirrorHint)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .transition(.opacity)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .padding(.top, 9)
-                }
-            }
+            autoUpdateControls(labelWidth: labelWidth)
         }
         .onReceive(updater.$state) { next in
             if Self.isBannerState(next) {
-                lastBannerState = next
+                ui.lastBannerState = next
             }
         }
         .onDisappear {
-            copyResetTask?.cancel()
-            copyResetTask = nil
+            ui.copyResetTask?.cancel()
+            ui.copyResetTask = nil
         }
     }
 
-    @ViewBuilder
-    private var headerStatusPill: some View {
-        if let status = headerStatus {
+    @inline(never)
+    private func autoUpdateControls(labelWidth: CGFloat) -> AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 0) {
+            SwitchRow(
+                title: L("自动检查更新"),
+                detail: L("每天最多检查一次，发现新版时提醒"),
+                isOn: autoCheckBinding
+            )
+
+            StagedDisclosure(isExpanded: autoCheck) {
+                VStack(alignment: .leading, spacing: 9) {
+                    SwitchRow(
+                        title: L("自动安装更新"),
+                        detail: L("后台静默下载校验，空闲或关闭面板后自动重启生效"),
+                        isOn: $autoInstall
+                    )
+
+                    FormRow(L("更新通道"), width: labelWidth, primary: true) {
+                        ChoiceChipStrip(
+                            choices: UpdateChannel.allCases.map { ($0.rawValue, $0.title) },
+                            selection: channelBinding
+                        )
+                    }
+
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(L("下载线路"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: labelWidth, alignment: .leading)
+                            .padding(.top, 4)
+                        VStack(alignment: .leading, spacing: 5) {
+                            FlowChipRow(spacing: 5) {
+                                ForEach(UpdateMirror.allCases) { item in
+                                    FilterChipButton(title: item.title, active: selectedMirror == item) {
+                                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                            mirror = item.rawValue
+                                        }
+                                    }
+                                }
+                            }
+                            if let mirrorHint {
+                                Text(mirrorHint)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .transition(.opacity)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.top, 9)
+            }
+        })
+    }
+
+    private var headerStatusPill: AnyView {
+        guard let status = headerStatus else { return AnyView(EmptyView()) }
+        return AnyView(
             StatusPill(text: status.text, color: status.color)
                 .transition(PanelMotion.badge(reduced: reduced))
-        }
+        )
     }
 
     private var headerStatus: (text: String, color: Color)? {
@@ -223,15 +235,15 @@ struct AboutAndUpdatesView: View {
         Self.isBannerState(updater.state)
     }
 
-    @ViewBuilder
-    private var primaryActionControl: some View {
+    private var primaryActionControl: AnyView {
         if let button = primaryActionButton {
-            button
-        } else {
+            return AnyView(button)
+        }
+        return AnyView(
             ProgressView()
                 .controlSize(.small)
                 .scaleEffect(0.8)
-        }
+        )
     }
 
     private var primaryActionButton: ActionButton? {
@@ -262,7 +274,8 @@ struct AboutAndUpdatesView: View {
         }
     }
 
-    private func updateBanner(for state: AppUpdater.State) -> some View {
+    @inline(never)
+    private func updateBanner(for state: AppUpdater.State) -> CardBox {
         let tint: Color
         let muted: Bool
         switch state {
@@ -271,21 +284,21 @@ struct AboutAndUpdatesView: View {
         case .failed: (tint, muted) = (.orange, false)
         default: (tint, muted) = (.primary, true)
         }
-        return updateBannerContent(for: state)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .cardSurface(
-                radius: 7.5,
-                fill: tint.opacity(muted ? 0.035 : 0.08),
-                stroke: tint.opacity(muted ? 0.08 : 0.22)
-            )
+        return CardBox(
+            erasedRadius: 7.5,
+            fill: tint.opacity(muted ? 0.035 : 0.08),
+            stroke: tint.opacity(muted ? 0.08 : 0.22),
+            hPad: 8,
+            vPad: 6,
+            content: updateBannerContent(for: state)
+        )
     }
 
-    @ViewBuilder
-    private func updateBannerContent(for state: AppUpdater.State) -> some View {
+    @inline(never)
+    private func updateBannerContent(for state: AppUpdater.State) -> AnyView {
         switch state {
         case .available(let release):
-            HStack(spacing: 6) {
+            return AnyView(HStack(spacing: 6) {
                 Text("\(AppVersion.current.display) → \(release.version)")
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -298,17 +311,17 @@ struct AboutAndUpdatesView: View {
                 ActionButton(title: L("重新检查"), icon: "arrow.triangle.2.circlepath", mini: true) {
                     updater.check(channel: selectedChannel)
                 }
-            }
+            })
         case .downloading(_, _, let progress):
-            HStack(spacing: 8) {
+            return AnyView(HStack(spacing: 8) {
                 MiniProgressBar(fraction: Double(progress) / 100, tint: .accentColor)
                 Text("\(progress)%")
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .frame(minWidth: 32, alignment: .trailing)
-            }
+            })
         case .readyToRelaunch(let version):
-            HStack(spacing: 6) {
+            return AnyView(HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.green)
@@ -318,9 +331,9 @@ struct AboutAndUpdatesView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
-            }
+            })
         case .failed(let message, let releaseURL):
-            HStack(spacing: 6) {
+            return AnyView(HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.orange)
@@ -334,9 +347,9 @@ struct AboutAndUpdatesView: View {
                         NSWorkspace.shared.open(releaseURL)
                     }
                 }
-            }
+            })
         default:
-            EmptyView()
+            return AnyView(EmptyView())
         }
     }
 
@@ -344,14 +357,14 @@ struct AboutAndUpdatesView: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(value, forType: .string)
         withAnimation(PanelMotion.quick(reduced: reduced)) {
-            copiedVersion = true
+            ui.copiedVersion = true
         }
-        copyResetTask?.cancel()
-        copyResetTask = Task { @MainActor in
+        ui.copyResetTask?.cancel()
+        ui.copyResetTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard !Task.isCancelled else { return }
             withAnimation(PanelMotion.quick(reduced: reduced)) {
-                copiedVersion = false
+                ui.copiedVersion = false
             }
         }
     }

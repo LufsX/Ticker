@@ -4,9 +4,10 @@ extension SettingsView {
     // MARK: Sampling Tab
 
     @inline(never)
-    var samplingSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionCard(title: L("采样预设"), icon: "leaf", subtitle: L("一键套用采集与刷新频率")) {
+    func samplingCard(at index: Int) -> SurfaceCard {
+        switch index {
+        case 0:
+            return sectionCard(title: L("采样预设"), icon: "leaf", subtitle: L("一键套用采集与刷新频率")) {
                 HStack(spacing: 6) {
                     ForEach(SamplingPreset.allCases) { preset in
                         PresetTileButton(
@@ -22,8 +23,8 @@ extension SettingsView {
                     }
                 }
             }
-
-            sectionCard(title: L("硬件与状态栏"), icon: "timer", subtitle: L("0.25–60 秒，间隔越长越省电")) {
+        case 1:
+            return sectionCard(title: L("硬件与状态栏"), icon: "timer", subtitle: L("0.25–60 秒，间隔越长越省电")) {
                 VStack(alignment: .leading, spacing: 9) {
                     samplingRow(L("接电活跃"), detail: L("接通电源且正在使用"), key: "sampling.active", fallback: 1)
                     Divider().opacity(0.45)
@@ -34,8 +35,8 @@ extension SettingsView {
                     samplingRow(L("空闲降频"), detail: L("60 秒无操作后"), key: "sampling.idle", fallback: 5)
                 }
             }
-
-            sectionCard(title: L("锁屏与息屏记录"), icon: "lock.shield", subtitle: L("锁屏或息屏时按空闲频率继续记录历史与告警（系统休眠时始终暂停）")) {
+        case 2:
+            return sectionCard(title: L("锁屏与息屏记录"), icon: "lock.shield", subtitle: L("锁屏或息屏时按空闲频率继续记录历史与告警（系统休眠时始终暂停）")) {
                 VStack(alignment: .leading, spacing: 9) {
                     toggleRow(
                         L("接电时继续记录"),
@@ -50,8 +51,8 @@ extension SettingsView {
                     )
                 }
             }
-
-            sectionCard(title: L("活动页按需刷新"), icon: "waveform.path.ecg", subtitle: L("仅当前子页可见时扫描，收起即停")) {
+        default:
+            return sectionCard(title: L("活动页按需刷新"), icon: "waveform.path.ecg", subtitle: L("仅当前子页可见时扫描，收起即停")) {
                 VStack(alignment: .leading, spacing: 9) {
                     samplingRow(
                         L("进程列表"),
@@ -76,11 +77,11 @@ extension SettingsView {
     private func samplingRow(
         _ title: String, detail: String, key: String, fallback: Double,
         intervals: ClosedRange<Double> = Config.Sampling.intervals
-    ) -> some View {
+    ) -> AnyView {
         let fallbackText = Int(exactly: fallback).map { String($0) } ?? String(fallback)
         let text = stringBinding(key, default: fallbackText)
         let num = doubleBinding(key, default: fallback)
-        return HStack(spacing: 8) {
+        return AnyView(HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(title).font(.system(size: 12, weight: .medium))
                 Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -94,24 +95,25 @@ extension SettingsView {
             Stepper(title, value: num, in: intervals, step: 0.25)
                 .labelsHidden()
             Text(L("秒")).font(.caption).foregroundStyle(.secondary)
-        }
+        })
     }
 
     // MARK: Activity Tab
 
     @inline(never)
-    private func activityOptions(_ title: String, selection: Binding<String>, choices: [(id: String, label: String)]) -> some View {
-        HStack {
+    private func activityOptions(_ title: String, selection: Binding<String>, choices: [(id: String, label: String)]) -> AnyView {
+        AnyView(HStack {
             Text(title).font(.system(size: 12))
             Spacer()
             ChoiceChipStrip(choices: choices.map { ($0.id, $0.label) }, selection: selection)
-        }
+        })
     }
 
     @inline(never)
-    var portsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionCard(title: L("活动默认项"), icon: "waveform.path.ecg", subtitle: L("打开活动页时的默认视图，页内仍可随时切换")) {
+    func portsCard(at index: Int) -> SurfaceCard {
+        switch index {
+        case 0:
+            return sectionCard(title: L("活动默认项"), icon: "waveform.path.ecg", subtitle: L("打开活动页时的默认视图，页内仍可随时切换")) {
                 VStack(alignment: .leading, spacing: 9) {
                     activityOptions(L("默认子页"), selection: stringBinding("ports.defaultSubPage", default: "ports"),
                                     choices: ActivitySubPage.allCases.map { ($0.rawValue, $0.title) })
@@ -144,8 +146,8 @@ extension SettingsView {
                     }
                 }
             }
-
-            sectionCard(title: L("端口默认筛选"), icon: "line.3.horizontal.decrease.circle", subtitle: L("打开端口页时的默认筛选，页内仍可随时切换")) {
+        case 1:
+            return sectionCard(title: L("端口默认筛选"), icon: "line.3.horizontal.decrease.circle", subtitle: L("打开端口页时的默认筛选，页内仍可随时切换")) {
                 VStack(alignment: .leading, spacing: 9) {
                     toggleRow(L("监听与绑定"), key: "ports.showListening")
                     toggleRow(L("已建立连接"), key: "ports.showEstablished")
@@ -155,15 +157,15 @@ extension SettingsView {
                                     choices: [("all", L("全部")), ("tcp", L("仅 TCP")), ("udp", L("仅 UDP"))])
                 }
             }
-
-            sectionCard(title: L("结束进程安全"), icon: "shield.lefthalf.filled", subtitle: L("端口与进程页共用；刷新频率在「采样」中设置")) {
+        case 2:
+            return sectionCard(title: L("结束进程安全"), icon: "shield.lefthalf.filled", subtitle: L("端口与进程页共用；刷新频率在「采样」中设置")) {
                 VStack(alignment: .leading, spacing: 9) {
                     toggleRow(L("结束前确认"), key: "ports.confirmBeforeKill")
                     toggleRow(L("优先优雅退出"), detail: L("先发 SIGTERM 等待 3 秒"), key: "ports.gracefulFirst")
                 }
             }
-
-            sectionCard(title: L("排除端口"), icon: "eye.slash", subtitle: L("始终隐藏的本地端口号")) {
+        default:
+            return sectionCard(title: L("排除端口"), icon: "eye.slash", subtitle: L("始终隐藏的本地端口号")) {
                 ExcludedPortsEditor(value: anyBinding("ports.excludePorts", fallback: [22]))
             }
         }
@@ -180,13 +182,14 @@ extension SettingsView {
     // MARK: Alerts Tab
 
     @inline(never)
-    var alertsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionCard(title: L("告警规则"), icon: "bell.badge", subtitle: L("越过阈值并持续达标时发送通知，支持冷却与恢复提醒")) {
+    func alertsCard(at index: Int) -> SurfaceCard {
+        switch index {
+        case 0:
+            return sectionCard(title: L("告警规则"), icon: "bell.badge", subtitle: L("越过阈值并持续达标时发送通知，支持冷却与恢复提醒")) {
                 AlertsEditor(value: anyBinding("alerts", fallback: []))
             }
-
-            sectionCard(title: L("通知测试"), icon: "paperplane.fill", subtitle: L("验证系统通知权限与横幅展示")) {
+        default:
+            return sectionCard(title: L("通知测试"), icon: "paperplane.fill", subtitle: L("验证系统通知权限与横幅展示")) {
                 TestNotificationControl()
             }
         }

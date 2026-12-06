@@ -5,119 +5,121 @@ extension RunnerSettingsSection {
     // MARK: - State Card (Clean 2-Line Header + 3-Block Drawer)
 
     @inline(never)
-    func stateCard(index i: Int, id rowID: UUID, row: RunnerDraftStore.Entry, total: Int) -> some View {
+    func stateCard(index i: Int, id rowID: UUID, row: RunnerDraftStore.Entry, total: Int) -> CardBox {
         let name = row["name"] as? String ?? ""
         let isEnabled = (row["enabled"] as? Bool) ?? true
-        let expanded = expandedStateID == rowID
-        let isHovered = hoveredStateID == rowID && !expanded
+        let expanded = ui.expandedStateID == rowID
+        let isHovered = ui.hoveredStateID == rowID && !expanded
         let isPreviewing = !name.isEmpty && draft.previewRunnerState == name
         let effStyle = store.effectiveStyle(for: row)
         let effPath = store.effectiveCustomPath(for: row)
         let effAnim = store.effectiveAnimation(for: row)
+        let dimmed = !store.activeState.isEmpty && store.activeState != name && !expanded
 
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                    .help(L("拖拽调整优先级"))
-
-                iconBadge(style: effStyle, path: effPath, animation: effAnim,
-                          template: row["template"] as? Bool,
-                          playing: (previewAllAnimations && tab == .states) || expanded || isPreviewing,
-                          batchPreview: !expanded && !isPreviewing)
-
-                Button {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        defaultExpanded = false
-                        expandedStateID = expanded ? nil : rowID
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text("#\(i + 1)")
-                                .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            Text(name.isEmpty ? L("未命名状态") : name)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(isEnabled ? .primary : .secondary)
-                                .lineLimit(1)
-                            if store.activeState == name && !name.isEmpty {
-                                StatusPill(text: L("已固定"), color: .accentColor)
-                            }
-                        }
-                        Text(stateSubtitle(for: row))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                HStack(spacing: 5) {
-                    Button {
-                        withAnimation(PanelMotion.quick(reduced: reduced)) {
-                            draft.previewRunnerState = isPreviewing ? nil : name
-                        }
-                    } label: {
-                        Image(systemName: isPreviewing ? "eye.fill" : "eye")
-                            .font(.system(size: 11))
-                            .foregroundStyle(isPreviewing ? Color.purple : Color.secondary)
-                            .frame(width: 22, height: 22)
-                            .background(isPreviewing ? Color.purple.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 5.5))
-                    }
-                    .buttonStyle(.plain)
-                    .help(L("在菜单栏预览中查看该状态"))
-
-                    Toggle("", isOn: Binding(
-                        get: { isEnabled },
-                        set: { on in store.mutateState(at: i) { $0["enabled"] = on } }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-
-                    Button {
-                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                            defaultExpanded = false
-                            expandedStateID = expanded ? nil : rowID
-                        }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(expanded ? Color.accentColor : Color.secondary)
-                            .rotationEffect(.degrees(expanded ? 90 : 0))
-                            .frame(width: 18, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7.5)
-            .onHover { over in
-                hoveredStateID = over ? rowID : (hoveredStateID == rowID ? nil : hoveredStateID)
-            }
-
-            expandableCardDrawer(isExpanded: expanded) {
-                stateDrawer(index: i, row: row, total: total)
-            }
-        }
-        .cardSurface(
+        return CardBox(
             radius: 9,
             fill: expanded
                 ? Color(nsColor: .controlBackgroundColor).opacity(0.95)
                 : Color(nsColor: .controlBackgroundColor).opacity(isHovered ? 0.76 : 0.58),
-            stroke: dropTargetID == rowID
+            stroke: ui.dropTargetID == rowID
                 ? Color.accentColor
                 : (expanded ? Color.accentColor.opacity(0.42) : Color.primary.opacity(isHovered ? 0.15 : 0.085)),
-            lineWidth: dropTargetID == rowID ? 1.5 : 0.75
-        )
-        .opacity(!store.activeState.isEmpty && store.activeState != name && !expanded ? 0.65 : 1)
-        .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
-        .animation(PanelMotion.micro(reduced: reduced), value: isPreviewing)
+            lineWidth: ui.dropTargetID == rowID ? 1.5 : 0.75
+        ) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .help(L("拖拽调整优先级"))
+
+                    iconBadge(style: effStyle, path: effPath, animation: effAnim,
+                              template: row["template"] as? Bool,
+                              playing: (ui.previewAllAnimations && ui.tab == .states) || expanded || isPreviewing,
+                              batchPreview: !expanded && !isPreviewing)
+
+                    Button {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            ui.defaultExpanded = false
+                            ui.expandedStateID = expanded ? nil : rowID
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text("#\(i + 1)")
+                                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Text(name.isEmpty ? L("未命名状态") : name)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(isEnabled ? .primary : .secondary)
+                                    .lineLimit(1)
+                                if store.activeState == name && !name.isEmpty {
+                                    StatusPill(text: L("已固定"), color: .accentColor)
+                                }
+                            }
+                            Text(stateSubtitle(for: row))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    HStack(spacing: 5) {
+                        Button {
+                            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                draft.previewRunnerState = isPreviewing ? nil : name
+                            }
+                        } label: {
+                            Image(systemName: isPreviewing ? "eye.fill" : "eye")
+                                .font(.system(size: 11))
+                                .foregroundStyle(isPreviewing ? Color.purple : Color.secondary)
+                                .frame(width: 22, height: 22)
+                                .background(isPreviewing ? Color.purple.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 5.5))
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("在菜单栏预览中查看该状态"))
+
+                        Toggle("", isOn: Binding(
+                            get: { isEnabled },
+                            set: { on in store.mutateState(at: i) { $0["enabled"] = on } }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+
+                        Button {
+                            withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                                ui.defaultExpanded = false
+                                ui.expandedStateID = expanded ? nil : rowID
+                            }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(expanded ? Color.accentColor : Color.secondary)
+                                .rotationEffect(.degrees(expanded ? 90 : 0))
+                                .frame(width: 18, height: 22)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7.5)
+                .onHover { over in
+                    ui.hoveredStateID = over ? rowID : (ui.hoveredStateID == rowID ? nil : ui.hoveredStateID)
+                }
+
+                expandableCardDrawer(isExpanded: expanded) {
+                    stateDrawer(index: i, row: row, total: total)
+                }
+            }
+            .opacity(dimmed ? 0.65 : 1)
+            .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
+            .animation(PanelMotion.micro(reduced: reduced), value: isPreviewing)
+        }
     }
 
     private func stateSubtitle(for row: RunnerDraftStore.Entry) -> String {
@@ -139,8 +141,8 @@ extension RunnerSettingsSection {
     }
 
     @inline(never)
-    private func stateDrawer(index i: Int, row: RunnerDraftStore.Entry, total: Int) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func stateDrawer(index i: Int, row: RunnerDraftStore.Entry, total: Int) -> AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 10) {
             editorGroup(title: L("1. 什么时候切换"), icon: "bolt.circle") {
                 stateConditionBlock(index: i, row: row)
             }
@@ -152,40 +154,27 @@ extension RunnerSettingsSection {
             }
 
             HStack(spacing: 6) {
-                Button { moveState(from: i, to: i - 1) } label: {
-                    Label(L("上移"), systemImage: "chevron.up")
-                }
-                .buttonStyle(TickerButtonStyle(mini: true))
-                .disabled(i == 0)
+                ActionButton(title: L("上移"), icon: "chevron.up", mini: true) { moveState(from: i, to: i - 1) }
+                    .disabled(i == 0)
 
-                Button { moveState(from: i, to: i + 1) } label: {
-                    Label(L("下移"), systemImage: "chevron.down")
-                }
-                .buttonStyle(TickerButtonStyle(mini: true))
-                .disabled(i + 1 == total)
+                ActionButton(title: L("下移"), icon: "chevron.down", mini: true) { moveState(from: i, to: i + 1) }
+                    .disabled(i + 1 == total)
 
-                Button { duplicateState(at: i) } label: {
-                    Label(L("复制"), systemImage: "doc.on.doc")
-                }
-                .buttonStyle(TickerButtonStyle(mini: true))
+                ActionButton(title: L("复制"), icon: "doc.on.doc", mini: true) { duplicateState(at: i) }
 
                 Spacer(minLength: 4)
 
-                Button { removeState(at: i) } label: {
-                    Label(L("删除"), systemImage: "trash")
-                }
-                .buttonStyle(TickerButtonStyle(destructive: true, mini: true))
+                ActionButton(title: L("删除"), icon: "trash", mini: true, destructive: true) { removeState(at: i) }
             }
-        }
+        })
     }
 
     @inline(never)
-    @ViewBuilder
-    private func stateConditionBlock(index i: Int, row: RunnerDraftStore.Entry) -> some View {
+    private func stateConditionBlock(index i: Int, row: RunnerDraftStore.Entry) -> AnyView {
         let trigger = RunnerDraftStore.trigger(of: row)
         let metric = row["metric"] as? String ?? "cpu.usage"
 
-        VStack(alignment: .leading, spacing: 7) {
+        return AnyView(VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text(L("状态名")).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
                 TextField(L("任意状态名称，如 高负载 / 摸鱼"), text: Binding(
@@ -314,12 +303,11 @@ extension RunnerSettingsSection {
                     .foregroundStyle(.secondary)
                     .transition(.opacity)
             }
-        }
+        })
     }
 
     @inline(never)
-    @ViewBuilder
-    private func stateIconBlock(index i: Int, row: RunnerDraftStore.Entry) -> some View {
+    private func stateIconBlock(index i: Int, row: RunnerDraftStore.Entry) -> AnyView {
         let explicitStyle = row["style"] as? String ?? ""
         let explicitPath = row["customPath"] as? String ?? ""
         let sourceMode: String = {
@@ -333,7 +321,7 @@ extension RunnerSettingsSection {
         let rawColor = row["color"] as? String
         let colorMode = rawColor == nil ? "inherit" : (rawColor?.lowercased() == "system" ? "system" : "custom")
 
-        VStack(alignment: .leading, spacing: 8) {
+        return AnyView(VStack(alignment: .leading, spacing: 8) {
             ChoiceChipStrip(
                 choices: [("inherit", L("同主图标")), ("builtin", L("内置图标")), ("asset", L("其他素材/宠物包"))],
                 selection: Binding(
@@ -353,7 +341,7 @@ extension RunnerSettingsSection {
                                 default:
                                     entry["style"] = RunnerStyle.custom.rawValue
                                     if (entry["customPath"] as? String)?.isEmpty != false {
-                                        if let p = store.customPath ?? library.first?.storedPath {
+                                        if let p = store.customPath ?? ui.library.first?.storedPath {
                                             entry["customPath"] = p
                                         }
                                     }
@@ -460,12 +448,11 @@ extension RunnerSettingsSection {
                 }
                 .transition(.opacity)
             }
-        }
+        })
     }
 
     @inline(never)
-    @ViewBuilder
-    private func stateSpeedBlock(index i: Int, row: RunnerDraftStore.Entry) -> some View {
+    private func stateSpeedBlock(index i: Int, row: RunnerDraftStore.Entry) -> AnyView {
         let explicitMetric = row["speedMetric"] as? String
         let hasMetric = explicitMetric?.isEmpty == false
         let loSpeed = (row["minSpeed"] as? NSNumber)?.doubleValue
@@ -473,7 +460,7 @@ extension RunnerSettingsSection {
         let isFixed = !hasMetric && loSpeed != nil && hiSpeed != nil && abs(loSpeed! - hiSpeed!) < 0.01
         let speedMode: String = hasMetric ? "metric" : (isFixed ? "fixed" : (loSpeed != nil || hiSpeed != nil || row["pauseBelowMin"] != nil ? "metric" : "inherit"))
 
-        VStack(alignment: .leading, spacing: 7) {
+        return AnyView(VStack(alignment: .leading, spacing: 7) {
             ChoiceChipStrip(
                 choices: [("inherit", L("跟随主速度")), ("metric", L("随指标变速")), ("fixed", L("固定速度"))],
                 selection: Binding(
@@ -577,7 +564,7 @@ extension RunnerSettingsSection {
                 }
                 .transition(.opacity)
             }
-        }
+        })
     }
 
 }

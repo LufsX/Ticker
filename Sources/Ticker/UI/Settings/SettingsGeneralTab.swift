@@ -6,32 +6,33 @@ extension SettingsView {
     // MARK: General Tab
 
     @inline(never)
-    var generalSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionCard(title: L("外观"), icon: "circle.lefthalf.filled") {
+    func generalCard(at index: Int) -> SurfaceCard {
+        switch index {
+        case 0:
+            return sectionCard(title: L("外观"), icon: "circle.lefthalf.filled") {
                 HStack(spacing: 8) {
                     themeOption("system", title: L("跟随系统"), icon: "macwindow.on.rectangle")
                     themeOption("light", title: L("浅色"), icon: "sun.max.fill")
                     themeOption("dark", title: L("深色"), icon: "moon.stars.fill")
                 }
             }
-
-            sectionCard(title: L("语言"), icon: "globe", subtitle: L("界面显示语言，保存后立即生效")) {
+        case 1:
+            return sectionCard(title: L("语言"), icon: "globe", subtitle: L("界面显示语言，保存后立即生效")) {
                 ChoiceChipStrip(
                     choices: AppLanguage.allCases.map { ($0.rawValue, $0.nativeTitle) },
                     selection: stringBinding("language", default: "system")
                 )
             }
-
-            SurfaceCard(padding: 11, cornerRadius: 10) {
+        case 2:
+            return SurfaceCard(padding: 11, cornerRadius: 10) {
                 LoginItemSetting()
             }
-
-            sectionCard(title: L("全局快捷键"), icon: "command") {
+        case 3:
+            return sectionCard(title: L("全局快捷键"), icon: "command") {
                 HotkeyRecorderControl(spec: stringBinding("hotkey"), onRecordingChanged: onRecordingHotkey)
             }
-
-            sectionCard(title: L("配置文件"), icon: "doc.text", subtitle: ConfigFile.url.path) {
+        case 4:
+            return sectionCard(title: L("配置文件"), icon: "doc.text", subtitle: ConfigFile.url.path) {
                 HStack(spacing: 5) {
                     ActionButton(title: L("打开 JSON"), icon: "square.and.pencil") {
                         withConfigFileURL { url in
@@ -57,8 +58,8 @@ extension SettingsView {
                     }
                 }
             }
-
-            sectionCard(title: L("关于 Ticker"), icon: "info.circle") {
+        default:
+            return sectionCard(title: L("关于 Ticker"), icon: "info.circle") {
                 AboutAndUpdatesView(
                     autoCheck: boolBinding("updates.autoCheck"),
                     autoInstall: boolBinding("updates.autoInstall"),
@@ -122,34 +123,35 @@ extension SettingsView {
     }
 
     @inline(never)
-    private func themeOption(_ tag: String, title: String, icon: String) -> some View {
+    private func themeOption(_ tag: String, title: String, icon: String) -> AnyView {
         let current = draft.value(forKey: "theme") as? String ?? "system"
         let active = current == tag
-        return Button {
+        return AnyView(Button {
             withAnimation(PanelMotion.micro(reduced: reduced)) {
                 draft.setValue(tag, forKey: "theme")
             }
             onPreviewTheme(tag)
         } label: {
-            VStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 16))
-                    .foregroundStyle(active ? Color.accentColor : .secondary)
-                Text(title)
-                    .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                    .foregroundStyle(active ? .primary : .secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .cardSurface(
+            CardBox(
                 radius: 8,
                 fill: active ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04),
                 stroke: active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
-                lineWidth: active ? 1.25 : 0.75
-            )
+                lineWidth: active ? 1.25 : 0.75,
+                vPad: 10
+            ) {
+                VStack(spacing: 6) {
+                    Image(systemName: icon)
+                        .font(.system(size: 16))
+                        .foregroundStyle(active ? Color.accentColor : .secondary)
+                    Text(title)
+                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? .primary : .secondary)
+                }
+                .frame(maxWidth: .infinity)
+            }
             .animation(PanelMotion.micro(reduced: reduced), value: active)
         }
-        .buttonStyle(TactilePressStyle(scale: 0.975))
+        .buttonStyle(TactilePressStyle(scale: 0.975)))
     }
 
 }

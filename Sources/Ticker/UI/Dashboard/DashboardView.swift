@@ -56,9 +56,10 @@ struct DashboardView: View {
 
     // MARK: - Top Navigation Bar (Clean, Centered Tabs Aligned with Traffic Lights)
 
-    private func topNavigationBar(scheme: ColorScheme) -> some View {
+    @inline(never)
+    private func topNavigationBar(scheme: ColorScheme) -> AnyView {
         let isDark = scheme == .dark
-        return ZStack {
+        return AnyView(ZStack {
             HStack(spacing: 4) {
                 ForEach(DashboardPage.allCases) { item in
                     topTabButton(item, isDark: isDark)
@@ -93,16 +94,17 @@ struct DashboardView: View {
             .padding(.trailing, 14)
         }
         .frame(height: DashboardWindow.topBarHeight)
-        .background(DashboardPalette.chromeTint(scheme))
+        .background(DashboardPalette.chromeTint(scheme)))
     }
 
-    private func topTabButton(_ item: DashboardPage, isDark: Bool) -> some View {
+    @inline(never)
+    private func topTabButton(_ item: DashboardPage, isDark: Bool) -> AnyView {
         let selected = model.page == item
         let hovered = hoveredTab == item && !selected
         let dirty = item == .settings && controller.hasDirtySettings
         let titleColor: Color = selected ? .primary : (hovered ? .primary.opacity(0.85) : .secondary)
 
-        return Button {
+        return AnyView(Button {
             onSelectPage(item, false)
         } label: {
             HStack(spacing: 5) {
@@ -136,15 +138,14 @@ struct DashboardView: View {
         .buttonStyle(.plain)
         .keyboardShortcut(item.shortcut, modifiers: .command)
         .onHover { over in hoveredTab = over ? item : (hoveredTab == item ? nil : hoveredTab) }
-        .help("\(item.title) (⌘\(item.shortcut.character))")
+        .help("\(item.title) (⌘\(item.shortcut.character))"))
     }
 
     // MARK: - Page Stage
 
-    @ViewBuilder
     private var stageContent: some View {
         let transition = PanelMotion.slide(direction: model.direction, distance: 12, reduced: reduced)
-        ZStack(alignment: .topLeading) {
+        return ZStack(alignment: .topLeading) {
             pageBody(for: model.page)
                 .id(model.page)
                 .transition(transition)
@@ -153,44 +154,44 @@ struct DashboardView: View {
         .animation(PanelMotion.stage(reduced: reduced, keyboard: model.keyboardTriggered), value: model.page)
     }
 
-    @ViewBuilder
-    private func pageBody(for page: DashboardPage) -> some View {
+    @inline(never)
+    private func pageBody(for page: DashboardPage) -> AnyView {
         switch page {
         case .dashboard:
-            DashboardOverviewPage(
+            return AnyView(DashboardOverviewPage(
                 controller: controller,
                 model: model,
                 telemetry: telemetry,
                 hoverState: hoverState,
                 onInspectMetric: onInspectMetric,
                 onViewProcesses: { onInspectProcesses(.cpu) }
-            )
+            ))
         case .processes:
-            ProcessesSubView(model: controller.ensureProcesses())
+            return AnyView(ProcessesSubView(model: controller.ensureProcesses())
                 .padding(.horizontal, 6)
-                .padding(.vertical, 10)
+                .padding(.vertical, 10))
         case .ports:
-            PortSubView(model: controller.ensurePorts())
+            return AnyView(PortSubView(model: controller.ensurePorts())
                 .padding(.horizontal, 6)
-                .padding(.vertical, 10)
+                .padding(.vertical, 10))
         case .history:
-            HistoryView(
+            return AnyView(HistoryView(
                 model: controller.ensureHistory(),
                 originMetric: model.historyOriginMetric,
                 metricNamespace: tabNamespace,
                 onReturnToMetrics: model.historyOriginMetric == nil ? nil : onReturnFromHistory
             )
-            .padding(6)
+            .padding(6))
         case .settings:
             let (draft, preview) = controller.ensureSettings()
-            SettingsView(
+            return AnyView(SettingsView(
                 draft: draft,
                 previewSamples: preview,
                 onRecordingHotkey: onRecordingHotkey,
                 onPreviewTheme: onPreviewTheme,
                 onClearHistoryCache: onClearHistoryCache,
                 onSaved: onSaved
-            )
+            ))
         }
     }
 }
@@ -213,7 +214,7 @@ private struct DashboardOverviewPage: View {
             VStack(alignment: .leading, spacing: 11) {
                 DashboardDeviceStrip(
                     chip: model.chip,
-                    telemetry: telemetry,
+                    status: telemetry.status,
                     curveWindow: model.curveWindow,
                     isPaused: model.isPaused,
                     isPinned: model.isPinned,
@@ -257,26 +258,30 @@ private struct DashboardOverviewPage: View {
 
                 Divider().opacity(0.38)
 
-                DashboardBottomStripHost(
-                    telemetry: telemetry,
-                    hoverState: hoverState,
-                    onInspectMetric: onInspectMetric
-                )
+                VStack(alignment: .leading, spacing: 0) {
+                    DashboardBottomStripHost(
+                        telemetry: telemetry,
+                        hoverState: hoverState,
+                        onInspectMetric: onInspectMetric
+                    )
 
-                StagedDisclosure(isExpanded: model.showProcesses) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Divider().opacity(0.35)
-                        DashboardOptionalProcessesStrip(
-                            processes: controller.ensureProcesses(),
-                            onViewAll: onViewProcesses
-                        )
+                    StagedDisclosure(isExpanded: model.showProcesses) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Divider().opacity(0.35)
+                            DashboardOptionalProcessesStrip(
+                                processes: controller.ensureProcesses(),
+                                onViewAll: onViewProcesses
+                            )
+                        }
+                        .padding(.top, 11)
                     }
                 }
             }
             .padding(.horizontal, 22)
             .padding(.top, 10)
-            .padding(.bottom, 34)
+            .padding(.bottom, model.showProcesses ? 20 : 12)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .overlay(alignment: .bottom) {
             DashboardFloatingInspectorPill(
                 hover: hoverState,
@@ -292,9 +297,72 @@ private struct DashboardOverviewPage: View {
 
 // MARK: - Device Identity & Unified Animated Control Bar
 
+private struct DashboardMiniSegmented: View {
+    let titles: [String]
+    let selectedIndex: Int
+    var fontSize: CGFloat = 10.5
+    var padH: CGFloat = 7
+    var padV: CGFloat = 3
+    var outerPadding: CGFloat = 2
+    var outerRadius: CGFloat = 7
+    var thumbRadius: CGFloat = 5
+    let onSelect: (Int) -> Void
+
+    @Namespace private var thumbNamespace
+    @State private var hovered: Int?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: some View {
+        HStack(spacing: 1) {
+            ForEach(titles.indices, id: \.self) { idx in
+                let active = selectedIndex == idx
+                let isHovered = hovered == idx && !active
+                let textColor: Color = active ? .primary : (isHovered ? .primary.opacity(0.85) : .secondary)
+                let activeFill: Color = scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.85)
+                let shadowColor: Color = Color.black.opacity(scheme == .dark ? 0.18 : 0.06)
+
+                Button {
+                    onSelect(idx)
+                } label: {
+                    Text(titles[idx])
+                        .font(.system(size: fontSize, weight: active ? .semibold : .medium).monospacedDigit())
+                        .foregroundStyle(textColor)
+                        .padding(.horizontal, padH)
+                        .padding(.vertical, padV)
+                        .background {
+                            if active {
+                                RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
+                                    .fill(activeFill)
+                                    .shadow(color: shadowColor, radius: 1.8, y: 0.8)
+                                    .matchedGeometryEffect(id: "seg-thumb", in: thumbNamespace)
+                            } else if isHovered {
+                                RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
+                                    .fill(Color.primary.opacity(0.045))
+                            }
+                        }
+                        .animation(PanelMotion.tactile(reduced: reduced), value: selectedIndex)
+                        .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { over in
+                    hovered = over ? idx : (hovered == idx ? nil : hovered)
+                }
+            }
+        }
+        .padding(outerPadding)
+        .background(
+            RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
+                .fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.055))
+        )
+    }
+}
+
 private struct DashboardDeviceStrip: View {
     let chip: ChipProfile
-    @ObservedObject var telemetry: DashboardTelemetry
+    @ObservedObject var status: DashboardStatusModel
     let curveWindow: Int
     let isPaused: Bool
     let isPinned: Bool
@@ -303,25 +371,6 @@ private struct DashboardDeviceStrip: View {
     let onTogglePause: () -> Void
     let onToggleProcesses: () -> Void
     let onTogglePin: () -> Void
-
-    @Namespace private var windowNamespace
-    @State private var hoveredWindow: Int?
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    private var statusText: String {
-        let vals = telemetry.snapshot?.values ?? [:]
-        let hasBattery = vals["battery.pct"] != nil
-        if hasBattery {
-            let state = Int(vals["battery.state"] ?? 0)
-            let prefix: String = state == 1 ? L("充电中") : (state == 2 ? L("电源供电") : L("使用电池"))
-            if let mins = vals["battery.time"], mins > 0 {
-                return "\(prefix) \(L10n.duration(Int(mins.rounded()) * 60))"
-            }
-            return prefix
-        }
-        return L("运行 %@", L10n.duration(OverviewExtras.systemUptimeSeconds()))
-    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
@@ -340,7 +389,7 @@ private struct DashboardDeviceStrip: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(.tertiary)
 
-                Text(statusText)
+                Text(status.text)
                     .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -350,7 +399,11 @@ private struct DashboardDeviceStrip: View {
             Spacer(minLength: 12)
 
             HStack(spacing: 6) {
-                windowSelector
+                DashboardMiniSegmented(
+                    titles: ["60s", "5m"],
+                    selectedIndex: curveWindow <= 60 ? 0 : 1,
+                    onSelect: { onSelectWindow($0 == 0 ? 60 : 300) }
+                )
 
                 Rectangle()
                     .fill(Color.primary.opacity(0.11))
@@ -380,54 +433,6 @@ private struct DashboardDeviceStrip: View {
                     action: onTogglePin
                 )
             }
-        }
-    }
-
-    private var windowSelector: some View {
-        HStack(spacing: 1) {
-            windowOption(seconds: 60, title: "60s")
-            windowOption(seconds: 300, title: "5m")
-        }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.055))
-        )
-    }
-
-    private func windowOption(seconds: Int, title: String) -> some View {
-        let active = (seconds <= 60) ? (curveWindow <= 60) : (curveWindow > 60)
-        let hovered = hoveredWindow == seconds && !active
-        let textColor: Color = active ? .primary : (hovered ? .primary.opacity(0.85) : .secondary)
-        let activeFill: Color = scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.85)
-        let shadowColor: Color = Color.black.opacity(scheme == .dark ? 0.18 : 0.06)
-
-        return Button {
-            onSelectWindow(seconds)
-        } label: {
-            Text(title)
-                .font(.system(size: 10.5, weight: active ? .semibold : .medium).monospacedDigit())
-                .foregroundStyle(textColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background {
-                    if active {
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(activeFill)
-                            .shadow(color: shadowColor, radius: 2, y: 1)
-                            .matchedGeometryEffect(id: "dash-win-thumb", in: windowNamespace)
-                    } else if hovered {
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color.primary.opacity(0.045))
-                    }
-                }
-                .animation(PanelMotion.tactile(reduced: reduced), value: curveWindow)
-                .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { over in
-            hoveredWindow = over ? seconds : (hoveredWindow == seconds ? nil : hoveredWindow)
         }
     }
 }
@@ -516,58 +521,21 @@ private struct DashboardMainColumns: View {
     let onSelectProcessorMode: (ProcessorDisplayMode) -> Void
     let onInspectMetric: (String) -> Void
 
-    @Namespace private var procModeNamespace
-    @State private var hoveredProcMode: ProcessorDisplayMode?
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var processorModeToggle: some View {
-        HStack(spacing: 1) {
-            processorModeOption(.usage, title: "%")
-            processorModeOption(.frequency, title: "MHz")
-        }
-        .padding(1.5)
-        .background(
-            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                .fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.055))
+        DashboardMiniSegmented(
+            titles: ["%", "MHz"],
+            selectedIndex: processorMode == .usage ? 0 : 1,
+            fontSize: 10,
+            padH: 6,
+            padV: 2,
+            outerPadding: 1.5,
+            outerRadius: 5.5,
+            thumbRadius: 4.5,
+            onSelect: { onSelectProcessorMode($0 == 0 ? .usage : .frequency) }
         )
         .help(L("切换占用率与频率视图"))
-    }
-
-    private func processorModeOption(_ mode: ProcessorDisplayMode, title: String) -> some View {
-        let active = processorMode == mode
-        let hovered = hoveredProcMode == mode && !active
-        let textColor: Color = active ? .primary : (hovered ? .primary.opacity(0.85) : .secondary)
-        let activeFill: Color = scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.85)
-        let shadowColor: Color = Color.black.opacity(scheme == .dark ? 0.18 : 0.06)
-
-        return Button {
-            onSelectProcessorMode(mode)
-        } label: {
-            Text(title)
-                .font(.system(size: 10, weight: active ? .semibold : .medium).monospacedDigit())
-                .foregroundStyle(textColor)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background {
-                    if active {
-                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(activeFill)
-                            .shadow(color: shadowColor, radius: 1.5, y: 0.5)
-                            .matchedGeometryEffect(id: "dash-proc-mode", in: procModeNamespace)
-                    } else if hovered {
-                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(Color.primary.opacity(0.045))
-                    }
-                }
-                .animation(PanelMotion.tactile(reduced: reduced), value: processorMode)
-                .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { over in
-            hoveredProcMode = over ? mode : (hoveredProcMode == mode ? nil : hoveredProcMode)
-        }
     }
 
     @inline(never)
