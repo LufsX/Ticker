@@ -25,6 +25,11 @@ on:
         required: false
         default: ""
         type: string
+      recent_commits:
+        description: "每夜版附带的最近提交条数，0 为不附带"
+        required: false
+        default: "8"
+        type: string
 
 permissions:
   contents: write
@@ -93,14 +98,36 @@ jobs:
 
       - name: Package distribution archive
         id: pkg
+        env:
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           FULL_VER="$(Ticker.app/Contents/MacOS/Ticker --version)"
           ZIP_NAME="Ticker-${FULL_VER}-macos-arm64.zip"
+          PUBLISHED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
           mkdir -p dist
           /usr/bin/ditto -c -k --zlibCompressionLevel 9 --keepParent --sequesterRsrc Ticker.app "dist/${ZIP_NAME}"
           (cd dist && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS.txt)
+          SHA256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
+          ZIP_BYTES="$(stat -f%z "dist/${ZIP_NAME}")"
+          cat > dist/latest.json <<EOF
+          {
+            "schema": 1,
+            "version": "${FULL_VER}",
+            "tag": "${TAG}",
+            "channel": "${CHANNEL}",
+            "published_at": "${PUBLISHED_AT}",
+            "asset": "${ZIP_NAME}",
+            "url": "https://github.com/${REPO}/releases/download/${TAG}/${ZIP_NAME}",
+            "sha256": "${SHA256}",
+            "size": ${ZIP_BYTES},
+            "page": "https://github.com/${REPO}/releases/tag/${TAG}"
+          }
+          EOF
           cat dist/SHA256SUMS.txt
+          cat dist/latest.json
           echo "full_ver=${FULL_VER}" >> "$GITHUB_OUTPUT"
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
 
@@ -111,6 +138,7 @@ jobs:
           path: |
             dist/${{ steps.pkg.outputs.zip_name }}
             dist/SHA256SUMS.txt
+            dist/latest.json
           retention-days: 14
 
       - name: Publish GitHub Release
@@ -122,27 +150,61 @@ jobs:
           FULL_VER: ${{ steps.pkg.outputs.full_ver }}
           ZIP_NAME: ${{ steps.pkg.outputs.zip_name }}
           COMMIT_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RECENT_COMMITS: ${{ inputs.recent_commits || '15' }}
         run: |
           set -euo pipefail
           BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
           SHA256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
+          ZIP_BYTES="$(stat -f%z "dist/${ZIP_NAME}")"
+          ZIP_SIZE="$(awk -v b="${ZIP_BYTES}" 'BEGIN { printf "%.2f MB", b / 1048576 }')"
 
-          cat > dist/release-notes.md <<EOF
+          : > dist/release-notes.md
+
+          if [ "$CHANNEL" = "nightly" ]; then
+            PREV_NIGHTLY="$(git rev-parse -q --verify 'refs/tags/nightly^{commit}' 2>/dev/null || true)"
+            cat >> dist/release-notes.md <<EOF
+          > 每夜版由 \`main\` 分支自动构建，包含最新开发改动。
+
+          EOF
+
+            if [[ "$RECENT_COMMITS" =~ ^[0-9]+$ ]] && [ "$RECENT_COMMITS" -gt 0 ]; then
+              COMMIT_LIST="$(git log --no-merges -n "${RECENT_COMMITS}" --date=short --pretty=format:'- `%h` %s · %ad' "${COMMIT_SHA}")"
+              if [ -n "$COMMIT_LIST" ]; then
+                {
+                  echo "### 最近提交"
+                  echo ""
+                  echo "$COMMIT_LIST"
+                  if [ -n "$PREV_NIGHTLY" ] && [ "$PREV_NIGHTLY" != "$COMMIT_SHA" ]; then
+                    echo ""
+                    echo "[查看与上次每夜版的完整对比](https://github.com/${REPO}/compare/${PREV_NIGHTLY:0:7}...${COMMIT_SHA:0:7})"
+                  fi
+                  echo ""
+                } >> dist/release-notes.md
+              fi
+            fi
+          fi
+
+          cat >> dist/release-notes.md <<EOF
           ### 构建信息
 
-          - **版本**：\`${FULL_VER}\`
-          - **架构**：macOS 14.0+ · Apple Silicon
-          - **提交**：\`${COMMIT_SHA:0:7}\`（${BUILD_DATE}）
-          - **SHA-256**：\`${SHA256}\`
+          | 项目 | 内容 |
+          | --- | --- |
+          | 版本 | \`${FULL_VER}\` |
+          | 环境 | macOS 14.0+ · Apple Silicon |
+          | 提交 | \`${COMMIT_SHA:0:7}\` · ${BUILD_DATE} |
+          | 包体积 | ${ZIP_SIZE} |
+          | SHA-256 | \`${SHA256}\` |
 
-          ### 安装方法
+          ### 安装
 
-          1. 下载下方 \`${ZIP_NAME}\` 并解压，将 \`Ticker.app\` 拖入 \`/Applications\`。
-          2. 当前构建使用 **ad-hoc 签名**。首次打开如遇系统拦截，请在终端执行一次：
-             \`\`\`sh
-             xattr -dr com.apple.quarantine /Applications/Ticker.app
-             \`\`\`
-          3. 正常启动即可。
+          下载下方 \`${ZIP_NAME}\` 解压，将 \`Ticker.app\` 拖入 \`/Applications\`。
+
+          当前自动构建包为 **ad-hoc 签名**，首次打开如遇系统拦截，在终端执行一次即可：
+
+          \`\`\`sh
+          xattr -dr com.apple.quarantine /Applications/Ticker.app
+          \`\`\`
           EOF
 
           if [ "$CHANNEL" = "nightly" ]; then
@@ -157,15 +219,15 @@ jobs:
               for asset in $OLD_ASSETS; do
                 gh release delete-asset nightly "$asset" --yes || true
               done
-              gh release upload nightly "dist/${ZIP_NAME}" dist/SHA256SUMS.txt --clobber
+              gh release upload nightly "dist/${ZIP_NAME}" dist/SHA256SUMS.txt dist/latest.json --clobber
               gh release edit nightly \
-                --title "Nightly (${FULL_VER})" \
+                --title "Nightly · ${FULL_VER}" \
                 --notes-file dist/release-notes.md \
                 --prerelease
             else
               gh release create nightly \
-                "dist/${ZIP_NAME}" dist/SHA256SUMS.txt \
-                --title "Nightly (${FULL_VER})" \
+                "dist/${ZIP_NAME}" dist/SHA256SUMS.txt dist/latest.json \
+                --title "Nightly · ${FULL_VER}" \
                 --notes-file dist/release-notes.md \
                 --prerelease
             fi
@@ -184,11 +246,11 @@ jobs:
             fi
 
             if gh release view "${TAG}" >/dev/null 2>&1; then
-              gh release upload "${TAG}" "dist/${ZIP_NAME}" dist/SHA256SUMS.txt --clobber
+              gh release upload "${TAG}" "dist/${ZIP_NAME}" dist/SHA256SUMS.txt dist/latest.json --clobber
               gh release edit "${TAG}" --notes-file dist/release-notes.md ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
             else
               gh release create "${TAG}" \
-                "dist/${ZIP_NAME}" dist/SHA256SUMS.txt \
+                "dist/${ZIP_NAME}" dist/SHA256SUMS.txt dist/latest.json \
                 --title "Ticker ${TAG}" \
                 --notes-file dist/release-notes.md \
                 --generate-notes \
