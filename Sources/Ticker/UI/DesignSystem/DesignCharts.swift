@@ -360,57 +360,69 @@ struct CategorizedMetricPicker: NSViewRepresentable, Equatable {
 enum ChartCurve {
     /// Monotone cubic Hermite spline (Fritsch–Carlson PCHIP) with weighted harmonic tangents
     /// and strict endpoint clamping, keeping curves smooth without overshoot or jitter on uneven spacing.
-    static func append(_ points: [CGPoint], baseline: CGFloat, stroke: inout Path, area: inout Path) {
+    private static func computeTangents(_ points: [CGPoint], dxs: inout [CGFloat]) -> [CGFloat] {
         let n = points.count
-        guard n >= 2, let first = points.first, let last = points.last else { return }
-        var curve = Path()
-        curve.move(to: first)
+        var secants = [CGFloat](repeating: 0, count: n - 1)
+        for i in 0..<(n - 1) {
+            let dx = points[i + 1].x - points[i].x
+            dxs[i] = dx
+            secants[i] = dx > 0.0001 ? (points[i + 1].y - points[i].y) / dx : 0
+        }
+
+        var tangents = [CGFloat](repeating: 0, count: n)
+        // Clamped one-sided endpoint slopes
+        tangents[0] = secants[0]
+        tangents[n - 1] = secants[n - 2]
+        if secants[0] * secants[1] <= 0 {
+            tangents[0] = 0
+        } else {
+            let limit = 2 * abs(secants[0])
+            if abs(tangents[0]) > limit { tangents[0] = copysign(limit, secants[0]) }
+        }
+        if secants[n - 2] * secants[n - 3] <= 0 {
+            tangents[n - 1] = 0
+        } else {
+            let limit = 2 * abs(secants[n - 2])
+            if abs(tangents[n - 1]) > limit { tangents[n - 1] = copysign(limit, secants[n - 2]) }
+        }
+
+        // Weighted harmonic mean at interior points (guarantees C¹ smoothness & monotonicity)
+        for i in 1..<(n - 1) {
+            let s0 = secants[i - 1], s1 = secants[i]
+            if s0 * s1 <= 0 || dxs[i - 1] <= 0.0001 || dxs[i] <= 0.0001 {
+                tangents[i] = 0
+            } else {
+                let w0 = 2 * dxs[i] + dxs[i - 1]
+                let w1 = dxs[i] + 2 * dxs[i - 1]
+                tangents[i] = (w0 + w1) / (w0 / s0 + w1 / s1)
+            }
+        }
+        return tangents
+    }
+
+    static func append(_ points: [CGPoint], baseline: CGFloat, stroke: inout Path, area: inout Path) {
+        guard points.count >= 2 else { return }
+        let paths = makeCGPaths(points, baseline: baseline, filled: true)
+        stroke.addPath(Path(paths.stroke))
+        if let fill = paths.area { area.addPath(Path(fill)) }
+    }
+
+    static func makeCGPaths(_ points: [CGPoint], baseline: CGFloat, filled: Bool) -> (stroke: CGPath, area: CGPath?) {
+        let n = points.count
+        let stroke = CGMutablePath()
+        guard n >= 2, let first = points.first, let last = points.last else { return (stroke, nil) }
+        stroke.move(to: first)
 
         if n == 2 {
-            curve.addLine(to: last)
+            stroke.addLine(to: last)
         } else {
             var dxs = [CGFloat](repeating: 0, count: n - 1)
-            var secants = [CGFloat](repeating: 0, count: n - 1)
-            for i in 0..<(n - 1) {
-                let dx = points[i + 1].x - points[i].x
-                dxs[i] = dx
-                secants[i] = dx > 0.0001 ? (points[i + 1].y - points[i].y) / dx : 0
-            }
-
-            var tangents = [CGFloat](repeating: 0, count: n)
-            // Clamped one-sided endpoint slopes
-            tangents[0] = secants[0]
-            tangents[n - 1] = secants[n - 2]
-            if secants[0] * secants[1] <= 0 {
-                tangents[0] = 0
-            } else {
-                let limit = 2 * abs(secants[0])
-                if abs(tangents[0]) > limit { tangents[0] = copysign(limit, secants[0]) }
-            }
-            if secants[n - 2] * secants[n - 3] <= 0 {
-                tangents[n - 1] = 0
-            } else {
-                let limit = 2 * abs(secants[n - 2])
-                if abs(tangents[n - 1]) > limit { tangents[n - 1] = copysign(limit, secants[n - 2]) }
-            }
-
-            // Weighted harmonic mean at interior points (guarantees C¹ smoothness & monotonicity)
-            for i in 1..<(n - 1) {
-                let s0 = secants[i - 1], s1 = secants[i]
-                if s0 * s1 <= 0 || dxs[i - 1] <= 0.0001 || dxs[i] <= 0.0001 {
-                    tangents[i] = 0
-                } else {
-                    let w0 = 2 * dxs[i] + dxs[i - 1]
-                    let w1 = dxs[i] + 2 * dxs[i - 1]
-                    tangents[i] = (w0 + w1) / (w0 / s0 + w1 / s1)
-                }
-            }
-
+            let tangents = computeTangents(points, dxs: &dxs)
             for i in 0..<(n - 1) {
                 let a = points[i], b = points[i + 1]
                 let dx = dxs[i]
                 if dx < 0.5 {
-                    curve.addLine(to: b)
+                    stroke.addLine(to: b)
                     continue
                 }
                 let step = dx / 3
@@ -418,7 +430,7 @@ enum ChartCurve {
                 let hiY = max(a.y, b.y)
                 let c1y = min(max(a.y + step * tangents[i], loY), hiY)
                 let c2y = min(max(b.y - step * tangents[i + 1], loY), hiY)
-                curve.addCurve(
+                stroke.addCurve(
                     to: b,
                     control1: CGPoint(x: a.x + step, y: c1y),
                     control2: CGPoint(x: b.x - step, y: c2y)
@@ -426,10 +438,11 @@ enum ChartCurve {
             }
         }
 
-        stroke.addPath(curve)
-        curve.addLine(to: CGPoint(x: last.x, y: baseline))
-        curve.addLine(to: CGPoint(x: first.x, y: baseline))
-        curve.closeSubpath()
-        area.addPath(curve)
+        guard filled else { return (stroke, nil) }
+        let area = stroke.mutableCopy() ?? CGMutablePath()
+        area.addLine(to: CGPoint(x: last.x, y: baseline))
+        area.addLine(to: CGPoint(x: first.x, y: baseline))
+        area.closeSubpath()
+        return (stroke, area)
     }
 }
