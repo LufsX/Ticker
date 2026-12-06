@@ -15,6 +15,7 @@
 - Added a **Preview All** toggle in Animated Runner settings to animate every state and library asset at once.
 - Library items now show their icon ID with one-click copy.
 - Added an **About Ticker** card in Settings to view and copy the app version.
+- The menu bar and charts can now show performance-core and efficiency-core usage separately.
 - Power, charging wattage, and battery temperature now update in real time instead of lagging by tens of seconds.
 - Cards in Settings light up on hover, so it is obvious which one you are editing.
 - Coming back from History or Activity keeps the Overview list where you left it.

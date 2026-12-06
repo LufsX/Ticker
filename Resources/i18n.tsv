@@ -886,3 +886,8 @@ Ticker 已自动更新	Ticker 已自動更新	Ticker Updated
 阈值 %@ 的颜色须为 #RRGGBB 格式。	閾值 %@ 的顏色須為 #RRGGBB 格式。	Threshold %@ color must use #RRGGBB format.
 阈值 %@ 须包含 1 至 8 个有效色档（颜色为 null 或 #RRGGBB）。	閾值 %@ 須包含 1 至 8 個有效色檔（顏色為 null 或 #RRGGBB）。	Threshold %@ requires 1 to 8 valid stops (color null or #RRGGBB).
 Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker --set-state <state|auto>
+处理器	處理器	Processors
+性能核	效能核心	Performance cores
+能效核	節能核心	Efficiency cores
+性能核占用	效能核心佔用	Performance Cores
+能效核占用	節能核心佔用	Efficiency Cores

@@ -3,6 +3,8 @@ import Foundation
 enum MetricFormat {
     private static let rawCatalog = """
     cpu.usage\tCPU\tCPU 使用率\t24
+    cpu.usage.p\tP-CPU\t性能核占用\t28
+    cpu.usage.e\tE-CPU\t能效核占用\t22
     cpu.user\tUSR\tCPU 用户态\t18
     cpu.system\tSYS\tCPU 系统态\t6
     cpu.load1\tLOAD\t1 分钟负载\t2.35
@@ -161,7 +163,7 @@ enum MetricFormat {
         case "battery.adapter": unit = "W"; digits = 0
         case "battery.maxCap", "battery.designCap": unit = "mAh"; digits = 0
         case "cpu.load1", "cpu.load5", "cpu.load15": unit = ""; digits = 2
-        case "mem.pct", "battery.pct", "cpu.usage", "cpu.user", "cpu.system", "gpu.usage": unit = "%"
+        case "mem.pct", "battery.pct", "cpu.usage", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage": unit = "%"
         case let id where id.hasPrefix("cpu.core."): unit = "%"
         case let id where id.hasPrefix("temp."): unit = "°C"; digits = wholeDegrees ? 0 : 1
         case let id where id.hasPrefix("cpu.freq") || id == "gpu.freq":
