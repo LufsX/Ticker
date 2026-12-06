@@ -891,7 +891,7 @@ Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker -
 取消窗口置顶	取消視窗置頂	Unpin window
 窗口置顶	視窗置頂	Keep Window on Top
 在概览显示 Top 进程	在概覽顯示 Top 程序	Show Top Processes in Overview
-健康度	健康度	Health
+健康度		Health
 正在采集进程数据…	正在擷取程序資料…	Collecting processes…
 放弃未保存的设置更改？	放棄未儲存的設定變更？	Discard unsaved settings changes?
 当前在设置中编辑的内容尚未保存，关闭监控面板将丢弃这些更改。	目前在設定中編輯的內容尚未儲存，關閉監控面板將丟棄這些變更。	You have unsaved settings changes. Closing the monitor window will discard them.
@@ -907,9 +907,9 @@ Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker -
 内存压力：正常	記憶體壓力：正常	Pressure normal
 内存压力：%@	記憶體壓力：%@	Pressure %@
 物理已用	實體已用	Physical
-功耗	功耗	Power consumption
-均值 / 峰值	均值 / 峰值	AVG / MAX
-平均 %.2f W   峰值 %.2f W	平均 %.2f W   峰值 %.2f W	Avg %.2f W   Max %.2f W
+功耗		Power consumption
+均值 / 峰值		AVG / MAX
+平均 %.2f W   峰值 %.2f W		Avg %.2f W   Max %.2f W
 输入	輸入	In
 温度	溫度	Thermal
 目标	目標	Target
@@ -927,4 +927,4 @@ Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker -
 运行时间	執行時間	Uptime
 已运行	已執行	Elapsed
 Top 进程	Top 程序	Top processes
-查看全部	查看全部	View all
+查看全部		View all

@@ -49,9 +49,54 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 final class L10n: ObservableObject {
     static let shared = L10n()
 
+    private struct Entry {
+        let hash: UInt64
+        let keyOffset: UInt32
+        let valOffset: UInt32
+        let keyLen: UInt16
+        let valLen: UInt16
+    }
+
+    private struct FlatTable {
+        let lang: AppLanguage.Resolved
+        let bytes: ContiguousArray<UInt8>
+        let entries: ContiguousArray<Entry>
+
+        @inline(__always)
+        private static func fnv1a(_ buf: UnsafeBufferPointer<UInt8>) -> UInt64 {
+            var h: UInt64 = 0xcbf29ce484222325
+            for b in buf { h = (h ^ UInt64(b)) &* 0x100000001b3 }
+            return h
+        }
+
+        func lookup(_ query: UnsafeBufferPointer<UInt8>) -> String? {
+            guard !query.isEmpty, !entries.isEmpty else { return nil }
+            let h = Self.fnv1a(query)
+            var low = 0, high = entries.count
+            while low < high {
+                let mid = (low + high) >> 1
+                if entries[mid].hash < h { low = mid + 1 }
+                else { high = mid }
+            }
+            var idx = low
+            while idx < entries.count && entries[idx].hash == h {
+                let e = entries[idx]
+                if Int(e.keyLen) == query.count {
+                    let ks = Int(e.keyOffset)
+                    if bytes[ks..<(ks + query.count)].elementsEqual(query) {
+                        let vs = Int(e.valOffset)
+                        return String(decoding: bytes[vs..<(vs + Int(e.valLen))], as: UTF8.self)
+                    }
+                }
+                idx += 1
+            }
+            return nil
+        }
+    }
+
     private static var lock = os_unfair_lock()
     private static var currentResolved: AppLanguage.Resolved = AppLanguage.system.resolved
-    private static var activeTable: (lang: AppLanguage.Resolved, map: [String: String])?
+    private static var activeTable: FlatTable?
 
     @MainActor @Published private(set) var language: AppLanguage = .system
     @MainActor @Published private(set) var revision: Int = 0
@@ -78,31 +123,46 @@ final class L10n: ObservableObject {
         return changed
     }
 
-    static func string(_ key: String) -> String {
+    private static func ensureTable(for lang: AppLanguage.Resolved) -> FlatTable {
         os_unfair_lock_lock(&lock)
-        let lang = currentResolved
-        if lang == .zhHans {
-            os_unfair_lock_unlock(&lock)
-            return key
-        }
         if let loaded = activeTable, loaded.lang == lang {
-            let result = loaded.map[key] ?? key
             os_unfair_lock_unlock(&lock)
-            return result
+            return loaded
         }
         os_unfair_lock_unlock(&lock)
 
-        let parsed = parseTranslations(traditional: lang == .zhHant)
+        let parsed = parseTranslations(lang: lang)
         os_unfair_lock_lock(&lock)
         if currentResolved == lang {
-            activeTable = (lang, parsed)
+            activeTable = parsed
         }
         os_unfair_lock_unlock(&lock)
-        return parsed[key] ?? key
+        return parsed
+    }
+
+    static func string(_ key: String) -> String {
+        let lang = resolved
+        if lang == .zhHans { return key }
+        let table = ensureTable(for: lang)
+        var copy = key
+        return copy.withUTF8 { table.lookup($0) } ?? key
+    }
+
+    static func cString(_ key: UnsafePointer<CChar>) -> String {
+        let lang = resolved
+        if lang == .zhHans { return String(cString: key) }
+        let table = ensureTable(for: lang)
+        let len = strlen(key)
+        let buf = UnsafeBufferPointer(start: UnsafeRawPointer(key).assumingMemoryBound(to: UInt8.self), count: len)
+        return table.lookup(buf) ?? String(cString: key)
     }
 
     static func format(_ key: String, _ args: [CVarArg]) -> String {
         String(format: string(key), arguments: args)
+    }
+
+    static func formatCString(_ key: UnsafePointer<CChar>, _ args: [CVarArg]) -> String {
+        String(format: cString(key), arguments: args)
     }
 
     // MARK: - Grammar-Aware Helpers
@@ -267,33 +327,49 @@ final class L10n: ObservableObject {
         }
     }
 
-    private static func parseTranslations(traditional: Bool) -> [String: String] {
-        guard let data = loadRawTranslationBytes(), !data.isEmpty else { return [:] }
-        var table: [String: String] = [:]
+    private static func parseTranslations(lang: AppLanguage.Resolved) -> FlatTable {
+        let traditional = lang == .zhHant
+        guard let data = loadRawTranslationBytes(), !data.isEmpty else {
+            return FlatTable(lang: lang, bytes: [], entries: [])
+        }
+        var packed = ContiguousArray<UInt8>()
+        var list: [Entry] = []
         data.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
             var entryCount = 0
-            forEachEntry(in: bytes, traditional: traditional) { _, _ in
-                entryCount += 1
-            }
-            table.reserveCapacity(entryCount)
+            var byteCount = 0
             forEachEntry(in: bytes, traditional: traditional) { keyRange, valRange in
-                let key = String(decoding: bytes[keyRange], as: UTF8.self)
-                let val = String(decoding: bytes[valRange], as: UTF8.self)
-                table[key] = val
+                entryCount += 1
+                byteCount += keyRange.count + valRange.count
+            }
+            packed.reserveCapacity(byteCount)
+            list.reserveCapacity(entryCount)
+            forEachEntry(in: bytes, traditional: traditional) { keyRange, valRange in
+                guard let keyLen = UInt16(exactly: keyRange.count),
+                      let valLen = UInt16(exactly: valRange.count),
+                      let keyOff = UInt32(exactly: packed.count) else { return }
+                let keyBuf = UnsafeBufferPointer(rebasing: bytes[keyRange])
+                var h: UInt64 = 0xcbf29ce484222325
+                for b in keyBuf { h = (h ^ UInt64(b)) &* 0x100000001b3 }
+                packed.append(contentsOf: keyBuf)
+                let valOff = UInt32(packed.count)
+                packed.append(contentsOf: bytes[valRange])
+                list.append(Entry(hash: h, keyOffset: keyOff, valOffset: valOff, keyLen: keyLen, valLen: valLen))
             }
         }
+        tickerInsertionSort(&list) { $0.hash < $1.hash }
+        let entries = ContiguousArray(list)
         malloc_zone_pressure_relief(nil, 0)
-        return table
+        return FlatTable(lang: lang, bytes: packed, entries: entries)
     }
 }
 
 @inline(never)
 func L(_ key: UnsafePointer<CChar>) -> String {
-    L10n.string(String(cString: key))
+    L10n.cString(key)
 }
 
 @inline(never)
 func L(_ key: UnsafePointer<CChar>, _ args: CVarArg...) -> String {
-    L10n.format(String(cString: key), args)
+    L10n.formatCString(key, args)
 }
