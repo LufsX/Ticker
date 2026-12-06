@@ -46,7 +46,76 @@ struct Rules {
         }
     }
 
+    private enum Op {
+        case gt, lt, gte, lte, eq, neq, invalid
+    }
+
+    private struct CompiledRule {
+        let isNotify: Bool
+        let isPressureText: Bool
+        let op: Op
+        let threshold: Double
+
+        init(_ rule: Config.Alert) {
+            isNotify = rule.action == "notify"
+            let parsedOp: Op
+            switch rule.op {
+            case ">": parsedOp = .gt
+            case "<": parsedOp = .lt
+            case ">=": parsedOp = .gte
+            case "<=": parsedOp = .lte
+            case "==": parsedOp = .eq
+            case "!=": parsedOp = .neq
+            default: parsedOp = .invalid
+            }
+            switch rule.value {
+            case .number(let number):
+                op = parsedOp
+                threshold = number
+                isPressureText = false
+            case .text(let text):
+                let low = text.lowercased()
+                if rule.metric == "mem.pressure" {
+                    isPressureText = true
+                    switch low {
+                    case "normal": op = parsedOp; threshold = 1
+                    case "warning": op = parsedOp; threshold = 2
+                    case "critical": op = parsedOp; threshold = 4
+                    default: op = .invalid; threshold = .nan
+                    }
+                } else if rule.metric == "battery.state" {
+                    isPressureText = false
+                    switch low {
+                    case "battery": op = parsedOp; threshold = 0
+                    case "charging": op = parsedOp; threshold = 1
+                    case "ac": op = parsedOp; threshold = 2
+                    default: op = .invalid; threshold = .nan
+                    }
+                } else {
+                    isPressureText = false
+                    op = .invalid
+                    threshold = .nan
+                }
+            }
+        }
+
+        @inline(__always)
+        func matches(_ sample: Double) -> Bool {
+            if isPressureText, sample != 1 && sample != 2 && sample != 4 { return false }
+            switch op {
+            case .gt: return sample > threshold
+            case .lt: return sample < threshold
+            case .gte: return sample >= threshold
+            case .lte: return sample <= threshold
+            case .eq: return sample == threshold
+            case .neq: return sample != threshold
+            case .invalid: return false
+            }
+        }
+    }
+
     private var previous: [Config.Alert] = []
+    private var compiled: [CompiledRule] = []
     private var states: [State] = []
 
     var hasActiveAlert: Bool {
@@ -55,6 +124,7 @@ struct Rules {
 
     mutating func reset() {
         previous = []
+        compiled.removeAll(keepingCapacity: true)
         states.removeAll(keepingCapacity: true)
     }
 
@@ -62,12 +132,14 @@ struct Rules {
         guard now.isFinite else { reset(); return [] }
         reconcile(rules)
         var events: [AlertEvent] = []
-        for (index, rule) in rules.enumerated() {
-            guard rule.action == "notify", let value = values[rule.metric], value.isFinite else {
+        for index in rules.indices {
+            let rule = rules[index]
+            let spec = compiled[index]
+            guard spec.isNotify, let value = values[rule.metric], value.isFinite else {
                 states[index] = .idle
                 continue
             }
-            if !Self.matches(rule, sample: value) {
+            if !spec.matches(value) {
                 if case .fired = states[index], rule.notifyRecovery == true {
                     let name = MetricFormat.label(rule.metric).name
                     let current = Self.formattedValue(metric: rule.metric, value: value)
@@ -153,7 +225,9 @@ struct Rules {
 
         var used = [Bool](repeating: false, count: previous.count)
         var nextStates: [State] = []
+        var nextCompiled: [CompiledRule] = []
         nextStates.reserveCapacity(rules.count)
+        nextCompiled.reserveCapacity(rules.count)
         for rule in rules {
             var matched: State = .idle
             for index in previous.indices where !used[index] && Self.sameRule(rule, previous[index]) {
@@ -162,13 +236,11 @@ struct Rules {
                 break
             }
             nextStates.append(matched)
+            nextCompiled.append(CompiledRule(rule))
         }
         states = nextStates
+        compiled = nextCompiled
         previous = rules
-    }
-
-    private static func matches(_ rule: Config.Alert, sample: Double) -> Bool {
-        matchesMetric(metric: rule.metric, op: rule.op, value: rule.value, sample: sample)
     }
 
     static func matchesMetric(metric: String, op: String, value: RuleValue, sample: Double) -> Bool {

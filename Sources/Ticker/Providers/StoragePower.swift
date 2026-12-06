@@ -27,6 +27,60 @@ struct StoragePowerProvider {
     private static let kAvgTimeToEmpty: CFString = "AvgTimeToEmpty" as CFString
     private static let kTimeRemaining: CFString = "TimeRemaining" as CFString
     private static let kStatistics: CFString = "Statistics" as CFString
+    private static let kWatts: CFString = "Watts" as CFString
+    private static let kAdapterVoltage: CFString = "AdapterVoltage" as CFString
+    private static let kSystemLoad: CFString = "SystemLoad" as CFString
+    private static let kSystemPowerIn: CFString = "SystemPowerIn" as CFString
+    private static let kSystemVoltageIn: CFString = "SystemVoltageIn" as CFString
+    private static let kSystemCurrentIn: CFString = "SystemCurrentIn" as CFString
+    private static let kBytesRead: CFString = "Bytes (Read)" as CFString
+    private static let kBytesWrite: CFString = "Bytes (Write)" as CFString
+    private static let rootURL = URL(fileURLWithPath: "/")
+
+    @inline(never)
+    private static func cfDouble(_ ref: CFTypeRef?) -> Double? {
+        guard let ref, CFGetTypeID(ref) == CFNumberGetTypeID() else { return nil }
+        var out: Double = 0
+        return CFNumberGetValue(unsafeDowncast(ref, to: CFNumber.self), .float64Type, &out) ? out : nil
+    }
+
+    @inline(never)
+    private static func cfInt32(_ ref: CFTypeRef?) -> Int32? {
+        guard let ref, CFGetTypeID(ref) == CFNumberGetTypeID() else { return nil }
+        var out: Int64 = 0
+        guard CFNumberGetValue(unsafeDowncast(ref, to: CFNumber.self), .sInt64Type, &out) else { return nil }
+        return Int32(truncatingIfNeeded: out)
+    }
+
+    @inline(never)
+    private static func cfUInt64(_ ref: CFTypeRef?) -> UInt64? {
+        guard let ref, CFGetTypeID(ref) == CFNumberGetTypeID() else { return nil }
+        var out: Int64 = 0
+        guard CFNumberGetValue(unsafeDowncast(ref, to: CFNumber.self), .sInt64Type, &out) else { return nil }
+        return UInt64(bitPattern: out)
+    }
+
+    @inline(never)
+    private static func cfBool(_ ref: CFTypeRef?) -> Bool? {
+        guard let ref else { return nil }
+        if CFGetTypeID(ref) == CFBooleanGetTypeID() {
+            return CFBooleanGetValue(unsafeDowncast(ref, to: CFBoolean.self))
+        }
+        return cfInt32(ref).map { $0 != 0 }
+    }
+
+    @inline(never)
+    private static func cfDict(_ service: io_service_t, _ key: CFString) -> CFDictionary? {
+        guard let ref = IORegistryEntryCreateCFProperty(service, key, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+              CFGetTypeID(ref) == CFDictionaryGetTypeID() else { return nil }
+        return unsafeDowncast(ref, to: CFDictionary.self)
+    }
+
+    @inline(never)
+    private static func dictValue(_ dict: CFDictionary, _ key: CFString) -> CFTypeRef? {
+        guard let ptr = CFDictionaryGetValue(dict, Unmanaged.passUnretained(key).toOpaque()) else { return nil }
+        return Unmanaged<AnyObject>.fromOpaque(ptr).takeUnretainedValue()
+    }
 
     // Own the matching references together so copies of the provider release them safely.
     private final class Services {
@@ -102,9 +156,8 @@ struct StoragePowerProvider {
         lastExternalConnected = nil
     }
 
-    mutating func sample(into values: inout [String: Double], smcMask: UInt8 = 0) {
+    mutating func sample(into values: inout [String: Double], at now: Double, smcMask: UInt8 = 0) {
         values.removeAll(keepingCapacity: true)
-        let now = ProcessInfo.processInfo.systemUptime
         let refreshSlowMetrics: Bool
         if let existing = services {
             if now - refreshedAt >= 60 {
@@ -129,8 +182,7 @@ struct StoragePowerProvider {
             let elapsed = now - lastPurgeableCheck
             let significantShift = abs(physicalFree - lastPurgeableFree) >= 256_000_000 && elapsed >= 10
             if elapsed >= 60 || significantShift {
-                let url = URL(fileURLWithPath: "/")
-                if let important = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+                if let important = try? Self.rootURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
                    important >= 0 {
                     let available = max(physicalFree, min(total, Double(important)))
                     cachedPurgeable = max(0, available - physicalFree)
@@ -146,27 +198,27 @@ struct StoragePowerProvider {
         }
         guard let services else { return }
         if services.battery != 0 {
-            func number(_ key: CFString) -> NSNumber? {
-                IORegistryEntryCreateCFProperty(services.battery, key, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber
+            func prop(_ key: CFString) -> CFTypeRef? {
+                IORegistryEntryCreateCFProperty(services.battery, key, kCFAllocatorDefault, 0)?.takeRetainedValue()
             }
-            if let capacity = number(Self.kCurrentCapacity)?.doubleValue,
-               let maximum = number(Self.kMaxCapacity)?.doubleValue, maximum > 0, (0...maximum).contains(capacity) {
+            if let capacity = Self.cfDouble(prop(Self.kCurrentCapacity)),
+               let maximum = Self.cfDouble(prop(Self.kMaxCapacity)), maximum > 0, (0...maximum).contains(capacity) {
                 values["battery.pct"] = 100 * capacity / maximum
             }
             if (smcMask & Self.smcWattBit) == 0,
-               let millivolts = number(Self.kVoltage)?.doubleValue, millivolts > 0,
-               let milliamps = (number(Self.kAmperage) ?? number(Self.kInstantAmperage))?.int32Value {
+               let millivolts = Self.cfDouble(prop(Self.kVoltage)), millivolts > 0,
+               let milliamps = Self.cfInt32(prop(Self.kAmperage)) ?? Self.cfInt32(prop(Self.kInstantAmperage)) {
                 // Signed mA, including drivers that expose a negative value as unsigned bits.
                 values["battery.watt"] = millivolts * Double(milliamps) / 1_000_000
             }
             if refreshSlowMetrics {
-                if cachedDesignCap == nil, let design = number(Self.kDesignCapacity)?.doubleValue, design > 0 {
+                if cachedDesignCap == nil, let design = Self.cfDouble(prop(Self.kDesignCapacity)), design > 0 {
                     cachedDesignCap = design
                 }
-                if let nominal = (number(Self.kNominalChargeCapacity) ?? number(Self.kAppleRawMaxCapacity))?.doubleValue, nominal > 0 {
+                if let nominal = Self.cfDouble(prop(Self.kNominalChargeCapacity)) ?? Self.cfDouble(prop(Self.kAppleRawMaxCapacity)), nominal > 0 {
                     cachedMaxCap = nominal
                 }
-                if let cycles = number(Self.kCycleCount)?.doubleValue, cycles >= 0 {
+                if let cycles = Self.cfDouble(prop(Self.kCycleCount)), cycles >= 0 {
                     cachedCycles = cycles
                 }
             }
@@ -179,23 +231,22 @@ struct StoragePowerProvider {
                 values["battery.cycles"] = cycles
             }
             if (smcMask & Self.smcTempBit) == 0,
-               let rawTemp = number(Self.kTemperature)?.doubleValue {
+               let rawTemp = Self.cfDouble(prop(Self.kTemperature)) {
                 let celsius = rawTemp / 100.0
                 if (0...100).contains(celsius) { values["battery.temp"] = celsius }
             }
-            let isCharging = number(Self.kIsCharging)?.boolValue ?? false
-            let external = number(Self.kExternalConnected)?.boolValue ?? false
+            let isCharging = Self.cfBool(prop(Self.kIsCharging)) ?? false
+            let external = Self.cfBool(prop(Self.kExternalConnected)) ?? false
             values["battery.state"] = isCharging ? 1 : (external ? 2 : 0)
             if external != lastExternalConnected || refreshSlowMetrics {
                 lastExternalConnected = external
                 cachedAdapterWatts = nil
                 cachedAdapterVoltage = nil
-                if external,
-                   let adapter = IORegistryEntryCreateCFProperty(services.battery, Self.kAdapterDetails, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary {
-                    if let watts = (adapter["Watts"] as? NSNumber)?.doubleValue, watts > 0 {
+                if external, let adapter = Self.cfDict(services.battery, Self.kAdapterDetails) {
+                    if let watts = Self.cfDouble(Self.dictValue(adapter, Self.kWatts)), watts > 0 {
                         cachedAdapterWatts = watts
                     }
-                    if let rawAdapterV = (adapter["AdapterVoltage"] as? NSNumber)?.doubleValue, (1...100_000).contains(rawAdapterV) {
+                    if let rawAdapterV = Self.cfDouble(Self.dictValue(adapter, Self.kAdapterVoltage)), (1...100_000).contains(rawAdapterV) {
                         cachedAdapterVoltage = rawAdapterV / 1000.0
                     }
                 }
@@ -205,23 +256,22 @@ struct StoragePowerProvider {
             }
             let smcInputAll: UInt8 = Self.smcInputPowerBit | Self.smcInputVoltageBit | Self.smcInputCurrentBit
             let needsTelemetry = (smcMask & Self.smcLoadBit) == 0 || (external && (smcMask & smcInputAll) != smcInputAll)
-            if needsTelemetry,
-               let telemetry = IORegistryEntryCreateCFProperty(services.battery, Self.kPowerTelemetryData, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary {
+            if needsTelemetry, let telemetry = Self.cfDict(services.battery, Self.kPowerTelemetryData) {
                 if (smcMask & Self.smcLoadBit) == 0,
-                   let rawLoad = (telemetry["SystemLoad"] as? NSNumber)?.doubleValue, (0...500_000).contains(rawLoad) {
+                   let rawLoad = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemLoad)), (0...500_000).contains(rawLoad) {
                     values["battery.systemLoad"] = rawLoad / 1000.0
                 }
                 if external {
                     if (smcMask & Self.smcInputPowerBit) == 0,
-                       let rawPowerIn = (telemetry["SystemPowerIn"] as? NSNumber)?.doubleValue, (0...500_000).contains(rawPowerIn) {
+                       let rawPowerIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemPowerIn)), (0...500_000).contains(rawPowerIn) {
                         values["battery.inputPower"] = rawPowerIn / 1000.0
                     }
                     if (smcMask & Self.smcInputVoltageBit) == 0,
-                       let rawVoltageIn = (telemetry["SystemVoltageIn"] as? NSNumber)?.doubleValue, (1...100_000).contains(rawVoltageIn) {
+                       let rawVoltageIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemVoltageIn)), (1...100_000).contains(rawVoltageIn) {
                         values["battery.inputVoltage"] = rawVoltageIn / 1000.0
                     }
                     if (smcMask & Self.smcInputCurrentBit) == 0,
-                       let rawCurrentIn = (telemetry["SystemCurrentIn"] as? NSNumber)?.doubleValue, (0...50_000).contains(rawCurrentIn) {
+                       let rawCurrentIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemCurrentIn)), (0...50_000).contains(rawCurrentIn) {
                         values["battery.inputCurrent"] = rawCurrentIn / 1000.0
                     }
                 }
@@ -241,9 +291,9 @@ struct StoragePowerProvider {
             }
             let rawTime: Double?
             if isCharging {
-                rawTime = (number(Self.kAvgTimeToFull) ?? number(Self.kTimeRemaining))?.doubleValue
+                rawTime = Self.cfDouble(prop(Self.kAvgTimeToFull)) ?? Self.cfDouble(prop(Self.kTimeRemaining))
             } else if !external {
-                rawTime = (number(Self.kAvgTimeToEmpty) ?? number(Self.kTimeRemaining))?.doubleValue
+                rawTime = Self.cfDouble(prop(Self.kAvgTimeToEmpty)) ?? Self.cfDouble(prop(Self.kTimeRemaining))
             } else {
                 rawTime = nil
             }
@@ -256,10 +306,10 @@ struct StoragePowerProvider {
         var readBytes = 0.0, writtenBytes = 0.0
         var hasDelta = false
         for (id, disk) in services.disks {
-            guard let stats = IORegistryEntryCreateCFProperty(disk, Self.kStatistics, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary,
-                  let read = stats["Bytes (Read)"] as? NSNumber,
-                  let write = stats["Bytes (Write)"] as? NSNumber else { continue }
-            let counters = Counters(read: read.uint64Value, write: write.uint64Value)
+            guard let stats = Self.cfDict(disk, Self.kStatistics),
+                  let read = Self.cfUInt64(Self.dictValue(stats, Self.kBytesRead)),
+                  let write = Self.cfUInt64(Self.dictValue(stats, Self.kBytesWrite)) else { continue }
+            let counters = Counters(read: read, write: write)
             current[id] = counters
             guard let old = previous[id], counters.read >= old.read, counters.write >= old.write else { continue }
             readBytes += Double(counters.read - old.read)

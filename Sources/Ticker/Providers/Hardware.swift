@@ -10,7 +10,10 @@ final class HardwareProvider {
     private let thermal = ticker_thermal_create()
     private var storage = StoragePowerProvider()
     private var lastThermal = -Double.infinity, lastStorage = -Double.infinity, lastPower = -Double.infinity
-    private var sensors: [String: Double] = [:], disks: [String: Double] = [:]
+    private static let emptySensors = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
+    private var sensors = emptySensors
+    private var hasFans = false
+    private var disks: [String: Double] = [:]
     private static let emptyPower = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
     private var power = emptyPower
     private var smcMask: UInt8 = 0
@@ -51,34 +54,34 @@ final class HardwareProvider {
         if r.5.isFinite { values["gpu.usage"] = r.5 }
         if r.6.isFinite { values["gpu.freq"] = r.6 }
         // The short menu metric selects the performance cluster, falling back to efficiency.
-        values["cpu.freq"] = values["cpu.freq.p"] ?? values["cpu.freq.e"]
+        if r.4.isFinite { values["cpu.freq"] = r.4 } else if r.3.isFinite { values["cpu.freq"] = r.3 }
         if r.0.isFinite, r.1.isFinite { values["power.total"] = (r.0 + r.1 + (r.2.isFinite ? r.2 : 0)) / 1000 }
         let thermalInterval = (fastThermal ? 2.0 : 4.0) * max(1, cadence)
         let thermalDue = now - lastThermal >= thermalInterval - 0.1
         if thermalDue {
             lastThermal = now
-            var t = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
+            var t = Self.emptySensors
             let fanCount = withUnsafeMutablePointer(to: &t) {
                 $0.withMemoryRebound(to: Double.self, capacity: 8) { ticker_thermal_read(thermal, $0) }
             }
-            sensors.removeAll(keepingCapacity: true)
-            if t.0.isFinite { sensors["temp.cpu"] = t.0 }
-            if t.1.isFinite { sensors["temp.gpu"] = t.1 }
-            if t.2.isFinite { sensors["temp.soc"] = t.2 }
-            if t.3.isFinite { sensors["temp.ane"] = t.3 }
-            if fanCount > 0 {
-                if t.4.isFinite { sensors["fan.rpm"] = t.4 }
-                if t.5.isFinite { sensors["fan.min"] = t.5 }
-                if t.6.isFinite { sensors["fan.max"] = t.6 }
-                if t.7.isFinite { sensors["fan.target"] = t.7 }
-            }
+            sensors = t
+            hasFans = fanCount > 0
         }
         let storageDue = now - lastStorage >= 5 * max(1, cadence) - 0.1
         if storageDue {
             lastStorage = now
-            storage.sample(into: &disks, smcMask: smcMask)
+            storage.sample(into: &disks, at: now, smcMask: smcMask)
         }
-        for (k, v) in sensors { values[k] = v }
+        if sensors.0.isFinite { values["temp.cpu"] = sensors.0 }
+        if sensors.1.isFinite { values["temp.gpu"] = sensors.1 }
+        if sensors.2.isFinite { values["temp.soc"] = sensors.2 }
+        if sensors.3.isFinite { values["temp.ane"] = sensors.3 }
+        if hasFans {
+            if sensors.4.isFinite { values["fan.rpm"] = sensors.4 }
+            if sensors.5.isFinite { values["fan.min"] = sensors.5 }
+            if sensors.6.isFinite { values["fan.max"] = sensors.6 }
+            if sensors.7.isFinite { values["fan.target"] = sensors.7 }
+        }
         for (k, v) in disks { values[k] = v }
         // AppleSmartBattery's IORegistry telemetry updates only ~every 30s; overlay live
         // AppleSMC readings with a minimal key mask (3 keys on battery, +3 on AC, temp on demand/slow cadence).

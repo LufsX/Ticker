@@ -75,8 +75,8 @@ enum MetricFormat {
         return lbls
     }()
 
-    // Parsed lazily only when Settings preview needs synthetic values.
-    static var previewSamples: [String: Double] {
+    // Parsed lazily once via Swift dispatch_once when Settings preview needs synthetic values.
+    static let previewSamples: [String: Double] = {
         var smps: [String: Double] = [:]
         smps.reserveCapacity(64)
         for line in rawCatalog.split(separator: "\n") {
@@ -85,7 +85,7 @@ enum MetricFormat {
             smps[String(cols[0])] = v
         }
         return smps
-    }
+    }()
     static func label(_ key: String) -> (caption: String, name: String) {
         if let label = labels[key] { return (label.caption, L10n.string(label.name)) }
         if key.hasPrefix("cpu.core.") {

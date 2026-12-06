@@ -64,8 +64,11 @@ struct CPUProvider {
     private var previous: [UInt32] = []
     private var cores: [Double] = []
     private var keys: [String] = []
+    private var lastLoadCheck = -Double.infinity
+    private var cachedLoads: (Double, Double, Double) = (0, 0, 0)
+    private var hasCachedLoads = false
 
-    mutating func sample(into values: inout [String: Double]) {
+    mutating func sample(into values: inout [String: Double], at now: Double) {
         var numCPU: natural_t = 0
         var info: processor_info_array_t?
         var infoCount: mach_msg_type_number_t = 0
@@ -123,14 +126,21 @@ struct CPUProvider {
         if effTotal > 0 { values["cpu.usage.e"] = Double(effBusy) / Double(effTotal) * 100 }
         if perfTotal > 0 { values["cpu.usage.p"] = Double(perfBusy) / Double(perfTotal) * 100 }
         for i in cores.indices { values[keys[i]] = cores[i] }
-        var loads: (Double, Double, Double) = (0, 0, 0)
-        let ok = withUnsafeMutablePointer(to: &loads) { ptr in
-            ptr.withMemoryRebound(to: Double.self, capacity: 3) { getloadavg($0, 3) }
+        if !hasCachedLoads || now - lastLoadCheck >= 4.0 {
+            var loads: (Double, Double, Double) = (0, 0, 0)
+            let ok = withUnsafeMutablePointer(to: &loads) { ptr in
+                ptr.withMemoryRebound(to: Double.self, capacity: 3) { getloadavg($0, 3) }
+            }
+            if ok == 3 {
+                cachedLoads = loads
+                hasCachedLoads = true
+                lastLoadCheck = now
+            }
         }
-        if ok == 3 {
-            values["cpu.load1"] = loads.0
-            values["cpu.load5"] = loads.1
-            values["cpu.load15"] = loads.2
+        if hasCachedLoads {
+            values["cpu.load1"] = cachedLoads.0
+            values["cpu.load5"] = cachedLoads.1
+            values["cpu.load15"] = cachedLoads.2
         }
     }
 }

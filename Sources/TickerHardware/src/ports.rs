@@ -230,12 +230,34 @@ fn write_u16_dec(mut n: u16, out: &mut [u8]) -> usize {
     len
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SocketAddress {
+    bytes: [u8; 16],
+    zone: u16,
+}
+
+impl SocketAddress {
+    fn new(family: c_int, mut bytes: [u8; 16], ifindex: u16) -> Self {
+        let mut zone = 0;
+        if family == AF_INET {
+            bytes[..12].fill(0);
+        } else if (bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80)
+            || (bytes[0] == 0xff && matches!(bytes[1] & 0x0f, 1 | 2))
+        {
+            let embedded = u16::from_be_bytes([bytes[2], bytes[3]]);
+            bytes[2..4].fill(0);
+            zone = if embedded != 0 { embedded } else { ifindex };
+        }
+        Self { bytes, zone }
+    }
+}
+
 fn format_address(
     family: c_int,
-    mut raw: [u8; 16],
-    ifindex: u16,
+    address: SocketAddress,
     out: &mut [u8; ADDRESS_SIZE],
 ) -> Option<usize> {
+    let SocketAddress { bytes: raw, zone } = address;
     if family == AF_INET {
         let octets = [raw[12], raw[13], raw[14], raw[15]];
         if octets == [0, 0, 0, 0] {
@@ -258,23 +280,14 @@ fn format_address(
         return Some(pos);
     }
 
-    let scoped = (raw[0] == 0xfe && raw[1] & 0xc0 == 0x80)
-        || (raw[0] == 0xff && matches!(raw[1] & 0x0f, 1 | 2));
-    let zone = if scoped {
-        let embedded = u16::from_be_bytes([raw[2], raw[3]]);
-        raw[2..4].fill(0);
-        if embedded != 0 { embedded } else { ifindex }
-    } else {
-        if raw == [0; 16] {
-            out[..3].copy_from_slice(b"::\0");
-            return Some(2);
-        }
-        if raw == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] {
-            out[..4].copy_from_slice(b"::1\0");
-            return Some(3);
-        }
-        0
-    };
+    if raw == [0; 16] {
+        out[..3].copy_from_slice(b"::\0");
+        return Some(2);
+    }
+    if raw == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] {
+        out[..4].copy_from_slice(b"::1\0");
+        return Some(3);
+    }
 
     #[repr(C, align(4))]
     struct Aligned([u8; 16]);
@@ -316,10 +329,8 @@ struct PendingSocket {
     state: c_int,
     local_port: u16,
     remote_port: u16,
-    local_len: u8,
-    remote_len: u8,
-    local_buf: [u8; ADDRESS_SIZE],
-    remote_buf: [u8; ADDRESS_SIZE],
+    local: SocketAddress,
+    remote: SocketAddress,
 }
 
 fn scan_pid(
@@ -363,30 +374,16 @@ fn scan_pid(
         } else {
             socket.family
         };
-        let mut local_buf = [0u8; ADDRESS_SIZE];
-        let Some(local_len) =
-            format_address(family, socket.local_address, socket.ifindex, &mut local_buf)
-        else {
-            continue;
-        };
-        let mut remote_buf = [0u8; ADDRESS_SIZE];
-        let Some(remote_len) = format_address(
-            family,
-            socket.foreign_address,
-            socket.ifindex,
-            &mut remote_buf,
-        ) else {
-            continue;
-        };
         let remote_port = u16::from_be(socket.foreign_port as u16);
+        let local = SocketAddress::new(family, socket.local_address, socket.ifindex);
+        let remote = SocketAddress::new(family, socket.foreign_address, socket.ifindex);
         let duplicate = pending.as_slice().iter().any(|item| {
             item.protocol == socket.protocol
+                && item.family == family
                 && item.local_port == local_port
                 && item.remote_port == remote_port
-                && usize::from(item.local_len) == local_len
-                && usize::from(item.remote_len) == remote_len
-                && item.local_buf[..local_len] == local_buf[..local_len]
-                && item.remote_buf[..remote_len] == remote_buf[..remote_len]
+                && item.local == local
+                && item.remote == remote
         });
         if duplicate {
             continue;
@@ -398,10 +395,8 @@ fn scan_pid(
             state,
             local_port,
             remote_port,
-            local_len: local_len as u8,
-            remote_len: remote_len as u8,
-            local_buf,
-            remote_buf,
+            local,
+            remote,
         }) {
             return Err(ENOMEM);
         }
@@ -437,7 +432,15 @@ fn scan_pid(
     name[name_len] = 0;
 
     let start_time = owner.start_time();
+    let mut local_buf = [0u8; ADDRESS_SIZE];
+    let mut remote_buf = [0u8; ADDRESS_SIZE];
     for item in pending.as_slice() {
+        let Some(local_len) = format_address(item.family, item.local, &mut local_buf) else {
+            continue;
+        };
+        let Some(remote_len) = format_address(item.family, item.remote, &mut remote_buf) else {
+            continue;
+        };
         let meta: [u64; 9] = [
             pid as i64 as u64,
             start_time,
@@ -452,15 +455,10 @@ fn scan_pid(
         let ptrs: [*const u8; 4] = [
             name.as_ptr(),
             path_buf.as_ptr(),
-            item.local_buf.as_ptr(),
-            item.remote_buf.as_ptr(),
+            local_buf.as_ptr(),
+            remote_buf.as_ptr(),
         ];
-        let lens: [usize; 4] = [
-            name_len,
-            path_len,
-            usize::from(item.local_len),
-            usize::from(item.remote_len),
-        ];
+        let lens: [usize; 4] = [name_len, path_len, local_len, remote_len];
         unsafe { callback(meta.as_ptr(), ptrs.as_ptr(), lens.as_ptr(), context) };
     }
     Ok(())
@@ -516,24 +514,31 @@ mod tests {
         let mut link_local = [0u8; 16];
         link_local[..4].copy_from_slice(&[0xfe, 0x80, 0, 7]);
         link_local[15] = 1;
-        let len = format_address(AF_INET6, link_local, 9, &mut out).unwrap();
+        let embedded = SocketAddress::new(AF_INET6, link_local, 9);
+        let len = format_address(AF_INET6, embedded, &mut out).unwrap();
         assert_eq!(&out[..len], b"fe80::1%7");
         assert_eq!(out[len], 0);
 
         link_local[3] = 0;
-        let len = format_address(AF_INET6, link_local, 9, &mut out).unwrap();
+        let explicit = SocketAddress::new(AF_INET6, link_local, 9);
+        let len = format_address(AF_INET6, explicit, &mut out).unwrap();
         assert_eq!(&out[..len], b"fe80::1%9");
         assert_eq!(out[len], 0);
+        assert!(embedded == SocketAddress::new(AF_INET6, link_local, 7));
+        assert!(embedded != explicit);
+        assert!(
+            SocketAddress::new(AF_INET6, [0; 16], 7) == SocketAddress::new(AF_INET6, [0; 16], 9)
+        );
     }
 
     #[test]
     fn ipv4_and_loopback_fast_paths() {
         let mut out = [0u8; ADDRESS_SIZE];
         let mut v4 = [0u8; 16];
-        let len = format_address(AF_INET, v4, 0, &mut out).unwrap();
+        let len = format_address(AF_INET, SocketAddress::new(AF_INET, v4, 0), &mut out).unwrap();
         assert_eq!(&out[..len], b"0.0.0.0");
         v4[12..16].copy_from_slice(&[192, 168, 10, 254]);
-        let len = format_address(AF_INET, v4, 0, &mut out).unwrap();
+        let len = format_address(AF_INET, SocketAddress::new(AF_INET, v4, 0), &mut out).unwrap();
         assert_eq!(&out[..len], b"192.168.10.254");
     }
 

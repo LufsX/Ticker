@@ -7,6 +7,20 @@ extension MetricsStore {
     private static let fileMagic: [UInt8] = [0x54, 0x4B, 0x48, 0x53] // "TKHS"
     private static let fileVersion: UInt16 = 2
 
+    private static func writeAll(_ fd: Int32, _ data: Data) -> Bool {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return true }
+            var written = 0
+            while written < raw.count {
+                let n = Darwin.write(fd, base + written, raw.count - written)
+                if n > 0 { written += n }
+                else if errno == EINTR { continue }
+                else { return false }
+            }
+            return true
+        }
+    }
+
     // The sampler queue owns mutations. UI snapshots can read between series.
     @discardableResult
     func saveToDisk(monotonicNow: Double) -> Bool {
@@ -15,53 +29,84 @@ extension MetricsStore {
         let keys = lock.withLock { Array(series.keys) }
         let url = Self.historyURL
         let directory = url.deletingLastPathComponent()
-        let temporary = directory.appendingPathComponent(UUID().uuidString)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try Data().write(to: temporary, options: .withoutOverwriting)
-            defer { try? FileManager.default.removeItem(at: temporary) }
-            let file = try FileHandle(forWritingTo: temporary)
-            defer { try? file.close() }
-            var header = Data(Self.fileMagic)
-            appendLE(Self.fileVersion, to: &header)
-            appendLE(UInt16(0), to: &header)
-            appendLE(wallNow.bitPattern, to: &header)
-            appendLE(UInt32(0), to: &header)
-            try file.write(contentsOf: header)
-            var count: UInt32 = 0
-            var chunk = Data()
-            for key in keys {
-                guard let length = UInt16(exactly: key.utf8.count), length > 0 else { continue }
-                let rings = lock.withLock { series[key].map { [$0.recent, $0.history, $0.longTerm, $0.extended] } } ?? []
-                guard rings.contains(where: { $0.containsPoints(at: monotonicNow) }) else { continue }
-                chunk.removeAll(keepingCapacity: true)
-                appendLE(length, to: &chunk)
-                chunk.append(contentsOf: key.utf8)
-                var hasAnyPoints = false
-                let indices = rings.map { $0.pointIndices(at: monotonicNow, since: clearedAt) }
-                for range in indices where !range.isEmpty { hasAnyPoints = true }
-                guard hasAnyPoints else { continue }
-                let fineBase = [rings[0].firstSegment(in: indices[0]), rings[1].firstSegment(in: indices[1])].compactMap { $0 }.min()
-                let coarseBase = [rings[2].firstSegment(in: indices[2]), rings[3].firstSegment(in: indices[3])].compactMap { $0 }.min()
-                for i in 0..<rings.count {
-                    let base = i < 2 ? fineBase : coarseBase
-                    encodeTier(rings[i], indices: indices[i], baseOverride: base, timeDelta: wallNow - monotonicNow, to: &chunk)
-                }
-                try file.write(contentsOf: chunk)
-                count += 1
-            }
-            try file.seek(toOffset: UInt64(header.count - 4))
-            var encodedCount = Data()
-            appendLE(count, to: &encodedCount)
-            try file.write(contentsOf: encodedCount)
-            try file.close()
-            if count == 0 && !FileManager.default.fileExists(atPath: url.path) { return true }
-            guard rename(temporary.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            return true
         } catch {
             NSLog("Ticker: failed to save history: %@", error.localizedDescription)
             return false
         }
+        let tempPath = directory.appendingPathComponent("history.\(getpid()).\(UInt64.random(in: 0...UInt64.max)).tmp").path
+        let fd = Darwin.open(tempPath, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else {
+            NSLog("Ticker: failed to save history: open errno=%d", errno)
+            return false
+        }
+        var closed = false
+        var renamed = false
+        defer {
+            if !closed { Darwin.close(fd) }
+            if !renamed { Darwin.unlink(tempPath) }
+            malloc_zone_pressure_relief(nil, 0)
+        }
+        var header = Data(capacity: 20)
+        header.append(contentsOf: Self.fileMagic)
+        appendU16(Self.fileVersion, to: &header)
+        appendU16(0, to: &header)
+        appendU64(wallNow.bitPattern, to: &header)
+        appendU32(0, to: &header)
+        guard Self.writeAll(fd, header) else {
+            NSLog("Ticker: failed to save history: write errno=%d", errno)
+            return false
+        }
+        var count: UInt32 = 0
+        var chunk = Data()
+        let timeDelta = wallNow - monotonicNow
+        for key in keys {
+            guard let length = UInt16(exactly: key.utf8.count), length > 0 else { continue }
+            guard let pair = lock.withLock({ series[key].map { ($0.recent, $0.history, $0.longTerm, $0.extended) } }) else { continue }
+            let (r0, r1, r2, r3) = pair
+            guard r0.containsPoints(at: monotonicNow) || r1.containsPoints(at: monotonicNow)
+                || r2.containsPoints(at: monotonicNow) || r3.containsPoints(at: monotonicNow) else { continue }
+            let i0 = r0.pointIndices(at: monotonicNow, since: clearedAt)
+            let i1 = r1.pointIndices(at: monotonicNow, since: clearedAt)
+            let i2 = r2.pointIndices(at: monotonicNow, since: clearedAt)
+            let i3 = r3.pointIndices(at: monotonicNow, since: clearedAt)
+            guard !i0.isEmpty || !i1.isEmpty || !i2.isEmpty || !i3.isEmpty else { continue }
+            chunk.removeAll(keepingCapacity: true)
+            appendU16(length, to: &chunk)
+            chunk.append(contentsOf: key.utf8)
+            let s0 = r0.firstSegment(in: i0), s1 = r1.firstSegment(in: i1)
+            let fineBase = s0.flatMap { a in s1.map { min(a, $0) } ?? a } ?? s1
+            let s2 = r2.firstSegment(in: i2), s3 = r3.firstSegment(in: i3)
+            let coarseBase = s2.flatMap { a in s3.map { min(a, $0) } ?? a } ?? s3
+            encodeTier(r0, indices: i0, baseOverride: fineBase, timeDelta: timeDelta, to: &chunk)
+            encodeTier(r1, indices: i1, baseOverride: fineBase, timeDelta: timeDelta, to: &chunk)
+            encodeTier(r2, indices: i2, baseOverride: coarseBase, timeDelta: timeDelta, to: &chunk)
+            encodeTier(r3, indices: i3, baseOverride: coarseBase, timeDelta: timeDelta, to: &chunk)
+            guard Self.writeAll(fd, chunk) else {
+                NSLog("Ticker: failed to save history: write errno=%d", errno)
+                return false
+            }
+            count += 1
+        }
+        var countLE = count.littleEndian
+        let seekOK = Darwin.lseek(fd, off_t(header.count - 4), SEEK_SET) == off_t(header.count - 4)
+        let patchOK = seekOK && withUnsafeBytes(of: &countLE) { raw in
+            Darwin.write(fd, raw.baseAddress, 4) == 4
+        }
+        let closeOK = Darwin.close(fd) == 0
+        closed = true
+        guard patchOK && closeOK else {
+            NSLog("Ticker: failed to save history: finalize errno=%d", errno)
+            return false
+        }
+        if count == 0 && Darwin.access(url.path, F_OK) != 0 { return true }
+        guard Darwin.rename(tempPath, url.path) == 0 else {
+            NSLog("Ticker: failed to save history: rename errno=%d", errno)
+            return false
+        }
+        renamed = true
+        return true
     }
 
     @discardableResult
@@ -77,17 +122,17 @@ extension MetricsStore {
         return data.withUnsafeBytes { buf in
             var cursor = 4
             guard buf.prefix(4).elementsEqual(Self.fileMagic),
-                  let version: UInt16 = readLE(from: buf, at: &cursor), version == 1 || version == Self.fileVersion,
-                  let _: UInt16 = readLE(from: buf, at: &cursor),
-                  let saved: UInt64 = readLE(from: buf, at: &cursor), Double(bitPattern: saved).isFinite,
-                  let count: UInt32 = readLE(from: buf, at: &cursor), count <= 2048 else { return false }
+                  let version = readU16(from: buf, at: &cursor), version == 1 || version == Self.fileVersion,
+                  let _ = readU16(from: buf, at: &cursor),
+                  let saved = readU64(from: buf, at: &cursor), Double(bitPattern: saved).isFinite,
+                  let count = readU32(from: buf, at: &cursor), count <= 2048 else { return false }
             let allowBounds = version >= 2
             let maxLongAge = Double(min(longestWindow, HistoryWindows.longMaximum))
             let maxLongCap = HistoryWindows.longMaximum / HistoryWindows.longTermBucketSeconds + 1
             let maxExtCap = HistoryWindows.maximum / HistoryWindows.extendedBucketSeconds + 1
             var restored: [String: Series] = [:]
             for _ in 0..<count {
-                guard let length: UInt16 = readLE(from: buf, at: &cursor), length > 0,
+                guard let length = readU16(from: buf, at: &cursor), length > 0,
                       cursor + Int(length) <= buf.count,
                       let key = String(bytes: buf[cursor..<cursor + Int(length)], encoding: .utf8),
                       restored[key] == nil else { return false }
@@ -166,7 +211,7 @@ extension MetricsStore {
     }
 
     private func encodeTier(_ ring: MetricRing, indices: Range<Int>, baseOverride: Int?, timeDelta: Double, to data: inout Data) {
-        appendLE(UInt32(indices.count), to: &data)
+        appendU32(UInt32(indices.count), to: &data)
         guard !indices.isEmpty else { return }
         let (segmentBase, hasSegments, hasBounds) = ring.persistenceLayout(in: indices, baseOverride: baseOverride)
         let flags: UInt8 = (hasSegments ? 1 : 0) | (hasBounds ? 2 : 0)
@@ -207,7 +252,7 @@ extension MetricsStore {
     private func decodeTier(from buf: UnsafeRawBufferPointer, at cursor: inout Int,
                             wallNow: Double, monotonicNow: Double, maxAge: Double, capacity: Int,
                             allowBounds: Bool) -> [MetricPoint]? {
-        guard let countRaw: UInt32 = readLE(from: buf, at: &cursor), countRaw <= capacity else { return nil }
+        guard let countRaw = readU32(from: buf, at: &cursor), countRaw <= capacity else { return nil }
         let count = Int(countRaw)
         guard count > 0 else { return [] }
         guard cursor < buf.count else { return nil }
@@ -260,16 +305,39 @@ extension MetricsStore {
         return result
     }
 
-    private func appendLE<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
+    private func appendU16(_ value: UInt16, to data: inout Data) {
         var le = value.littleEndian
         withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
     }
 
-    private func readLE<T: FixedWidthInteger>(from buf: UnsafeRawBufferPointer, at cursor: inout Int) -> T? {
-        let size = MemoryLayout<T>.size
-        guard cursor + size <= buf.count else { return nil }
-        let raw = buf.loadUnaligned(fromByteOffset: cursor, as: T.self)
-        cursor += size
-        return T(littleEndian: raw)
+    private func appendU32(_ value: UInt32, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private func appendU64(_ value: UInt64, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private func readU16(from buf: UnsafeRawBufferPointer, at cursor: inout Int) -> UInt16? {
+        guard cursor + 2 <= buf.count else { return nil }
+        let raw = buf.loadUnaligned(fromByteOffset: cursor, as: UInt16.self)
+        cursor += 2
+        return UInt16(littleEndian: raw)
+    }
+
+    private func readU32(from buf: UnsafeRawBufferPointer, at cursor: inout Int) -> UInt32? {
+        guard cursor + 4 <= buf.count else { return nil }
+        let raw = buf.loadUnaligned(fromByteOffset: cursor, as: UInt32.self)
+        cursor += 4
+        return UInt32(littleEndian: raw)
+    }
+
+    private func readU64(from buf: UnsafeRawBufferPointer, at cursor: inout Int) -> UInt64? {
+        guard cursor + 8 <= buf.count else { return nil }
+        let raw = buf.loadUnaligned(fromByteOffset: cursor, as: UInt64.self)
+        cursor += 8
+        return UInt64(littleEndian: raw)
     }
 }

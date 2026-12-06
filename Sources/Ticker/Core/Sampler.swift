@@ -21,10 +21,10 @@ final class MetricProviders {
 
     func sample(at now: Double, cadence: Double = 1, fastPower: Bool = true, fastThermal: Bool = true, fastBatteryTemp: Bool = false) -> [String: Double] {
         var values = [String: Double](minimumCapacity: lastCount)
-        cpu.sample(into: &values)
+        cpu.sample(into: &values, at: now)
         memory.sample(into: &values)
         hardware.sample(into: &values, at: now, cadence: cadence, fastPower: fastPower, fastThermal: fastThermal, fastBatteryTemp: fastBatteryTemp)
-        network.sample(into: &values)
+        network.sample(into: &values, at: now)
         lastCount = values.count
         return values
     }
@@ -116,6 +116,7 @@ final class Sampler {
         Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
     }
     private var idle = false
+    private var nextIdleCheck = -Double.infinity
     private var rules = Rules()
     private var trendKeys: [String] = []
     private var configNeedsFastPower = false
@@ -515,7 +516,7 @@ final class Sampler {
         let sampleDue = uptime >= lastTick + interval - 0.005
         if sampleDue {
             lastTick = uptime
-            sample()
+            sample(uptime: uptime)
             if effectivelyPaused { return }
         }
         let scanSlack = sampleDue ? Self.processCoalescingWindow : 0.005
@@ -538,7 +539,7 @@ final class Sampler {
             let nextFrame = previewFrame
             DispatchQueue.main.async { deliverPreviewFrame(nextFrame) }
         }
-        scheduleNextTick(refreshCadence: sampleDue)
+        scheduleNextTick(refreshCadence: sampleDue, now: sampleDue ? nil : uptime)
     }
     private func scanInterval(at now: Double) -> Double {
         let refresh = file.config.ports.refresh
@@ -549,7 +550,7 @@ final class Sampler {
         hasUnsavedHistory = !store.saveToDisk(monotonicNow: now)
     }
 
-    private func sample() {
+    private func sample(uptime: Double) {
         let now = monotonicNow()
         if now - lastConfigCheck >= 2.0 {
             lastConfigCheck = now
@@ -597,7 +598,7 @@ final class Sampler {
                 resolvedRunner = nextResolved
                 runnerTiming = MenuBarRunner.frameTiming(for: nextResolved)
                 runnerFrame = 0
-                lastRunnerStep = ProcessInfo.processInfo.systemUptime
+                lastRunnerStep = uptime
                 DispatchQueue.main.async { self.onRunnerFrame?(0) }
             } else if runnerTiming.count == 0 {
                 runnerTiming = MenuBarRunner.frameTiming(for: resolvedRunner)
@@ -638,19 +639,23 @@ final class Sampler {
             lastMenuRunner = activeRunner
         }
         let previewVisible = settingsOpen || dashboard.settingsVisible
-        let trends = (menuDue || previewVisible) ? store.menuTrends(keys: trendKeys) : [:]
-        DispatchQueue.main.async {
-            self.onSample?(values, trends, isIdle, activeRunner, menuDue, snapshot, history)
-            if dashSnapshot != nil || dashHistory != nil {
-                self.onDashboardSample?(dashSnapshot, dashHistory)
+        let menuVisible = !(file.config.menubar.hideWhenIdle && isIdle)
+        let trends = ((menuDue && menuVisible) || previewVisible) ? store.menuTrends(keys: trendKeys) : [:]
+        let needsMain = menuDue || panelOpen || historyOpen || portsOpen || settingsOpen || dashboard.isOpen || !events.isEmpty
+        if needsMain {
+            DispatchQueue.main.async {
+                self.onSample?(values, trends, isIdle, activeRunner, menuDue, snapshot, history)
+                if dashSnapshot != nil || dashHistory != nil {
+                    self.onDashboardSample?(dashSnapshot, dashHistory)
+                }
+                for event in events { self.onAlert?(event) }
             }
-            for event in events { self.onAlert?(event) }
         }
     }
 
-    private func scheduleNextTick(refreshCadence: Bool = true) {
-        if refreshCadence { updateCadence() }
-        let now = ProcessInfo.processInfo.systemUptime
+    private func scheduleNextTick(refreshCadence: Bool = true, now knownNow: Double? = nil) {
+        let now = knownNow ?? ProcessInfo.processInfo.systemUptime
+        if refreshCadence { updateCadence(at: now) }
         let sampleDeadline = lastTick + interval
         var earliest = sampleDeadline
         if portsScanActive {
@@ -675,13 +680,17 @@ final class Sampler {
         }
         timer.schedule(deadline: .now() + max(0, earliest - now), leeway: .milliseconds(leewayMs))
     }
-    private func updateCadence() {
+    private func updateCadence(at now: Double) {
         let sampling = file.config.sampling
         let preferred: Double
         if isScreenInactive {
             preferred = max(sampling.idle, onBattery ? sampling.onBattery : sampling.active)
         } else {
-            idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!) >= 60
+            if idle || now >= nextIdleCheck {
+                let elapsed = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)
+                idle = elapsed >= 60
+                nextIdleCheck = idle ? -Double.infinity : now + max(1.0, 60.0 - elapsed)
+            }
             let dashTelemetryOpen = dashboard.overview || dashboard.history || dashboard.ports || dashboard.processes
             let anyLivePanel = panelOpen || historyOpen || portsOpen || dashTelemetryOpen
             preferred = anyLivePanel ? sampling.panelOpen : idle ? sampling.idle : onBattery ? sampling.onBattery : sampling.active

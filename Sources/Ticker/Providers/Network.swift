@@ -53,11 +53,10 @@ struct NetworkProvider {
         lastTime = nil
     }
 
-    mutating func sample(into values: inout [String: Double]) {
+    mutating func sample(into values: inout [String: Double], at now: Double) {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0 else { return }
         defer { freeifaddrs(head) }
-        let now = ProcessInfo.processInfo.systemUptime
         current.removeAll(keepingCapacity: true)
         var received: UInt64 = 0, sent: UInt64 = 0
         var cursor = head
@@ -105,9 +104,9 @@ struct NetworkProvider {
             cursor = entry.ifa_next
             guard let addr = entry.ifa_addr else { continue }
             let flags = Int32(entry.ifa_flags)
-            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0, (flags & IFF_LOOPBACK) == 0 else { continue }
+            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0, (flags & IFF_LOOPBACK) == 0,
+                  addr.pointee.sa_family == UInt8(AF_INET) else { continue }
             let name = String(cString: entry.ifa_name)
-            guard addr.pointee.sa_family == UInt8(AF_INET) else { continue }
             var sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
             guard inet_ntop(AF_INET, &sin, &ipBuf, socklen_t(ipBuf.count)) != nil else { continue }
             let ip = String(cString: ipBuf)

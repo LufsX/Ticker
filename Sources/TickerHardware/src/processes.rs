@@ -1,6 +1,6 @@
 use crate::darwin::proc::*;
 use crate::darwin::{RawBuf, getuid};
-use core::ffi::{CStr, c_char, c_int, c_void};
+use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 
 const SZOMB: u32 = 5;
@@ -107,6 +107,15 @@ pub unsafe extern "C" fn ticker_process_path(
         Err(err) => return err,
     };
     let _ = info;
+    if size >= PROC_PIDPATHINFO_MAXSIZE {
+        let out = unsafe { &mut *(buffer.cast::<[u8; PROC_PIDPATHINFO_MAXSIZE]>()) };
+        let len = pid_path(pid, out);
+        if len == 0 {
+            unsafe { buffer.write(0) };
+            return ESRCH;
+        }
+        return 0;
+    }
     let mut path_buf = [0u8; PROC_PIDPATHINFO_MAXSIZE];
     let len = pid_path(pid, &mut path_buf);
     if len == 0 {
@@ -118,8 +127,6 @@ pub unsafe extern "C" fn ticker_process_path(
         ptr::copy_nonoverlapping(path_buf.as_ptr().cast::<c_char>(), buffer, count);
         buffer.add(count).write(0);
     }
-    // Validate NUL-terminated path length.
-    let _ = unsafe { CStr::from_ptr(buffer) };
     if len < size { 0 } else { ENAMETOOLONG }
 }
 

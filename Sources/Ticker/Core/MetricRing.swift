@@ -38,10 +38,10 @@ struct MetricRing {
     // Materialize min/max envelope bounds only when a bucket actually observes spread.
     private var bounds = ContiguousArray<Bounds>()
     // Most rings contain one continuous series. Materialize per-slot IDs on the first gap.
-    private var uniformSegment: Int32 = 0
-    private var coarseSegment: Int32 = 0
+    private var uniformSegment: UInt16 = 0
+    private var coarseSegment: UInt16 = 0
     private var lastSourceSegment: Int = 0
-    private var segments = ContiguousArray<Int32>()
+    private var segments = ContiguousArray<UInt16>()
     let capacity: Int
     private var lastBucket = -Double.infinity
     private var next = 0
@@ -146,9 +146,9 @@ struct MetricRing {
             bounds.reserveCapacity(max(slots.capacity, min(capacity, 8)))
             for existing in slots { bounds.append(Bounds(low: existing.value, high: existing.value)) }
         }
-        let seg32 = Int32(clamping: effectiveSegment)
-        if slots.isEmpty { uniformSegment = seg32 }
-        if segments.isEmpty && seg32 != uniformSegment {
+        let seg16 = UInt16(truncatingIfNeeded: effectiveSegment)
+        if slots.isEmpty { uniformSegment = seg16 }
+        if segments.isEmpty && seg16 != uniformSegment {
             segments.reserveCapacity(max(slots.capacity, min(capacity, 8)))
             segments.append(contentsOf: repeatElement(uniformSegment, count: slots.count))
         }
@@ -164,11 +164,25 @@ struct MetricRing {
             }
             slots.append(reading)
             if needsBounds || !bounds.isEmpty { bounds.append(Bounds(low: fLo, high: fHi)) }
-            if !segments.isEmpty { segments.append(seg32) }
+            if !segments.isEmpty { segments.append(seg16) }
         } else {
             slots[index] = reading
             if !bounds.isEmpty { bounds[index] = Bounds(low: fLo, high: fHi) }
-            if !segments.isEmpty { segments[index] = seg32 }
+            if !segments.isEmpty {
+                segments[index] = seg16
+                // Once older pause segments rotate out of the full ring, collapse back to uniformSegment.
+                if !sameBucket && index == 0 && slots.count == capacity {
+                    var uniform = true
+                    for s in segments where s != seg16 {
+                        uniform = false
+                        break
+                    }
+                    if uniform {
+                        uniformSegment = seg16
+                        segments = ContiguousArray()
+                    }
+                }
+            }
         }
         if !sameBucket {
             lastBucket = bucket

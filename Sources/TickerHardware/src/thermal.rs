@@ -310,7 +310,10 @@ impl Drop for SmcConnection {
 
 struct FanKeys {
     count: c_int,
-    keys: [FanKey; 4],
+    actual: FanKey,
+    target: FanKey,
+    min_rpm: f64,
+    max_rpm: f64,
 }
 
 impl FanKeys {
@@ -323,14 +326,14 @@ impl FanKeys {
         if !raw.is_finite() || raw <= 0.0 {
             return None;
         }
+        let min_v = smc.read_key(smc.lookup_key(*b"F0Mn"));
+        let max_v = smc.read_key(smc.lookup_key(*b"F0Mx"));
         Some(Self {
             count: raw as c_int,
-            keys: [
-                smc.lookup_key(*b"F0Ac"),
-                smc.lookup_key(*b"F0Mn"),
-                smc.lookup_key(*b"F0Mx"),
-                smc.lookup_key(*b"F0Tg"),
-            ],
+            actual: smc.lookup_key(*b"F0Ac"),
+            target: smc.lookup_key(*b"F0Tg"),
+            min_rpm: if min_v.is_finite() && min_v >= 0.0 { min_v } else { f64::NAN },
+            max_rpm: if max_v.is_finite() && max_v >= 0.0 { max_v } else { f64::NAN },
         })
     }
 }
@@ -455,10 +458,12 @@ pub unsafe extern "C" fn ticker_thermal_read(handle: *mut TickerThermal, out: *m
         }
         if let (Some(smc), Some(fans)) = (&handle.smc, &handle.fans) {
             fan_count = fans.count;
-            for i in 0..4 {
-                let v = smc.read_key(fans.keys[i]);
-                values[4 + i] = if v.is_finite() && v >= 0.0 { v } else { f64::NAN };
-            }
+            let actual = smc.read_key(fans.actual);
+            values[4] = if actual.is_finite() && actual >= 0.0 { actual } else { f64::NAN };
+            values[5] = fans.min_rpm;
+            values[6] = fans.max_rpm;
+            let target = smc.read_key(fans.target);
+            values[7] = if target.is_finite() && target >= 0.0 { target } else { f64::NAN };
         }
     }
     if !out.is_null() {

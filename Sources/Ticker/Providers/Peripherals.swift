@@ -107,9 +107,10 @@ enum OverviewExtras {
             includingResourceValuesForKeys: keys,
             options: [.skipHiddenVolumes]
         ) else { return [] }
+        let keySet = Set(keys)
         var result: [MountedVolumeInfo] = []
         for url in urls where url.path != "/" {
-            guard let rv = try? url.resourceValues(forKeys: Set(keys)),
+            guard let rv = try? url.resourceValues(forKeys: keySet),
                   rv.volumeIsReadOnly != true,
                   let total = rv.volumeTotalCapacity, total > 0 else { continue }
             // Non-APFS filesystems (ExFAT/FAT/NTFS) report 0 for ImportantUsage; fall back to standard capacity.
@@ -216,12 +217,18 @@ enum OverviewExtras {
 
         // 3. Runtime-loaded IOBluetooth (AirPods Left/Right/Case & Bluetooth audio headsets).
         // Only queries when the bundle declares NSBluetoothAlwaysUsageDescription.
+        let pairedSel = NSSelectorFromString("pairedDevices")
         if Bundle.main.object(forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription") != nil,
            bluetoothHandle != nil,
            let deviceClass = NSClassFromString("IOBluetoothDevice") as? NSObject.Type,
-           deviceClass.responds(to: NSSelectorFromString("pairedDevices")),
-           let paired = deviceClass.perform(NSSelectorFromString("pairedDevices"))?.takeUnretainedValue() as? [NSObject] {
+           deviceClass.responds(to: pairedSel),
+           let paired = deviceClass.perform(pairedSel)?.takeUnretainedValue() as? [NSObject] {
             let isConnectedSel = NSSelectorFromString("isConnected")
+            let leftSel = NSSelectorFromString("batteryPercentLeft")
+            let rightSel = NSSelectorFromString("batteryPercentRight")
+            let caseSel = NSSelectorFromString("batteryPercentCase")
+            let singleSel = NSSelectorFromString("batteryPercentSingle")
+            let combinedSel = NSSelectorFromString("batteryPercentCombined")
             for device in paired {
                 guard device.responds(to: isConnectedSel),
                       (device.value(forKey: "connected") as? Bool) == true else { continue }
@@ -231,24 +238,25 @@ enum OverviewExtras {
                 let major = (device.value(forKey: "deviceClassMajor") as? NSNumber)?.intValue ?? 0
                 let minor = (device.value(forKey: "deviceClassMinor") as? NSNumber)?.intValue ?? 0
 
-                func safeBattery(_ key: String) -> Int? {
-                    guard device.responds(to: NSSelectorFromString(key)),
+                func safeBattery(_ key: String, _ sel: Selector) -> Int? {
+                    guard device.responds(to: sel),
                           let n = device.value(forKey: key) as? NSNumber else { return nil }
                     let v = n.intValue
                     return (1...100).contains(v) ? v : nil
                 }
 
                 var parts: [BluetoothBatteryPart] = []
-                if let left = safeBattery("batteryPercentLeft") {
+                if let left = safeBattery("batteryPercentLeft", leftSel) {
                     parts.append(BluetoothBatteryPart(label: L("左"), percent: left))
                 }
-                if let right = safeBattery("batteryPercentRight") {
+                if let right = safeBattery("batteryPercentRight", rightSel) {
                     parts.append(BluetoothBatteryPart(label: L("右"), percent: right))
                 }
-                if let casePct = safeBattery("batteryPercentCase") {
+                if let casePct = safeBattery("batteryPercentCase", caseSel) {
                     parts.append(BluetoothBatteryPart(label: L("盒"), percent: casePct))
                 }
-                if parts.isEmpty, let single = safeBattery("batteryPercentSingle") ?? safeBattery("batteryPercentCombined") {
+                if parts.isEmpty,
+                   let single = safeBattery("batteryPercentSingle", singleSel) ?? safeBattery("batteryPercentCombined", combinedSel) {
                     parts.append(BluetoothBatteryPart(label: nil, percent: single))
                 }
                 guard !parts.isEmpty else { continue }

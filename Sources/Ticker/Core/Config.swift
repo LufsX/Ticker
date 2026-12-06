@@ -597,340 +597,318 @@ struct Config: Sendable {
 }
 
 extension Config {
-    @inline(never)
-    static func defaultDocument() -> [String: Any] {
-        let def = Config()
-        return [
-            "version": def.version,
-            "hotkey": def.hotkey,
-            "theme": def.theme,
-            "language": def.language,
-            "sampling": [
-                "active": def.sampling.active,
-                "onBattery": def.sampling.onBattery,
-                "panelOpen": def.sampling.panelOpen,
-                "idle": def.sampling.idle,
-                "processes": def.sampling.processes,
-                "recordWhileLockedOnAC": def.sampling.recordWhileLockedOnAC,
-                "recordWhileLockedOnBattery": def.sampling.recordWhileLockedOnBattery
-            ] as [String: Any],
-            "menubar": [
-                "layout": def.menubar.layout,
-                "font": def.menubar.font.toDict(),
-                "separator": def.menubar.separator,
-                "hideWhenIdle": def.menubar.hideWhenIdle,
-                "leftPadding": def.menubar.leftPadding,
-                "rightPadding": def.menubar.rightPadding,
-                "itemSpacing": def.menubar.itemSpacing,
-                "items": def.menubar.items.map { $0.toDict() },
-                "thresholds": [
-                    "cpu.usage": [
-                        "warn": 60.0,
-                        "crit": 85.0,
-                        "colors": [NSNull(), "#FF9F0A", "#FF453A"] as [Any]
-                    ] as [String: Any]
-                ],
-                "runner": def.menubar.runner.toDict()
-            ] as [String: Any],
-            "panel": [
-                "width": def.panel.width,
-                "height": def.panel.height,
-                "cards": def.panel.cards,
-                "hiddenCards": def.panel.hiddenCards,
-                "hiddenMetrics": def.panel.hiddenMetrics,
-                "curveWindow": def.panel.curveWindow,
-                "persistHistory": def.panel.persistHistory,
-                "closeOnClickOutside": def.panel.closeOnClickOutside,
-                "autoCloseIdleSeconds": def.panel.autoCloseIdleSeconds
-            ] as [String: Any],
-            "ports": [
-                "defaultSubPage": def.ports.defaultSubPage,
-                "processSort": def.ports.processSort,
-                "groupProcesses": def.ports.groupProcesses,
-                "processLimit": def.ports.processLimit,
-                "refresh": def.ports.refresh,
-                "showEstablished": def.ports.showEstablished,
-                "showListening": def.ports.showListening,
-                "devOnly": def.ports.devOnly,
-                "transport": def.ports.transport,
-                "excludePorts": def.ports.excludePorts,
-                "confirmBeforeKill": def.ports.confirmBeforeKill,
-                "gracefulFirst": def.ports.gracefulFirst
-            ] as [String: Any],
-            "updates": [
-                "autoCheck": def.updates.autoCheck,
-                "autoInstall": def.updates.autoInstall,
-                "channel": def.updates.channel,
-                "mirror": def.updates.mirror
-            ] as [String: Any],
-            "alerts": [
-                ["metric": "cpu.usage", "op": ">", "value": 90.0, "for": 30.0, "action": "notify"] as [String: Any],
-                ["metric": "mem.pressure", "op": "==", "value": "critical", "action": "notify"] as [String: Any]
-            ]
-        ]
-    }
+    private static let defaultDocumentJSON: StaticString = """
+    {"version":1,"hotkey":"ctrl+opt+t","theme":"system","language":"system",\
+    "sampling":{"active":1.0,"onBattery":2.0,"panelOpen":1.0,"idle":5.0,"processes":3.0,"recordWhileLockedOnAC":false,"recordWhileLockedOnBattery":false},\
+    "menubar":{"layout":"stacked","font":{"name":"System-Regular","size":11.0},"separator":" | ","hideWhenIdle":false,"leftPadding":1,"rightPadding":1,"itemSpacing":1,\
+    "items":[{"metric":"cpu.usage"},{"metric":"mem.pct"},{"metric":"temp.cpu"},{"metric":"net.up"},{"metric":"net.down"}],\
+    "thresholds":{"cpu.usage":{"warn":60.0,"crit":85.0,"colors":[null,"#FF9F0A","#FF453A"]}},\
+    "runner":{"enabled":false,"style":"cat","metric":"cpu.usage","position":"leading"}},\
+    "panel":{"width":320.0,"height":540.0,"cards":["cpu","gpu","memory","network","thermal","disk","battery","bluetooth","fan"],"hiddenCards":[],"hiddenMetrics":[],"curveWindow":[60,300,3600],"persistHistory":false,"closeOnClickOutside":true,"autoCloseIdleSeconds":60.0},\
+    "ports":{"defaultSubPage":"ports","processSort":"cpu","groupProcesses":false,"processLimit":40,"refresh":2.0,"showEstablished":false,"showListening":true,"devOnly":false,"transport":"all","excludePorts":[22],"confirmBeforeKill":true,"gracefulFirst":true},\
+    "updates":{"autoCheck":false,"autoInstall":false,"channel":"stable","mirror":"direct"},\
+    "alerts":[{"metric":"cpu.usage","op":">","value":90.0,"for":30.0,"action":"notify"},{"metric":"mem.pressure","op":"==","value":"critical","action":"notify"}]}
+    """
 
     @inline(never)
-    static func fromDocument(_ root: [String: Any]) throws -> Config {
-        func fail(_ path: String, _ desc: String) throws -> Never {
+    static func defaultDocument() -> [String: Any] {
+        defaultDocumentJSON.withUTF8Buffer { buf in
+            let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: buf.baseAddress!), count: buf.count, deallocator: .none)
+            return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        }
+    }
+
+    private struct DocReader {
+        let dict: [String: Any]
+        let path: String
+
+        @inline(never)
+        static func fail(_ path: String, _ desc: String) throws -> Never {
             throw ConfigFile.Problem(message: "\(path) — \(desc)")
         }
-        func optBool(_ d: [String: Any], _ k: String, _ p: String) throws -> Bool? {
-            guard let v = d[k], !(v is NSNull) else { return nil }
+
+        private func fullPath(_ key: String) -> String { path.isEmpty ? key : "\(path).\(key)" }
+
+        @inline(never)
+        func optBool(_ k: String) throws -> Bool? {
+            guard let v = dict[k], !(v is NSNull) else { return nil }
             guard let num = v as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else {
-                try fail(p.isEmpty ? k : "\(p).\(k)", "expected boolean")
+                try Self.fail(fullPath(k), "expected boolean")
             }
             return num.boolValue
         }
-        func reqBool(_ d: [String: Any], _ k: String, _ p: String) throws -> Bool {
-            guard let b = try optBool(d, k, p) else { try fail(p.isEmpty ? k : "\(p).\(k)", "missing boolean") }
+        @inline(never)
+        func reqBool(_ k: String) throws -> Bool {
+            guard let b = try optBool(k) else { try Self.fail(fullPath(k), "missing boolean") }
             return b
         }
-        func optDouble(_ d: [String: Any], _ k: String, _ p: String) throws -> Double? {
-            guard let v = d[k], !(v is NSNull) else { return nil }
+        @inline(never)
+        func optDouble(_ k: String) throws -> Double? {
+            guard let v = dict[k], !(v is NSNull) else { return nil }
             guard let num = v as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else {
-                try fail(p.isEmpty ? k : "\(p).\(k)", "expected number")
+                try Self.fail(fullPath(k), "expected number")
             }
             return num.doubleValue
         }
-        func reqDouble(_ d: [String: Any], _ k: String, _ p: String) throws -> Double {
-            guard let n = try optDouble(d, k, p) else { try fail(p.isEmpty ? k : "\(p).\(k)", "missing number") }
+        @inline(never)
+        func reqDouble(_ k: String) throws -> Double {
+            guard let n = try optDouble(k) else { try Self.fail(fullPath(k), "missing number") }
             return n
         }
-        func optInt(_ d: [String: Any], _ k: String, _ p: String) throws -> Int? {
-            guard let n = try optDouble(d, k, p) else { return nil }
-            guard let i = Int(exactly: n) else { try fail(p.isEmpty ? k : "\(p).\(k)", "expected integer") }
+        @inline(never)
+        func optInt(_ k: String) throws -> Int? {
+            guard let n = try optDouble(k) else { return nil }
+            guard let i = Int(exactly: n) else { try Self.fail(fullPath(k), "expected integer") }
             return i
         }
-        func reqInt(_ d: [String: Any], _ k: String, _ p: String) throws -> Int {
-            guard let i = try optInt(d, k, p) else { try fail(p.isEmpty ? k : "\(p).\(k)", "missing integer") }
+        @inline(never)
+        func reqInt(_ k: String) throws -> Int {
+            guard let i = try optInt(k) else { try Self.fail(fullPath(k), "missing integer") }
             return i
         }
-        func optStr(_ d: [String: Any], _ k: String, _ p: String) throws -> String? {
-            guard let v = d[k], !(v is NSNull) else { return nil }
-            guard let s = v as? String else { try fail(p.isEmpty ? k : "\(p).\(k)", "expected string") }
+        @inline(never)
+        func optStr(_ k: String) throws -> String? {
+            guard let v = dict[k], !(v is NSNull) else { return nil }
+            guard let s = v as? String else { try Self.fail(fullPath(k), "expected string") }
             return s
         }
-        func reqStr(_ d: [String: Any], _ k: String, _ p: String) throws -> String {
-            guard let s = try optStr(d, k, p) else { try fail(p.isEmpty ? k : "\(p).\(k)", "missing string") }
+        @inline(never)
+        func reqStr(_ k: String) throws -> String {
+            guard let s = try optStr(k) else { try Self.fail(fullPath(k), "missing string") }
             return s
         }
-        func reqDict(_ d: [String: Any], _ k: String, _ p: String) throws -> [String: Any] {
-            let full = p.isEmpty ? k : "\(p).\(k)"
-            guard let sub = d[k] as? [String: Any] else { try fail(full, "expected object") }
-            return sub
+        @inline(never)
+        func reqChild(_ k: String) throws -> DocReader {
+            let full = fullPath(k)
+            guard let sub = dict[k] as? [String: Any] else { try Self.fail(full, "expected object") }
+            return DocReader(dict: sub, path: full)
         }
-        func reqArr(_ d: [String: Any], _ k: String, _ p: String) throws -> [Any] {
-            let full = p.isEmpty ? k : "\(p).\(k)"
-            guard let arr = d[k] as? [Any] else { try fail(full, "expected array") }
+        @inline(never)
+        func reqArr(_ k: String) throws -> [Any] {
+            let full = fullPath(k)
+            guard let arr = dict[k] as? [Any] else { try Self.fail(full, "expected array") }
             return arr
         }
-        func strArray(_ d: [String: Any], _ k: String, _ p: String) throws -> [String] {
-            let full = p.isEmpty ? k : "\(p).\(k)"
-            let arr = try reqArr(d, k, p)
+        @inline(never)
+        func strArray(_ k: String) throws -> [String] {
+            let full = fullPath(k)
+            let arr = try reqArr(k)
             var out: [String] = []
             out.reserveCapacity(arr.count)
             for elem in arr {
-                guard let s = elem as? String else { try fail(full, "expected string array") }
+                guard let s = elem as? String else { try Self.fail(full, "expected string array") }
                 out.append(s)
             }
             return out
         }
-        func intArray(_ d: [String: Any], _ k: String, _ p: String) throws -> [Int] {
-            let full = p.isEmpty ? k : "\(p).\(k)"
-            let arr = try reqArr(d, k, p)
+        @inline(never)
+        func intArray(_ k: String) throws -> [Int] {
+            let full = fullPath(k)
+            let arr = try reqArr(k)
             var out: [Int] = []
             out.reserveCapacity(arr.count)
             for elem in arr {
                 guard let num = elem as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID(),
-                      let i = Int(exactly: num.doubleValue) else { try fail(full, "expected integer array") }
+                      let i = Int(exactly: num.doubleValue) else { try Self.fail(full, "expected integer array") }
                 out.append(i)
             }
             return out
         }
-        func parseFont(_ d: [String: Any], _ p: String) throws -> Menu.Font {
-            Menu.Font(
-                name: try optStr(d, "name", p) ?? "System-Regular",
-                size: try optDouble(d, "size", p) ?? 11.0,
-                weight: try optStr(d, "weight", p)
-            )
+    }
+
+    @inline(never)
+    private static func parseFont(_ r: DocReader) throws -> Menu.Font {
+        Menu.Font(
+            name: try r.optStr("name") ?? "System-Regular",
+            size: try r.optDouble("size") ?? 11.0,
+            weight: try r.optStr("weight")
+        )
+    }
+
+    @inline(never)
+    private static func parseItems(_ arr: [Any], _ p: String) throws -> [Menu.Item] {
+        var out: [Menu.Item] = []
+        out.reserveCapacity(arr.count)
+        for (idx, raw) in arr.enumerated() {
+            let ip = "\(p)[\(idx)]"
+            guard let d = raw as? [String: Any] else { try DocReader.fail(ip, "expected object") }
+            let r = DocReader(dict: d, path: ip)
+            out.append(Menu.Item(
+                metric: try r.reqStr("metric"),
+                template: try r.optStr("template"),
+                sparkline: try r.optBool("sparkline"),
+                sparkWidth: try r.optDouble("sparkWidth"),
+                graph: try r.optStr("graph"),
+                gradient: try r.optBool("gradient"),
+                pairNetwork: try r.optBool("pairNetwork"),
+                layout: try r.optStr("layout"),
+                label: try r.optStr("label"),
+                fontName: try r.optStr("fontName"),
+                fontSize: try r.optDouble("fontSize"),
+                fontWeight: try r.optStr("fontWeight"),
+                unit: try r.optStr("unit")
+            ))
         }
-        func parseItems(_ arr: [Any], _ p: String) throws -> [Menu.Item] {
-            var out: [Menu.Item] = []
-            out.reserveCapacity(arr.count)
-            for (idx, raw) in arr.enumerated() {
-                let ip = "\(p)[\(idx)]"
-                guard let d = raw as? [String: Any] else { try fail(ip, "expected object") }
-                out.append(Menu.Item(
-                    metric: try reqStr(d, "metric", ip),
-                    template: try optStr(d, "template", ip),
-                    sparkline: try optBool(d, "sparkline", ip),
-                    sparkWidth: try optDouble(d, "sparkWidth", ip),
-                    graph: try optStr(d, "graph", ip),
-                    gradient: try optBool(d, "gradient", ip),
-                    pairNetwork: try optBool(d, "pairNetwork", ip),
-                    layout: try optStr(d, "layout", ip),
-                    label: try optStr(d, "label", ip),
-                    fontName: try optStr(d, "fontName", ip),
-                    fontSize: try optDouble(d, "fontSize", ip),
-                    fontWeight: try optStr(d, "fontWeight", ip),
-                    unit: try optStr(d, "unit", ip)
+        return out
+    }
+
+    @inline(never)
+    private static func parseRunner(_ r: DocReader) throws -> Menu.Runner {
+        var out = Menu.Runner()
+        out.enabled = try r.optBool("enabled") ?? false
+        out.style = try r.optStr("style") ?? "cat"
+        out.metric = try r.optStr("metric") ?? "cpu.usage"
+        out.position = try r.optStr("position") ?? "leading"
+        out.minValue = try r.optDouble("minValue")
+        out.maxValue = try r.optDouble("maxValue")
+        out.minSpeed = try r.optDouble("minSpeed")
+        out.maxSpeed = try r.optDouble("maxSpeed")
+        out.pauseBelowMin = try r.optBool("pauseBelowMin")
+        out.customPath = try r.optStr("customPath")
+        out.defaultAnimation = try r.optStr("defaultAnimation")
+        out.activeState = try r.optStr("activeState")
+        out.template = try r.optBool("template")
+        out.color = try r.optStr("color")
+        if let rawStates = r.dict["states"], !(rawStates is NSNull) {
+            guard let arr = rawStates as? [Any] else { try DocReader.fail("\(r.path).states", "expected array") }
+            var list: [Menu.Runner.StateRule] = []
+            list.reserveCapacity(arr.count)
+            for (idx, elem) in arr.enumerated() {
+                let sp = "\(r.path).states[\(idx)]"
+                guard let sd = elem as? [String: Any] else { try DocReader.fail(sp, "expected object") }
+                let sr = DocReader(dict: sd, path: sp)
+                let rv: RuleValue?
+                if let v = sd["value"], !(v is NSNull) {
+                    rv = try RuleValue.parse(v, path: "\(sp).value")
+                } else {
+                    rv = nil
+                }
+                list.append(Menu.Runner.StateRule(
+                    name: try sr.reqStr("name"),
+                    enabled: try sr.optBool("enabled"),
+                    trigger: try sr.optStr("trigger"),
+                    metric: try sr.optStr("metric"),
+                    op: try sr.optStr("op"),
+                    value: rv,
+                    duration: try sr.optDouble("for"),
+                    style: try sr.optStr("style"),
+                    customPath: try sr.optStr("customPath"),
+                    animation: try sr.optStr("animation"),
+                    template: try sr.optBool("template"),
+                    color: try sr.optStr("color"),
+                    speedMetric: try sr.optStr("speedMetric"),
+                    minValue: try sr.optDouble("minValue"),
+                    maxValue: try sr.optDouble("maxValue"),
+                    minSpeed: try sr.optDouble("minSpeed"),
+                    maxSpeed: try sr.optDouble("maxSpeed"),
+                    pauseBelowMin: try sr.optBool("pauseBelowMin")
                 ))
             }
-            return out
+            out.states = list
         }
-        func parseRunner(_ d: [String: Any], _ p: String) throws -> Menu.Runner {
-            var r = Menu.Runner()
-            r.enabled = try optBool(d, "enabled", p) ?? false
-            r.style = try optStr(d, "style", p) ?? "cat"
-            r.metric = try optStr(d, "metric", p) ?? "cpu.usage"
-            r.position = try optStr(d, "position", p) ?? "leading"
-            r.minValue = try optDouble(d, "minValue", p)
-            r.maxValue = try optDouble(d, "maxValue", p)
-            r.minSpeed = try optDouble(d, "minSpeed", p)
-            r.maxSpeed = try optDouble(d, "maxSpeed", p)
-            r.pauseBelowMin = try optBool(d, "pauseBelowMin", p)
-            r.customPath = try optStr(d, "customPath", p)
-            r.defaultAnimation = try optStr(d, "defaultAnimation", p)
-            r.activeState = try optStr(d, "activeState", p)
-            r.template = try optBool(d, "template", p)
-            r.color = try optStr(d, "color", p)
-            if let rawStates = d["states"], !(rawStates is NSNull) {
-                guard let arr = rawStates as? [Any] else { try fail("\(p).states", "expected array") }
-                var list: [Menu.Runner.StateRule] = []
-                list.reserveCapacity(arr.count)
-                for (idx, elem) in arr.enumerated() {
-                    let sp = "\(p).states[\(idx)]"
-                    guard let sd = elem as? [String: Any] else { try fail(sp, "expected object") }
-                    let rv: RuleValue?
-                    if let v = sd["value"], !(v is NSNull) {
-                        rv = try RuleValue.parse(v, path: "\(sp).value")
-                    } else {
-                        rv = nil
-                    }
-                    list.append(Menu.Runner.StateRule(
-                        name: try reqStr(sd, "name", sp),
-                        enabled: try optBool(sd, "enabled", sp),
-                        trigger: try optStr(sd, "trigger", sp),
-                        metric: try optStr(sd, "metric", sp),
-                        op: try optStr(sd, "op", sp),
-                        value: rv,
-                        duration: try optDouble(sd, "for", sp),
-                        style: try optStr(sd, "style", sp),
-                        customPath: try optStr(sd, "customPath", sp),
-                        animation: try optStr(sd, "animation", sp),
-                        template: try optBool(sd, "template", sp),
-                        color: try optStr(sd, "color", sp),
-                        speedMetric: try optStr(sd, "speedMetric", sp),
-                        minValue: try optDouble(sd, "minValue", sp),
-                        maxValue: try optDouble(sd, "maxValue", sp),
-                        minSpeed: try optDouble(sd, "minSpeed", sp),
-                        maxSpeed: try optDouble(sd, "maxSpeed", sp),
-                        pauseBelowMin: try optBool(sd, "pauseBelowMin", sp)
-                    ))
-                }
-                r.states = list
-            }
-            return r
-        }
+        return out
+    }
 
+    @inline(never)
+    static func fromDocument(_ rootDict: [String: Any]) throws -> Config {
+        let root = DocReader(dict: rootDict, path: "")
         var cfg = Config()
-        cfg.version = try reqInt(root, "version", "")
-        cfg.hotkey = try reqStr(root, "hotkey", "")
-        cfg.theme = try reqStr(root, "theme", "")
-        cfg.language = try reqStr(root, "language", "")
+        cfg.version = try root.reqInt("version")
+        cfg.hotkey = try root.reqStr("hotkey")
+        cfg.theme = try root.reqStr("theme")
+        cfg.language = try root.reqStr("language")
 
-        let sd = try reqDict(root, "sampling", "")
+        let sd = try root.reqChild("sampling")
         cfg.sampling = Sampling(
-            active: try reqDouble(sd, "active", "sampling"),
-            onBattery: try reqDouble(sd, "onBattery", "sampling"),
-            panelOpen: try reqDouble(sd, "panelOpen", "sampling"),
-            idle: try reqDouble(sd, "idle", "sampling"),
-            processes: try reqDouble(sd, "processes", "sampling"),
-            recordWhileLockedOnAC: try reqBool(sd, "recordWhileLockedOnAC", "sampling"),
-            recordWhileLockedOnBattery: try reqBool(sd, "recordWhileLockedOnBattery", "sampling")
+            active: try sd.reqDouble("active"),
+            onBattery: try sd.reqDouble("onBattery"),
+            panelOpen: try sd.reqDouble("panelOpen"),
+            idle: try sd.reqDouble("idle"),
+            processes: try sd.reqDouble("processes"),
+            recordWhileLockedOnAC: try sd.reqBool("recordWhileLockedOnAC"),
+            recordWhileLockedOnBattery: try sd.reqBool("recordWhileLockedOnBattery")
         )
 
-        let md = try reqDict(root, "menubar", "")
-        let fd = try reqDict(md, "font", "menubar")
-        let rd = try reqDict(md, "runner", "menubar")
-        let td = try reqDict(md, "thresholds", "menubar")
+        let md = try root.reqChild("menubar")
+        let fd = try md.reqChild("font")
+        let rd = try md.reqChild("runner")
+        let td = try md.reqChild("thresholds").dict
         var thresholds: [String: Menu.Threshold] = [:]
         thresholds.reserveCapacity(td.count)
         for (metric, rawT) in td {
             let tp = "menubar.thresholds.\(metric)"
-            guard let entry = rawT as? [String: Any] else { try fail(tp, "expected object") }
+            guard let entry = rawT as? [String: Any] else { try DocReader.fail(tp, "expected object") }
+            let tr = DocReader(dict: entry, path: tp)
             var colors: [String?]?
             if let rawColors = entry["colors"], !(rawColors is NSNull) {
-                guard let arr = rawColors as? [Any] else { try fail("\(tp).colors", "expected array") }
+                guard let arr = rawColors as? [Any] else { try DocReader.fail("\(tp).colors", "expected array") }
                 colors = try arr.map { elem in
                     if elem is NSNull { return nil }
-                    guard let s = elem as? String else { try fail("\(tp).colors", "expected string or null") }
+                    guard let s = elem as? String else { try DocReader.fail("\(tp).colors", "expected string or null") }
                     return s
                 }
             }
             var stops: [Menu.Threshold.Stop]?
             if let rawStops = entry["stops"], !(rawStops is NSNull) {
-                guard let arr = rawStops as? [Any] else { try fail("\(tp).stops", "expected array") }
+                guard let arr = rawStops as? [Any] else { try DocReader.fail("\(tp).stops", "expected array") }
                 stops = try arr.enumerated().map { idx, elem in
                     let stp = "\(tp).stops[\(idx)]"
-                    guard let sd = elem as? [String: Any] else { try fail(stp, "expected object") }
-                    return Menu.Threshold.Stop(
-                        value: try reqDouble(sd, "value", stp),
-                        color: try optStr(sd, "color", stp)
-                    )
+                    guard let sDict = elem as? [String: Any] else { try DocReader.fail(stp, "expected object") }
+                    let sr = DocReader(dict: sDict, path: stp)
+                    return Menu.Threshold.Stop(value: try sr.reqDouble("value"), color: try sr.optStr("color"))
                 }
             }
-            var th = Menu.Threshold(enabled: try optBool(entry, "enabled", tp),
-                                    direction: try optStr(entry, "direction", tp),
-                                    mode: try optStr(entry, "mode", tp),
-                                    baseColor: try optStr(entry, "baseColor", tp),
+            var th = Menu.Threshold(enabled: try tr.optBool("enabled"),
+                                    direction: try tr.optStr("direction"),
+                                    mode: try tr.optStr("mode"),
+                                    baseColor: try tr.optStr("baseColor"),
                                     stops: [])
             th.stops = stops
-            th.warn = try optDouble(entry, "warn", tp)
-            th.crit = try optDouble(entry, "crit", tp)
+            th.warn = try tr.optDouble("warn")
+            th.crit = try tr.optDouble("crit")
             th.colors = colors
             thresholds[metric] = th
         }
 
         var presets: [Menu.SavedPreset]?
-        if let rawPresets = md["presets"], !(rawPresets is NSNull) {
-            guard let arr = rawPresets as? [Any] else { try fail("menubar.presets", "expected array") }
+        if let rawPresets = md.dict["presets"], !(rawPresets is NSNull) {
+            guard let arr = rawPresets as? [Any] else { try DocReader.fail("menubar.presets", "expected array") }
             var list: [Menu.SavedPreset] = []
             list.reserveCapacity(arr.count)
             for (idx, elem) in arr.enumerated() {
                 let pp = "menubar.presets[\(idx)]"
-                guard let pd = elem as? [String: Any] else { try fail(pp, "expected object") }
+                guard let pd = elem as? [String: Any] else { try DocReader.fail(pp, "expected object") }
+                let pr = DocReader(dict: pd, path: pp)
                 let pFont: Menu.Font
                 if let pf = pd["font"], !(pf is NSNull) {
-                    guard let pfd = pf as? [String: Any] else { try fail("\(pp).font", "expected object") }
-                    pFont = try parseFont(pfd, "\(pp).font")
+                    guard let pfd = pf as? [String: Any] else { try DocReader.fail("\(pp).font", "expected object") }
+                    pFont = try parseFont(DocReader(dict: pfd, path: "\(pp).font"))
                 } else {
                     pFont = Menu.Font()
                 }
                 let pItems: [Menu.Item]
                 if let pi = pd["items"], !(pi is NSNull) {
-                    guard let pia = pi as? [Any] else { try fail("\(pp).items", "expected array") }
+                    guard let pia = pi as? [Any] else { try DocReader.fail("\(pp).items", "expected array") }
                     pItems = try parseItems(pia, "\(pp).items")
                 } else {
                     pItems = []
                 }
                 let pRunner: Menu.Runner?
-                if let pr = pd["runner"], !(pr is NSNull) {
-                    guard let prd = pr as? [String: Any] else { try fail("\(pp).runner", "expected object") }
-                    pRunner = try parseRunner(prd, "\(pp).runner")
+                if let rObj = pd["runner"], !(rObj is NSNull) {
+                    guard let prd = rObj as? [String: Any] else { try DocReader.fail("\(pp).runner", "expected object") }
+                    pRunner = try parseRunner(DocReader(dict: prd, path: "\(pp).runner"))
                 } else {
                     pRunner = nil
                 }
                 list.append(Menu.SavedPreset(
-                    name: try reqStr(pd, "name", pp),
-                    layout: try optStr(pd, "layout", pp) ?? "stacked",
+                    name: try pr.reqStr("name"),
+                    layout: try pr.optStr("layout") ?? "stacked",
                     font: pFont,
-                    separator: try optStr(pd, "separator", pp) ?? " | ",
-                    leftPadding: try optInt(pd, "leftPadding", pp) ?? 1,
-                    rightPadding: try optInt(pd, "rightPadding", pp) ?? 1,
-                    itemSpacing: try optInt(pd, "itemSpacing", pp) ?? 1,
-                    hideWhenIdle: try optBool(pd, "hideWhenIdle", pp),
+                    separator: try pr.optStr("separator") ?? " | ",
+                    leftPadding: try pr.optInt("leftPadding") ?? 1,
+                    rightPadding: try pr.optInt("rightPadding") ?? 1,
+                    itemSpacing: try pr.optInt("itemSpacing") ?? 1,
+                    hideWhenIdle: try pr.optBool("hideWhenIdle"),
                     items: pItems,
                     runner: pRunner
                 ))
@@ -939,72 +917,73 @@ extension Config {
         }
 
         cfg.menubar = Menu(
-            layout: try reqStr(md, "layout", "menubar"),
-            font: try parseFont(fd, "menubar.font"),
-            separator: try reqStr(md, "separator", "menubar"),
-            hideWhenIdle: try reqBool(md, "hideWhenIdle", "menubar"),
-            leftPadding: try reqInt(md, "leftPadding", "menubar"),
-            rightPadding: try reqInt(md, "rightPadding", "menubar"),
-            itemSpacing: try reqInt(md, "itemSpacing", "menubar"),
-            items: try parseItems(try reqArr(md, "items", "menubar"), "menubar.items"),
+            layout: try md.reqStr("layout"),
+            font: try parseFont(fd),
+            separator: try md.reqStr("separator"),
+            hideWhenIdle: try md.reqBool("hideWhenIdle"),
+            leftPadding: try md.reqInt("leftPadding"),
+            rightPadding: try md.reqInt("rightPadding"),
+            itemSpacing: try md.reqInt("itemSpacing"),
+            items: try parseItems(try md.reqArr("items"), "menubar.items"),
             thresholds: thresholds,
-            runner: try parseRunner(rd, "menubar.runner"),
+            runner: try parseRunner(rd),
             presets: presets
         )
 
-        let pnd = try reqDict(root, "panel", "")
+        let pnd = try root.reqChild("panel")
         cfg.panel = Panel(
-            width: try reqDouble(pnd, "width", "panel"),
-            height: try reqDouble(pnd, "height", "panel"),
-            cards: try strArray(pnd, "cards", "panel"),
-            hiddenCards: try strArray(pnd, "hiddenCards", "panel"),
-            hiddenMetrics: try strArray(pnd, "hiddenMetrics", "panel"),
-            curveWindow: try intArray(pnd, "curveWindow", "panel"),
-            persistHistory: try reqBool(pnd, "persistHistory", "panel"),
-            closeOnClickOutside: try reqBool(pnd, "closeOnClickOutside", "panel"),
-            autoCloseIdleSeconds: try reqDouble(pnd, "autoCloseIdleSeconds", "panel")
+            width: try pnd.reqDouble("width"),
+            height: try pnd.reqDouble("height"),
+            cards: try pnd.strArray("cards"),
+            hiddenCards: try pnd.strArray("hiddenCards"),
+            hiddenMetrics: try pnd.strArray("hiddenMetrics"),
+            curveWindow: try pnd.intArray("curveWindow"),
+            persistHistory: try pnd.reqBool("persistHistory"),
+            closeOnClickOutside: try pnd.reqBool("closeOnClickOutside"),
+            autoCloseIdleSeconds: try pnd.reqDouble("autoCloseIdleSeconds")
         )
 
-        let prd = try reqDict(root, "ports", "")
+        let prd = try root.reqChild("ports")
         cfg.ports = Ports(
-            defaultSubPage: try reqStr(prd, "defaultSubPage", "ports"),
-            processSort: try reqStr(prd, "processSort", "ports"),
-            groupProcesses: try reqBool(prd, "groupProcesses", "ports"),
-            processLimit: try reqInt(prd, "processLimit", "ports"),
-            refresh: try reqDouble(prd, "refresh", "ports"),
-            showEstablished: try reqBool(prd, "showEstablished", "ports"),
-            showListening: try reqBool(prd, "showListening", "ports"),
-            devOnly: try reqBool(prd, "devOnly", "ports"),
-            transport: try reqStr(prd, "transport", "ports"),
-            excludePorts: try intArray(prd, "excludePorts", "ports"),
-            confirmBeforeKill: try reqBool(prd, "confirmBeforeKill", "ports"),
-            gracefulFirst: try reqBool(prd, "gracefulFirst", "ports")
+            defaultSubPage: try prd.reqStr("defaultSubPage"),
+            processSort: try prd.reqStr("processSort"),
+            groupProcesses: try prd.reqBool("groupProcesses"),
+            processLimit: try prd.reqInt("processLimit"),
+            refresh: try prd.reqDouble("refresh"),
+            showEstablished: try prd.reqBool("showEstablished"),
+            showListening: try prd.reqBool("showListening"),
+            devOnly: try prd.reqBool("devOnly"),
+            transport: try prd.reqStr("transport"),
+            excludePorts: try prd.intArray("excludePorts"),
+            confirmBeforeKill: try prd.reqBool("confirmBeforeKill"),
+            gracefulFirst: try prd.reqBool("gracefulFirst")
         )
 
-        let ud = try reqDict(root, "updates", "")
+        let ud = try root.reqChild("updates")
         cfg.updates = Updates(
-            autoCheck: try reqBool(ud, "autoCheck", "updates"),
-            autoInstall: try reqBool(ud, "autoInstall", "updates"),
-            channel: try reqStr(ud, "channel", "updates"),
-            mirror: try reqStr(ud, "mirror", "updates")
+            autoCheck: try ud.reqBool("autoCheck"),
+            autoInstall: try ud.reqBool("autoInstall"),
+            channel: try ud.reqStr("channel"),
+            mirror: try ud.reqStr("mirror")
         )
 
-        let rawAlerts = try reqArr(root, "alerts", "")
+        let rawAlerts = try root.reqArr("alerts")
         var alerts: [Alert] = []
         alerts.reserveCapacity(rawAlerts.count)
         for (idx, elem) in rawAlerts.enumerated() {
             let ap = "alerts[\(idx)]"
-            guard let ad = elem as? [String: Any] else { try fail(ap, "expected object") }
-            guard let rawVal = ad["value"], !(rawVal is NSNull) else { try fail("\(ap).value", "missing value") }
+            guard let ad = elem as? [String: Any] else { try DocReader.fail(ap, "expected object") }
+            guard let rawVal = ad["value"], !(rawVal is NSNull) else { try DocReader.fail("\(ap).value", "missing value") }
+            let ar = DocReader(dict: ad, path: ap)
             alerts.append(Alert(
-                metric: try reqStr(ad, "metric", ap),
-                op: try reqStr(ad, "op", ap),
+                metric: try ar.reqStr("metric"),
+                op: try ar.reqStr("op"),
                 value: try RuleValue.parse(rawVal, path: "\(ap).value"),
-                duration: try optDouble(ad, "for", ap),
-                action: try reqStr(ad, "action", ap),
-                cooldown: try optDouble(ad, "cooldown", ap),
-                notifyRecovery: try optBool(ad, "notifyRecovery", ap),
-                sound: try optBool(ad, "sound", ap)
+                duration: try ar.optDouble("for"),
+                action: try ar.reqStr("action"),
+                cooldown: try ar.optDouble("cooldown"),
+                notifyRecovery: try ar.optBool("notifyRecovery"),
+                sound: try ar.optBool("sound")
             ))
         }
         cfg.alerts = alerts
@@ -1062,7 +1041,6 @@ func tickerContainsAnyToken(_ text: String, _ spaceSeparated: StaticString, pref
     }
 }
 
-@inline(__always)
 func tickerInsertionSort<T>(_ items: inout [T], by precedes: (T, T) -> Bool) {
     guard items.count > 1 else { return }
     for i in 1..<items.count {
