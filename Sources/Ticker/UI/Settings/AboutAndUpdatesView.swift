@@ -164,7 +164,11 @@ struct AboutAndUpdatesView: View {
 
             Divider().opacity(0.45)
 
-            autoUpdateControls(labelWidth: labelWidth)
+            updateSourceControls(labelWidth: labelWidth)
+
+            Divider().opacity(0.45)
+
+            autoUpdateControls
         }
         .onReceive(updater.$state) { next in
             if Self.isBannerState(next) {
@@ -184,7 +188,47 @@ struct AboutAndUpdatesView: View {
     }
 
     @inline(never)
-    private func autoUpdateControls(labelWidth: CGFloat) -> AnyView {
+    private func updateSourceControls(labelWidth: CGFloat) -> AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 9) {
+            FormRow(L("更新通道"), width: labelWidth, primary: true) {
+                ChoiceChipStrip(
+                    choices: UpdateChannel.allCases.map { ($0.rawValue, $0.title) },
+                    selection: channelBinding
+                )
+            }
+
+            HStack(alignment: .top, spacing: 8) {
+                Text(L("下载线路"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .frame(width: labelWidth, alignment: .leading)
+                    .padding(.top, 4)
+                VStack(alignment: .leading, spacing: 0) {
+                    FlowChipRow(spacing: 5) {
+                        ForEach(UpdateMirror.allCases) { item in
+                            FilterChipButton(title: item.title, active: selectedMirror == item) {
+                                withAnimation(PanelMotion.standard(reduced: reduced)) {
+                                    mirror = item.rawValue
+                                }
+                            }
+                        }
+                    }
+                    StagedDisclosure(isExpanded: mirrorHint != nil) {
+                        if let hint = mirrorHint ?? ui.lastMirrorHint {
+                            Text(hint)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 5)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        })
+    }
+
+    @inline(never)
+    private var autoUpdateControls: AnyView {
         AnyView(VStack(alignment: .leading, spacing: 0) {
             SwitchRow(
                 title: L("自动检查更新"),
@@ -193,48 +237,11 @@ struct AboutAndUpdatesView: View {
             )
 
             StagedDisclosure(isExpanded: autoCheck) {
-                VStack(alignment: .leading, spacing: 9) {
-                    SwitchRow(
-                        title: L("自动安装更新"),
-                        detail: L("后台静默下载校验，空闲或关闭面板后自动重启生效"),
-                        isOn: $autoInstall
-                    )
-
-                    FormRow(L("更新通道"), width: labelWidth, primary: true) {
-                        ChoiceChipStrip(
-                            choices: UpdateChannel.allCases.map { ($0.rawValue, $0.title) },
-                            selection: channelBinding
-                        )
-                    }
-
-                    HStack(alignment: .top, spacing: 8) {
-                        Text(L("下载线路"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .frame(width: labelWidth, alignment: .leading)
-                            .padding(.top, 4)
-                        VStack(alignment: .leading, spacing: 0) {
-                            FlowChipRow(spacing: 5) {
-                                ForEach(UpdateMirror.allCases) { item in
-                                    FilterChipButton(title: item.title, active: selectedMirror == item) {
-                                        withAnimation(PanelMotion.standard(reduced: reduced)) {
-                                            mirror = item.rawValue
-                                        }
-                                    }
-                                }
-                            }
-                            StagedDisclosure(isExpanded: mirrorHint != nil) {
-                                if let hint = mirrorHint ?? ui.lastMirrorHint {
-                                    Text(hint)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.top, 5)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
+                SwitchRow(
+                    title: L("自动安装更新"),
+                    detail: L("后台静默下载校验，空闲或关闭面板后自动重启生效"),
+                    isOn: $autoInstall
+                )
                 .padding(.top, 9)
             }
         })
