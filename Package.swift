@@ -21,7 +21,8 @@ let package = Package(
                     "-Xfrontend", "-sil-inline-caller-benefit-reduction-factor", "-Xfrontend", "4",
                     "-Xfrontend", "-disable-concrete-type-metadata-mangled-name-accessors",
                     "-Xfrontend", "-disable-reflection-names",
-                    "-Xfrontend", "-disable-preallocated-instantiation-caches"
+                    "-Xfrontend", "-disable-preallocated-instantiation-caches",
+                    "-Xfrontend", "-conditional-runtime-records"
                 ], .when(configuration: .release))
             ],
             linkerSettings: [

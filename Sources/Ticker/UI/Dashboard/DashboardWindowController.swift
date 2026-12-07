@@ -361,6 +361,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     private var isClosingConfirmed = false
     private var suppressFocusWorkItem: DispatchWorkItem?
     private var pageReleaseWorkItem: DispatchWorkItem?
+    private var memoryReliefWorkItem: DispatchWorkItem?
     private var publishedDemand = Sampler.DashboardDemand()
 
     init(onClearHistoryCache: @escaping () async throws -> Void) {
@@ -535,6 +536,8 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     func show(page target: DashboardPage? = nil, historyMetric: String? = nil, processSort: ProcessSort? = nil) {
+        memoryReliefWorkItem?.cancel()
+        memoryReliefWorkItem = nil
         if model.showProcesses { _ = ensureProcesses() }
         let win = ensureWindow()
         suppressFocusWorkItem?.cancel()
@@ -801,6 +804,12 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         ProcessIconCache.shared.clear()
         HistoryTextMetrics.clearCache()
         MenuBarRunner.trimCache(clearThumbnails: true)
+        memoryReliefWorkItem?.cancel()
+        let relief = DispatchWorkItem {
+            malloc_zone_pressure_relief(nil, 0)
+        }
+        memoryReliefWorkItem = relief
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: relief)
         onDidClose?()
     }
 }

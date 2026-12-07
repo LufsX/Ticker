@@ -34,25 +34,33 @@ func formattedDuration(_ seconds: Int) -> String {
 }
 
 enum HistoryTextMetrics {
-    private static let windowFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-    private static let axisFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
+    private static let windowAttrs: CFDictionary = makeFontAttrs(NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold))
+    private static let axisAttrs: CFDictionary = makeFontAttrs(NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular))
     @MainActor private static var windowWidths: [String: CGFloat] = [:]
     @MainActor private static var axisWidths: [String: CGFloat] = [:]
+
+    private static func makeFontAttrs(_ font: NSFont) -> CFDictionary {
+        var key: UnsafeRawPointer? = UnsafeRawPointer(Unmanaged.passUnretained(kCTFontAttributeName).toOpaque())
+        var val: UnsafeRawPointer? = UnsafeRawPointer(Unmanaged.passUnretained(font).toOpaque())
+        var kcb = kCFTypeDictionaryKeyCallBacks
+        var vcb = kCFTypeDictionaryValueCallBacks
+        return CFDictionaryCreate(kCFAllocatorDefault, &key, &val, 1, &kcb, &vcb)!
+    }
 
     @MainActor static func clearCache() {
         windowWidths.removeAll()
         axisWidths.removeAll()
     }
 
-    private static func measure(_ text: String, font: NSFont) -> CGFloat {
+    private static func measure(_ text: String, attrs: CFDictionary) -> CGFloat {
         guard !text.isEmpty else { return 0 }
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        let line = CTLineCreateWithAttributedString(CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs)!)
         return ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
     }
 
     @MainActor static func windowPillWidth(_ text: String) -> CGFloat {
         if let cached = windowWidths[text] { return cached }
-        let w = measure(text, font: windowFont) + 14
+        let w = measure(text, attrs: windowAttrs) + 14
         if windowWidths.count >= 64 { windowWidths.removeAll(keepingCapacity: true) }
         windowWidths[text] = w
         return w
@@ -60,7 +68,7 @@ enum HistoryTextMetrics {
 
     @MainActor static func axisLabelWidth(_ text: String) -> CGFloat {
         if let cached = axisWidths[text] { return cached }
-        let w = measure(text, font: axisFont)
+        let w = measure(text, attrs: axisAttrs)
         if axisWidths.count >= 128 { axisWidths.removeAll(keepingCapacity: true) }
         axisWidths[text] = w
         return w

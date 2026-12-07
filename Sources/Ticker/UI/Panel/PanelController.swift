@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 
 @MainActor
@@ -50,6 +51,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     private var popover: NSPopover?
     private var host: NSHostingController<PanelShellView>?
+    private var memoryReliefWorkItem: DispatchWorkItem?
 
     private func ensurePopover() -> NSPopover {
         if let popover { return popover }
@@ -270,6 +272,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     func show(relativeTo button: NSStatusBarButton, page target: PanelPage? = nil, byKeyboard: Bool = false,
               activity: ActivitySubPage? = nil) {
+        memoryReliefWorkItem?.cancel()
+        memoryReliefWorkItem = nil
         if let activePopover = popover, activePopover.isShown {
             if let target { selectPage(target, viaKeyboard: byKeyboard, activity: activity) } else { activePopover.performClose(nil) }
             return
@@ -515,6 +519,12 @@ final class PanelController: NSObject, NSPopoverDelegate {
         for p in PanelPage.allCases { releasePage(p) }
         MenuBarRunner.trimCache(clearThumbnails: true)
         CATransaction.flush()
+        memoryReliefWorkItem?.cancel()
+        let relief = DispatchWorkItem {
+            malloc_zone_pressure_relief(nil, 0)
+        }
+        memoryReliefWorkItem = relief
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: relief)
         if (openedViaKeyboard || NSWorkspace.shared.isVoiceOverEnabled), let button = anchorButton {
             button.window?.makeFirstResponder(button)
         }

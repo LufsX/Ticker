@@ -111,6 +111,7 @@ final class StatusItem: NSObject {
     }
     private var environment: Environment?
     private var wasHidden = false
+    private var lastA11yValue = ""
 
     override init() {
         super.init()
@@ -358,15 +359,24 @@ final class StatusItem: NSObject {
         wasHidden = hidden
         if needsTextRedraw {
             drawing.needsDisplay = true
-            if hidden {
-                button.setAccessibilityValue("Idle")
-            } else {
-                var a11y = ""
-                for (idx, seg) in drawing.segments.enumerated() {
-                    if idx > 0 { a11y += " " }
-                    a11y += seg.text
+            if NSWorkspace.shared.isVoiceOverEnabled {
+                let a11y: String
+                if hidden {
+                    a11y = "Idle"
+                } else {
+                    var joined = ""
+                    for (idx, seg) in drawing.segments.enumerated() {
+                        if idx > 0 { joined += " " }
+                        joined += seg.text
+                    }
+                    a11y = joined
                 }
-                button.setAccessibilityValue(a11y)
+                if a11y != lastA11yValue {
+                    lastA11yValue = a11y
+                    button.setAccessibilityValue(a11y)
+                }
+            } else if !lastA11yValue.isEmpty {
+                lastA11yValue = ""
             }
         }
     }

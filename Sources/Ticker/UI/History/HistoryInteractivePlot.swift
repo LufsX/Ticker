@@ -57,16 +57,25 @@ extension HistoryPlot {
                             let plotHeight = geom.plotHeight(for: geo.size.height)
                             let plotBottom = geom.padTop + plotHeight
 
-                            ChartCanvas(
-                                snapshot: snapshot,
-                                axis: axis,
-                                geom: geom,
-                                size: geo.size,
-                                effectiveSpan: effectiveSpan,
-                                averageValue: averageValue,
-                                showRecordingStart: showRecordingStart
-                            )
-                            .equatable()
+                            ZStack {
+                                HistoryPlot.YAxisGridCanvas(
+                                    axis: axis,
+                                    geom: geom,
+                                    size: geo.size
+                                )
+                                .equatable()
+
+                                ChartCanvas(
+                                    snapshot: snapshot,
+                                    axis: axis,
+                                    geom: geom,
+                                    size: geo.size,
+                                    effectiveSpan: effectiveSpan,
+                                    averageValue: averageValue,
+                                    showRecordingStart: showRecordingStart
+                                )
+                                .equatable()
+                            }
                             .overlay {
                                     if let hoverPoint {
                                         let pos = geom.position(hoverPoint, size: geo.size, axis: axis, end: snapshot.timestamp, span: effectiveSpan)

@@ -10,6 +10,14 @@ extension MenuBarRunner {
         )
     }
 
+    /// 2-byte/px Gray+Alpha context for monochrome menu bar frames (50% less pixel memory than RGBA).
+    static func makeGrayAlphaContext(width: Int, height: Int) -> CGContext? {
+        CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 2,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+    }
+
     /// Downscales any frame to 2x Retina menu bar height (44 px), clamped to max width 108 px,
     /// keeping RAM under ~0.5 MB even for large imported GIFs.
     static func normalizeFrame(_ image: CGImage, pixelArt: Bool = false) -> CGImage? {
@@ -86,7 +94,7 @@ extension MenuBarRunner {
                     out.append(previous)
                     continue
                 }
-                guard let ctx = makeRGBContext(width: pxW, height: pxH) else { continue }
+                guard let ctx = (rgb == nil ? makeGrayAlphaContext(width: pxW, height: pxH) : makeRGBContext(width: pxW, height: pxH)) else { continue }
                 let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current = nsCtx

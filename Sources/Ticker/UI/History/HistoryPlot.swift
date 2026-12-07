@@ -112,6 +112,55 @@ struct HistoryPlot: View {
         return (lo, hi, avg, hasSpread)
     }
 
+    /// Equatable static Y-axis grid + labels layer so live sample ticks skip
+    /// horizontal gridline and Y-label rasterization whenever the Y-axis scale is unchanged.
+    struct YAxisGridCanvas: View, Equatable {
+        let axis: AxisScale
+        let geom: ChartGeometry
+        let size: CGSize
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.size == rhs.size,
+                  lhs.geom.axisWidth == rhs.geom.axisWidth,
+                  lhs.axis.min == rhs.axis.min,
+                  lhs.axis.max == rhs.axis.max,
+                  lhs.axis.ticks.count == rhs.axis.ticks.count else { return false }
+            for i in lhs.axis.ticks.indices {
+                if lhs.axis.ticks[i].value != rhs.axis.ticks[i].value
+                    || lhs.axis.ticks[i].label != rhs.axis.ticks[i].label {
+                    return false
+                }
+            }
+            return true
+        }
+
+        var body: some View {
+            let plotLeft = geom.plotLeft
+            let plotRight = plotLeft + geom.plotWidth(for: size.width)
+            Canvas { context, _ in
+                for (index, tick) in axis.ticks.enumerated() {
+                    let y = geom.y(tick.value, height: size.height, axis: axis)
+                    let isZeroCrossing = axis.min < 0 && axis.max > 0 && abs(tick.value) < 1e-9
+                    let isBaseline = index == 0 || isZeroCrossing
+
+                    var grid = Path()
+                    grid.move(to: CGPoint(x: plotLeft, y: y))
+                    grid.addLine(to: CGPoint(x: plotRight, y: y))
+                    if isBaseline {
+                        context.stroke(grid, with: .color(.primary.opacity(0.15)), lineWidth: 0.75)
+                    } else {
+                        context.stroke(grid, with: .color(.primary.opacity(0.08)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                    }
+
+                    let text = Text(tick.label)
+                        .font(.system(size: 9.5).monospacedDigit())
+                        .foregroundStyle(.secondary.opacity(0.85))
+                    context.draw(text, at: CGPoint(x: geom.axisWidth, y: y), anchor: .trailing)
+                }
+            }
+        }
+    }
+
     /// Equatable static chart layer so 60–120 Hz hover scrubbing never recomputes
     /// `prepareRenderSeries`, X-axis ticks, spline paths, or redraws the base Canvas.
     struct ChartCanvas: View, Equatable {
@@ -191,28 +240,7 @@ struct HistoryPlot: View {
                 }
             }
 
-            // 2. Horizontal Y-axis gridlines + Y-axis labels
-            for (index, tick) in axis.ticks.enumerated() {
-                let y = geom.y(tick.value, height: size.height, axis: axis)
-                let isZeroCrossing = axis.min < 0 && axis.max > 0 && abs(tick.value) < 1e-9
-                let isBaseline = index == 0 || isZeroCrossing
-
-                var grid = Path()
-                grid.move(to: CGPoint(x: plotLeft, y: y))
-                grid.addLine(to: CGPoint(x: plotRight, y: y))
-                if isBaseline {
-                    context.stroke(grid, with: .color(.primary.opacity(0.15)), lineWidth: 0.75)
-                } else {
-                    context.stroke(grid, with: .color(.primary.opacity(0.08)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
-                }
-
-                let text = Text(tick.label)
-                    .font(.system(size: 9.5).monospacedDigit())
-                    .foregroundStyle(.secondary.opacity(0.85))
-                context.draw(text, at: CGPoint(x: geom.axisWidth, y: y), anchor: .trailing)
-            }
-
-            // 3. Subtle recording-start boundary marker when data covers only a small tail of a long window
+            // 2. Subtle recording-start boundary marker when data covers only a small tail of a long window
             if showRecordingStart, let firstSample = samples.first {
                 let startFrac = 1 - (snapshot.timestamp - firstSample.timestamp) / effectiveSpan
                 if startFrac > 0.08 && startFrac < 0.96 {
