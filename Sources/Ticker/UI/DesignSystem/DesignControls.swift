@@ -64,28 +64,57 @@ struct FormRow: View {
     let width: CGFloat
     var spacing: CGFloat = 8
     var primary: Bool = false
+    var alignment: VerticalAlignment = .center
+    var labelTopPadding: CGFloat = 0
     let content: AnyView
 
-    fileprivate init(erasedLabel label: String, width: CGFloat, spacing: CGFloat, primary: Bool, content: AnyView) {
+    fileprivate init(
+        erasedLabel label: String,
+        width: CGFloat,
+        spacing: CGFloat,
+        primary: Bool,
+        alignment: VerticalAlignment,
+        labelTopPadding: CGFloat,
+        content: AnyView
+    ) {
         self.label = label
         self.width = width
         self.spacing = spacing
         self.primary = primary
+        self.alignment = alignment
+        self.labelTopPadding = labelTopPadding
         self.content = content
     }
 
     @inline(__always)
-    init<Content: View>(_ label: String, width: CGFloat, spacing: CGFloat = 8, primary: Bool = false, @ViewBuilder content: () -> Content) {
-        self.init(erasedLabel: label, width: width, spacing: spacing, primary: primary, content: AnyView(content()))
+    init<Content: View>(
+        _ label: String,
+        width: CGFloat,
+        spacing: CGFloat = 8,
+        primary: Bool = false,
+        alignment: VerticalAlignment = .center,
+        labelTopPadding: CGFloat = 0,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(
+            erasedLabel: label,
+            width: width,
+            spacing: spacing,
+            primary: primary,
+            alignment: alignment,
+            labelTopPadding: labelTopPadding,
+            content: AnyView(content())
+        )
     }
 
     @inline(never)
     var body: some View {
-        HStack(spacing: spacing) {
+        HStack(alignment: alignment, spacing: spacing) {
             Text(label)
                 .font(.system(size: primary ? 12 : 11.5))
                 .foregroundStyle(primary ? Color.primary : Color.secondary)
                 .frame(width: width, alignment: .leading)
+                .padding(.top, labelTopPadding)
             content
         }
     }

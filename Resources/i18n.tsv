@@ -858,6 +858,7 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 正在校验并安装 %@…	正在驗證並安裝 %@…	Verifying & installing %@…
 自动安装更新	自動安裝更新	Install Updates Automatically
 后台静默下载校验，空闲或关闭面板后自动重启生效	背景靜默下載驗證，閒置或關閉面板後自動重啟生效	Download & verify silently; relaunch when idle or panel closes
+当前运行位置不可写入，请移至「应用程序」目录后启用	目前執行位置無法寫入，請移至「應用程式」目錄後啟用	Current app location isn't writable; move to Applications to enable
 新版本 %@ 已就绪	新版本 %@ 已就緒	Version %@ ready
 已就绪	已就緒	Ready
 立即重启	立即重啟	Relaunch Now

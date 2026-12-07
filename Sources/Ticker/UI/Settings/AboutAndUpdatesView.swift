@@ -189,7 +189,8 @@ struct AboutAndUpdatesView: View {
 
     @inline(never)
     private func updateSourceControls(labelWidth: CGFloat) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 9) {
+        let busy = updater.isBusy
+        return AnyView(VStack(alignment: .leading, spacing: 9) {
             FormRow(L("更新通道"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
                     choices: UpdateChannel.allCases.map { ($0.rawValue, $0.title) },
@@ -197,12 +198,7 @@ struct AboutAndUpdatesView: View {
                 )
             }
 
-            HStack(alignment: .top, spacing: 8) {
-                Text(L("下载线路"))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: labelWidth, alignment: .leading)
-                    .padding(.top, 4)
+            FormRow(L("下载线路"), width: labelWidth, primary: true, alignment: .top, labelTopPadding: 4) {
                 VStack(alignment: .leading, spacing: 0) {
                     FlowChipRow(spacing: 5) {
                         ForEach(UpdateMirror.allCases) { item in
@@ -224,12 +220,16 @@ struct AboutAndUpdatesView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-        })
+        }
+        .disabled(busy)
+        .opacity(busy ? 0.55 : 1)
+        .animation(PanelMotion.quick(reduced: reduced), value: busy))
     }
 
     @inline(never)
     private var autoUpdateControls: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 0) {
+        let canInstall = updater.canInstallInPlace
+        return AnyView(VStack(alignment: .leading, spacing: 0) {
             SwitchRow(
                 title: L("自动检查更新"),
                 detail: L("每天最多检查一次，发现新版时提醒"),
@@ -239,9 +239,13 @@ struct AboutAndUpdatesView: View {
             StagedDisclosure(isExpanded: autoCheck) {
                 SwitchRow(
                     title: L("自动安装更新"),
-                    detail: L("后台静默下载校验，空闲或关闭面板后自动重启生效"),
-                    isOn: $autoInstall
+                    detail: canInstall
+                        ? L("后台静默下载校验，空闲或关闭面板后自动重启生效")
+                        : L("当前运行位置不可写入，请移至「应用程序」目录后启用"),
+                    isOn: canInstall ? $autoInstall : .constant(false)
                 )
+                .disabled(!canInstall)
+                .opacity(canInstall ? 1 : 0.6)
                 .padding(.top, 9)
             }
         })
