@@ -1,5 +1,70 @@
 import AppKit
+import CoreText
 import SwiftUI
+
+// MARK: - Detached AppKit Popover (Avoids SwiftUI .popover + LazyVStack Update Loop)
+
+@MainActor
+private final class DetachedPopover: NSObject, NSPopoverDelegate {
+    static let shared = DetachedPopover()
+
+    private var popover: NSPopover?
+    private weak var anchor: NSView?
+
+    func close() {
+        if let active = popover {
+            active.performClose(nil)
+            active.contentViewController = nil
+            active.delegate = nil
+        }
+        popover = nil
+        anchor = nil
+    }
+
+    func toggle<Content: View>(from view: NSView?, @ViewBuilder content: () -> Content) {
+        guard let view, view.window != nil else { return }
+        if popover?.isShown == true, anchor === view {
+            close()
+            return
+        }
+        close()
+        let next = NSPopover()
+        next.behavior = .transient
+        next.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        next.delegate = self
+        next.appearance = view.effectiveAppearance
+        let controller = NSHostingController(rootView: AnyView(content()))
+        controller.sizingOptions = [.preferredContentSize]
+        next.contentViewController = controller
+        popover = next
+        anchor = view
+        next.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if let closed = notification.object as? NSPopover, closed === popover {
+            closed.contentViewController = nil
+            closed.delegate = nil
+            popover = nil
+            anchor = nil
+        }
+    }
+}
+
+private struct PopoverAnchor: NSViewRepresentable {
+    final class Box { weak var view: NSView? }
+    let box: Box
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        box.view = v
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        box.view = nsView
+    }
+}
 
 // MARK: - On-Demand Font Family Picker (Avoids Eager 400-Font ATS Catalog Load)
 
@@ -7,12 +72,18 @@ struct FontFamilyPicker: View {
     @Binding var selection: String
     var allowInherit: Bool = false
 
-    @State private var showBrowser = false
-    @State private var search = ""
-    @State private var allFamilies: [String] = []
+    @State private var anchorBox = PopoverAnchor.Box()
+    private static var cachedFamilies: [String]?
 
     private static var curated: [String] {
         "SF Mono|Menlo|Monaco|Helvetica Neue|Avenir Next|PingFang SC|DIN Alternate".split(separator: "|").map(String.init)
+    }
+
+    private static func loadAllFamilies() -> [String] {
+        if let cachedFamilies { return cachedFamilies }
+        let loaded = ((CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []).sorted()
+        cachedFamilies = loaded
+        return loaded
     }
 
     private var presetValues: [String] {
@@ -36,10 +107,19 @@ struct FontFamilyPicker: View {
             .labelsHidden()
 
             Button {
-                if allFamilies.isEmpty {
-                    allFamilies = NSFontManager.shared.availableFontFamilies.sorted()
+                let families = Self.loadAllFamilies()
+                let current = selection
+                let apply = selectionBindingSetter
+                DetachedPopover.shared.toggle(from: anchorBox.view) {
+                    FontBrowserPopover(
+                        allFamilies: families,
+                        initialSelection: current,
+                        onSelect: { picked in
+                            apply(picked)
+                            DetachedPopover.shared.close()
+                        }
+                    )
                 }
-                showBrowser.toggle()
             } label: {
                 Image(systemName: "textformat")
                     .font(.system(size: 10.5))
@@ -48,16 +128,14 @@ struct FontFamilyPicker: View {
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
             }
             .buttonStyle(.plain)
+            .background(PopoverAnchor(box: anchorBox))
             .help(L("浏览全部系统字体"))
-            .popover(isPresented: $showBrowser, arrowEdge: .bottom) {
-                FontBrowserPopover(
-                    allFamilies: allFamilies,
-                    selection: $selection,
-                    search: $search,
-                    onClose: { showBrowser = false }
-                )
-            }
         }
+    }
+
+    private var selectionBindingSetter: (String) -> Void {
+        let binding = $selection
+        return { binding.wrappedValue = $0 }
     }
 }
 
@@ -68,7 +146,7 @@ struct ThresholdColorField: View {
     let fallbackHex: String
     let onChange: (String) -> Void
 
-    @State private var showPalette = false
+    @State private var anchorBox = PopoverAnchor.Box()
     private static var swatches: [String] {
         "#34C759 #30D158 #0A84FF #64D2FF #FF9F0A #FFD60A #FF453A #BF5AF2 #FFFFFF #8E8E93".split(separator: " ").map(String.init)
     }
@@ -77,7 +155,18 @@ struct ThresholdColorField: View {
         let swatchColor = Color(hex: hex) ?? Color(hex: fallbackHex) ?? .accentColor
         HStack(spacing: 5) {
             Button {
-                showPalette.toggle()
+                DetachedPopover.shared.toggle(from: anchorBox.view) {
+                    ColorPalettePopover(
+                        hex: hex,
+                        swatchColor: swatchColor,
+                        swatches: Self.swatches,
+                        onPick: { code in
+                            onChange(code)
+                            DetachedPopover.shared.close()
+                        },
+                        onCustom: onChange
+                    )
+                }
             } label: {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(swatchColor)
@@ -85,19 +174,8 @@ struct ThresholdColorField: View {
                     .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.75))
             }
             .buttonStyle(.plain)
+            .background(PopoverAnchor(box: anchorBox))
             .help(L("选择颜色"))
-            .popover(isPresented: $showPalette, arrowEdge: .bottom) {
-                ColorPalettePopover(
-                    hex: hex,
-                    swatchColor: swatchColor,
-                    swatches: Self.swatches,
-                    onPick: { code in
-                        onChange(code)
-                        showPalette = false
-                    },
-                    onCustom: onChange
-                )
-            }
 
             TextField("#RRGGBB", text: Binding(
                 get: { hex },
@@ -112,10 +190,10 @@ struct ThresholdColorField: View {
 
 private struct FontBrowserPopover: View {
     let allFamilies: [String]
-    @Binding var selection: String
-    @Binding var search: String
-    let onClose: () -> Void
+    let initialSelection: String
+    let onSelect: (String) -> Void
 
+    @State private var search = ""
     @State private var hovered: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -128,10 +206,9 @@ private struct FontBrowserPopover: View {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(matches, id: \.self) { family in
                         let isHovered = hovered == family
-                        let isSelected = selection == family
+                        let isSelected = initialSelection == family
                         Button {
-                            selection = family
-                            onClose()
+                            onSelect(family)
                         } label: {
                             HStack {
                                 Text(family).font(.system(size: 12))
