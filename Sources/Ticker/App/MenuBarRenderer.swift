@@ -44,16 +44,18 @@ final class MenuBarRenderer {
     private struct Column {
         let rows: [Row], caption: String?, captionFont: NSFont, width: CGFloat, leadingInset: CGFloat
     }
-    private struct GlyphRun {
-        let text: String, line: CTLine, width: CGFloat
+    private struct GlyphKey: Hashable {
+        let font: ObjectIdentifier
+        let text: String
     }
-    // Each slot has one font for this renderer's lifetime. Retain only its last reading.
-    private var runs: [Int: GlyphRun] = [:]
+    private struct GlyphRun {
+        let line: CTLine, width: CGFloat
+    }
+    // Bounded CTLine cache so oscillating metric readings avoid repeated CoreText allocations.
+    private var runs: [GlyphKey: GlyphRun] = [:]
     private var fontAttrs: [ObjectIdentifier: CFDictionary] = [:]
 
-    private func textAttributes(for font: NSFont) -> CFDictionary {
-        let key = ObjectIdentifier(font)
-        if let cached = fontAttrs[key] { return cached }
+    private static func makeTextAttributes(for font: NSFont) -> CFDictionary {
         var keyPtrs: [UnsafeRawPointer?] = [
             UnsafeRawPointer(Unmanaged.passUnretained(kCTFontAttributeName).toOpaque()),
             UnsafeRawPointer(Unmanaged.passUnretained(kCTForegroundColorFromContextAttributeName).toOpaque())
@@ -62,23 +64,39 @@ final class MenuBarRenderer {
             UnsafeRawPointer(Unmanaged.passUnretained(font).toOpaque()),
             UnsafeRawPointer(Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         ]
-        let dict: CFDictionary = keyPtrs.withUnsafeMutableBufferPointer { kb in
+        return keyPtrs.withUnsafeMutableBufferPointer { kb in
             valPtrs.withUnsafeMutableBufferPointer { vb in
                 var kcb = kCFTypeDictionaryKeyCallBacks
                 var vcb = kCFTypeDictionaryValueCallBacks
                 return CFDictionaryCreate(kCFAllocatorDefault, kb.baseAddress, vb.baseAddress, 2, &kcb, &vcb)!
             }
         }
+    }
+
+    /// Measure text width via CoreText so NSStringDrawing never allocates NSFont's 128 KB glyph advancement cache.
+    private static func measureWidth(_ text: String, font: NSFont) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        let string = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, makeTextAttributes(for: font))!
+        let line = CTLineCreateWithAttributedString(string)
+        return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+    }
+
+    private func textAttributes(for font: NSFont) -> CFDictionary {
+        let key = ObjectIdentifier(font)
+        if let cached = fontAttrs[key] { return cached }
+        let dict = Self.makeTextAttributes(for: font)
         fontAttrs[key] = dict
         return dict
     }
 
-    private func glyphs(_ text: String, font: NSFont, slot: Int) -> GlyphRun {
-        if let cached = runs[slot], cached.text == text { return cached }
+    private func glyphs(_ text: String, font: NSFont) -> GlyphRun {
+        let key = GlyphKey(font: ObjectIdentifier(font), text: text)
+        if let cached = runs[key] { return cached }
         let string = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, textAttributes(for: font))!
         let line = CTLineCreateWithAttributedString(string)
-        let run = GlyphRun(text: text, line: line, width: CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
-        runs[slot] = run
+        let run = GlyphRun(line: line, width: CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+        if runs.count >= 64 { runs.removeAll(keepingCapacity: true) }
+        runs[key] = run
         return run
     }
     static let barHeight: CGFloat = 22
@@ -201,7 +219,7 @@ final class MenuBarRenderer {
         }
         labelFont = font(config.font.name, 7, weight: defaultWeight, explicitWeight: hasGlobalWeight)
         separator = config.separator.trimmingCharacters(in: .whitespaces)
-        let separatorWidth = (separator as NSString).size(withAttributes: [.font: labelFont]).width
+        let separatorWidth = Self.measureWidth(separator, font: labelFont)
         let dividerWidth = separator == "|" ? 1 : ceil(separatorWidth)
         gap = CGFloat(config.itemSpacing) + (separator.isEmpty && !config.separator.isEmpty ? 1 : dividerWidth)
         let items = config.items.filter { ConfigFile.isKnownMetric($0.metric) }
@@ -226,7 +244,7 @@ final class MenuBarRenderer {
             for token in ["{v}", "{min}", "{max}"] {
                 sample = sample.replacingOccurrences(of: token, with: example + (implicit ? " " + unit : ""))
             }
-            let w = ceil((sample as NSString).size(withAttributes: [.font: font]).width)
+            let w = ceil(Self.measureWidth(sample, font: font))
             let graph = item.resolvedGraph
             let graphW: CGFloat
             switch graph {
@@ -250,7 +268,7 @@ final class MenuBarRenderer {
             let rows = pair ? [row(i, paired: true, captioned: false, itemStacked: true), row(i+1, paired: true, captioned: false, itemStacked: true)]
                             : [row(i, paired: false, captioned: !caption.isEmpty, itemStacked: itemStacked)]
             let captionFont = caption.isEmpty ? labelFont : resolvedItemFont(items[i], size: 7)
-            let labelWidth = (caption as NSString).size(withAttributes: [.font: captionFont]).width
+            let labelWidth = Self.measureWidth(caption, font: captionFont)
             // Paired rows are leading-aligned, unlike centered columns which have natural side breathing room.
             // Reserve a small leading inset after a separator so ↑/↓ arrows never crowd the divider.
             let leadingInset: CGFloat = pair && !layout.isEmpty ? 3.5 : 0
@@ -448,6 +466,27 @@ final class MenuBarRenderer {
         }
     }
 
+    func invalidateChangedSegments(_ mask: UInt64, in view: NSView, leftPadding: CGFloat) {
+        if mask == UInt64.max || columns.isEmpty {
+            view.needsDisplay = true
+            return
+        }
+        let viewH = view.bounds.height
+        var x: CGFloat = runnerConfig != nil && runnerPosition == .leading ? runnerWidth + runnerGap : 0
+        for (index, col) in columns.enumerated() {
+            if index > 0 { x += gap }
+            var hit = false
+            for row in col.rows where row.index < 64 && (mask & (1 << UInt64(row.index))) != 0 {
+                hit = true
+                break
+            }
+            if hit {
+                view.setNeedsDisplay(CGRect(x: floor(leftPadding + x), y: 0, width: ceil(col.width) + 1, height: viewH))
+            }
+            x += col.width
+        }
+    }
+
     func draw(_ segments: [MenuBarSegment], scale: CGFloat, runnerFrame: Int = 0, runnerRGB: UInt32? = nil,
               dirtyRect: CGRect? = nil, includeRunner: Bool = true) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
@@ -466,9 +505,9 @@ final class MenuBarRenderer {
             }
         }
         context.textMatrix = .identity
-        func drawText(_ string: String, slot: Int = 0, font: NSFont, rgb: UInt32?, x: CGFloat, midY: CGFloat, room: CGFloat, leading: Bool = false) {
+        func drawText(_ string: String, font: NSFont, rgb: UInt32?, x: CGFloat, midY: CGFloat, room: CGFloat, leading: Bool = false) {
             guard !string.isEmpty else { return }
-            let run = glyphs(string, font: font, slot: slot)
+            let run = glyphs(string, font: font)
             let fit = min(1, room / max(1, run.width))
             let left = leading ? x : x + ((room - run.width * fit) / 2).rounded()
             let baseline = ((midY - (font.ascender + font.descender) / 2) * scale).rounded() / scale
@@ -489,11 +528,17 @@ final class MenuBarRenderer {
         if columns.isEmpty && runnerConfig == nil { drawText("—", font: labelFont, rgb: nil, x: 0, midY: 11, room: width) }
         for (index, col) in columns.enumerated() {
             if index > 0 {
-                if separator == "|" {
-                    Self.setFillRGB(nil, in: context, labelColor: labelCGColor, alpha: 0.75)
-                    context.fill(CGRect(x: x + floor(gap / 2), y: 3, width: 1 / scale, height: 16))
-                } else { drawText(separator, font: labelFont, rgb: nil, x: x, midY: 11, room: gap) }
+                if dirtyRect == nil || (x + gap >= dirtyRect!.minX && x <= dirtyRect!.maxX) {
+                    if separator == "|" {
+                        Self.setFillRGB(nil, in: context, labelColor: labelCGColor, alpha: 0.75)
+                        context.fill(CGRect(x: x + floor(gap / 2), y: 3, width: 1 / scale, height: 16))
+                    } else { drawText(separator, font: labelFont, rgb: nil, x: x, midY: 11, room: gap) }
+                }
                 x += gap
+            }
+            if let dirtyRect, x + col.width < dirtyRect.minX || x > dirtyRect.maxX {
+                x += col.width
+                continue
             }
             for (line, row) in col.rows.enumerated() where segments.indices.contains(row.index) {
                 let segment = segments[row.index]
@@ -501,7 +546,7 @@ final class MenuBarRenderer {
                 let midY: CGFloat = paired ? (line == 0 ? 16 : 6) : col.caption == nil ? 11 : 15
                 let textX = x + col.leadingInset
                 let textWidth = col.width - col.leadingInset - row.graphWidth
-                drawText(segment.text, slot: row.index + 1, font: row.font, rgb: segment.rgb, x: textX, midY: midY, room: textWidth, leading: paired)
+                drawText(segment.text, font: row.font, rgb: segment.rgb, x: textX, midY: midY, room: textWidth, leading: paired)
                 let graphX = textX + textWidth
                 let useGradient = segment.gradient && segment.palette.count == 3
                 switch row.graph {
@@ -633,7 +678,7 @@ final class MenuBarRenderer {
                     context.restoreGState()
                 }
             }
-            if let label = col.caption { drawText(label, slot: -index-1, font: col.captionFont, rgb: nil, x: x, midY: 4.5, room: col.width) }
+            if let label = col.caption { drawText(label, font: col.captionFont, rgb: nil, x: x, midY: 4.5, room: col.width) }
             x += col.width
         }
     }

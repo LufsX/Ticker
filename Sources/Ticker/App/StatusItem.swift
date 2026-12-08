@@ -112,6 +112,7 @@ final class StatusItem: NSObject {
     private var environment: Environment?
     private var wasHidden = false
     private var lastA11yValue = ""
+    private var menuDirty = true
 
     override init() {
         super.init()
@@ -135,12 +136,17 @@ final class StatusItem: NSObject {
             button.addSubview(menuAnchor)
             button.addSubview(drawing)
         }
-        rebuildMenu()
         applySpacing(Config.Menu())
         refresh()
     }
 
     func rebuildMenu() {
+        menuDirty = true
+    }
+
+    private func ensureMenuBuilt() {
+        guard menuDirty else { return }
+        menuDirty = false
         menu.removeAllItems()
         add(L("打开监控面板…"), #selector(openDashboard))
         menu.addItem(.separator())
@@ -335,7 +341,8 @@ final class StatusItem: NSObject {
         let hidden = hideWhenIdle && idle && !revealed
         let oldWidth = drawing.renderer.width
         let stateChanged = !hidden && drawing.renderer.setResolvedRunner(resolvedRunner)
-        let changed = !hidden && dsl.updateSegments(&drawing.segments, values: values, trends: trends)
+        let changedMask: UInt64 = hidden ? 0 : dsl.updateSegmentsMask(&drawing.segments, values: values, trends: trends)
+        let changed = changedMask != 0
         let nextRunnerRGB = hidden ? nil : dsl.runnerRGB(
             values: values,
             overrideColor: drawing.renderer.activeResolvedRunner?.color,
@@ -358,7 +365,11 @@ final class StatusItem: NSObject {
         if item.length != length { item.length = length }
         wasHidden = hidden
         if needsTextRedraw {
-            drawing.needsDisplay = true
+            if geometryChanged || drawing.placeholder != nil {
+                drawing.needsDisplay = true
+            } else {
+                drawing.renderer.invalidateChangedSegments(changedMask, in: drawing, leftPadding: drawing.leftPadding)
+            }
             if NSWorkspace.shared.isVoiceOverEnabled {
                 let a11y: String
                 if hidden {
@@ -391,6 +402,7 @@ final class StatusItem: NSObject {
 
     private func showContextMenu() {
         if let button = item.button {
+            ensureMenuBuilt()
             button.highlight(false)
             menuAnchor.frame = button.bounds
             menuAnchor.appearance = Self.resolvedThemeAppearance(for: activeTheme)

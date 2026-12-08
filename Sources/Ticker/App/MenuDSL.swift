@@ -343,20 +343,20 @@ struct MenuDSL {
         }
     }
 
-    /// Update the drawing buffer in place. A stable frame neither replaces it nor requests a redraw.
+    /// Update the drawing buffer in place. Returns a bitmask of changed segment indices (`0` = unchanged).
     @discardableResult
-    mutating func updateSegments(_ result: inout [MenuBarSegment], values: [String: Double],
-                                 trends: [String: [MetricPoint]]) -> Bool {
+    mutating func updateSegmentsMask(_ result: inout [MenuBarSegment], values: [String: Double],
+                                     trends: [String: [MetricPoint]]) -> UInt64 {
         if items.isEmpty {
             let empty = MenuBarSegment(text: "--")
-            guard result.count != 1 || result.first != empty else { return false }
+            guard result.count != 1 || result.first != empty else { return 0 }
             result = [empty]
-            return true
+            return UInt64.max
         }
-        var changed = false
+        var mask: UInt64 = 0
         if result.count != items.count {
             result = Array(repeating: MenuBarSegment(text: ""), count: items.count)
-            changed = true
+            mask = UInt64.max
         }
         for i in items.indices {
             let key = items[i].key
@@ -368,10 +368,18 @@ struct MenuDSL {
             }
             if result[i] != segment {
                 result[i] = segment
-                changed = true
+                if i < 64 { mask |= (1 << UInt64(i)) }
+                else { mask = UInt64.max }
             }
         }
-        return changed
+        return mask
+    }
+
+    /// Update the drawing buffer in place. A stable frame neither replaces it nor requests a redraw.
+    @discardableResult
+    mutating func updateSegments(_ result: inout [MenuBarSegment], values: [String: Double],
+                                 trends: [String: [MetricPoint]]) -> Bool {
+        updateSegmentsMask(&result, values: values, trends: trends) != 0
     }
 
     /// Do not connect across a sleep/resume. Quantize to 0...20 drawing coordinates with metric-aware scaling.
