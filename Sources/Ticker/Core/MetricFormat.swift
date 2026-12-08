@@ -3,6 +3,7 @@ import Foundation
 enum MetricFormat {
     private static let rawCatalog = """
     cpu.usage\tCPU\tCPU 使用率\t24
+    cpu.usage.s\tS-CPU\t超级核占用\t32
     cpu.usage.p\tP-CPU\t性能核占用\t28
     cpu.usage.e\tE-CPU\t能效核占用\t22
     cpu.user\tUSR\tCPU 用户态\t18
@@ -13,6 +14,7 @@ enum MetricFormat {
     cpu.freq\tFREQ\tCPU 频率\t2420
     cpu.freq.e\tE-FREQ\t能效核频率\t1380
     cpu.freq.p\tP-FREQ\t性能核频率\t2840
+    cpu.freq.s\tS-FREQ\t超级核频率\t4200
     cpu.power\tCPU PWR\tCPU 功耗\t3850
     gpu.usage\tGPU\tGPU 使用率\t18
     gpu.freq\tGPU FQ\tGPU 频率\t528
@@ -110,7 +112,7 @@ enum MetricFormat {
         case "cpu.power", "gpu.power", "ane.power": return ["mW", "W"]
         case "power.total", "battery.watt", "battery.inputPower", "battery.systemLoad": return ["W", "mW"]
         case "battery.inputCurrent": return ["A", "mA"]
-        case "cpu.freq", "cpu.freq.e", "cpu.freq.p", "gpu.freq": return ["MHz", "GHz"]
+        case "cpu.freq", "cpu.freq.e", "cpu.freq.p", "cpu.freq.s", "gpu.freq": return ["MHz", "GHz"]
         default: return []
         }
     }
@@ -173,7 +175,7 @@ enum MetricFormat {
         case "battery.adapter": unit = "W"; digits = 0
         case "battery.maxCap", "battery.designCap": unit = "mAh"; digits = 0
         case "cpu.load1", "cpu.load5", "cpu.load15": unit = ""; digits = 2
-        case "mem.pct", "battery.pct", "cpu.usage", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage": unit = "%"
+        case "mem.pct", "battery.pct", "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage": unit = "%"
         case let id where id.hasPrefix("cpu.core."): unit = "%"
         case let id where id.hasPrefix("temp."): unit = "°C"; digits = wholeDegrees ? 0 : 1
         case let id where id.hasPrefix("cpu.freq") || id == "gpu.freq":

@@ -20,8 +20,8 @@ func ticker_report_create() -> UnsafeMutableRawPointer?
 @_extern(c, "ticker_report_read")
 func ticker_report_read(_ handle: UnsafeMutableRawPointer?, _ out: UnsafeMutablePointer<Double>)
 
-@_extern(c, "ticker_report_read_masked")
-func ticker_report_read_masked(_ handle: UnsafeMutableRawPointer?, _ flags: UInt32, _ out: UnsafeMutablePointer<Double>)
+@_extern(c, "ticker_report_read_extended")
+func ticker_report_read_extended(_ handle: UnsafeMutableRawPointer?, _ flags: UInt32, _ out: UnsafeMutablePointer<Double>)
 
 @_extern(c, "ticker_report_reset")
 func ticker_report_reset(_ handle: UnsafeMutableRawPointer?)

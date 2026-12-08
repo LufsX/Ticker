@@ -160,7 +160,8 @@ struct MenuDSL {
     private static let totalMemory = Double(ProcessInfo.processInfo.physicalMemory)
 
     private static func isPercentageMetric(_ key: String) -> Bool {
-        key == "cpu.usage" || key == "cpu.user" || key == "cpu.system"
+        key == "cpu.usage" || key == "cpu.usage.s" || key == "cpu.usage.p" || key == "cpu.usage.e"
+            || key == "cpu.user" || key == "cpu.system"
             || key == "gpu.usage" || key == "mem.pct" || key == "battery.pct"
             || key == "battery.health" || key.hasPrefix("cpu.core.")
     }

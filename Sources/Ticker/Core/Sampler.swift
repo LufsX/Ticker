@@ -757,9 +757,21 @@ final class Sampler {
         }
         let history = historyOpen ? store.historySnapshot(for: historyMetric, window: historyWindow) : nil
         let snapshot = panelOpen ? store.snapshot(trendKeys: overviewTrendKeys) : nil
-        let dashSnapshot = dashboard.overview
-            ? store.snapshot(trendKeys: dashboard.trendKeys, window: dashboard.curveWindow)
-            : nil
+        let dashSnapshot: PanelSnapshot?
+        if dashboard.overview {
+            var keys = dashboard.trendKeys
+            if let first = keys.first,
+               first.hasPrefix("cpu.usage.") || first.hasPrefix("cpu.freq."),
+               !CPUProvider.hasClusterUsage(in: values) {
+                // Use the aggregate curve while the sampled core count differs from the topology.
+                let end = keys.firstIndex { !$0.hasPrefix("cpu.") } ?? keys.endIndex
+                let aggregate = first.hasPrefix("cpu.freq.") ? "cpu.freq" : "cpu.usage"
+                keys.replaceSubrange(..<end, with: [aggregate])
+            }
+            dashSnapshot = store.snapshot(trendKeys: keys, window: dashboard.curveWindow)
+        } else {
+            dashSnapshot = nil
+        }
         let dashHistory = dashboard.history
             ? store.historySnapshot(for: dashboard.historyMetric, window: dashboard.historyWindow)
             : nil

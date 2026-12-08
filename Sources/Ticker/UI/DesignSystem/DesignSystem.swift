@@ -419,7 +419,7 @@ enum TickerMeta {
         }
         groupCacheLock.unlock()
 
-        var cpuKeys = keys("cpu.usage cpu.usage.p cpu.usage.e cpu.user cpu.system cpu.load1 cpu.load5 cpu.load15 cpu.freq cpu.freq.p cpu.freq.e cpu.power")
+        var cpuKeys = keys("cpu.usage cpu.usage.s cpu.usage.p cpu.usage.e cpu.user cpu.system cpu.load1 cpu.load5 cpu.load15 cpu.freq cpu.freq.s cpu.freq.p cpu.freq.e cpu.power")
         if includeCores {
             cpuKeys += (0..<ProcessInfo.processInfo.processorCount).map { "cpu.core.\($0)" }
         }

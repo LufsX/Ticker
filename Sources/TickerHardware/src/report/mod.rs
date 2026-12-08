@@ -71,10 +71,30 @@ struct Report {
     off_key: CfObject,
     e_table: FreqTable,
     p_table: FreqTable,
+    s_table: FreqTable,
     gpu_table: FreqTable,
     api: RuntimeApi,
     // Drop all objects obtained through IOReport before closing its library.
     _library: Library,
+}
+
+fn perflevel_matches(key: &core::ffi::CStr, name: &[u8]) -> bool {
+    use core::ffi::{c_char, c_int, c_void};
+    unsafe extern "C" {
+        fn sysctlbyname(
+            name: *const c_char,
+            oldp: *mut c_void,
+            oldlenp: *mut usize,
+            newp: *const c_void,
+            newlen: usize,
+        ) -> c_int;
+    }
+    let mut buf = [0u8; 32];
+    let mut len = buf.len();
+    let rc = unsafe {
+        sysctlbyname(key.as_ptr(), buf.as_mut_ptr().cast(), &mut len, null(), 0)
+    };
+    rc == 0 && len == name.len() && buf[..len].eq_ignore_ascii_case(name)
 }
 
 impl Report {
@@ -104,6 +124,20 @@ impl Report {
 
         let result = (|| {
             let labels = InitLabels::new()?;
+            let has_super = freq_api.is_some()
+                && perflevel_matches(c"hw.perflevel0.name", b"Super\0");
+            let has_medium_without_efficiency = has_super
+                && perflevel_matches(c"hw.perflevel1.name", b"Performance\0")
+                && !perflevel_matches(c"hw.perflevel2.name", b"Efficiency\0");
+            let pcpu_kind = if has_super { SlotKind::Super } else { SlotKind::Performance };
+            let ecpu_kind = if has_medium_without_efficiency {
+                SlotKind::Performance
+            } else {
+                SlotKind::Efficiency
+            };
+            let (mut e_table, mut p_table, mut s_table, mut gpu_table) = (
+                FreqTable::empty(), FreqTable::empty(), FreqTable::empty(), FreqTable::empty(),
+            );
             let (energy_sub, freq_sub, pmp) = unsafe {
                 let catalog = CfObject::from_owned(copy_all(0, 0))?;
                 let raw_channels = channel_array(&catalog, &labels.channels)?;
@@ -117,6 +151,31 @@ impl Report {
                     0,
                     &kCFTypeArrayCallBacks,
                 ))?;
+                let mut pmgr = None;
+                let mut cpu_keys = None;
+                let mut load_table = |kind| {
+                    let Some(pmgr) = pmgr
+                        .get_or_insert_with(|| IoService::name_matching(c"pmgr"))
+                        .as_ref()
+                    else {
+                        return FreqTable::empty();
+                    };
+                    if kind == SlotKind::GpuFreq {
+                        return FreqTable::load(pmgr, c"voltage-states9", true);
+                    }
+                    if !has_super && let Some(key) = CpuFrequencyKeys::legacy_key(kind) {
+                        let table = FreqTable::load(pmgr, key, false);
+                        if table.len != 0 {
+                            return table;
+                        }
+                    }
+                    cpu_keys
+                        .get_or_insert_with(|| {
+                            CpuFrequencyKeys::read(pmgr, has_medium_without_efficiency)
+                        })
+                        .load(pmgr, kind, has_super)
+                };
+                let mut seen_frequency = [false; 4];
                 let mut has_native_ane = false;
                 let mut pmp_channel: CfRef = null();
                 for index in 0..CFArrayGetCount(raw_channels) {
@@ -127,6 +186,8 @@ impl Report {
                         name_fn,
                         energy_api.is_some(),
                         freq_api.is_some(),
+                        pcpu_kind,
+                        ecpu_kind,
                         &labels,
                         ch,
                     ) {
@@ -138,8 +199,21 @@ impl Report {
                             }
                             CFArrayAppendValue(sel_energy.as_mut_ptr(), ch);
                         }
-                        SlotKind::Efficiency | SlotKind::Performance | SlotKind::GpuFreq => {
-                            CFArrayAppendValue(sel_freq.as_mut_ptr(), ch);
+                        kind => {
+                            let (index, table) = match kind {
+                                SlotKind::Efficiency => (0, &mut e_table),
+                                SlotKind::Performance => (1, &mut p_table),
+                                SlotKind::Super => (2, &mut s_table),
+                                SlotKind::GpuFreq => (3, &mut gpu_table),
+                                _ => continue,
+                            };
+                            if !seen_frequency[index] {
+                                seen_frequency[index] = true;
+                                *table = load_table(kind);
+                            }
+                            if table.len != 0 {
+                                CFArrayAppendValue(sel_freq.as_mut_ptr(), ch);
+                            }
                         }
                     }
                 }
@@ -198,6 +272,8 @@ impl Report {
                             name_fn,
                             energy_api.is_some(),
                             freq_api.is_some(),
+                            pcpu_kind,
+                            ecpu_kind,
                             &labels,
                             ch,
                         );
@@ -261,12 +337,6 @@ impl Report {
                 (energy_sub, freq_sub, pmp)
             };
 
-            let pmgr = IoService::name_matching(c"pmgr");
-            let e_table = FreqTable::load(pmgr.as_ref(), c"voltage-states1-sram", false);
-            let p_table = FreqTable::load(pmgr.as_ref(), c"voltage-states5-sram", false);
-            let gpu_table = FreqTable::load(pmgr.as_ref(), c"voltage-states9", true);
-            drop(pmgr);
-
             let InitLabels { channels: channels_key, idle: idle_key, off: off_key, .. } = labels;
             Some(Self {
                 energy: energy_sub,
@@ -277,6 +347,7 @@ impl Report {
                 off_key,
                 e_table,
                 p_table,
+                s_table,
                 gpu_table,
                 api: RuntimeApi {
                     sample,
@@ -295,7 +366,7 @@ impl Report {
         result
     }
 
-    fn read(&mut self, flags: u32, out: &mut [f64; 7]) {
+    fn read(&mut self, flags: u32, out: &mut [f64; 8]) {
         let now = unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) };
         if (flags & REPORT_FLAG_ENERGY) != 0 {
             let pmp_ane = self
@@ -342,6 +413,7 @@ impl Report {
         {
             let mut efficiency = Frequency::default();
             let mut performance = Frequency::default();
+            let mut super_freq = Frequency::default();
             let mut gpu_freq = Frequency::default();
             let count = unsafe { CFArrayGetCount(channels) } as usize;
             for index in 0..count {
@@ -351,50 +423,20 @@ impl Report {
                 let Some(slot_idx) = sub.find_slot_index(index, drv, cid) else {
                     continue;
                 };
-                let slot = sub.slots.as_slice()[slot_idx];
-                match slot.kind {
-                    SlotKind::Efficiency => {
-                        let mut verified = slot.verified;
-                        efficiency.add(
-                            api,
-                            &self.idle_key,
-                            None,
-                            &mut verified,
-                            channel,
-                            &self.e_table,
-                        );
-                        sub.slots.as_mut_slice()[slot_idx].verified = verified;
-                    }
-                    SlotKind::Performance => {
-                        let mut verified = slot.verified;
-                        performance.add(
-                            api,
-                            &self.idle_key,
-                            None,
-                            &mut verified,
-                            channel,
-                            &self.p_table,
-                        );
-                        sub.slots.as_mut_slice()[slot_idx].verified = verified;
-                    }
-                    SlotKind::GpuFreq => {
-                        let mut verified = slot.verified;
-                        gpu_freq.add(
-                            api,
-                            &self.idle_key,
-                            Some(&self.off_key),
-                            &mut verified,
-                            channel,
-                            &self.gpu_table,
-                        );
-                        sub.slots.as_mut_slice()[slot_idx].verified = verified;
-                    }
-                    _ => {}
-                }
+                let slot = &mut sub.slots.as_mut_slice()[slot_idx];
+                let (aggregate, table, off) = match slot.kind {
+                    SlotKind::Efficiency => (&mut efficiency, &self.e_table, None),
+                    SlotKind::Performance => (&mut performance, &self.p_table, None),
+                    SlotKind::Super => (&mut super_freq, &self.s_table, None),
+                    SlotKind::GpuFreq => (&mut gpu_freq, &self.gpu_table, Some(&self.off_key)),
+                    _ => continue,
+                };
+                aggregate.add(api, &self.idle_key, off, &mut slot.verified, channel, table);
             }
             out[3] = efficiency.mhz();
             out[4] = performance.mhz();
             out[6] = gpu_freq.gpu_mhz();
+            out[7] = super_freq.mhz();
         }
     }
 }
@@ -412,8 +454,36 @@ pub extern "C" fn ticker_report_create() -> *mut TickerReport {
     })
 }
 
-/// Writes `[cpu_mw, gpu_mw, ane_mw, e_mhz, p_mhz, gpu_percent, gpu_mhz]` to `out[0..7]`
-/// for the groups enabled in `flags` (`1` = GPU usage, `2` = energy/power, `4` = frequencies; `0` = all).
+/// Writes the legacy seven metrics plus super-core MHz at index 7.
+/// Flags: `1` = GPU usage, `2` = energy/power, `4` = frequencies; `0` = all.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_report_read_extended(
+    handle: *mut TickerReport,
+    flags: u32,
+    out: *mut f64,
+) {
+    if out.is_null() {
+        return;
+    }
+    let out = out.cast::<[f64; 8]>();
+    let values = unsafe {
+        out.write([f64::NAN; 8]);
+        &mut *out
+    };
+    let effective = if flags == 0 { REPORT_FLAG_ALL } else { flags };
+    if let Some(handle) = unsafe { handle.as_mut() } {
+        if (effective & REPORT_FLAG_GPU_USAGE) != 0
+            && let Some(gpu) = &handle.gpu
+        {
+            values[5] = gpu.usage();
+        }
+        if let Some(report) = &mut handle.report {
+            report.read(effective, values);
+        }
+    }
+}
+
+/// Writes `[cpu_mw, gpu_mw, ane_mw, e_mhz, p_mhz, gpu_percent, gpu_mhz]` for the enabled groups.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ticker_report_read_masked(
     handle: *mut TickerReport,
@@ -423,27 +493,27 @@ pub unsafe extern "C" fn ticker_report_read_masked(
     if out.is_null() {
         return;
     }
-    let effective = if flags == 0 { REPORT_FLAG_ALL } else { flags };
-    let mut values = [f64::NAN; 7];
-    if let Some(handle) = unsafe { handle.as_mut() } {
-        if (effective & REPORT_FLAG_GPU_USAGE) != 0
-            && let Some(gpu) = &handle.gpu
-        {
-            values[5] = gpu.usage();
-        }
-        if (effective & (REPORT_FLAG_ENERGY | REPORT_FLAG_FREQ)) != 0
-            && let Some(report) = &mut handle.report
-        {
-            report.read(effective, &mut values);
-        }
-    }
-    unsafe { slice::from_raw_parts_mut(out, 7).copy_from_slice(&values) };
+    let mut values = [f64::NAN; 8];
+    unsafe { ticker_report_read_extended(handle, flags, values.as_mut_ptr()) };
+    unsafe { slice::from_raw_parts_mut(out, 7).copy_from_slice(&values[..7]) };
 }
 
-/// Writes `[cpu_mw, gpu_mw, ane_mw, e_mhz, p_mhz, gpu_percent, gpu_mhz]` to `out[0..7]`.
+/// Writes all seven legacy metrics.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ticker_report_read(handle: *mut TickerReport, out: *mut f64) {
     unsafe { ticker_report_read_masked(handle, REPORT_FLAG_ALL, out) }
+}
+
+#[cfg(test)]
+#[test]
+fn masked_report_keeps_legacy_buffer_size() {
+    let mut output = [0.0; 8];
+    unsafe { ticker_report_read_masked(null_mut(), REPORT_FLAG_FREQ, output.as_mut_ptr()) };
+    assert!(output[..7].iter().all(|value| value.is_nan()));
+    assert_eq!(output[7], 0.0);
+
+    unsafe { ticker_report_read_extended(null_mut(), REPORT_FLAG_FREQ, output.as_mut_ptr()) };
+    assert!(output.iter().all(|value| value.is_nan()));
 }
 
 #[unsafe(no_mangle)]

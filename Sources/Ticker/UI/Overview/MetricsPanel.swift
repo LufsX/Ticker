@@ -8,7 +8,7 @@ struct PanelCardParam: Identifiable {
 
 enum PanelCardCatalog {
     private static let spec = """
-    cpu:cpu.summary=系统/用户占比与运行时间|cpu.usage=总占用率|cpu.load=平均负载|cpu.freq.p=性能核频率|cpu.freq.e=能效核频率|cpu.power=CPU 功耗|cpu.cores=单核负载网格|cpu.processes=CPU 占用排行入口
+    cpu:cpu.summary=系统/用户占比与运行时间|cpu.usage=总占用率|cpu.load=平均负载|cpu.freq.s=超级核频率|cpu.freq.p=性能核频率|cpu.freq.e=能效核频率|cpu.power=CPU 功耗|cpu.cores=单核负载网格|cpu.processes=CPU 占用排行入口
     gpu:gpu.bar=占用进度条|gpu.usage=图形占用|gpu.freq=GPU 频率|gpu.power=GPU 功耗|ane.power=神经引擎功耗
     memory:mem.bar=内存分布条|mem.used=已用内存|mem.app=应用内存|mem.wired=固定内存|mem.compressed=压缩内存|mem.pressure=内存压力|swap.used=交换空间|mem.processes=内存占用排行入口
     swap:swap.used=已用交换|swap.total=交换总量
@@ -363,7 +363,7 @@ struct MetricsPanel: View {
                     onInspectMetric("cpu.load1")
                 }
             }
-            detailRows("cpu.freq.p=性能核频率|cpu.freq.e=能效核频率|cpu.power=CPU 功耗")
+            detailRows("cpu.freq.s=超级核频率|cpu.freq.p=性能核频率|cpu.freq.e=能效核频率|cpu.power=CPU 功耗")
             if show("cpu.cores"), !coreKeys.isEmpty {
                 let percents = coreKeys.map { Int((snapshot?.values[$0] ?? 0).rounded()) }
                 CoreGridCanvas(percents: percents)

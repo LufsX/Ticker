@@ -55,8 +55,6 @@ enum DashboardPage: String, CaseIterable, Identifiable {
 
 struct ChipProfile {
     let brand: String
-    let perfCores: Int
-    let effCores: Int
     let totalCores: Int
     let gpuCores: Int
     let memoryGB: Int
@@ -97,12 +95,10 @@ struct ChipProfile {
             return 0
         }
         let brand = sysctlString("machdep.cpu.brand_string") ?? "Apple Silicon"
-        let perf = sysctlInt("hw.perflevel0.physicalcpu")
-        let eff = sysctlInt("hw.perflevel1.physicalcpu")
-        let total = max(sysctlInt("hw.physicalcpu"), perf + eff)
+        let total = sysctlInt("hw.physicalcpu")
         let gpu = readGPUCores()
         let memGB = Int((Double(sysctlUInt64("hw.memsize")) / 1_073_741_824.0).rounded())
-        return ChipProfile(brand: brand, perfCores: perf, effCores: eff, totalCores: total, gpuCores: gpu, memoryGB: memGB)
+        return ChipProfile(brand: brand, totalCores: total, gpuCores: gpu, memoryGB: memGB)
     }()
 }
 
@@ -122,11 +118,17 @@ final class DashboardTelemetry: ObservableObject {
                     key.hasPrefix("cpu.core.") ? Int(key.dropFirst("cpu.core.".count)) : nil
                 }.sorted()
                 if !ids.isEmpty {
-                    coreKeys = ids.map { "cpu.core.\($0)" }
                     let kinds = CPUProvider.clusterKinds
-                    if ids.last == kinds.count - 1 {
-                        effCoreKeys = ids.filter { kinds[$0] == 1 }.map { "cpu.core.\($0)" }
-                        perfCoreKeys = ids.filter { kinds[$0] == 2 }.map { "cpu.core.\($0)" }
+                    for id in ids {
+                        let key = "cpu.core.\(id)"
+                        coreKeys.append(key)
+                        guard ids.count == kinds.count, kinds.indices.contains(id) else { continue }
+                        switch kinds[id] {
+                        case 1: effCoreKeys.append(key)
+                        case 2: perfCoreKeys.append(key)
+                        case 3: superCoreKeys.append(key)
+                        default: break
+                        }
                     }
                 }
             }
@@ -141,6 +143,7 @@ final class DashboardTelemetry: ObservableObject {
     private(set) var coreKeys: [String] = []
     private(set) var effCoreKeys: [String] = []
     private(set) var perfCoreKeys: [String] = []
+    private(set) var superCoreKeys: [String] = []
     private var isScrolling = false
     private var deferredSnapshot: PanelSnapshot?
 
@@ -186,33 +189,21 @@ final class DashboardModel: ObservableObject {
     private static let curveWindowKey = "ticker.dashboard.curveWindow"
     private static let processorModeKey = "ticker.dashboard.processorMode"
 
-    private static let clusterUsageTrendKeys: [String] = [
-        "cpu.usage.p", "cpu.usage.e", "gpu.usage",
-        "battery.systemLoad", "power.total",
-        "cpu.power", "gpu.power", "ane.power"
+    private static let powerTrendKeys = [
+        "battery.systemLoad", "power.total", "cpu.power", "gpu.power", "ane.power"
     ]
-    private static let singleUsageTrendKeys: [String] = [
-        "cpu.usage", "gpu.usage",
-        "battery.systemLoad", "power.total",
-        "cpu.power", "gpu.power", "ane.power"
-    ]
-    private static let clusterFrequencyTrendKeys: [String] = [
-        "cpu.freq.p", "cpu.freq.e", "gpu.freq",
-        "battery.systemLoad", "power.total",
-        "cpu.power", "gpu.power", "ane.power"
-    ]
-    private static let singleFrequencyTrendKeys: [String] = [
-        "cpu.freq", "gpu.freq",
-        "battery.systemLoad", "power.total",
-        "cpu.power", "gpu.power", "ane.power"
-    ]
+    static let clusterKinds = CPUProvider.activeClusterKinds
+    private static let usageTrendKeys = processorTrendKeys("cpu.usage", gpu: "gpu.usage")
+    private static let frequencyTrendKeys = processorTrendKeys("cpu.freq", gpu: "gpu.freq")
+
+    private static func processorTrendKeys(_ cpu: String, gpu: String) -> [String] {
+        let suffixes = ["", ".e", ".p", ".s"]
+        let keys = clusterKinds.count >= 2 ? clusterKinds.map { cpu + suffixes[Int($0)] } : [cpu]
+        return keys + [gpu] + powerTrendKeys
+    }
 
     var activeTrendKeys: [String] {
-        let hasClusters = chip.perfCores > 0 && chip.effCores > 0
-        if processorMode == .frequency {
-            return hasClusters ? Self.clusterFrequencyTrendKeys : Self.singleFrequencyTrendKeys
-        }
-        return hasClusters ? Self.clusterUsageTrendKeys : Self.singleUsageTrendKeys
+        processorMode == .frequency ? Self.frequencyTrendKeys : Self.usageTrendKeys
     }
 
     @Published var page: DashboardPage = .dashboard

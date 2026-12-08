@@ -11,15 +11,47 @@ struct CPUProvider {
     private static let stateMax = 4  // CPU_STATE_MAX
     private static let hostPort = mach_host_self()
 
-    /// Resolved once per process from `IODeviceTree:/cpus` (`cluster-type`: "E" / "P"),
-    /// falling back to `hw.perflevel1.physicalcpu` when DeviceTree lacks cluster tags.
-    /// `1` = Efficiency core, `2` = Performance core.
+    /// Resolved once per process from `IODeviceTree:/cpus` (`cluster-type`: "E" / "P" / "M" / "S")
+    /// cross-checked against `sysctl hw.perflevel*.name` and `hw.perflevel*.physicalcpu`.
+    /// `1` = Efficiency (E), `2` = Performance (P / M), `3` = Super (S).
     static let clusterKinds: [UInt8] = {
-        var total: Int32 = 0
-        var sz = MemoryLayout<Int32>.size
-        guard sysctlbyname("hw.physicalcpu", &total, &sz, nil, 0) == 0, total > 0 else { return [] }
-        let n = Int(total)
-        // 0 = unknown, 1 = E, 2 = P
+        func sysctlInt(_ name: String) -> Int {
+            var val: Int32 = 0
+            var size = MemoryLayout<Int32>.size
+            return sysctlbyname(name, &val, &size, nil, 0) == 0 ? Int(val) : 0
+        }
+        func sysctlString(_ name: String) -> String? {
+            var size = 0
+            guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 1 else { return nil }
+            var buf = [CChar](repeating: 0, count: size)
+            guard sysctlbyname(name, &buf, &size, nil, 0) == 0 else { return nil }
+            return String(cString: buf).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func perfKind(for name: String?) -> UInt8? {
+            switch name?.lowercased() {
+            case "super": return 3
+            case "performance": return 2
+            case "efficiency": return 1
+            default: return nil
+            }
+        }
+
+        let n = sysctlInt("hw.physicalcpu")
+        guard n > 0 else { return [] }
+
+        // Read sysctl perflevel hierarchy (perflevel0 = highest tier, perflevel{k-1} = lowest tier).
+        let levelCount = max(2, sysctlInt("hw.nperflevels"))
+        var perfLevels: [(kind: UInt8, count: Int)] = []
+        for idx in 0..<levelCount {
+            let count = sysctlInt("hw.perflevel\(idx).physicalcpu")
+            guard count > 0 else { continue }
+            let kind = perfKind(for: sysctlString("hw.perflevel\(idx).name"))
+                ?? (idx == 0 ? 2 : 1)
+            perfLevels.append((kind, count))
+        }
+
+        // Keep P and M distinct until the DeviceTree tags have been reconciled.
+        // 0 = unknown, 1 = E, 2 = P, 3 = S, 4 = M.
         var kinds = [UInt8](repeating: 0, count: n)
         let cpusNode = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus")
         if cpusNode != 0 {
@@ -43,23 +75,60 @@ struct CPUProvider {
                     let firstByte = typePtr[0]
                     let idx = Int(cpuID)
                     guard idx >= 0 && idx < n else { continue }
-                    if firstByte == UInt8(ascii: "E") { kinds[idx] = 1 }
-                    else if firstByte == UInt8(ascii: "P") { kinds[idx] = 2 }
+                    switch firstByte {
+                    case UInt8(ascii: "E"), UInt8(ascii: "e"): kinds[idx] = 1
+                    case UInt8(ascii: "P"), UInt8(ascii: "p"): kinds[idx] = 2
+                    case UInt8(ascii: "M"), UInt8(ascii: "m"): kinds[idx] = 4
+                    case UInt8(ascii: "S"), UInt8(ascii: "s"): kinds[idx] = 3
+                    default: break
+                    }
                 }
             }
         }
-        if kinds.contains(1) && kinds.contains(2) { return kinds }
-        var eff: Int32 = 0, perf: Int32 = 0
-        var s1 = MemoryLayout<Int32>.size, s2 = MemoryLayout<Int32>.size
-        if sysctlbyname("hw.perflevel1.physicalcpu", &eff, &s1, nil, 0) == 0,
-           sysctlbyname("hw.perflevel0.physicalcpu", &perf, &s2, nil, 0) == 0,
-           eff > 0, perf > 0, Int(eff + perf) == n {
-            for i in 0..<Int(eff) { kinds[i] = 1 }
-            for i in Int(eff)..<n { kinds[i] = 2 }
+        let hasSuper = perfLevels.contains { $0.kind == 3 }
+        let hasExplicitSuper = kinds.contains(3)
+        let hasMedium = kinds.contains(4)
+        let hasEfficiency = perfLevels.contains { $0.kind == 1 }
+        var counts = [Int](repeating: 0, count: 4)
+        for i in kinds.indices {
+            switch kinds[i] {
+            case 2 where hasSuper && !hasExplicitSuper: kinds[i] = 3
+            case 4: kinds[i] = 2
+            case 1 where hasSuper && !hasEfficiency && !hasMedium: kinds[i] = 2
+            default: break
+            }
+            counts[Int(kinds[i])] += 1
+        }
+        var expected = [Int](repeating: 0, count: 4)
+        for level in perfLevels { expected[Int(level.kind)] += level.count }
+        let hasCompleteLevels = expected[1] + expected[2] + expected[3] == n
+        if !hasCompleteLevels || counts == expected {
             return kinds
         }
-        return []
+
+        // When the perf levels account for every CPU, fall back to their CPU-ID order.
+        var cursor = 0
+        for level in perfLevels.reversed() {
+            for _ in 0..<level.count {
+                kinds[cursor] = level.kind
+                cursor += 1
+            }
+        }
+        return kinds
     }()
+
+    static let activeClusterKinds: [UInt8] = {
+        var present: UInt8 = 0
+        for kind in clusterKinds { present |= 1 << kind }
+        return [3, 2, 1].filter { (present & (1 << $0)) != 0 }
+    }()
+
+    static func hasClusterUsage(in values: [String: Double]) -> Bool {
+        let superUsage = values["cpu.usage.s"] != nil
+        let perfUsage = values["cpu.usage.p"] != nil
+        let effUsage = values["cpu.usage.e"] != nil
+        return superUsage ? perfUsage || effUsage : perfUsage && effUsage
+    }
 
     private var previous: [UInt32] = []
     private var cores: [Double] = []
@@ -98,6 +167,7 @@ struct CPUProvider {
         var userTicks: UInt64 = 0, sysTicks: UInt64 = 0, totalTicks: UInt64 = 0
         var effBusy: UInt64 = 0, effTotal: UInt64 = 0
         var perfBusy: UInt64 = 0, perfTotal: UInt64 = 0
+        var superBusy: UInt64 = 0, superTotal: UInt64 = 0
         for i in 0..<n {
             let base = i * Self.stateMax
             let u = UInt64(ticks[base] &- previous[base])
@@ -110,10 +180,11 @@ struct CPUProvider {
             sysTicks += s
             totalTicks += total
             if hasClusters {
-                if kinds[i] == 1 {
-                    effBusy += busy; effTotal += total
-                } else if kinds[i] == 2 {
-                    perfBusy += busy; perfTotal += total
+                switch kinds[i] {
+                case 1: effBusy += busy; effTotal += total
+                case 2: perfBusy += busy; perfTotal += total
+                case 3: superBusy += busy; superTotal += total
+                default: break
                 }
             }
         }
@@ -125,6 +196,7 @@ struct CPUProvider {
         values["cpu.system"] = Double(sysTicks) / denom * 100
         if effTotal > 0 { values["cpu.usage.e"] = Double(effBusy) / Double(effTotal) * 100 }
         if perfTotal > 0 { values["cpu.usage.p"] = Double(perfBusy) / Double(perfTotal) * 100 }
+        if superTotal > 0 { values["cpu.usage.s"] = Double(superBusy) / Double(superTotal) * 100 }
         for i in cores.indices { values[keys[i]] = cores[i] }
         if !hasCachedLoads || now - lastLoadCheck >= (fastLoad ? 4.0 : 10.0) {
             var loads: (Double, Double, Double) = (0, 0, 0)

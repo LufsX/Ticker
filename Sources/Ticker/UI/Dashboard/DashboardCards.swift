@@ -19,6 +19,7 @@ struct WindowGlassBackground: NSViewRepresentable {
 // MARK: - Hover Inspector State (Isolated — Never Rebuilds Charts)
 
 enum DashboardHoverTarget: Equatable {
+    case superCores
     case perfCores
     case effCores
     case cpu
@@ -81,6 +82,12 @@ enum DashboardPalette {
         scheme == .dark
             ? Color(white: 0.14).opacity(0.38)
             : Color.white.opacity(0.36)
+    }
+
+    static func superCoral(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.94, green: 0.52, blue: 0.44)
+            : Color(red: 0.82, green: 0.34, blue: 0.28)
     }
 
     static func perfBlue(_ scheme: ColorScheme) -> Color {
@@ -611,7 +618,8 @@ struct VectorSparkline: NSViewRepresentable {
 // MARK: - Zero-Redraw CALayer Per-Core Micro Bars
 
 struct MicroCoreBarsView: NSViewRepresentable {
-    let percents: [Double]
+    let keys: [String]
+    let values: [String: Double]
     let tint: Color
 
     final class StripView: NSView {
@@ -644,46 +652,32 @@ struct MicroCoreBarsView: NSViewRepresentable {
             }
         }
 
-        func update(percents: [Double], color: NSColor) {
-            let n = percents.count
-            let countChanged = n != tracks.count
-            let colorChanged = color != lastColor
-            var valuesChanged = countChanged
-            if !countChanged {
-                for i in 0..<n {
-                    let pct = min(100, max(0, Int(percents[i].rounded())))
-                    if lastPercents[i] != pct {
-                        valuesChanged = true
-                        break
-                    }
-                }
-            }
-            guard valuesChanged || colorChanged else { return }
-
-            lastColor = color
+        func update(keys: [String], values: [String: Double], color: NSColor) {
+            let countChanged = keys.count != tracks.count
             if countChanged {
                 lastPercents.removeAll(keepingCapacity: true)
-                lastPercents.reserveCapacity(n)
-                for i in 0..<n { lastPercents.append(min(100, max(0, Int(percents[i].rounded())))) }
-                rebuildLayers(count: n)
+                for _ in keys { lastPercents.append(-1) }
+                rebuildLayers(count: keys.count)
+            }
+            if countChanged || color != lastColor {
+                lastColor = color
                 applyColors()
-                applyValues(all: true)
-                return
             }
-            if colorChanged { applyColors() }
-            if valuesChanged {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                for i in 0..<n {
-                    let pct = min(100, max(0, Int(percents[i].rounded())))
-                    if lastPercents[i] != pct {
-                        lastPercents[i] = pct
-                        let sx = pct > 0 ? max(0.08, CGFloat(pct) / 100.0) : 0.0
-                        fills[i].transform = CATransform3DMakeScale(sx, 1, 1)
-                    }
+            // Start a transaction only when a rounded percentage actually changes.
+            var updating = false
+            for i in keys.indices {
+                let pct = min(100, max(0, Int((values[keys[i]] ?? 0).rounded())))
+                guard lastPercents[i] != pct else { continue }
+                if !updating {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    updating = true
                 }
-                CATransaction.commit()
+                lastPercents[i] = pct
+                let scale: CGFloat = pct > 0 ? max(0.08, CGFloat(pct) / 100) : 0
+                fills[i].transform = CATransform3DMakeScale(scale, 1, 1)
             }
+            if updating { CATransaction.commit() }
         }
 
         private func rebuildLayers(count: Int) {
@@ -745,26 +739,16 @@ struct MicroCoreBarsView: NSViewRepresentable {
             }
         }
 
-        private func applyValues(all: Bool = false) {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            for i in 0..<min(fills.count, lastPercents.count) {
-                let pct = lastPercents[i]
-                let sx = pct > 0 ? max(0.08, CGFloat(pct) / 100.0) : 0.0
-                fills[i].transform = CATransform3DMakeScale(sx, 1, 1)
-            }
-            CATransaction.commit()
-        }
     }
 
     func makeNSView(context: Context) -> StripView {
         let v = StripView()
-        v.update(percents: percents, color: NSColor(tint))
+        v.update(keys: keys, values: values, color: NSColor(tint))
         return v
     }
 
     func updateNSView(_ view: StripView, context: Context) {
-        view.update(percents: percents, color: NSColor(tint))
+        view.update(keys: keys, values: values, color: NSColor(tint))
     }
 }
 
@@ -772,11 +756,12 @@ struct MicroCoreBarsView: NSViewRepresentable {
 
 struct ProcessorClusterRow: View {
     let title: String
-    let percent: Double
+    let percent: Double?
     let freqMHz: Double?
     let showFrequency: Bool
     let freqMinCeiling: Double
-    let corePercents: [Double]
+    let coreKeys: [String]
+    let values: [String: Double]
     let points: [MetricPoint]
     let accent: Color
     let onHoverChange: (Bool) -> Void
@@ -795,10 +780,10 @@ struct ProcessorClusterRow: View {
     }
 
     var body: some View {
-        let pctStr = percent < 9.95 && percent > 0.05
-            ? String(format: "%.1f%%", percent)
-            : "\(Int(percent.rounded()))%"
-        let fullFreqStr = freqMHz != nil ? "\(freqNumberText) MHz" : "—"
+        let pctStr = percent.map {
+            $0 < 9.95 && $0 > 0.05 ? String(format: "%.1f%%", $0) : "\(Int($0.rounded()))%"
+        } ?? "—"
+        let freqText = freqNumberText
 
         Button(action: onTap) {
             HStack(alignment: .center, spacing: 14) {
@@ -811,7 +796,7 @@ struct ProcessorClusterRow: View {
                     Group {
                         if showFrequency {
                             HStack(alignment: .lastTextBaseline, spacing: 2.5) {
-                                Text(freqNumberText)
+                                Text(freqText)
                                     .font(.system(size: 19.5, weight: .semibold).monospacedDigit())
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
@@ -833,13 +818,13 @@ struct ProcessorClusterRow: View {
                         }
                     }
 
-                    Text(showFrequency ? pctStr : fullFreqStr)
+                    Text(showFrequency ? pctStr : (freqMHz == nil ? freqText : "\(freqText) MHz"))
                         .font(.system(size: 11.5, weight: .regular).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
 
-                    if !corePercents.isEmpty {
-                        MicroCoreBarsView(percents: corePercents, tint: accent)
+                    if !coreKeys.isEmpty {
+                        MicroCoreBarsView(keys: coreKeys, values: values, tint: accent)
                             .frame(height: 3.5)
                             .padding(.top, 3)
                     }
@@ -1413,15 +1398,34 @@ private struct ActiveInspectorPillBody: View {
 
         var parts: [String] = []
         switch target {
-        case .perfCores, .effCores:
-            let isPerf = target == .perfCores
-            let keys = isPerf ? telemetry.perfCoreKeys[...] : telemetry.effCoreKeys[...]
-            let cores = coreSummary(isPerf ? "P" : "E", keys)
-            if !cores.isEmpty { parts.append("\(isPerf ? L("性能核") : L("能效核"))：\(cores)") }
+        case .superCores, .perfCores, .effCores:
+            let keys: ArraySlice<String>
+            let prefix: String
+            let title: String
+            let showLoad: Bool
+            switch target {
+            case .superCores:
+                keys = telemetry.superCoreKeys[...]
+                prefix = "S"
+                title = L("超级核")
+                showLoad = true
+            case .perfCores:
+                keys = telemetry.perfCoreKeys[...]
+                prefix = "P"
+                title = L("性能核")
+                showLoad = telemetry.superCoreKeys.isEmpty
+            default:
+                keys = telemetry.effCoreKeys[...]
+                prefix = "E"
+                title = L("能效核")
+                showLoad = false
+            }
+            let cores = coreSummary(prefix, keys)
+            if !cores.isEmpty { parts.append("\(title)：\(cores)") }
             if let u = vals["cpu.user"], let s = vals["cpu.system"] {
                 parts.append("\(L("用户")) \(Int(u.rounded()))% · \(L("系统")) \(Int(s.rounded()))%")
             }
-            if isPerf, let l1 = vals["cpu.load1"], let l5 = vals["cpu.load5"], let l15 = vals["cpu.load15"] {
+            if showLoad, let l1 = vals["cpu.load1"], let l5 = vals["cpu.load5"], let l15 = vals["cpu.load15"] {
                 parts.append(String(format: "Load %.2f / %.2f / %.2f", l1, l5, l15))
             }
             return parts.joined(separator: "   |   ")

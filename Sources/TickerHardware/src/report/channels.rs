@@ -54,6 +54,8 @@ pub(super) struct InitLabels {
     pub(super) gpuph: CfObject,
     pub(super) efficiency: CfObject,
     pub(super) performance: CfObject,
+    pub(super) medium: CfObject,
+    pub(super) super_cluster: CfObject,
     pub(super) idle: CfObject,
     pub(super) off: CfObject,
     pub(super) nanojoules: CfObject,
@@ -81,6 +83,8 @@ impl InitLabels {
             gpuph: CfObject::string(c"GPUPH")?,
             efficiency: CfObject::string(c"ECPU")?,
             performance: CfObject::string(c"PCPU")?,
+            medium: CfObject::string(c"MCPU")?,
+            super_cluster: CfObject::string(c"SCPU")?,
             idle: CfObject::string(c"IDLE")?,
             off: CfObject::string(c"OFF")?,
             nanojoules: CfObject::string(c"nJ")?,
@@ -101,6 +105,7 @@ pub(super) enum SlotKind {
     PmpAne,
     Efficiency,
     Performance,
+    Super,
     GpuFreq,
 }
 
@@ -131,6 +136,8 @@ pub(super) fn classify(
     name_fn: ChannelString,
     has_energy: bool,
     has_freq: bool,
+    pcpu_kind: SlotKind,
+    ecpu_kind: SlotKind,
     labels: &InitLabels,
     channel: CfRef,
 ) -> SlotKind {
@@ -160,11 +167,17 @@ pub(super) fn classify(
             && labels.cpu_stats.equals(group)
             && subgroup_fn.is_some_and(|sg| labels.complex_states.equals(sg(channel)))
         {
-            if cluster_name(name, &labels.efficiency) {
-                return SlotKind::Efficiency;
+            if cluster_name(name, &labels.super_cluster) {
+                return SlotKind::Super;
             }
             if cluster_name(name, &labels.performance) {
+                return pcpu_kind;
+            }
+            if cluster_name(name, &labels.medium) {
                 return SlotKind::Performance;
+            }
+            if cluster_name(name, &labels.efficiency) {
+                return ecpu_kind;
             }
         }
         if has_freq

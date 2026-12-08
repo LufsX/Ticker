@@ -247,7 +247,7 @@ enum MenuBarRunner {
 
     static func metricScale(for metric: String) -> RunnerMetricScale {
         switch metric {
-        case "cpu.usage", "cpu.user", "cpu.system", "gpu.usage", "mem.pct", "battery.pct", "battery.health":
+        case "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage", "mem.pct", "battery.pct", "battery.health":
             return RunnerMetricScale(defaultMin: 0, defaultMax: 100, uiScale: 1, uiUnit: "%", step: 5)
         case let k where k.hasPrefix("cpu.core."):
             return RunnerMetricScale(defaultMin: 0, defaultMax: 100, uiScale: 1, uiUnit: "%", step: 5)

@@ -3,6 +3,87 @@ use crate::darwin::*;
 use core::ffi::{CStr, c_int};
 use core::ptr::{from_mut, null_mut};
 
+#[derive(Default)]
+pub(super) struct CpuFrequencyKeys([Option<u8>; 3]);
+
+impl CpuFrequencyKeys {
+    pub(super) fn legacy_key(kind: SlotKind) -> Option<&'static CStr> {
+        match kind {
+            SlotKind::Efficiency => Some(c"voltage-states1-sram"),
+            SlotKind::Performance | SlotKind::Super => Some(c"voltage-states5-sram"),
+            _ => None,
+        }
+    }
+
+    pub(super) fn read(pmgr: &IoService, has_medium_without_efficiency: bool) -> Self {
+        let Some(data) = CfObject::string(c"acc-clusters").and_then(|key| pmgr.property(&key))
+        else {
+            return Self::default();
+        };
+        unsafe {
+            if CFGetTypeID(data.as_ref()) != CFDataGetTypeID() {
+                return Self::default();
+            }
+            let len = CFDataGetLength(data.as_ref());
+            let bytes = CFDataGetBytePtr(data.as_ref());
+            if len <= 0 || len % 8 != 0 || bytes.is_null() {
+                return Self::default();
+            }
+            Self::parse(
+                core::slice::from_raw_parts(bytes, len as usize),
+                has_medium_without_efficiency,
+            )
+        }
+    }
+
+    fn parse(data: &[u8], has_medium_without_efficiency: bool) -> Self {
+        let mut keys = Self::default();
+        // Each record contains the DVFS property index and the hardware tier (E/P/S).
+        for record in data.chunks_exact(8) {
+            let tier = match record[1] {
+                0 if has_medium_without_efficiency => 1,
+                tier => usize::from(tier),
+            };
+            if let Some(key) = keys.0.get_mut(tier) {
+                // Clusters of the same tier share clock steps. Use the lowest index.
+                *key = Some(key.map_or(record[0], |previous| previous.min(record[0])));
+            }
+        }
+        keys
+    }
+
+    pub(super) fn load(&self, pmgr: &IoService, kind: SlotKind, has_super: bool) -> FreqTable {
+        let tier = match kind {
+            SlotKind::Efficiency => 0,
+            SlotKind::Performance => 1,
+            SlotKind::Super => 2,
+            _ => return FreqTable::empty(),
+        };
+        if let Some(index) = self.0[tier] {
+            let mut key = *b"voltage-states000-sram\0";
+            key[14] += index / 100;
+            key[15] += index / 10 % 10;
+            key[16] += index % 10;
+            let first_digit = match index {
+                0..=9 => 16,
+                10..=99 => 15,
+                _ => 14,
+            };
+            key.copy_within(first_digit.., 14);
+            if let Ok(key) = CStr::from_bytes_until_nul(&key) {
+                return FreqTable::load(pmgr, key, false);
+            }
+        }
+        // The super tier owns the legacy performance key on these chips.
+        if has_super && kind != SlotKind::Performance
+            && let Some(key) = Self::legacy_key(kind)
+        {
+            return FreqTable::load(pmgr, key, false);
+        }
+        FreqTable::empty()
+    }
+}
+
 pub(super) struct FreqTable {
     pub(super) mhz: [f32; MAX_PSTATES],
     pub(super) len: u8,
@@ -16,9 +97,8 @@ impl FreqTable {
         }
     }
 
-    pub(super) fn load(pmgr: Option<&IoService>, key: &CStr, skip_zero: bool) -> Self {
+    pub(super) fn load(pmgr: &IoService, key: &CStr, skip_zero: bool) -> Self {
         let mut out = Self::empty();
-        let Some(pmgr) = pmgr else { return out };
         let Some(key_obj) = CfObject::string(key) else {
             return out;
         };
@@ -43,8 +123,8 @@ impl FreqTable {
             }
             let mut len = 0usize;
             for i in 0..count {
-                let hz = u32::from_le(bytes.add(i * 8).cast::<u32>().read_unaligned());
-                let mhz = (hz as f64 / 1e6) as f32;
+                let raw = u32::from_le(bytes.add(i * 8).cast::<u32>().read_unaligned());
+                let mhz = clock_mhz(raw, skip_zero);
                 if mhz < 1.0 {
                     if skip_zero {
                         continue;
@@ -61,6 +141,41 @@ impl FreqTable {
         }
         out
     }
+}
+
+fn clock_mhz(raw: u32, gpu: bool) -> f32 {
+    // CPU properties may store kHz (M4 and newer) or Hz. GPU properties use Hz.
+    if !gpu && raw < 10_000_000 {
+        raw as f32 / 1_000.0
+    } else {
+        (f64::from(raw) / 1_000_000.0) as f32
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn finds_m5_max_frequency_table_indices_by_tier() {
+    let keys = CpuFrequencyKeys::parse(
+        &[22, 0, 0, 0, 0, 0, 0, 0, 23, 1, 0, 0, 0, 0, 0, 0, 5, 2, 0, 0, 0, 0, 0, 0],
+        true,
+    );
+    assert_eq!(keys.0, [None, Some(22), Some(5)]);
+
+    let keys = CpuFrequencyKeys::parse(
+        &[5, 2, 0, 0, 2, 1, 0, 0, 23, 1, 1, 0, 2, 1, 0, 0, 22, 1, 0, 0, 2, 1, 0, 0],
+        true,
+    );
+    assert_eq!(keys.0, [None, Some(22), Some(5)]);
+}
+
+#[cfg(test)]
+#[test]
+fn converts_cpu_hz_and_khz_to_mhz() {
+    assert_eq!(clock_mhz(600_000_000, false), 600.0);
+    assert_eq!(clock_mhz(1_344_000, false), 1_344.0);
+    assert_eq!(clock_mhz(4_608_000, false), 4_608.0);
+    assert_eq!(clock_mhz(338_000_000, true), 338.0);
+    assert_eq!(clock_mhz(0, false), 0.0);
 }
 
 #[derive(Default)]

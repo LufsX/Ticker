@@ -45,6 +45,7 @@ CPU 使用率		CPU Usage
 CPU 频率	CPU 頻率	CPU Frequency
 能效核频率	節能核心頻率	E-Core Freq
 性能核频率	效能核心頻率	P-Core Freq
+超级核频率	超級核心頻率	S-Core Freq
 CPU 功耗		CPU Power
 GPU 使用率		GPU Usage
 GPU 功耗		GPU Power
@@ -900,8 +901,10 @@ Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker -
 继续	繼續	Resume
 处理器	處理器	Processors
 切换占用率与频率视图	切換佔用率與頻率檢視	Switch between usage and frequency
+超级核	超級核心	Super cores
 性能核	效能核心	Performance cores
 能效核	節能核心	Efficiency cores
+超级核占用	超級核心佔用	Super Cores
 性能核占用	效能核心佔用	Performance Cores
 能效核占用	節能核心佔用	Efficiency Cores
 统一内存	統一記憶體	Unified memory

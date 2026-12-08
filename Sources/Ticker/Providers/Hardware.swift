@@ -24,7 +24,7 @@ final class HardwareProvider {
     private var lastFastThermal = -Double.infinity, lastSlowThermal = -Double.infinity
     private var lastSlowReport = -Double.infinity, slowReportWarmup = 0
     private var lastStorage = -Double.infinity, lastPower = -Double.infinity
-    private static let emptyReport = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
+    private static let emptyReport = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
     private var reportValues = emptyReport
     private static let emptySensors = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
     private var sensors = emptySensors
@@ -69,13 +69,13 @@ final class HardwareProvider {
         if reportMask != 0 {
             var r = Self.emptyReport
             withUnsafeMutablePointer(to: &r) {
-                $0.withMemoryRebound(to: Double.self, capacity: 7) { ticker_report_read_masked(report, reportMask, $0) }
+                $0.withMemoryRebound(to: Double.self, capacity: 8) { ticker_report_read_extended(report, reportMask, $0) }
             }
             if (reportMask & Self.reportFlagEnergy) != 0 {
                 reportValues.0 = r.0; reportValues.1 = r.1; reportValues.2 = r.2
             }
             if (reportMask & Self.reportFlagFreq) != 0 {
-                reportValues.3 = r.3; reportValues.4 = r.4; reportValues.6 = r.6
+                reportValues.3 = r.3; reportValues.4 = r.4; reportValues.6 = r.6; reportValues.7 = r.7
             }
             if (reportMask & Self.reportFlagGpuUsage) != 0 {
                 reportValues.5 = r.5
@@ -93,8 +93,11 @@ final class HardwareProvider {
         if r.4.isFinite { values["cpu.freq.p"] = r.4 }
         if r.5.isFinite { values["gpu.usage"] = r.5 }
         if r.6.isFinite { values["gpu.freq"] = r.6 }
-        // The short menu metric selects the performance cluster, falling back to efficiency.
-        if r.4.isFinite { values["cpu.freq"] = r.4 } else if r.3.isFinite { values["cpu.freq"] = r.3 }
+        if r.7.isFinite { values["cpu.freq.s"] = r.7 }
+        // The short menu metric selects the highest available cluster (Super -> Performance -> Efficiency).
+        if r.7.isFinite { values["cpu.freq"] = r.7 }
+        else if r.4.isFinite { values["cpu.freq"] = r.4 }
+        else if r.3.isFinite { values["cpu.freq"] = r.3 }
         if r.0.isFinite, r.1.isFinite { values["power.total"] = (r.0 + r.1 + (r.2.isFinite ? r.2 : 0)) / 1000 }
 
         let fastThermalDue = thermalFastMask != 0 && (now - lastFastThermal >= 2.0 * max(1, cadence) - 0.1)

@@ -556,13 +556,12 @@ private struct DashboardMainColumns: View {
         let recent = snap?.recent ?? [:]
 
         let cpuTotal = vals["cpu.usage"] ?? 0
-        let hasClusters = vals["cpu.usage.p"] != nil && vals["cpu.usage.e"] != nil
-        let perfUsage = vals["cpu.usage.p"] ?? cpuTotal
-        let effUsage = vals["cpu.usage.e"] ?? cpuTotal
+        let clusters = DashboardModel.clusterKinds
+        let hasSuper = clusters.contains(3)
+        let hasPerf = clusters.contains(2)
+        let hasEff = clusters.contains(1)
         let gpuUsage = vals["gpu.usage"] ?? 0
 
-        let pFreqMHz = vals["cpu.freq.p"]
-        let eFreqMHz = vals["cpu.freq.e"]
         let gFreqMHz = vals["gpu.freq"]
         let showFreq = processorMode == .frequency
 
@@ -589,42 +588,63 @@ private struct DashboardMainColumns: View {
                 }
                 .padding(.bottom, 6)
 
-                if hasClusters {
-                    ProcessorClusterRow(
-                        title: L("性能核"),
-                        percent: perfUsage,
-                        freqMHz: pFreqMHz,
-                        showFrequency: showFreq,
-                        freqMinCeiling: 2000,
-                        corePercents: telemetry.perfCoreKeys.map { vals[$0] ?? 0 },
-                        points: recent[showFreq ? "cpu.freq.p" : "cpu.usage.p"] ?? [],
-                        accent: DashboardPalette.perfBlue(scheme),
-                        onHoverChange: { hoverState.set(.perfCores, hovering: $0) },
-                        onTap: { onInspectMetric(showFreq ? "cpu.freq.p" : "cpu.usage.p") }
-                    )
-
-                    Divider().opacity(0.32)
-
-                    ProcessorClusterRow(
-                        title: L("能效核"),
-                        percent: effUsage,
-                        freqMHz: eFreqMHz,
-                        showFrequency: showFreq,
-                        freqMinCeiling: 1500,
-                        corePercents: telemetry.effCoreKeys.map { vals[$0] ?? 0 },
-                        points: recent[showFreq ? "cpu.freq.e" : "cpu.usage.e"] ?? [],
-                        accent: DashboardPalette.effMint(scheme),
-                        onHoverChange: { hoverState.set(.effCores, hovering: $0) },
-                        onTap: { onInspectMetric(showFreq ? "cpu.freq.e" : "cpu.usage.e") }
-                    )
+                if CPUProvider.hasClusterUsage(in: vals) {
+                    if hasSuper {
+                        ProcessorClusterRow(
+                            title: L("超级核"),
+                            percent: vals["cpu.usage.s"],
+                            freqMHz: vals["cpu.freq.s"],
+                            showFrequency: showFreq,
+                            freqMinCeiling: 2400,
+                            coreKeys: telemetry.superCoreKeys,
+                            values: vals,
+                            points: recent[showFreq ? "cpu.freq.s" : "cpu.usage.s"] ?? [],
+                            accent: DashboardPalette.superCoral(scheme),
+                            onHoverChange: { hoverState.set(.superCores, hovering: $0) },
+                            onTap: { onInspectMetric(showFreq ? "cpu.freq.s" : "cpu.usage.s") }
+                        )
+                        if hasPerf || hasEff { Divider().opacity(0.32) }
+                    }
+                    if hasPerf {
+                        ProcessorClusterRow(
+                            title: L("性能核"),
+                            percent: vals["cpu.usage.p"],
+                            freqMHz: vals["cpu.freq.p"],
+                            showFrequency: showFreq,
+                            freqMinCeiling: 2000,
+                            coreKeys: telemetry.perfCoreKeys,
+                            values: vals,
+                            points: recent[showFreq ? "cpu.freq.p" : "cpu.usage.p"] ?? [],
+                            accent: DashboardPalette.perfBlue(scheme),
+                            onHoverChange: { hoverState.set(.perfCores, hovering: $0) },
+                            onTap: { onInspectMetric(showFreq ? "cpu.freq.p" : "cpu.usage.p") }
+                        )
+                        if hasEff { Divider().opacity(0.32) }
+                    }
+                    if hasEff {
+                        ProcessorClusterRow(
+                            title: L("能效核"),
+                            percent: vals["cpu.usage.e"],
+                            freqMHz: vals["cpu.freq.e"],
+                            showFrequency: showFreq,
+                            freqMinCeiling: 1500,
+                            coreKeys: telemetry.effCoreKeys,
+                            values: vals,
+                            points: recent[showFreq ? "cpu.freq.e" : "cpu.usage.e"] ?? [],
+                            accent: DashboardPalette.effMint(scheme),
+                            onHoverChange: { hoverState.set(.effCores, hovering: $0) },
+                            onTap: { onInspectMetric(showFreq ? "cpu.freq.e" : "cpu.usage.e") }
+                        )
+                    }
                 } else {
                     ProcessorClusterRow(
                         title: "CPU",
                         percent: cpuTotal,
-                        freqMHz: vals["cpu.freq"] ?? pFreqMHz ?? eFreqMHz,
+                        freqMHz: vals["cpu.freq"],
                         showFrequency: showFreq,
                         freqMinCeiling: 2000,
-                        corePercents: telemetry.coreKeys.map { vals[$0] ?? 0 },
+                        coreKeys: telemetry.coreKeys,
+                        values: vals,
                         points: recent[showFreq ? "cpu.freq" : "cpu.usage"] ?? [],
                         accent: DashboardPalette.perfBlue(scheme),
                         onHoverChange: { hoverState.set(.cpu, hovering: $0) },
@@ -640,7 +660,8 @@ private struct DashboardMainColumns: View {
                     freqMHz: gFreqMHz,
                     showFrequency: showFreq,
                     freqMinCeiling: 1000,
-                    corePercents: [],
+                    coreKeys: [],
+                    values: vals,
                     points: recent[showFreq ? "gpu.freq" : "gpu.usage"] ?? [],
                     accent: DashboardPalette.gpuLavender(scheme),
                     onHoverChange: { hoverState.set(.gpu, hovering: $0) },
