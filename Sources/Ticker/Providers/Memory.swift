@@ -13,6 +13,11 @@ struct MemoryProvider {
     private static let swapMIB = resolveMIB("vm.swapusage")
     private static let pressureMIB = resolveMIB("kern.memorystatus_vm_pressure_level")
 
+    private var lastSwapCheck = -Double.infinity
+    private var cachedSwap: (used: Double, total: Double)?
+    private var lastPressureCheck = -Double.infinity
+    private var cachedPressure: Double?
+
     private static func resolveMIB(_ name: String) -> MIB? {
         var mib = MIB()
         var count = 4
@@ -40,7 +45,13 @@ struct MemoryProvider {
         }
     }
 
-    func sample(into values: inout [String: Double]) {
+    mutating func sample(
+        into values: inout [String: Double],
+        at now: Double = 0,
+        cadence: Double = 1,
+        fastSwap: Bool = true,
+        fastPressure: Bool = true
+    ) {
         var vm = vm_statistics64_data_t()
         var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: vm) / MemoryLayout<integer_t>.size)
         let result = withUnsafeMutablePointer(to: &vm) { pointer in
@@ -64,14 +75,27 @@ struct MemoryProvider {
             }
             values["mem.physicalUsed"] = (Double(vm.active_count) + Double(vm.inactive_count) + Double(vm.wire_count) + Double(vm.compressor_page_count)) * page
         }
-        var swap = xsw_usage()
-        if Self.readSysctl(Self.swapMIB, fallback: "vm.swapusage", into: &swap) {
-            values["swap.used"] = Double(swap.xsu_used)
-            values["swap.total"] = Double(swap.xsu_total)
+        let slowInterval = 10.0 * max(1, cadence)
+        if fastSwap || cachedSwap == nil || now - lastSwapCheck >= slowInterval - 0.1 {
+            var swap = xsw_usage()
+            if Self.readSysctl(Self.swapMIB, fallback: "vm.swapusage", into: &swap) {
+                cachedSwap = (Double(swap.xsu_used), Double(swap.xsu_total))
+                lastSwapCheck = now
+            }
         }
-        var pressure: Int32 = 0
-        if Self.readSysctl(Self.pressureMIB, fallback: "kern.memorystatus_vm_pressure_level", into: &pressure) {
-            values["mem.pressure"] = Double(pressure)
+        if let swap = cachedSwap {
+            values["swap.used"] = swap.used
+            values["swap.total"] = swap.total
+        }
+        if fastPressure || cachedPressure == nil || now - lastPressureCheck >= slowInterval - 0.1 {
+            var pressure: Int32 = 0
+            if Self.readSysctl(Self.pressureMIB, fallback: "kern.memorystatus_vm_pressure_level", into: &pressure) {
+                cachedPressure = Double(pressure)
+                lastPressureCheck = now
+            }
+        }
+        if let pressure = cachedPressure {
+            values["mem.pressure"] = pressure
         }
     }
 }

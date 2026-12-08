@@ -12,38 +12,33 @@ struct NetworkProvider {
         let lo: UInt64
         let hi: UInt64
 
-        init?(_ cStr: UnsafePointer<CChar>) {
-            // Exclude lo*, utun*, awdl*, bridge*, llw* without allocating heap Strings.
-            let p = UnsafeRawPointer(cStr).assumingMemoryBound(to: UInt8.self)
-            let b0 = p[0]
-            guard b0 != 0 else { return nil }
-            let b1 = p[1]
+        init?(_ ptr: UnsafePointer<UInt8>, count: Int) {
+            guard count > 0 else { return nil }
+            let b0 = ptr[0]
             if b0 == 0x6c { // 'l'
-                if b1 == 0x6f { return nil } // "lo"
-                if b1 == 0x6c && p[2] == 0x77 { return nil } // "llw"
-            } else if b0 == 0x75 && b1 == 0x74 && p[2] == 0x75 && p[3] == 0x6e {
+                if count >= 2 && ptr[1] == 0x6f { return nil } // "lo"
+                if count >= 3 && ptr[1] == 0x6c && ptr[2] == 0x77 { return nil } // "llw"
+            } else if count >= 4 && b0 == 0x75 && ptr[1] == 0x74 && ptr[2] == 0x75 && ptr[3] == 0x6e {
                 return nil // "utun"
-            } else if b0 == 0x61 && b1 == 0x77 && p[2] == 0x64 && p[3] == 0x6c {
+            } else if count >= 4 && b0 == 0x61 && ptr[1] == 0x77 && ptr[2] == 0x64 && ptr[3] == 0x6c {
                 return nil // "awdl"
-            } else if b0 == 0x62 && b1 == 0x72 && p[2] == 0x69 && p[3] == 0x64 && p[4] == 0x67 && p[5] == 0x65 {
+            } else if count >= 6 && b0 == 0x62 && ptr[1] == 0x72 && ptr[2] == 0x69 && ptr[3] == 0x64 && ptr[4] == 0x67 && ptr[5] == 0x65 {
                 return nil // "bridge"
             }
             var raw: (UInt64, UInt64) = (0, 0)
+            let n = min(16, count)
             withUnsafeMutableBytes(of: &raw) { dst in
-                for i in 0..<16 {
-                    let ch = p[i]
-                    dst[i] = ch
-                    if ch == 0 { break }
-                }
+                for i in 0..<n { dst[i] = ptr[i] }
             }
             self.lo = raw.0
             self.hi = raw.1
         }
     }
 
-    private struct Counters { let received: UInt32, sent: UInt32 }
+    private struct Counters { let received: UInt64, sent: UInt64 }
     private var previous: [InterfaceKey: Counters] = [:]
     private var current: [InterfaceKey: Counters] = [:]
+    private var routeBuffer: ContiguousArray<UInt8> = []
     private var lastTime: Double?
     private var sessionReceived: UInt64 = 0
     private var sessionSent: UInt64 = 0
@@ -54,24 +49,61 @@ struct NetworkProvider {
     }
 
     mutating func sample(into values: inout [String: Double], at now: Double) {
-        var head: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&head) == 0 else { return }
-        defer { freeifaddrs(head) }
+        var mib: (Int32, Int32, Int32, Int32, Int32, Int32) = (CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0)
+        if routeBuffer.isEmpty { routeBuffer = ContiguousArray(repeating: 0, count: 16384) }
+        var len = routeBuffer.count
+        let rc: Int32 = withUnsafeMutablePointer(to: &mib) { mibPtr in
+            mibPtr.withMemoryRebound(to: Int32.self, capacity: 6) { mibArr in
+                var status = routeBuffer.withUnsafeMutableBytes { buf in
+                    sysctl(mibArr, 6, buf.baseAddress, &len, nil, 0)
+                }
+                if status != 0 && errno == ENOMEM {
+                    var needed = 0
+                    if sysctl(mibArr, 6, nil, &needed, nil, 0) == 0 && needed > 0 {
+                        routeBuffer = ContiguousArray(repeating: 0, count: needed + 2048)
+                        len = routeBuffer.count
+                        status = routeBuffer.withUnsafeMutableBytes { buf in
+                            sysctl(mibArr, 6, buf.baseAddress, &len, nil, 0)
+                        }
+                    }
+                }
+                return status
+            }
+        }
+        guard rc == 0, len > 0 else { return }
         current.removeAll(keepingCapacity: true)
         var received: UInt64 = 0, sent: UInt64 = 0
-        var cursor = head
-        while let pointer = cursor {
-            let entry = pointer.pointee
-            cursor = entry.ifa_next
-            guard entry.ifa_addr?.pointee.sa_family == UInt8(AF_LINK), entry.ifa_flags & UInt32(IFF_UP) != 0,
-                  let raw = entry.ifa_data, let cName = entry.ifa_name,
-                  let key = InterfaceKey(cName) else { continue }
-            let data = raw.assumingMemoryBound(to: if_data.self).pointee
-            let counters = Counters(received: data.ifi_ibytes, sent: data.ifi_obytes)
-            current[key] = counters
-            if let old = previous[key] {
-                received += UInt64(counters.received &- old.received)
-                sent += UInt64(counters.sent &- old.sent)
+        let msgStride = MemoryLayout<if_msghdr2>.stride
+        let dlNameOffset = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data) ?? 8
+        routeBuffer.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset + MemoryLayout<if_msghdr>.size <= len {
+                let hdr = base.advanced(by: offset).assumingMemoryBound(to: if_msghdr.self).pointee
+                let msglen = Int(hdr.ifm_msglen)
+                guard msglen > 0, offset + msglen <= len else { break }
+                if Int32(hdr.ifm_type) == RTM_IFINFO2, offset + msgStride + dlNameOffset <= len {
+                    let msg2 = base.advanced(by: offset).assumingMemoryBound(to: if_msghdr2.self).pointee
+                    if (msg2.ifm_flags & IFF_UP) != 0 {
+                        let sdlPtr = base.advanced(by: offset + msgStride)
+                        let sdl = sdlPtr.assumingMemoryBound(to: sockaddr_dl.self).pointee
+                        let nlen = Int(sdl.sdl_nlen)
+                        if sdl.sdl_family == UInt8(AF_LINK), nlen > 0,
+                           offset + msgStride + dlNameOffset + nlen <= len {
+                            let namePtr = sdlPtr.advanced(by: dlNameOffset).assumingMemoryBound(to: UInt8.self)
+                            if let key = InterfaceKey(namePtr, count: nlen) {
+                                let counters = Counters(received: msg2.ifm_data.ifi_ibytes, sent: msg2.ifm_data.ifi_obytes)
+                                current[key] = counters
+                                if let old = previous[key],
+                                   counters.received >= old.received, counters.sent >= old.sent {
+                                    received &+= counters.received - old.received
+                                    sent &+= counters.sent - old.sent
+                                }
+                            }
+                        }
+                    }
+                }
+                offset += msglen
             }
         }
         swap(&previous, &current)
