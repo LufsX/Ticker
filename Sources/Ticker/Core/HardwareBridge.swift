@@ -20,6 +20,9 @@ func ticker_report_create() -> UnsafeMutableRawPointer?
 @_extern(c, "ticker_report_read")
 func ticker_report_read(_ handle: UnsafeMutableRawPointer?, _ out: UnsafeMutablePointer<Double>)
 
+@_extern(c, "ticker_report_read_masked")
+func ticker_report_read_masked(_ handle: UnsafeMutableRawPointer?, _ flags: UInt32, _ out: UnsafeMutablePointer<Double>)
+
 @_extern(c, "ticker_report_reset")
 func ticker_report_reset(_ handle: UnsafeMutableRawPointer?)
 
@@ -31,6 +34,9 @@ func ticker_thermal_create() -> UnsafeMutableRawPointer?
 
 @_extern(c, "ticker_thermal_read")
 func ticker_thermal_read(_ handle: UnsafeMutableRawPointer?, _ out: UnsafeMutablePointer<Double>) -> Int32
+
+@_extern(c, "ticker_thermal_read_masked")
+func ticker_thermal_read_masked(_ handle: UnsafeMutableRawPointer?, _ mask: UInt32, _ out: UnsafeMutablePointer<Double>) -> Int32
 
 @_extern(c, "ticker_power_read")
 func ticker_power_read(_ handle: UnsafeMutableRawPointer?, _ flags: UInt32, _ out: UnsafeMutablePointer<Double>) -> Int32

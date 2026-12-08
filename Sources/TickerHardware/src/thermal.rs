@@ -167,7 +167,9 @@ impl Sensors {
         let client = TemperatureClient::open()?;
         let mut sensors = RawBuf::new();
         client.visit(|service, name| {
+            // Skip disconnected/invalid sensors upfront so periodic polls never waste Mach IPC.
             if let Some(group) = sensor_group(name)
+                && client.temperature(service).is_some()
                 && let Some(service) = unsafe { CfObject::retain(service) }
                 && !sensors.push(Sensor { service, group })
             {
@@ -178,18 +180,23 @@ impl Sensors {
         Some(Self { sensors, client })
     }
 
-    fn temperatures(&self, out: &mut [f64; 8]) {
+    fn temperatures(&self, mask: u32, out: &mut [f64; 8]) {
         let mut sums = [0.0; 4];
         let mut counts = [0u32; 4];
         for sensor in self.sensors.as_slice() {
+            let idx = sensor.group as usize;
+            if (mask & (1u32 << idx)) == 0 {
+                continue;
+            }
             if let Some(value) = self.client.temperature(sensor.service.as_ref()) {
-                let idx = sensor.group as usize;
                 sums[idx] += value;
                 counts[idx] += 1;
             }
         }
         for i in 0..4 {
-            out[i] = sums[i] / f64::from(counts[i]);
+            if (mask & (1u32 << i)) != 0 {
+                out[i] = sums[i] / f64::from(counts[i]);
+            }
         }
     }
 }
@@ -446,30 +453,50 @@ pub extern "C" fn ticker_thermal_create() -> *mut TickerThermal {
     })
 }
 
+const THERMAL_MASK_FAN: u32 = 1 << 4;
+const THERMAL_MASK_ALL: u32 = 0x1F;
+
 /// Writes `[cpu_c, gpu_c, soc_c, ane_c, fan_rpm, fan_min, fan_max, fan_target]` to `out[0..8]`
+/// for the groups enabled in `mask` (`bit 0..3` = cpu/gpu/soc/ane, `bit 4` = fans; `0` = all)
 /// and returns `fan_count` (`0` when fan telemetry is unavailable).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ticker_thermal_read(handle: *mut TickerThermal, out: *mut f64) -> c_int {
+pub unsafe extern "C" fn ticker_thermal_read_masked(
+    handle: *mut TickerThermal,
+    mask: u32,
+    out: *mut f64,
+) -> c_int {
+    let effective = if mask == 0 { THERMAL_MASK_ALL } else { mask };
     let mut values = [f64::NAN; 8];
     let mut fan_count = 0;
     if let Some(handle) = unsafe { handle.as_ref() } {
-        if let Some(sensors) = &handle.sensors {
-            sensors.temperatures(&mut values);
+        if (effective & 0x0F) != 0
+            && let Some(sensors) = &handle.sensors
+        {
+            sensors.temperatures(effective, &mut values);
         }
         if let (Some(smc), Some(fans)) = (&handle.smc, &handle.fans) {
             fan_count = fans.count;
-            let actual = smc.read_key(fans.actual);
-            values[4] = if actual.is_finite() && actual >= 0.0 { actual } else { f64::NAN };
-            values[5] = fans.min_rpm;
-            values[6] = fans.max_rpm;
-            let target = smc.read_key(fans.target);
-            values[7] = if target.is_finite() && target >= 0.0 { target } else { f64::NAN };
+            if (effective & THERMAL_MASK_FAN) != 0 {
+                let actual = smc.read_key(fans.actual);
+                values[4] = if actual.is_finite() && actual >= 0.0 { actual } else { f64::NAN };
+                values[5] = fans.min_rpm;
+                values[6] = fans.max_rpm;
+                let target = smc.read_key(fans.target);
+                values[7] = if target.is_finite() && target >= 0.0 { target } else { f64::NAN };
+            }
         }
     }
     if !out.is_null() {
         unsafe { slice::from_raw_parts_mut(out, 8).copy_from_slice(&values) };
     }
     fan_count
+}
+
+/// Writes `[cpu_c, gpu_c, soc_c, ane_c, fan_rpm, fan_min, fan_max, fan_target]` to `out[0..8]`
+/// and returns `fan_count` (`0` when fan telemetry is unavailable).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_thermal_read(handle: *mut TickerThermal, out: *mut f64) -> c_int {
+    unsafe { ticker_thermal_read_masked(handle, THERMAL_MASK_ALL, out) }
 }
 
 /// Writes real-time AppleSMC power/battery telemetry

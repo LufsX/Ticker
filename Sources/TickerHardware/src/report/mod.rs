@@ -7,15 +7,68 @@ use crate::darwin::*;
 use core::ptr::{null, null_mut};
 use core::slice;
 
-struct Report {
+const REPORT_FLAG_GPU_USAGE: u32 = 1 << 0;
+const REPORT_FLAG_ENERGY: u32 = 1 << 1;
+const REPORT_FLAG_FREQ: u32 = 1 << 2;
+const REPORT_FLAG_ALL: u32 = REPORT_FLAG_GPU_USAGE | REPORT_FLAG_ENERGY | REPORT_FLAG_FREQ;
+
+struct ChannelSub {
     previous: Option<(CfObject, u64)>,
     subscription: CfObject,
     channels: CfObject,
+    slots: RawBuf<Slot>,
+}
+
+impl ChannelSub {
+    #[inline]
+    fn find_slot_index(&self, index: usize, drv: u64, cid: u64) -> Option<usize> {
+        let slice = self.slots.as_slice();
+        if let Some(s) = slice.get(index)
+            && s.driver_id == drv
+            && s.channel_id == cid
+        {
+            return Some(index);
+        }
+        slice
+            .iter()
+            .position(|s| s.driver_id == drv && s.channel_id == cid)
+    }
+
+    fn take_delta(
+        &mut self,
+        api: &RuntimeApi,
+        now: u64,
+    ) -> Option<(CfObject, f64)> {
+        let current = unsafe {
+            CfObject::from_owned((api.sample)(
+                self.subscription.as_ref(),
+                self.channels.as_ref(),
+                null_mut(),
+            ))
+        };
+        let previous = core::mem::replace(&mut self.previous, current.map(|s| (s, now)));
+        let (Some((previous, timestamp)), Some((current, _))) = (previous, self.previous.as_ref())
+        else {
+            return None;
+        };
+        if now <= timestamp {
+            return None;
+        }
+        let inv_seconds = 1e9 / (now - timestamp) as f64;
+        let delta = unsafe {
+            CfObject::from_owned((api.delta)(previous.as_ref(), current.as_ref(), null_mut()))
+        }?;
+        Some((delta, inv_seconds))
+    }
+}
+
+struct Report {
+    energy: Option<ChannelSub>,
+    frequency: Option<ChannelSub>,
     pmp: Option<PmpSubscription>,
     channels_key: CfObject,
     idle_key: CfObject,
     off_key: CfObject,
-    slots: RawBuf<Slot>,
     e_table: FreqTable,
     p_table: FreqTable,
     gpu_table: FreqTable,
@@ -37,11 +90,11 @@ impl Report {
         let driver_id = symbol!(library, c"IOReportChannelGetDriverID", ChannelU64)?;
         let channel_id = symbol!(library, c"IOReportChannelGetChannelID", ChannelU64)?;
         let unit_fn = symbol!(library, c"IOReportChannelGetUnitLabel", ChannelString);
-        let energy = unit_fn.is_some().then(|| {
+        let energy_api = unit_fn.is_some().then(|| {
             symbol!(library, c"IOReportSimpleGetIntegerValue", Integer)
                 .map(|integer| EnergyApi { integer })
         })?;
-        let frequency = (|| {
+        let freq_api = (|| {
             Some(FrequencyApi {
                 count: symbol!(library, c"IOReportStateGetCount", StateCount)?,
                 state: symbol!(library, c"IOReportStateGetNameForIndex", StateName)?,
@@ -51,10 +104,15 @@ impl Report {
 
         let result = (|| {
             let labels = InitLabels::new()?;
-            let (subscription, channels, slots, pmp) = unsafe {
+            let (energy_sub, freq_sub, pmp) = unsafe {
                 let catalog = CfObject::from_owned(copy_all(0, 0))?;
                 let raw_channels = channel_array(&catalog, &labels.channels)?;
-                let selected = CfObject::from_owned(CFArrayCreateMutable(
+                let sel_energy = CfObject::from_owned(CFArrayCreateMutable(
+                    null(),
+                    0,
+                    &kCFTypeArrayCallBacks,
+                ))?;
+                let sel_freq = CfObject::from_owned(CFArrayCreateMutable(
                     null(),
                     0,
                     &kCFTypeArrayCallBacks,
@@ -67,22 +125,27 @@ impl Report {
                         group_fn,
                         subgroup_fn,
                         name_fn,
-                        energy.is_some(),
-                        frequency.is_some(),
+                        energy_api.is_some(),
+                        freq_api.is_some(),
                         &labels,
                         ch,
                     ) {
                         SlotKind::Unknown => {}
                         SlotKind::PmpAne => pmp_channel = ch,
-                        kind => {
+                        kind @ (SlotKind::Cpu | SlotKind::Gpu | SlotKind::Ane) => {
                             if kind == SlotKind::Ane {
                                 has_native_ane = true;
                             }
-                            CFArrayAppendValue(selected.as_mut_ptr(), ch);
+                            CFArrayAppendValue(sel_energy.as_mut_ptr(), ch);
+                        }
+                        SlotKind::Efficiency | SlotKind::Performance | SlotKind::GpuFreq => {
+                            CFArrayAppendValue(sel_freq.as_mut_ptr(), ch);
                         }
                     }
                 }
-                if CFArrayGetCount(selected.as_ref()) == 0 {
+                if CFArrayGetCount(sel_energy.as_ref()) == 0
+                    && CFArrayGetCount(sel_freq.as_ref()) == 0
+                {
                     return None;
                 }
                 unsafe fn subscribe_subset(
@@ -115,38 +178,55 @@ impl Report {
                     }
                 }
 
-                let (sub, subbed) =
-                    subscribe_subset(&catalog, &labels.channels, &selected, subscribe_fn)?;
-                let subbed_arr = channel_array(&subbed, &labels.channels)?;
-                let subbed_len = CFArrayGetCount(subbed_arr) as usize;
-                let mut slots = RawBuf::new();
-                if !slots.reserve_total(subbed_len) {
+                let build_sub = |selected: &CfObject| -> Option<ChannelSub> {
+                    if CFArrayGetCount(selected.as_ref()) == 0 {
+                        return None;
+                    }
+                    let (sub, subbed) =
+                        subscribe_subset(&catalog, &labels.channels, selected, subscribe_fn)?;
+                    let subbed_arr = channel_array(&subbed, &labels.channels)?;
+                    let subbed_len = CFArrayGetCount(subbed_arr) as usize;
+                    let mut slots = RawBuf::new();
+                    if !slots.reserve_total(subbed_len) {
+                        return None;
+                    }
+                    for index in 0..subbed_len {
+                        let ch = CFArrayGetValueAtIndex(subbed_arr, index as CfIndex);
+                        let kind = classify(
+                            group_fn,
+                            subgroup_fn,
+                            name_fn,
+                            energy_api.is_some(),
+                            freq_api.is_some(),
+                            &labels,
+                            ch,
+                        );
+                        let scale = match kind {
+                            SlotKind::Cpu | SlotKind::Gpu | SlotKind::Ane | SlotKind::PmpAne => {
+                                unit_scale(unit_fn, &labels, ch)
+                            }
+                            _ => f64::NAN,
+                        };
+                        let _ = slots.push(Slot {
+                            driver_id: driver_id(ch),
+                            channel_id: channel_id(ch),
+                            scale,
+                            kind,
+                            verified: 0,
+                        });
+                    }
+                    Some(ChannelSub {
+                        previous: None,
+                        subscription: sub,
+                        channels: subbed,
+                        slots,
+                    })
+                };
+
+                let energy_sub = build_sub(&sel_energy);
+                let freq_sub = build_sub(&sel_freq);
+                if energy_sub.is_none() && freq_sub.is_none() {
                     return None;
-                }
-                for index in 0..subbed_len {
-                    let ch = CFArrayGetValueAtIndex(subbed_arr, index as CfIndex);
-                    let kind = classify(
-                        group_fn,
-                        subgroup_fn,
-                        name_fn,
-                        energy.is_some(),
-                        frequency.is_some(),
-                        &labels,
-                        ch,
-                    );
-                    let scale = match kind {
-                        SlotKind::Cpu | SlotKind::Gpu | SlotKind::Ane | SlotKind::PmpAne => {
-                            unit_scale(unit_fn, &labels, ch)
-                        }
-                        _ => f64::NAN,
-                    };
-                    let _ = slots.push(Slot {
-                        driver_id: driver_id(ch),
-                        channel_id: channel_id(ch),
-                        scale,
-                        kind,
-                        verified: 0,
-                    });
                 }
 
                 // Subscribe to PMP ANE separately only when Energy Model lacks native ANE energy.
@@ -178,7 +258,7 @@ impl Report {
                     None
                 };
 
-                (sub, subbed, slots, pmp)
+                (energy_sub, freq_sub, pmp)
             };
 
             let pmgr = IoService::name_matching(c"pmgr");
@@ -189,14 +269,12 @@ impl Report {
 
             let InitLabels { channels: channels_key, idle: idle_key, off: off_key, .. } = labels;
             Some(Self {
-                previous: None,
-                subscription,
-                channels,
+                energy: energy_sub,
+                frequency: freq_sub,
                 pmp,
                 channels_key,
                 idle_key,
                 off_key,
-                slots,
                 e_table,
                 p_table,
                 gpu_table,
@@ -205,8 +283,8 @@ impl Report {
                     delta,
                     driver_id,
                     channel_id,
-                    energy,
-                    frequency,
+                    energy: energy_api,
+                    frequency: freq_api,
                 },
                 _library: library,
             })
@@ -217,86 +295,65 @@ impl Report {
         result
     }
 
-    #[inline]
-    fn find_slot_index(&self, index: usize, drv: u64, cid: u64) -> Option<usize> {
-        let slice = self.slots.as_slice();
-        if let Some(s) = slice.get(index)
-            && s.driver_id == drv
-            && s.channel_id == cid
-        {
-            return Some(index);
-        }
-        slice
-            .iter()
-            .position(|s| s.driver_id == drv && s.channel_id == cid)
-    }
-
-    fn read(&mut self, out: &mut [f64; 7]) {
-        let current = unsafe {
-            CfObject::from_owned((self.api.sample)(
-                self.subscription.as_ref(),
-                self.channels.as_ref(),
-                null_mut(),
-            ))
-        };
+    fn read(&mut self, flags: u32, out: &mut [f64; 7]) {
         let now = unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) };
-        let pmp_ane = self
-            .pmp
-            .as_mut()
-            .map_or(f64::NAN, |pmp| pmp.read(&self.api, &self.channels_key, now));
-        let previous = core::mem::replace(&mut self.previous, current.map(|sample| (sample, now)));
-        let (Some((previous, timestamp)), Some((current, _))) = (previous, self.previous.as_ref())
-        else {
-            return;
-        };
-        if now <= timestamp {
-            return;
-        }
-        let inv_seconds = 1e9 / (now - timestamp) as f64;
-        let delta = unsafe {
-            CfObject::from_owned((self.api.delta)(
-                previous.as_ref(),
-                current.as_ref(),
-                null_mut(),
-            ))
-        };
-        let Some(channels) = delta
-            .as_ref()
-            .and_then(|value| channel_array(value, &self.channels_key))
-        else {
-            return;
-        };
-        let mut efficiency = Frequency::default();
-        let mut performance = Frequency::default();
-        let mut gpu_freq = Frequency::default();
-        let count = unsafe { CFArrayGetCount(channels) } as usize;
-        for index in 0..count {
-            let channel = unsafe { CFArrayGetValueAtIndex(channels, index as CfIndex) };
-            let drv = unsafe { (self.api.driver_id)(channel) };
-            let cid = unsafe { (self.api.channel_id)(channel) };
-            let Some(slot_idx) = self.find_slot_index(index, drv, cid) else {
-                continue;
-            };
-            let slot = self.slots.as_slice()[slot_idx];
-            match slot.kind {
-                SlotKind::Cpu | SlotKind::Gpu | SlotKind::Ane => {
-                    if let Some(api) = &self.api.energy {
-                        let raw = unsafe { (api.integer)(channel, 0) };
-                        let mw = if raw >= 0 {
-                            raw as f64 * slot.scale * inv_seconds
-                        } else {
-                            f64::NAN
-                        };
-                        match slot.kind {
-                            SlotKind::Cpu => out[0] = mw,
-                            SlotKind::Gpu => out[1] = mw,
-                            SlotKind::Ane => out[2] = mw,
-                            _ => {}
-                        }
+        if (flags & REPORT_FLAG_ENERGY) != 0 {
+            let pmp_ane = self
+                .pmp
+                .as_mut()
+                .map_or(f64::NAN, |pmp| pmp.read(&self.api, &self.channels_key, now));
+            if let Some(sub) = self.energy.as_mut()
+                && let Some((delta, inv_seconds)) = sub.take_delta(&self.api, now)
+                && let Some(channels) = channel_array(&delta, &self.channels_key)
+                && let Some(api) = &self.api.energy
+            {
+                let count = unsafe { CFArrayGetCount(channels) } as usize;
+                for index in 0..count {
+                    let channel = unsafe { CFArrayGetValueAtIndex(channels, index as CfIndex) };
+                    let drv = unsafe { (self.api.driver_id)(channel) };
+                    let cid = unsafe { (self.api.channel_id)(channel) };
+                    let Some(slot_idx) = sub.find_slot_index(index, drv, cid) else {
+                        continue;
+                    };
+                    let slot = sub.slots.as_slice()[slot_idx];
+                    let raw = unsafe { (api.integer)(channel, 0) };
+                    let mw = if raw >= 0 {
+                        raw as f64 * slot.scale * inv_seconds
+                    } else {
+                        f64::NAN
+                    };
+                    match slot.kind {
+                        SlotKind::Cpu => out[0] = mw,
+                        SlotKind::Gpu => out[1] = mw,
+                        SlotKind::Ane => out[2] = mw,
+                        _ => {}
                     }
                 }
-                SlotKind::Efficiency => {
-                    if let Some(api) = &self.api.frequency {
+            }
+            if pmp_ane.is_finite() {
+                out[2] = pmp_ane;
+            }
+        }
+        if (flags & REPORT_FLAG_FREQ) != 0
+            && let Some(sub) = self.frequency.as_mut()
+            && let Some((delta, _)) = sub.take_delta(&self.api, now)
+            && let Some(channels) = channel_array(&delta, &self.channels_key)
+            && let Some(api) = &self.api.frequency
+        {
+            let mut efficiency = Frequency::default();
+            let mut performance = Frequency::default();
+            let mut gpu_freq = Frequency::default();
+            let count = unsafe { CFArrayGetCount(channels) } as usize;
+            for index in 0..count {
+                let channel = unsafe { CFArrayGetValueAtIndex(channels, index as CfIndex) };
+                let drv = unsafe { (self.api.driver_id)(channel) };
+                let cid = unsafe { (self.api.channel_id)(channel) };
+                let Some(slot_idx) = sub.find_slot_index(index, drv, cid) else {
+                    continue;
+                };
+                let slot = sub.slots.as_slice()[slot_idx];
+                match slot.kind {
+                    SlotKind::Efficiency => {
                         let mut verified = slot.verified;
                         efficiency.add(
                             api,
@@ -306,11 +363,9 @@ impl Report {
                             channel,
                             &self.e_table,
                         );
-                        self.slots.as_mut_slice()[slot_idx].verified = verified;
+                        sub.slots.as_mut_slice()[slot_idx].verified = verified;
                     }
-                }
-                SlotKind::Performance => {
-                    if let Some(api) = &self.api.frequency {
+                    SlotKind::Performance => {
                         let mut verified = slot.verified;
                         performance.add(
                             api,
@@ -320,11 +375,9 @@ impl Report {
                             channel,
                             &self.p_table,
                         );
-                        self.slots.as_mut_slice()[slot_idx].verified = verified;
+                        sub.slots.as_mut_slice()[slot_idx].verified = verified;
                     }
-                }
-                SlotKind::GpuFreq => {
-                    if let Some(api) = &self.api.frequency {
+                    SlotKind::GpuFreq => {
                         let mut verified = slot.verified;
                         gpu_freq.add(
                             api,
@@ -334,18 +387,15 @@ impl Report {
                             channel,
                             &self.gpu_table,
                         );
-                        self.slots.as_mut_slice()[slot_idx].verified = verified;
+                        sub.slots.as_mut_slice()[slot_idx].verified = verified;
                     }
+                    _ => {}
                 }
-                SlotKind::PmpAne | SlotKind::Unknown => {}
             }
+            out[3] = efficiency.mhz();
+            out[4] = performance.mhz();
+            out[6] = gpu_freq.gpu_mhz();
         }
-        if pmp_ane.is_finite() {
-            out[2] = pmp_ane;
-        }
-        out[3] = efficiency.mhz();
-        out[4] = performance.mhz();
-        out[6] = gpu_freq.gpu_mhz();
     }
 }
 
@@ -362,28 +412,49 @@ pub extern "C" fn ticker_report_create() -> *mut TickerReport {
     })
 }
 
-/// Writes `[cpu_mw, gpu_mw, ane_mw, e_mhz, p_mhz, gpu_percent, gpu_mhz]` to `out[0..7]`.
+/// Writes `[cpu_mw, gpu_mw, ane_mw, e_mhz, p_mhz, gpu_percent, gpu_mhz]` to `out[0..7]`
+/// for the groups enabled in `flags` (`1` = GPU usage, `2` = energy/power, `4` = frequencies; `0` = all).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ticker_report_read(handle: *mut TickerReport, out: *mut f64) {
+pub unsafe extern "C" fn ticker_report_read_masked(
+    handle: *mut TickerReport,
+    flags: u32,
+    out: *mut f64,
+) {
     if out.is_null() {
         return;
     }
+    let effective = if flags == 0 { REPORT_FLAG_ALL } else { flags };
     let mut values = [f64::NAN; 7];
     if let Some(handle) = unsafe { handle.as_mut() } {
-        if let Some(gpu) = &handle.gpu {
+        if (effective & REPORT_FLAG_GPU_USAGE) != 0
+            && let Some(gpu) = &handle.gpu
+        {
             values[5] = gpu.usage();
         }
-        if let Some(report) = &mut handle.report {
-            report.read(&mut values);
+        if (effective & (REPORT_FLAG_ENERGY | REPORT_FLAG_FREQ)) != 0
+            && let Some(report) = &mut handle.report
+        {
+            report.read(effective, &mut values);
         }
     }
     unsafe { slice::from_raw_parts_mut(out, 7).copy_from_slice(&values) };
 }
 
+/// Writes `[cpu_mw, gpu_mw, ane_mw, e_mhz, p_mhz, gpu_percent, gpu_mhz]` to `out[0..7]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_report_read(handle: *mut TickerReport, out: *mut f64) {
+    unsafe { ticker_report_read_masked(handle, REPORT_FLAG_ALL, out) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ticker_report_reset(handle: *mut TickerReport) {
     if let Some(report) = unsafe { handle.as_mut() }.and_then(|value| value.report.as_mut()) {
-        report.previous = None;
+        if let Some(sub) = report.energy.as_mut() {
+            sub.previous = None;
+        }
+        if let Some(sub) = report.frequency.as_mut() {
+            sub.previous = None;
+        }
         if let Some(pmp) = report.pmp.as_mut() {
             pmp.reset();
         }

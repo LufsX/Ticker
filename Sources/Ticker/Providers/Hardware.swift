@@ -2,6 +2,18 @@ import Foundation
 
 /// Owns one IOReport subscription. All methods run on the sampling queue.
 final class HardwareProvider {
+    static let reportFlagGpuUsage: UInt32 = 1 << 0
+    static let reportFlagEnergy: UInt32 = 1 << 1
+    static let reportFlagFreq: UInt32 = 1 << 2
+    static let reportFlagAll: UInt32 = reportFlagGpuUsage | reportFlagEnergy | reportFlagFreq
+
+    static let thermalMaskCpu: UInt32 = 1 << 0
+    static let thermalMaskGpu: UInt32 = 1 << 1
+    static let thermalMaskSoc: UInt32 = 1 << 2
+    static let thermalMaskAne: UInt32 = 1 << 3
+    static let thermalMaskFan: UInt32 = 1 << 4
+    static let thermalMaskAll: UInt32 = 0x1F
+
     private static let powerFlagCore: UInt32 = 1 << 0
     private static let powerFlagInput: UInt32 = 1 << 1
     private static let powerFlagTemp: UInt32 = 1 << 2
@@ -9,7 +21,11 @@ final class HardwareProvider {
     private let report = ticker_report_create()
     private let thermal = ticker_thermal_create()
     private var storage = StoragePowerProvider()
-    private var lastThermal = -Double.infinity, lastStorage = -Double.infinity, lastPower = -Double.infinity
+    private var lastFastThermal = -Double.infinity, lastSlowThermal = -Double.infinity
+    private var lastSlowReport = -Double.infinity, slowReportWarmup = 0
+    private var lastStorage = -Double.infinity, lastPower = -Double.infinity
+    private static let emptyReport = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
+    private var reportValues = emptyReport
     private static let emptySensors = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
     private var sensors = emptySensors
     private var hasFans = false
@@ -24,7 +40,10 @@ final class HardwareProvider {
     }
     func reset() {
         ticker_report_reset(report)
-        lastThermal = -.infinity
+        lastFastThermal = -.infinity
+        lastSlowThermal = -.infinity
+        lastSlowReport = -.infinity
+        slowReportWarmup = 0
         lastStorage = -.infinity
         lastPower = -.infinity
         storage.resetDelta()
@@ -38,14 +57,35 @@ final class HardwareProvider {
         into values: inout [String: Double],
         at now: Double,
         cadence: Double = 1,
+        reportFastFlags: UInt32 = HardwareProvider.reportFlagAll,
+        thermalFastMask: UInt32 = HardwareProvider.thermalMaskAll,
         fastPower: Bool = true,
-        fastThermal: Bool = true,
+        fastStorage: Bool = true,
         fastBatteryTemp: Bool = false
     ) {
-        var r = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
-        withUnsafeMutablePointer(to: &r) {
-            $0.withMemoryRebound(to: Double.self, capacity: 7) { ticker_report_read(report, $0) }
+        let slowCadence = 10.0 * max(1, cadence)
+        let slowReportDue = slowReportWarmup < 2 || (now - lastSlowReport >= slowCadence - 0.1)
+        let reportMask = reportFastFlags | (slowReportDue ? Self.reportFlagAll : 0)
+        if reportMask != 0 {
+            var r = Self.emptyReport
+            withUnsafeMutablePointer(to: &r) {
+                $0.withMemoryRebound(to: Double.self, capacity: 7) { ticker_report_read_masked(report, reportMask, $0) }
+            }
+            if (reportMask & Self.reportFlagEnergy) != 0 {
+                reportValues.0 = r.0; reportValues.1 = r.1; reportValues.2 = r.2
+            }
+            if (reportMask & Self.reportFlagFreq) != 0 {
+                reportValues.3 = r.3; reportValues.4 = r.4; reportValues.6 = r.6
+            }
+            if (reportMask & Self.reportFlagGpuUsage) != 0 {
+                reportValues.5 = r.5
+            }
+            if slowReportDue {
+                lastSlowReport = now
+                if slowReportWarmup < 2 { slowReportWarmup += 1 }
+            }
         }
+        let r = reportValues
         if r.0.isFinite { values["cpu.power"] = r.0 }
         if r.1.isFinite { values["gpu.power"] = r.1 }
         if r.2.isFinite { values["ane.power"] = r.2 }
@@ -56,18 +96,30 @@ final class HardwareProvider {
         // The short menu metric selects the performance cluster, falling back to efficiency.
         if r.4.isFinite { values["cpu.freq"] = r.4 } else if r.3.isFinite { values["cpu.freq"] = r.3 }
         if r.0.isFinite, r.1.isFinite { values["power.total"] = (r.0 + r.1 + (r.2.isFinite ? r.2 : 0)) / 1000 }
-        let thermalInterval = (fastThermal ? 2.0 : 4.0) * max(1, cadence)
-        let thermalDue = now - lastThermal >= thermalInterval - 0.1
-        if thermalDue {
-            lastThermal = now
+
+        let fastThermalDue = thermalFastMask != 0 && (now - lastFastThermal >= 2.0 * max(1, cadence) - 0.1)
+        let slowThermalDue = now - lastSlowThermal >= slowCadence - 0.1
+        var thermalMask: UInt32 = 0
+        if fastThermalDue { thermalMask |= thermalFastMask }
+        if slowThermalDue { thermalMask |= Self.thermalMaskAll }
+        if thermalMask != 0 {
+            if fastThermalDue { lastFastThermal = now }
+            if slowThermalDue { lastSlowThermal = now }
             var t = Self.emptySensors
             let fanCount = withUnsafeMutablePointer(to: &t) {
-                $0.withMemoryRebound(to: Double.self, capacity: 8) { ticker_thermal_read(thermal, $0) }
+                $0.withMemoryRebound(to: Double.self, capacity: 8) { ticker_thermal_read_masked(thermal, thermalMask, $0) }
             }
-            sensors = t
+            if (thermalMask & Self.thermalMaskCpu) != 0 { sensors.0 = t.0 }
+            if (thermalMask & Self.thermalMaskGpu) != 0 { sensors.1 = t.1 }
+            if (thermalMask & Self.thermalMaskSoc) != 0 { sensors.2 = t.2 }
+            if (thermalMask & Self.thermalMaskAne) != 0 { sensors.3 = t.3 }
+            if (thermalMask & Self.thermalMaskFan) != 0 {
+                sensors.4 = t.4; sensors.5 = t.5; sensors.6 = t.6; sensors.7 = t.7
+            }
             hasFans = fanCount > 0
         }
-        let storageDue = now - lastStorage >= 5 * max(1, cadence) - 0.1
+        let storageInterval = (fastStorage ? 5.0 : 10.0) * max(1, cadence)
+        let storageDue = now - lastStorage >= storageInterval - 0.1
         if storageDue {
             lastStorage = now
             storage.sample(into: &disks, at: now, smcMask: smcMask)
@@ -86,9 +138,9 @@ final class HardwareProvider {
         // AppleSmartBattery's IORegistry telemetry updates only ~every 30s; overlay live
         // AppleSMC readings with a minimal key mask (3 keys on battery, +3 on AC, temp on demand/slow cadence).
         if storage.hasBattery {
-            let powerDue = fastPower || (now - lastPower >= 3 * max(1, cadence) - 0.1)
+            let powerDue = fastPower || (now - lastPower >= slowCadence - 0.1)
             let external = (disks["battery.state"] ?? 0) > 0
-            let tempDue = (fastBatteryTemp ? thermalDue : storageDue) || lastPower == -.infinity
+            let tempDue = (fastBatteryTemp ? (fastThermalDue || slowThermalDue) : storageDue) || lastPower == -.infinity
             var flags: UInt32 = 0
             if powerDue {
                 flags |= Self.powerFlagCore
