@@ -44,16 +44,18 @@ extension MenuBarRunner {
         var errorDescription: String? { message }
     }
 
-    static var runnersDirectory: URL {
-        ConfigFile.url.deletingLastPathComponent().appendingPathComponent("runners", isDirectory: true)
-    }
+    static let runnersDirectory: URL = ConfigFile.url.deletingLastPathComponent().appendingPathComponent("runners", isDirectory: true)
+    private static let runnersDirectoryPath: String = runnersDirectory.path
 
     static func resolveCustomURL(_ storedPath: String?) -> URL? {
         guard let raw = storedPath?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        if raw.hasPrefix("/") || raw.hasPrefix("~") {
+        if raw.hasPrefix("/") {
+            return URL(fileURLWithPath: raw)
+        }
+        if raw.hasPrefix("~") {
             return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath)
         }
-        return runnersDirectory.appendingPathComponent(raw)
+        return URL(fileURLWithPath: runnersDirectoryPath + "/" + raw)
     }
 
     struct CacheKey: Hashable {
@@ -68,6 +70,7 @@ extension MenuBarRunner {
     struct CacheEntry {
         let key: CacheKey
         let thumbnailOnly: Bool
+        var checkedAt: TimeInterval
         let asset: CustomAsset?
     }
 
@@ -214,15 +217,29 @@ extension MenuBarRunner {
     static func loadCustom(path: String?, animation: String? = nil, thumbnailOnly: Bool = false, maximumSpriteWidth: Int? = nil) -> CustomAsset? {
         guard let url = resolveCustomURL(path) else { return nil }
         let resolvedPath = url.path
-        var st = stat()
-        guard stat(resolvedPath, &st) == 0 else { return nil }
         let animKey = animation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let maxW = thumbnailOnly ? 0 : (maximumSpriteWidth ?? 0)
+        let now = ProcessInfo.processInfo.systemUptime
+        cacheLock.lock()
+        if let idx = cache.firstIndex(where: {
+            $0.key.path == resolvedPath && $0.key.animation == animKey && $0.key.maxWidth == maxW
+                && $0.thumbnailOnly == thumbnailOnly && now - $0.checkedAt < 2.0
+        }) {
+            let hit = cache.remove(at: idx)
+            cache.append(hit)
+            cacheLock.unlock()
+            return hit.asset
+        }
+        cacheLock.unlock()
+
+        var st = stat()
+        guard stat(resolvedPath, &st) == 0 else { return nil }
         let key = CacheKey(path: resolvedPath, animation: animKey, mtimeSec: st.st_mtimespec.tv_sec,
                            mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size, maxWidth: maxW)
         cacheLock.lock()
         if let idx = cache.firstIndex(where: { $0.key == key && $0.thumbnailOnly == thumbnailOnly }) {
-            let hit = cache.remove(at: idx)
+            var hit = cache.remove(at: idx)
+            hit.checkedAt = now
             cache.append(hit)
             cacheLock.unlock()
             return hit.asset
@@ -256,7 +273,7 @@ extension MenuBarRunner {
            let oldest = cache.firstIndex(where: { $0.thumbnailOnly == thumbnailOnly }) {
             cache.remove(at: oldest)
         }
-        cache.append(CacheEntry(key: key, thumbnailOnly: thumbnailOnly, asset: loaded))
+        cache.append(CacheEntry(key: key, thumbnailOnly: thumbnailOnly, checkedAt: now, asset: loaded))
         return loaded
     }
 
