@@ -59,21 +59,26 @@ struct DashboardView: View {
     @inline(never)
     private func topNavigationBar(scheme: ColorScheme) -> AnyView {
         let isDark = scheme == .dark
-        return AnyView(ZStack {
+        return AnyView(HStack(spacing: 0) {
+            ZStack(alignment: .leading) {
+                WindowDragArea()
+                Text("Ticker")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.leading, 80)
+                    .allowsHitTesting(false)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
             HStack(spacing: 4) {
                 ForEach(DashboardPage.allCases) { item in
                     topTabButton(item, isDark: isDark)
                 }
             }
+            .fixedSize()
 
-            HStack(spacing: 8) {
-                Text("Ticker")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .padding(.leading, 80)
-
-                Spacer(minLength: 16)
-
+            HStack(spacing: 0) {
+                WindowDragArea()
                 if model.page != .dashboard && model.isPinned {
                     Button {
                         withAnimation(PanelMotion.tactile(reduced: reduced)) { model.isPinned = false }
@@ -88,10 +93,11 @@ struct DashboardView: View {
                     .buttonStyle(TactilePressStyle(scale: 0.94))
                     .transition(PanelMotion.badge(reduced: reduced))
                     .help(L("取消窗口置顶"))
+                    .padding(.trailing, 14)
                 }
             }
             .animation(PanelMotion.tactile(reduced: reduced), value: model.page != .dashboard && model.isPinned)
-            .padding(.trailing, 14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(height: DashboardWindow.topBarHeight)
         .background(DashboardPalette.chromeTint(scheme)))
@@ -762,5 +768,31 @@ private struct DashboardBottomStripHost: View {
             hoverState: hoverState,
             onInspect: onInspectMetric
         )
+    }
+}
+
+private struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ nsView: DragView, context: Context) {}
+
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window, !window.styleMask.contains(.fullScreen) else { return }
+            if event.clickCount == 2 {
+                switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+                case "Minimize":
+                    window.performMiniaturize(nil)
+                case "None":
+                    break
+                default:
+                    window.performZoom(nil)
+                }
+                return
+            }
+            window.performDrag(with: event)
+        }
     }
 }

@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor private var panel: PanelController?
     @MainActor private var dashboard: DashboardWindowController?
     private var launchedAt: TimeInterval = 0
+    private var autoCheckTick = 0
     private var config = Config()
     private var configIssue: String?
     private var hotkeyIssue: String?
@@ -174,7 +175,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var powerSourceRunLoopSource: CFRunLoopSource?
     func applicationDidFinishLaunching(_ notification: Notification) {
         launchedAt = ProcessInfo.processInfo.systemUptime
-        AlertNotifications.installDelegate()
         installMainMenu()
         let item = StatusItem()
         statusItem = item
@@ -262,7 +262,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if dash.showing(.settings) { dash.updateLivePreview(values: values, trends: trends) }
             }
             self?.panel?.checkIdleAutoClose()
-            AppUpdater.shared.maybeAutoCheck()
+            if let self {
+                self.autoCheckTick &+= 1
+                if self.autoCheckTick == 15 || self.autoCheckTick % 60 == 0 {
+                    AppUpdater.shared.maybeAutoCheck()
+                }
+            }
         }
         sampler.onDashboardSample = { [weak self] snapshot, history in
             guard let dash = self?.dashboard else { return }

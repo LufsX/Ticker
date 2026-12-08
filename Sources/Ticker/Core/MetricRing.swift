@@ -87,10 +87,10 @@ struct MetricRing {
         return Int32(clamping: Int64(scaled.rounded()))
     }
 
-    mutating func append(_ point: MetricPoint, averagingSince cutoff: Double = -.infinity) {
+    mutating func append(_ point: MetricPoint, averagingSince cutoff: Double = -.infinity, precomputedBucket: Double? = nil) {
         guard capacity > 0 else { return }
         let last = next > 0 ? next - 1 : slots.count - 1
-        let bucket = floor(point.timestamp / seconds)
+        let bucket = precomputedBucket ?? floor(point.timestamp / seconds)
         let sameBucket = bucket == lastBucket && last >= 0
         let index = sameBucket ? last : next
         let effectiveSegment: Int

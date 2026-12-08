@@ -715,7 +715,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         win.titlebarAppearsTransparent = true
         win.isOpaque = false
         win.backgroundColor = .clear
-        win.isMovableByWindowBackground = true
+        win.isMovableByWindowBackground = false
         win.minSize = NSSize(width: 840, height: 560)
         win.isReleasedWhenClosed = false
         win.tabbingMode = .disallowed

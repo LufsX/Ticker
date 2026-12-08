@@ -4,7 +4,7 @@ import IOKit.ps
 /// Assemble each immutable frame in one dictionary, sized from the last sample.
 final class MetricProviders {
     private let hardware = HardwareProvider()
-    private let memory = MemoryProvider()
+    private var memory = MemoryProvider()
     private var cpu = CPUProvider()
     private var network = NetworkProvider()
     private var lastCount = 0
@@ -19,11 +19,31 @@ final class MetricProviders {
         hardware.invalidateStorage()
     }
 
-    func sample(at now: Double, cadence: Double = 1, fastPower: Bool = true, fastThermal: Bool = true, fastBatteryTemp: Bool = false) -> [String: Double] {
+    func sample(
+        at now: Double,
+        cadence: Double = 1,
+        reportFastFlags: UInt32 = HardwareProvider.reportFlagAll,
+        thermalFastMask: UInt32 = HardwareProvider.thermalMaskAll,
+        fastPower: Bool = true,
+        fastStorage: Bool = true,
+        fastBatteryTemp: Bool = false,
+        fastSwap: Bool = true,
+        fastPressure: Bool = true,
+        fastLoad: Bool = true
+    ) -> [String: Double] {
         var values = [String: Double](minimumCapacity: lastCount)
-        cpu.sample(into: &values, at: now)
-        memory.sample(into: &values)
-        hardware.sample(into: &values, at: now, cadence: cadence, fastPower: fastPower, fastThermal: fastThermal, fastBatteryTemp: fastBatteryTemp)
+        cpu.sample(into: &values, at: now, fastLoad: fastLoad)
+        memory.sample(into: &values, at: now, cadence: cadence, fastSwap: fastSwap, fastPressure: fastPressure)
+        hardware.sample(
+            into: &values,
+            at: now,
+            cadence: cadence,
+            reportFastFlags: reportFastFlags,
+            thermalFastMask: thermalFastMask,
+            fastPower: fastPower,
+            fastStorage: fastStorage,
+            fastBatteryTemp: fastBatteryTemp
+        )
         network.sample(into: &values, at: now)
         lastCount = values.count
         return values
@@ -119,9 +139,15 @@ final class Sampler {
     private var nextIdleCheck = -Double.infinity
     private var rules = Rules()
     private var trendKeys: [String] = []
+    private var configReportFastFlags: UInt32 = 0
+    private var configThermalFastMask: UInt32 = 0
     private var configNeedsFastPower = false
-    private var configNeedsFastThermal = false
+    private var configNeedsFastStorage = false
     private var configNeedsFastBatteryTemp = false
+    private var configNeedsFastSwap = false
+    private var configNeedsFastPressure = false
+    private var configNeedsFastLoad = false
+    private var lastMemoryRelief = -Double.infinity
     private var lastConfigCheck = -Double.infinity
     private var lastMenuUpdate = -Double.infinity
     private var lastMenuIdle: Bool?
@@ -218,6 +244,7 @@ final class Sampler {
                 self.lastProcessScan = -.infinity
                 self.processScanner.reset()
             }
+            self.evictColdHistoryIfIdle()
             if !self.effectivelyPaused {
                 if !wasScanningPorts && self.portsScanActive {
                     self.scanPorts(now: ProcessInfo.processInfo.systemUptime)
@@ -270,6 +297,7 @@ final class Sampler {
                 }
             }
             if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
+            self.evictColdHistoryIfIdle()
         }
     }
 
@@ -282,6 +310,7 @@ final class Sampler {
                 self.scanPorts(now: ProcessInfo.processInfo.systemUptime)
             }
             if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
+            self.evictColdHistoryIfIdle()
         }
     }
 
@@ -296,6 +325,7 @@ final class Sampler {
                 self.scanProcesses(now: now)
             }
             if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
+            self.evictColdHistoryIfIdle()
         }
     }
 
@@ -354,7 +384,7 @@ final class Sampler {
             _ = self.file.reload()
             self.publishConfig()
             if self.persistHistory {
-                self.store.loadFromDisk(monotonicNow: now)
+                self.store.deferDiskHistory()
                 self.lastHistorySave = now
             }
             self.syncPauseState()
@@ -442,6 +472,8 @@ final class Sampler {
         persistHistory = config.panel.persistHistory
         if persistHistory && !wasPersisting {
             lastHistorySave = -Double.infinity
+        } else if !persistHistory && wasPersisting {
+            store.ensureDiskHistoryLoaded(monotonicNow: monotonicNow())
         }
         let runner = config.menubar.runner
         runnerConfig = runner
@@ -456,20 +488,46 @@ final class Sampler {
         }
         runnerFrame %= max(1, runnerTiming.count)
         trendKeys = Self.extractMenuTrendKeys(from: config.menubar.items)
+        var reportFlags: UInt32 = 0
+        var thermalMask: UInt32 = 0
         var needsPower = false
-        var needsThermal = false
+        var needsStorage = false
         var needsBatteryTemp = false
+        var needsSwap = false
+        var needsPressure = false
+        var needsLoad = false
         let inspectKey: (String?) -> Void = { key in
             guard let key else { return }
+            if key == "gpu.usage" {
+                reportFlags |= HardwareProvider.reportFlagGpuUsage
+            } else if key == "power.total" || key == "cpu.power" || key == "gpu.power" || key == "ane.power" {
+                reportFlags |= HardwareProvider.reportFlagEnergy
+            } else if key.hasPrefix("cpu.freq") || key == "gpu.freq" {
+                reportFlags |= HardwareProvider.reportFlagFreq
+            }
             if key == "battery.watt" || key == "battery.systemLoad"
                 || key.hasPrefix("battery.input") {
                 needsPower = true
             }
             if key == "battery.temp" {
                 needsBatteryTemp = true
-            } else if key.hasPrefix("temp.") || key.hasPrefix("fan.") {
-                needsThermal = true
+            } else if key == "temp.cpu" {
+                thermalMask |= HardwareProvider.thermalMaskCpu
+            } else if key == "temp.gpu" {
+                thermalMask |= HardwareProvider.thermalMaskGpu
+            } else if key == "temp.soc" {
+                thermalMask |= HardwareProvider.thermalMaskSoc
+            } else if key == "temp.ane" {
+                thermalMask |= HardwareProvider.thermalMaskAne
+            } else if key.hasPrefix("fan.") {
+                thermalMask |= HardwareProvider.thermalMaskFan
             }
+            if key.hasPrefix("disk.") || (key.hasPrefix("battery.") && key != "battery.state") {
+                needsStorage = true
+            }
+            if key.hasPrefix("swap.") { needsSwap = true }
+            if key == "mem.pressure" { needsPressure = true }
+            if key.hasPrefix("cpu.load") { needsLoad = true }
         }
         for item in config.menubar.items { inspectKey(item.metric) }
         for alert in config.alerts { inspectKey(alert.metric) }
@@ -480,9 +538,14 @@ final class Sampler {
                 inspectKey(state.speedMetric)
             }
         }
+        configReportFastFlags = reportFlags
+        configThermalFastMask = thermalMask
         configNeedsFastPower = needsPower
-        configNeedsFastThermal = needsThermal
+        configNeedsFastStorage = needsStorage
         configNeedsFastBatteryTemp = needsBatteryTemp
+        configNeedsFastSwap = needsSwap
+        configNeedsFastPressure = needsPressure
+        configNeedsFastLoad = needsLoad
         store.configureHistory(windows: config.panel.curveWindow)
         DispatchQueue.main.async { self.onConfig?(config, issue) }
     }
@@ -510,10 +573,25 @@ final class Sampler {
             load: previewPlayback.load, onBattery: onBattery, idle: false
         )
     }
+    private var needsLiveColdHistory: Bool {
+        historyOpen || dashboard.history || (dashboard.overview && dashboard.curveWindow > 60)
+    }
+
+    private func evictColdHistoryIfIdle() {
+        guard persistHistory, !needsLiveColdHistory, store.isHistoryHydrated else { return }
+        if hasUnsavedHistory {
+            saveHistory(at: monotonicNow())
+        } else {
+            store.evictColdHistory()
+        }
+    }
+
+    private static let runnerCoalescingWindow = 0.03
+
     private func fire() {
         guard !effectivelyPaused else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
-        let sampleDue = uptime >= lastTick + interval - 0.005
+        let sampleDue = uptime >= lastTick + interval - (runnerActive ? Self.runnerCoalescingWindow : 0.005)
         if sampleDue {
             lastTick = uptime
             sample(uptime: uptime)
@@ -526,7 +604,8 @@ final class Sampler {
         if processesScanActive, uptime >= nextProcessScan - scanSlack {
             scanProcesses(now: uptime)
         }
-        if runnerActive, uptime >= lastRunnerStep + runnerStepInterval - 0.004 {
+        let runnerSlack = sampleDue ? Self.runnerCoalescingWindow : 0.004
+        if runnerActive, uptime >= lastRunnerStep + runnerStepInterval - runnerSlack {
             lastRunnerStep = uptime
             runnerFrame = (runnerFrame + 1) % runnerTiming.count
             let nextFrame = runnerFrame
@@ -547,12 +626,30 @@ final class Sampler {
     }
     private func saveHistory(at now: Double) {
         lastHistorySave = now
-        hasUnsavedHistory = !store.saveToDisk(monotonicNow: now)
+        hasUnsavedHistory = !store.saveToDisk(monotonicNow: now, evictCold: !needsLiveColdHistory)
+    }
+
+    private static func reportFlag(for metric: String) -> UInt32 {
+        if metric == "gpu.usage" { return HardwareProvider.reportFlagGpuUsage }
+        if metric == "power.total" || metric == "cpu.power" || metric == "gpu.power" || metric == "ane.power" {
+            return HardwareProvider.reportFlagEnergy
+        }
+        if metric.hasPrefix("cpu.freq") || metric == "gpu.freq" { return HardwareProvider.reportFlagFreq }
+        return 0
+    }
+
+    private static func thermalMask(for metric: String) -> UInt32 {
+        if metric == "temp.cpu" { return HardwareProvider.thermalMaskCpu }
+        if metric == "temp.gpu" { return HardwareProvider.thermalMaskGpu }
+        if metric == "temp.soc" { return HardwareProvider.thermalMaskSoc }
+        if metric == "temp.ane" { return HardwareProvider.thermalMaskAne }
+        if metric.hasPrefix("fan.") { return HardwareProvider.thermalMaskFan }
+        return 0
     }
 
     private func sample(uptime: Double) {
         let now = monotonicNow()
-        if now - lastConfigCheck >= 2.0 {
+        if now - lastConfigCheck >= 3.0 {
             lastConfigCheck = now
             if file.reload() {
                 publishConfig()
@@ -567,19 +664,57 @@ final class Sampler {
                 return
             }
         }
-        let fastPower = panelOpen || dashboard.overview
+        let overviewActive = panelOpen || dashboard.overview
+        let fastPower = overviewActive
             || (historyOpen && historyMetric.hasPrefix("battery."))
             || (dashboard.history && dashboard.historyMetric.hasPrefix("battery."))
             || configNeedsFastPower
-        let fastThermal = panelOpen || dashboard.overview
-            || (historyOpen && (historyMetric.hasPrefix("temp.") || historyMetric.hasPrefix("fan.")))
-            || (dashboard.history && (dashboard.historyMetric.hasPrefix("temp.") || dashboard.historyMetric.hasPrefix("fan.")))
-            || configNeedsFastThermal
-        let fastBatteryTemp = panelOpen || dashboard.overview
+        let fastStorage = overviewActive
+            || (historyOpen && (historyMetric.hasPrefix("disk.") || historyMetric.hasPrefix("battery.")))
+            || (dashboard.history && (dashboard.historyMetric.hasPrefix("disk.") || dashboard.historyMetric.hasPrefix("battery.")))
+            || configNeedsFastStorage
+        let fastBatteryTemp = overviewActive
             || (historyOpen && historyMetric == "battery.temp")
             || (dashboard.history && dashboard.historyMetric == "battery.temp")
             || configNeedsFastBatteryTemp
-        let values = providers.sample(at: now, cadence: interval, fastPower: fastPower, fastThermal: fastThermal, fastBatteryTemp: fastBatteryTemp)
+        let reportFastFlags: UInt32 = overviewActive ? HardwareProvider.reportFlagAll : (
+            configReportFastFlags
+            | (historyOpen ? Self.reportFlag(for: historyMetric) : 0)
+            | (dashboard.history ? Self.reportFlag(for: dashboard.historyMetric) : 0)
+        )
+        let thermalFastMask: UInt32 = overviewActive ? HardwareProvider.thermalMaskAll : (
+            configThermalFastMask
+            | (historyOpen ? Self.thermalMask(for: historyMetric) : 0)
+            | (dashboard.history ? Self.thermalMask(for: dashboard.historyMetric) : 0)
+        )
+        let fastSwap = overviewActive
+            || (historyOpen && historyMetric.hasPrefix("swap."))
+            || (dashboard.history && dashboard.historyMetric.hasPrefix("swap."))
+            || configNeedsFastSwap
+        let fastPressure = overviewActive
+            || (historyOpen && historyMetric == "mem.pressure")
+            || (dashboard.history && dashboard.historyMetric == "mem.pressure")
+            || configNeedsFastPressure
+        let fastLoad = overviewActive
+            || (historyOpen && historyMetric.hasPrefix("cpu.load"))
+            || (dashboard.history && dashboard.historyMetric.hasPrefix("cpu.load"))
+            || configNeedsFastLoad
+        let values = providers.sample(
+            at: now,
+            cadence: interval,
+            reportFastFlags: reportFastFlags,
+            thermalFastMask: thermalFastMask,
+            fastPower: fastPower,
+            fastStorage: fastStorage,
+            fastBatteryTemp: fastBatteryTemp,
+            fastSwap: fastSwap,
+            fastPressure: fastPressure,
+            fastLoad: fastLoad
+        )
+        if store.frame >= 1 && (now - lastMemoryRelief >= 30.0) {
+            lastMemoryRelief = now
+            malloc_zone_pressure_relief(nil, 0)
+        }
         let screenInactive = isScreenInactive
         store.record(values, at: now, segment: segment)
         if persistHistory {

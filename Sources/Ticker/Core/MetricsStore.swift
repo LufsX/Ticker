@@ -94,6 +94,30 @@ final class MetricsStore {
     var historyCapacity = (HistoryWindows.defaults.max()! + 9) / 10 + 1
     var longTermCapacity = 0
     var extendedCapacity = 0
+    var diskHistoryDeferred = false
+
+    var isHistoryHydrated: Bool {
+        lock.withLock { !diskHistoryDeferred }
+    }
+
+    func deferDiskHistory() {
+        let exists = Darwin.access(Self.historyURL.path, R_OK) == 0
+        lock.withLock {
+            if exists && series.isEmpty {
+                diskHistoryDeferred = true
+            }
+        }
+    }
+
+    func ensureDiskHistoryLoaded(monotonicNow: Double) {
+        guard monotonicNow.isFinite else { return }
+        lock.lock()
+        let needsLoad = diskHistoryDeferred
+        lock.unlock()
+        if needsLoad {
+            hydrateFromDisk(monotonicNow: monotonicNow)
+        }
+    }
 
     func configureHistory(windows: [Int]) {
         let choices = HistoryWindows.bounded(windows)
@@ -173,6 +197,10 @@ final class MetricsStore {
         frame &+= 1
         current = values
         timestamp = time
+        let b1 = floor(time)
+        let b10 = floor(time / 10.0)
+        let b300 = floor(time / Double(HistoryWindows.longTermBucketSeconds))
+        let b3600 = floor(time / Double(HistoryWindows.extendedBucketSeconds))
         for (key, value) in values {
             guard value.isFinite else {
                 current.removeValue(forKey: key)
@@ -193,14 +221,14 @@ final class MetricsStore {
             samples.lastFrame = frame
             samples.lastSamplerSegment = segment
             let point = MetricPoint(timestamp: time, value: value, segment: samples.lineSegment)
-            samples.recent.append(point)
-            samples.history.append(point, averagingSince: clearedAt)
+            samples.recent.append(point, precomputedBucket: b1)
+            samples.history.append(point, averagingSince: clearedAt, precomputedBucket: b10)
             if let coarse = samples.coarse {
                 if coarse.longTerm.capacity > 0 {
-                    coarse.longTerm.append(point, averagingSince: clearedAt)
+                    coarse.longTerm.append(point, averagingSince: clearedAt, precomputedBucket: b300)
                 }
                 if coarse.extended.capacity > 0 {
-                    coarse.extended.append(point, averagingSince: clearedAt)
+                    coarse.extended.append(point, averagingSince: clearedAt, precomputedBucket: b3600)
                 }
             }
         }
@@ -221,6 +249,10 @@ final class MetricsStore {
     private static let overviewTrends = ["cpu.usage", "cpu.system", "mem.used", "swap.used", "net.down", "net.up", "gpu.usage", "gpu.power", "temp.cpu", "temp.gpu", "fan.rpm", "disk.free", "battery.pct"]
 
     func snapshot(trendKeys: [String]? = nil, window: Int = 60) -> PanelSnapshot {
+        if window > 60 {
+            let now = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+            ensureDiskHistoryLoaded(monotonicNow: now)
+        }
         lock.lock()
         defer { lock.unlock() }
         let requested = trendKeys ?? Self.overviewTrends
@@ -307,6 +339,8 @@ final class MetricsStore {
 
     func historySnapshot(for requested: String, window: Int) -> HistorySnapshot {
         let wallNow = Date().timeIntervalSince1970
+        let monoNow = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+        ensureDiskHistoryLoaded(monotonicNow: monoNow)
         lock.lock()
         defer { lock.unlock() }
         let now = timestamp.isFinite ? timestamp : 0
