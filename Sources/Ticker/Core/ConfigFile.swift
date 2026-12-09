@@ -231,6 +231,7 @@ final class ConfigFile {
                     let low = value.lowercased()
                     let ok = (metric == "mem.pressure" && inWordSet(low, "normal warning critical"))
                         || (metric == "battery.state" && inWordSet(low, "battery charging ac"))
+                        || (metric == "thermal.state" && inWordSet(low, "nominal fair serious critical"))
                     if !ok {
                         throw Problem(message: L("状态 %@ 的条件值无效。", trimmedName))
                     }
@@ -294,6 +295,7 @@ final class ConfigFile {
                 let low = value.lowercased()
                 let ok = (rule.metric == "mem.pressure" && inWordSet(low, "normal warning critical"))
                     || (rule.metric == "battery.state" && inWordSet(low, "battery charging ac"))
+                    || (rule.metric == "thermal.state" && inWordSet(low, "nominal fair serious critical"))
                 if !ok {
                     throw Problem(message: L("告警 %@ 需要数值。mem.pressure 也可使用 normal、warning 或 critical。", rule.metric))
                 }
@@ -470,10 +472,16 @@ final class ConfigFile {
         }
     }
 
-    func reload() -> Bool {
+    private static func diskStamp() -> Stamp? {
         var info = stat()
-        let stamp = stat(Self.urlPathCString, &info) == 0 ? Stamp(inode: info.st_ino, size: info.st_size,
-                                                                  seconds: info.st_mtimespec.tv_sec, nanos: info.st_mtimespec.tv_nsec) : nil
+        guard stat(urlPathCString, &info) == 0 else { return nil }
+        return Stamp(inode: info.st_ino, size: info.st_size, seconds: info.st_mtimespec.tv_sec, nanos: info.st_mtimespec.tv_nsec)
+    }
+
+    var hasDiskChange: Bool { modified != Self.diskStamp() }
+
+    func reload() -> Bool {
+        let stamp = Self.diskStamp()
         guard modified != stamp else { return false }
         modified = stamp
         issue = nil

@@ -52,6 +52,8 @@ struct MetricRing {
     private var activeBucketMax = 0.0
     private var activeBucketCount = 0
     private var activeBucketSegment = 0
+    private var headBucket = -Double.infinity
+    private var headBucketCount = 0
 
     init(capacity: Int, seconds: Double, aggregation: Aggregation = .latest) {
         self.capacity = max(0, capacity)
@@ -107,6 +109,7 @@ struct MetricRing {
         } else {
             effectiveSegment = point.segment
         }
+        let wasEmpty = slots.isEmpty
         var storedValue = point.value
         var lo = point.min, hi = point.max
         if aggregation != .latest {
@@ -134,6 +137,12 @@ struct MetricRing {
                 activeBucketMax = point.value
                 activeBucketCount = w
                 activeBucketSegment = effectiveSegment
+            }
+            if wasEmpty {
+                headBucket = bucket
+                headBucketCount = activeBucketCount
+            } else if sameBucket && bucket == headBucket {
+                headBucketCount = activeBucketCount
             }
             lo = min(lo, storedValue)
             hi = max(hi, storedValue)
@@ -190,6 +199,10 @@ struct MetricRing {
             }
         }
         if !sameBucket {
+            if index == 0 && slots.count == capacity && !wasEmpty {
+                headBucket = -Double.infinity
+                headBucketCount = 0
+            }
             lastBucket = bucket
             next = next + 1 == capacity ? 0 : next + 1
         }
@@ -245,6 +258,19 @@ struct MetricRing {
         guard !indices.isEmpty else { return nil }
         let first = slotIndex(for: indices.lowerBound)
         return Int(segments.isEmpty ? uniformSegment : segments[first])
+    }
+
+    var lastSegment: Int? {
+        guard !slots.isEmpty else { return nil }
+        let last = next > 0 ? next - 1 : slots.count - 1
+        return Int(segments.isEmpty ? uniformSegment : segments[last])
+    }
+
+    func bucketWeights(in indices: Range<Int>) -> (first: Int, last: Int) {
+        guard !indices.isEmpty, aggregation != .latest else { return (1, 1) }
+        let firstW = floor(timestamp(at: indices.lowerBound) / seconds) == headBucket ? max(1, headBucketCount) : 1
+        let lastW = indices.upperBound == slots.count ? max(1, activeBucketCount) : 1
+        return (firstW, lastW)
     }
 
     func persistenceLayout(in indices: Range<Int>, baseOverride: Int? = nil) -> (segmentBase: Int, segments: Bool, bounds: Bool) {
@@ -307,7 +333,12 @@ struct MetricRing {
                 ring.activeBucketMin = activeBucketMin
                 ring.activeBucketMax = activeBucketMax
                 ring.activeBucketCount = activeBucketCount
+                ring.activeBucketSegment = activeBucketSegment
                 ring.lastSourceSegment = lastSourceSegment
+                if older.isEmpty {
+                    ring.headBucket = headBucket
+                    ring.headBucketCount = headBucketCount
+                }
             }
         }
         return ring

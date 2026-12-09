@@ -1,3 +1,7 @@
+import Darwin
+import Foundation
+import Observation
+
 struct AlertEvent {
     let title: String
     let body: String
@@ -7,6 +11,7 @@ struct AlertEvent {
     let icon: String?
     let attachIcon: Bool
     let metric: String?
+    let isRecovery: Bool
 
     init(
         title: String,
@@ -16,7 +21,8 @@ struct AlertEvent {
         action: String? = nil,
         icon: String? = nil,
         attachIcon: Bool = true,
-        metric: String? = nil
+        metric: String? = nil,
+        isRecovery: Bool = false
     ) {
         self.title = title
         self.body = body
@@ -26,6 +32,7 @@ struct AlertEvent {
         self.icon = icon
         self.attachIcon = attachIcon
         self.metric = metric
+        self.isRecovery = isRecovery
     }
 }
 
@@ -94,6 +101,15 @@ struct Rules {
                     case "ac": op = parsedOp; threshold = 2
                     default: op = .invalid; threshold = .nan
                     }
+                } else if rule.metric == "thermal.state" {
+                    isPressureText = false
+                    switch low {
+                    case "nominal": op = parsedOp; threshold = 0
+                    case "fair": op = parsedOp; threshold = 1
+                    case "serious": op = parsedOp; threshold = 2
+                    case "critical": op = parsedOp; threshold = 3
+                    default: op = .invalid; threshold = .nan
+                    }
                 } else {
                     isPressureText = false
                     op = .invalid
@@ -131,7 +147,7 @@ struct Rules {
         states.removeAll(keepingCapacity: true)
     }
 
-    mutating func evaluate(_ rules: [Config.Alert], values: [String: Double], at now: Double) -> [AlertEvent] {
+    mutating func evaluate(_ rules: [Config.Alert], values: [String: Double], at now: Double, muted: @autoclosure () -> Bool = false) -> [AlertEvent] {
         guard now.isFinite else { reset(); return [] }
         reconcile(rules)
         var events: [AlertEvent] = []
@@ -143,7 +159,7 @@ struct Rules {
                 continue
             }
             if !spec.matches(value) {
-                if case .fired = states[index], rule.notifyRecovery == true {
+                if case .fired = states[index], rule.notifyRecovery == true, !muted() {
                     let name = MetricFormat.label(rule.metric).name
                     let current = Self.formattedValue(metric: rule.metric, value: value)
                     events.append(AlertEvent(
@@ -151,7 +167,8 @@ struct Rules {
                         body: L("%@已恢复正常（当前 %@）", name, current),
                         sound: false,
                         action: "happy",
-                        metric: rule.metric
+                        metric: rule.metric,
+                        isRecovery: true
                     ))
                 }
                 states[index] = .idle
@@ -168,13 +185,17 @@ struct Rules {
             case .fired(let lastNotified):
                 if cooldown > 0, now - lastNotified >= cooldown {
                     states[index] = .fired(lastNotified: now)
-                    events.append(Self.triggeredEvent(rule: rule, value: value, duration: duration))
+                    if !muted() {
+                        events.append(Self.triggeredEvent(rule: rule, value: value, duration: duration))
+                    }
                 }
                 continue
             }
             if now - start >= duration {
                 states[index] = .fired(lastNotified: now)
-                events.append(Self.triggeredEvent(rule: rule, value: value, duration: duration))
+                if !muted() {
+                    events.append(Self.triggeredEvent(rule: rule, value: value, duration: duration))
+                }
             } else {
                 states[index] = .pending(since: start)
             }
@@ -198,7 +219,17 @@ struct Rules {
         case .number(let number):
             return MetricFormat.display(rule.metric, number)
         case .text(let text):
-            switch text.lowercased() {
+            let low = text.lowercased()
+            if rule.metric == "thermal.state" {
+                switch low {
+                case "nominal": return MetricFormat.display("thermal.state", 0)
+                case "fair": return MetricFormat.display("thermal.state", 1)
+                case "serious": return MetricFormat.display("thermal.state", 2)
+                case "critical": return MetricFormat.display("thermal.state", 3)
+                default: return text
+                }
+            }
+            switch low {
             case "normal": return L("正常")
             case "warning": return L("警告")
             case "critical": return L("严重")
@@ -276,6 +307,14 @@ struct Rules {
                 case "ac": threshold = 2
                 default: return false
                 }
+            } else if metric == "thermal.state" {
+                switch low {
+                case "nominal": threshold = 0
+                case "fair": threshold = 1
+                case "serious": threshold = 2
+                case "critical": threshold = 3
+                default: return false
+                }
             } else {
                 return false
             }
@@ -289,5 +328,119 @@ struct Rules {
         case "!=": return sample != threshold
         default: return false
         }
+    }
+}
+
+struct AlertHistoryEntry: Identifiable, Equatable {
+    let id: UUID
+    let timestamp: Date
+    let metric: String
+    let title: String
+    let body: String
+    let isRecovery: Bool
+
+    init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        metric: String,
+        title: String,
+        body: String,
+        isRecovery: Bool
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.metric = metric
+        self.title = title
+        self.body = body
+        self.isRecovery = isRecovery
+    }
+}
+
+private enum AlertMuteCache {
+    private static var lock = os_unfair_lock()
+    private static var mutedUntilEpoch: Double = 0
+
+    static func set(_ epoch: Double) {
+        os_unfair_lock_lock(&lock)
+        mutedUntilEpoch = epoch
+        os_unfair_lock_unlock(&lock)
+    }
+
+    static func isMutedNow() -> Bool {
+        os_unfair_lock_lock(&lock)
+        let until = mutedUntilEpoch
+        os_unfair_lock_unlock(&lock)
+        return until > 0 && until > Date().timeIntervalSince1970
+    }
+}
+
+@MainActor @Observable
+final class AlertCenter {
+    static let shared = AlertCenter()
+    static let maxHistoryCount = 20
+
+    private(set) var records: [AlertHistoryEntry] = []
+    @ObservationIgnored private var mutedUntil: Date?
+    @ObservationIgnored private var muteControlsVisible = 0
+    private(set) var displayedMuteSeconds = 0
+
+    private init() {}
+
+    var isMuted: Bool {
+        guard let until = mutedUntil else { return false }
+        return until > Date()
+    }
+
+    var remainingMuteSeconds: Int {
+        guard let until = mutedUntil else { return 0 }
+        let remaining = until.timeIntervalSinceNow
+        return remaining > 0 ? Int(ceil(remaining)) : 0
+    }
+
+    func mute(for seconds: TimeInterval) {
+        let target: Date? = seconds > 0 ? Date().addingTimeInterval(seconds) : nil
+        mutedUntil = target
+        AlertMuteCache.set(target?.timeIntervalSince1970 ?? 0)
+        refreshMuteDisplay()
+    }
+
+    func unmute() {
+        mutedUntil = nil
+        AlertMuteCache.set(0)
+        refreshMuteDisplay()
+    }
+
+    func setMuteControlVisible(_ visible: Bool) {
+        muteControlsVisible += visible ? 1 : -1
+        if visible { refreshMuteDisplay() }
+    }
+
+    func refreshMuteDisplay() {
+        guard muteControlsVisible > 0 else { return }
+        let remaining = remainingMuteSeconds
+        let display = remaining >= 60 ? ((remaining + 59) / 60) * 60 : remaining
+        if displayedMuteSeconds != display { displayedMuteSeconds = display }
+    }
+
+    func record(_ event: AlertEvent) {
+        let entry = AlertHistoryEntry(
+            metric: event.metric ?? "",
+            title: event.title,
+            body: event.body,
+            isRecovery: event.isRecovery
+        )
+        let index = records.firstIndex { $0.timestamp <= entry.timestamp } ?? records.endIndex
+        records.insert(entry, at: index)
+        if records.count > Self.maxHistoryCount {
+            records.removeLast(records.count - Self.maxHistoryCount)
+        }
+    }
+
+    func clearHistory() {
+        records.removeAll(keepingCapacity: true)
+    }
+
+    nonisolated static func isMutedNow() -> Bool {
+        AlertMuteCache.isMutedNow()
     }
 }

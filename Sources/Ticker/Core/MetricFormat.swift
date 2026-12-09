@@ -17,14 +17,20 @@ enum MetricFormat {
     cpu.freq.s\tS-FREQ\t超级核频率\t4200
     cpu.power\tCPU PWR\tCPU 功耗\t3850
     gpu.usage\tGPU\tGPU 使用率\t18
+    gpu.renderer\tGPU RND\tGPU 渲染占用\t16
+    gpu.tiler\tGPU TIL\tGPU 分块占用\t12
     gpu.freq\tGPU FQ\tGPU 频率\t528
     gpu.power\tGPU PWR\tGPU 功耗\t1420
+    gpu.mem.inUse\tVRAM\tGPU 显存\t1.8e9
+    gpu.mem.alloc\tVRAM AL\tGPU 分配显存\t2.4e9
     ane.power\tANE PWR\t神经引擎功耗\t180
+    dram.power\tDRAM\t内存功耗\t850
     power.total\tPWR\t计算功耗\t6.45
     temp.cpu\tSEN\tCPU 温度\t48.2
     temp.gpu\tGPU °C\tGPU 温度\t45.6
     temp.soc\tSOC °C\tSoC 温度\t44
     temp.ane\tANE °C\t神经引擎温度\t41.5
+    thermal.state\tTHERM\t热节流状态\t0
     mem.pct\tMEM\t内存使用率\t62
     mem.used\tUSED\t已用内存\t10.6e9
     mem.app\tAPP\t应用内存\t6.4e9
@@ -68,7 +74,7 @@ enum MetricFormat {
 
     static let labels: [String: (caption: String, name: String)] = {
         var lbls: [String: (caption: String, name: String)] = [:]
-        lbls.reserveCapacity(64)
+        lbls.reserveCapacity(72)
         for line in rawCatalog.description.split(separator: "\n") {
             let cols = line.split(separator: "\t")
             guard cols.count >= 3 else { continue }
@@ -80,7 +86,7 @@ enum MetricFormat {
     // Parsed lazily once via Swift dispatch_once when Settings preview needs synthetic values.
     static let previewSamples: [String: Double] = {
         var smps: [String: Double] = [:]
-        smps.reserveCapacity(64)
+        smps.reserveCapacity(72)
         for line in rawCatalog.description.split(separator: "\n") {
             let cols = line.split(separator: "\t")
             guard cols.count == 4, let v = Double(cols[3]) else { continue }
@@ -109,7 +115,7 @@ enum MetricFormat {
 
     static func unitChoices(for key: String) -> [String] {
         switch key {
-        case "cpu.power", "gpu.power", "ane.power": return ["mW", "W"]
+        case "cpu.power", "gpu.power", "ane.power", "dram.power": return ["mW", "W"]
         case "power.total", "battery.watt", "battery.inputPower", "battery.systemLoad": return ["W", "mW"]
         case "battery.inputCurrent": return ["A", "mA"]
         case "cpu.freq", "cpu.freq.e", "cpu.freq.p", "cpu.freq.s", "gpu.freq": return ["MHz", "GHz"]
@@ -141,7 +147,7 @@ enum MetricFormat {
     }
 
     enum FormatKind: UInt8 {
-        case memPressure, batteryState, batteryTime, batteryCycles, batteryHealth, batteryTemp
+        case memPressure, thermalState, batteryState, batteryTime, batteryCycles, batteryHealth, batteryTemp
         case netRate, powerW, powerMW, voltage, current, adapterW, mAh, load, percent, temp, freq, fan
         case bytes, byteRate
     }
@@ -149,6 +155,7 @@ enum MetricFormat {
     static func formatKind(for key: String) -> FormatKind {
         switch key {
         case "mem.pressure": return .memPressure
+        case "thermal.state": return .thermalState
         case "battery.state": return .batteryState
         case "battery.time": return .batteryTime
         case "battery.cycles": return .batteryCycles
@@ -156,13 +163,13 @@ enum MetricFormat {
         case "battery.temp": return .batteryTemp
         case "net.up", "net.down": return .netRate
         case "power.total", "battery.watt", "battery.inputPower", "battery.systemLoad": return .powerW
-        case "cpu.power", "gpu.power", "ane.power": return .powerMW
+        case "cpu.power", "gpu.power", "ane.power", "dram.power": return .powerMW
         case "battery.inputVoltage": return .voltage
         case "battery.inputCurrent": return .current
         case "battery.adapter": return .adapterW
         case "battery.maxCap", "battery.designCap": return .mAh
         case "cpu.load1", "cpu.load5", "cpu.load15": return .load
-        case "mem.pct", "battery.pct", "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage": return .percent
+        case "mem.pct", "battery.pct", "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage", "gpu.renderer", "gpu.tiler": return .percent
         case "disk.io", "disk.read", "disk.write": return .byteRate
         case let id where id.hasPrefix("cpu.core."): return .percent
         case let id where id.hasPrefix("temp."): return .temp
@@ -189,6 +196,17 @@ enum MetricFormat {
             if value < 1.5 { return (lang == .en ? "Normal" : "正常", "") }
             if value < 3.0 { return (lang == .en ? "Warning" : "警告", "") }
             return (lang == .en ? "Critical" : (lang == .zhHant ? "嚴重" : "严重"), "")
+        case .thermalState:
+            let lang = L10n.resolved
+            guard value.isFinite, value >= 0 else {
+                return (lang == .en ? "Unknown" : "未知", "")
+            }
+            switch Int(value.rounded()) {
+            case 0: return (lang == .en ? "Nominal" : "正常", "")
+            case 1: return (lang == .en ? "Fair" : (lang == .zhHant ? "輕度" : "轻度"), "")
+            case 2: return (lang == .en ? "Serious" : (lang == .zhHant ? "嚴重" : "严重"), "")
+            default: return (lang == .en ? "Critical" : (lang == .zhHant ? "臨界" : "临界"), "")
+            }
         case .batteryState:
             let lang = L10n.resolved
             switch value.rounded() {

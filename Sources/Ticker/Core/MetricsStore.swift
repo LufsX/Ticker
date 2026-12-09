@@ -53,12 +53,13 @@ final class MetricsStore {
         var lastFrame: UInt64 = 0
         var lastSamplerSegment: Int?
         var lineSegment = 0
+        var evictedFineSegment: Int?
 
         var longTerm: MetricRing { coarse?.longTerm ?? .emptyLongTerm }
         var extended: MetricRing { coarse?.extended ?? .emptyExtended }
 
         init(key: String, historyCapacity: Int, longTermCapacity: Int, extendedCapacity: Int) {
-            let agg: MetricRing.Aggregation = key == "mem.pressure" ? .maximum : (key == "battery.state" ? .latest : .mean)
+            let agg: MetricRing.Aggregation = (key == "mem.pressure" || key == "thermal.state") ? .maximum : (key == "battery.state" ? .latest : .mean)
             aggregation = agg
             history = MetricRing(capacity: historyCapacity, seconds: 10, aggregation: agg)
             if longTermCapacity > 0 || extendedCapacity > 0 {
@@ -80,6 +81,10 @@ final class MetricsStore {
 
     static var historyURL: URL {
         ConfigFile.url.deletingLastPathComponent().appendingPathComponent("history.bin")
+    }
+
+    static var historyWalURL: URL {
+        historyURL.deletingLastPathComponent().appendingPathComponent("history.wal")
     }
 
     let lock = NSLock()
@@ -105,13 +110,22 @@ final class MetricsStore {
     var longTermCapacity = 0
     var extendedCapacity = 0
     var diskHistoryDeferred = false
+    var historyEpoch: UInt16 = 0
 
     var isHistoryHydrated: Bool {
         lock.withLock { !diskHistoryDeferred }
     }
 
+    var hasRecentOrWALData: Bool {
+        if Darwin.access(Self.historyWalURL.path, F_OK) == 0 { return true }
+        return lock.withLock {
+            guard timestamp.isFinite else { return false }
+            return series.values.contains { $0.recent.containsPoints(at: timestamp) }
+        }
+    }
+
     func deferDiskHistory() {
-        let exists = Darwin.access(Self.historyURL.path, R_OK) == 0
+        let exists = Darwin.access(Self.historyURL.path, R_OK) == 0 || Darwin.access(Self.historyWalURL.path, R_OK) == 0
         lock.withLock {
             if exists && series.isEmpty {
                 diskHistoryDeferred = true

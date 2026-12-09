@@ -26,6 +26,7 @@ final class MetricProviders {
         thermalFastMask: UInt32 = HardwareProvider.thermalMaskAll,
         fastPower: Bool = true,
         fastStorage: Bool = true,
+        queryPurgeable: Bool = true,
         fastBatteryTemp: Bool = false,
         fastSwap: Bool = true,
         fastPressure: Bool = true,
@@ -44,6 +45,7 @@ final class MetricProviders {
             thermalFastMask: thermalFastMask,
             fastPower: fastPower,
             fastStorage: fastStorage,
+            queryPurgeable: queryPurgeable,
             fastBatteryTemp: fastBatteryTemp
         )
         network.sample(into: &values, at: now, cadence: cadence, fastNetwork: fastNetwork)
@@ -64,6 +66,8 @@ final class Sampler {
     private var segment = 0
     private var conditions = Set<String>()
     private var effectivelyPaused = false
+    private var startupReliefPending = true
+    private var startupSampleTicks: UInt8 = 0
     private var lastPowerCheck = -Double.infinity
     private var onBattery = false
     private var hasPowerNotification = false
@@ -84,8 +88,17 @@ final class Sampler {
             onBattery = (type as String) == kIOPSBatteryPowerValue
         }
     }
+    private var thermalState: ProcessInfo.ThermalState = .nominal
+    private var lowPowerMode = false
+    private var configDirSource: DispatchSourceFileSystemObject?
+    private var configFileSource: DispatchSourceFileSystemObject?
+    private var configReloadWorkItem: DispatchWorkItem?
+    private var configDirWatchedPath: String?
+    private var configFileInode: ino_t?
+    private var stopped = false
     struct DashboardDemand: Equatable {
         var overview = false
+        var compactHUD = false
         var history = false
         var ports = false
         var portsPaused = false
@@ -97,6 +110,8 @@ final class Sampler {
         var curveWindow: Int = 60
         var historyMetric: String = "cpu.usage"
         var historyWindow: Int = HistoryWindows.defaults[0]
+        var historyOverlayMetric: String? = nil
+        var historyPaused: Bool = false
 
         var isOpen: Bool { overview || history || ports || processes || settingsVisible }
     }
@@ -106,6 +121,8 @@ final class Sampler {
     private var historyOpen = false
     private var historyMetric = "cpu.usage"
     private var historyWindow = HistoryWindows.defaults[0]
+    private var historyOverlayMetric: String? = nil
+    private var historyPaused = false
     private var persistHistory = false
     private var lastHistorySave = -Double.infinity
     private var hasUnsavedHistory = false
@@ -115,10 +132,50 @@ final class Sampler {
         queue.async {
             self.historyMetric = metric
             self.historyWindow = window
+            self.refreshFastSamplingDemand()
             self.lastHistoryPush = -.infinity
             let snapshot = self.store.historySnapshot(for: metric, window: window)
             self.lastHistoryPush = self.monotonicNow()
             DispatchQueue.main.async { deliver(snapshot) }
+        }
+    }
+
+    func selectHistoryOverlay(metric: String?, window: Int, deliver: @escaping (HistorySnapshot?) -> Void) {
+        queue.async {
+            let clean = (metric?.isEmpty == false) ? metric : nil
+            self.historyOverlayMetric = clean
+            self.historyWindow = window
+            self.refreshFastSamplingDemand()
+            guard let clean else {
+                DispatchQueue.main.async { deliver(nil) }
+                return
+            }
+            let snapshot = self.store.historySnapshot(for: clean, window: window)
+            DispatchQueue.main.async { deliver(snapshot) }
+        }
+    }
+
+    func setHistoryPaused(_ paused: Bool) {
+        queue.async {
+            self.historyPaused = paused
+            self.refreshFastSamplingDemand()
+        }
+    }
+
+    func setThermalState(_ state: ProcessInfo.ThermalState) {
+        queue.async {
+            guard self.thermalState != state else { return }
+            self.thermalState = state
+        }
+    }
+
+    func setLowPowerMode(_ enabled: Bool) {
+        queue.async {
+            guard self.lowPowerMode != enabled else { return }
+            self.lowPowerMode = enabled
+            if !self.effectivelyPaused && self.interval > 0 {
+                self.scheduleNextTick()
+            }
         }
     }
 
@@ -163,21 +220,56 @@ final class Sampler {
     private var nextIdleCheck = -Double.infinity
     private var rules = Rules()
     private var trendKeys: [String] = []
-    private var configReportFastFlags: UInt32 = 0
-    private var configThermalFastMask: UInt32 = 0
-    private var configNeedsFastPower = false
-    private var configNeedsFastStorage = false
-    private var configNeedsFastBatteryTemp = false
-    private var configNeedsFastSwap = false
-    private var configNeedsFastPressure = false
-    private var configNeedsFastLoad = false
-    private var configNeedsFastNetwork = false
-    private var configNeedsFastCores = false
+    private struct FastSamplingDemand {
+        static let power: UInt16 = 1 << 0
+        static let storage: UInt16 = 1 << 1
+        static let batteryTemp: UInt16 = 1 << 2
+        static let swap: UInt16 = 1 << 3
+        static let pressure: UInt16 = 1 << 4
+        static let load: UInt16 = 1 << 5
+        static let network: UInt16 = 1 << 6
+        static let cores: UInt16 = 1 << 7
+        static let diskSpace: UInt16 = 1 << 8
+
+        var report: UInt32 = 0
+        var thermal: UInt32 = 0
+        var options: UInt16 = 0
+
+        @inline(never)
+        mutating func include(_ metric: String?, history: Bool = false) {
+            guard let metric else { return }
+            report |= Sampler.reportFlag(for: metric)
+            thermal |= Sampler.thermalMask(for: metric)
+            if metric.hasPrefix("battery.") {
+                if history || metric == "battery.watt" || metric == "battery.systemLoad" || metric.hasPrefix("battery.input") {
+                    options |= Self.power
+                }
+                if history || metric != "battery.state" { options |= Self.storage }
+                if metric == "battery.temp" { options |= Self.batteryTemp }
+            } else if metric.hasPrefix("disk.") {
+                options |= Self.storage
+                if metric == "disk.free" || metric == "disk.purgeable" {
+                    options |= Self.diskSpace
+                }
+            } else if metric.hasPrefix("swap.") {
+                options |= Self.swap
+            } else if metric == "mem.pressure" {
+                options |= Self.pressure
+            } else if metric.hasPrefix("cpu.load") {
+                options |= Self.load
+            } else if metric.hasPrefix("net.") {
+                options |= Self.network
+            } else if metric.hasPrefix("cpu.core.") || metric.hasPrefix("cpu.usage.") {
+                options |= Self.cores
+            }
+        }
+    }
+
+    private var configFastSampling = FastSamplingDemand()
+    private var fastSampling = FastSamplingDemand()
     private var menuBarOccluded = false
     private var lastHistoryPush = -Double.infinity
     private var lastDashHistoryPush = -Double.infinity
-    private var lastMemoryRelief = -Double.infinity
-    private var lastConfigCheck = -Double.infinity
     private var lastMenuUpdate = -Double.infinity
     private var lastMenuIdle: Bool?
     private var lastMenuRunner: ResolvedRunner?
@@ -219,16 +311,120 @@ final class Sampler {
     }
     func reloadConfig() {
         queue.async {
+            self.ensureConfigWatchers()
             if self.file.reload() {
                 self.publishConfig()
                 self.syncPauseState()
             }
         }
     }
+
+    private func cancelConfigFileWatcher() {
+        configFileSource?.cancel()
+        configFileSource = nil
+        configFileInode = nil
+    }
+
+    private func cancelConfigDirWatcher() {
+        configDirSource?.cancel()
+        configDirSource = nil
+        configDirWatchedPath = nil
+    }
+
+    private func cancelConfigWatchers() {
+        configReloadWorkItem?.cancel()
+        configReloadWorkItem = nil
+        cancelConfigFileWatcher()
+        cancelConfigDirWatcher()
+    }
+
+    private func scheduleConfigReload(rearmFile: Bool, rearmDir: Bool) {
+        guard !stopped else { return }
+        if rearmDir { cancelConfigDirWatcher() }
+        if rearmFile { cancelConfigFileWatcher() }
+        configReloadWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.configReloadWorkItem = nil
+            self.ensureConfigWatchers()
+            if self.file.reload() {
+                self.publishConfig()
+                self.syncPauseState()
+            }
+        }
+        configReloadWorkItem = work
+        queue.asyncAfter(deadline: .now() + 0.08, execute: work)
+    }
+
+    private func ensureConfigWatchers() {
+        guard !stopped else { return }
+        let filePath = ConfigFile.url.path
+        let targetDir = ConfigFile.url.deletingLastPathComponent()
+        var watchDir = targetDir
+        let fm = FileManager.default
+        while !fm.fileExists(atPath: watchDir.path) {
+            let parent = watchDir.deletingLastPathComponent()
+            if parent.path == watchDir.path { break }
+            watchDir = parent
+        }
+        let dirPath = watchDir.path
+        let watchingAncestor = watchDir != targetDir
+        if configDirSource == nil || configDirWatchedPath != dirPath {
+            cancelConfigDirWatcher()
+            let fd = open(dirPath, O_EVTONLY)
+            if fd >= 0 {
+                let source = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: fd,
+                    eventMask: [.write, .delete, .rename, .revoke],
+                    queue: queue
+                )
+                source.setEventHandler { [weak self, weak source] in
+                    guard let self, let source else { return }
+                    let flags = source.data
+                    let lost = flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke)
+                    if lost || watchingAncestor || self.file.hasDiskChange {
+                        self.scheduleConfigReload(rearmFile: false, rearmDir: lost)
+                    }
+                }
+                source.setCancelHandler { close(fd) }
+                configDirSource = source
+                configDirWatchedPath = dirPath
+                source.resume()
+            }
+        }
+
+        var st = stat()
+        if stat(filePath, &st) == 0 {
+            if configFileSource == nil || configFileInode != st.st_ino {
+                cancelConfigFileWatcher()
+                let fd = open(filePath, O_EVTONLY)
+                if fd >= 0 {
+                    let source = DispatchSource.makeFileSystemObjectSource(
+                        fileDescriptor: fd,
+                        eventMask: [.write, .delete, .rename, .extend, .attrib, .revoke],
+                        queue: queue
+                    )
+                    source.setEventHandler { [weak self, weak source] in
+                        guard let self, let source else { return }
+                        let flags = source.data
+                        let lost = flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke)
+                        self.scheduleConfigReload(rearmFile: lost, rearmDir: false)
+                    }
+                    source.setCancelHandler { close(fd) }
+                    configFileSource = source
+                    configFileInode = st.st_ino
+                    source.resume()
+                }
+            }
+        } else {
+            cancelConfigFileWatcher()
+        }
+    }
     private var portsOpen = false
     private var activitySubPage: ActivitySubPage = .ports
     private var portsRefreshPaused = false
     private var processesRefreshPaused = false
+    private var portScanner: PortScanner?
     private var lastScan = -Double.infinity
     private var rescanUntil = 0.0
     private let processScanner = ProcessScanner()
@@ -260,15 +456,26 @@ final class Sampler {
             let hadProcesses = self.wantsProcesses
             let wasScanningPorts = self.portsScanActive
             let wasScanningProcesses = self.processesScanActive
+            let previousOverlay = self.dashboard.historyOverlayMetric
             let refreshHistory = next.history && (!self.dashboard.history
-                || self.dashboard.historyMetric != next.historyMetric || self.dashboard.historyWindow != next.historyWindow)
+                || self.dashboard.historyMetric != next.historyMetric
+                || self.dashboard.historyWindow != next.historyWindow
+                || (self.dashboard.historyPaused && !next.historyPaused))
+            let refreshOverlay = next.history && (!self.dashboard.history
+                || previousOverlay != next.historyOverlayMetric
+                || self.dashboard.historyWindow != next.historyWindow
+                || (self.dashboard.historyPaused && !next.historyPaused))
             self.dashboard = next
+            self.refreshFastSamplingDemand()
             if self.previewInDashboard && !next.settings {
                 self.previewPlayback = nil
                 self.previewOwner = nil
                 self.deliverPreviewFrame = nil
             }
-            if hadPorts && !self.wantsPorts { self.rescanUntil = 0 }
+            if hadPorts && !self.wantsPorts {
+                self.rescanUntil = 0
+                self.portScanner = nil
+            }
             if hadProcesses && !self.wantsProcesses {
                 self.lastProcessScan = -.infinity
                 self.processScanner.reset()
@@ -289,6 +496,14 @@ final class Sampler {
                 let snapshot = self.store.historySnapshot(for: next.historyMetric, window: next.historyWindow)
                 DispatchQueue.main.async { self.onDashboardSample?(nil, snapshot) }
             }
+            if refreshOverlay {
+                if let overlayMetric = next.historyOverlayMetric, !overlayMetric.isEmpty {
+                    let overlaySnap = self.store.historySnapshot(for: overlayMetric, window: next.historyWindow)
+                    DispatchQueue.main.async { self.onDashboardHistoryOverlay?(overlaySnap) }
+                } else if previousOverlay != nil {
+                    DispatchQueue.main.async { self.onDashboardHistoryOverlay?(nil) }
+                }
+            }
         }
     }
 
@@ -303,6 +518,11 @@ final class Sampler {
             self.historyOpen = page == .history
             self.portsOpen = page == .ports
             self.settingsOpen = page == .settings
+            if page == nil {
+                self.historyOverlayMetric = nil
+                self.historyPaused = false
+            }
+            self.refreshFastSamplingDemand()
             if !self.settingsOpen && !self.previewInDashboard {
                 self.previewPlayback = nil
                 self.previewOwner = nil
@@ -312,7 +532,10 @@ final class Sampler {
             if previous != next {
                 self.portsRefreshPaused = false
                 self.processesRefreshPaused = false
-                if !self.wantsPorts { self.rescanUntil = 0 }
+                if !self.wantsPorts {
+                    self.rescanUntil = 0
+                    self.portScanner = nil
+                }
                 if hadProcesses && !self.wantsProcesses {
                     self.lastProcessScan = -.infinity
                     self.processScanner.reset()
@@ -378,8 +601,15 @@ final class Sampler {
         }
     }
 
+    private func readPorts() -> [PortRow] {
+        if let portScanner { return portScanner.scan() }
+        let scanner = PortScanner()
+        portScanner = scanner
+        return scanner.scan()
+    }
+
     private func scanPorts(now: Double, forced: Bool = false) {
-        let rows = PortScanner.scan()
+        let rows = readPorts()
         lastScan = now
         DispatchQueue.main.async { self.onPorts?(rows, forced) }
     }
@@ -394,7 +624,9 @@ final class Sampler {
     }
     var onConfig: ((Config, String?) -> Void)?
     var onSample: (([String:Double], [String:[MetricPoint]], Bool, ResolvedRunner?, Bool, PanelSnapshot?, HistorySnapshot?) -> Void)?
+    var onHistoryOverlay: ((HistorySnapshot?) -> Void)?
     var onDashboardSample: ((PanelSnapshot?, HistorySnapshot?) -> Void)?
+    var onDashboardHistoryOverlay: ((HistorySnapshot?) -> Void)?
     var onAlert: ((AlertEvent) -> Void)?
 
     func setPowerNotificationInstalled(_ installed: Bool) {
@@ -407,11 +639,15 @@ final class Sampler {
 
     func start() {
         queue.async {
+            self.stopped = false
+            self.thermalState = ProcessInfo.processInfo.thermalState
+            self.lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
             self.timer.setEventHandler { [weak self] in self?.fire() }
             self.timer.schedule(deadline: .now())
             let now = self.monotonicNow()
             self.refreshPowerSource(now: now)
             _ = self.file.reload()
+            self.ensureConfigWatchers()
             self.publishConfig()
             if self.persistHistory {
                 self.store.deferDiskHistory()
@@ -423,9 +659,11 @@ final class Sampler {
     }
     func stop() {
         queue.sync {
+            self.stopped = true
+            self.cancelConfigWatchers()
             self.timer.cancel()
-            if self.persistHistory && self.hasUnsavedHistory {
-                self.saveHistory(at: self.monotonicNow())
+            if self.persistHistory && (self.hasUnsavedHistory || self.store.hasRecentOrWALData) {
+                self.saveHistory(at: self.monotonicNow(), fullCheckpoint: true)
             }
         }
     }
@@ -481,6 +719,7 @@ final class Sampler {
             }
             providers.reset()
             timer.schedule(deadline: .distantFuture)
+            malloc_zone_pressure_relief(nil, 0)
         } else {
             providers.reset()
             processScanner.reset()
@@ -496,7 +735,6 @@ final class Sampler {
     }
     private func publishConfig() {
         let config = file.config, issue = file.issue
-        lastConfigCheck = monotonicNow()
         lastMenuUpdate = -.infinity
         let wasPersisting = persistHistory
         persistHistory = config.panel.persistHistory
@@ -518,70 +756,18 @@ final class Sampler {
         }
         runnerFrame %= max(1, runnerTiming.count)
         trendKeys = Self.extractMenuTrendKeys(from: config.menubar.items)
-        var reportFlags: UInt32 = 0
-        var thermalMask: UInt32 = 0
-        var needsPower = false
-        var needsStorage = false
-        var needsBatteryTemp = false
-        var needsSwap = false
-        var needsPressure = false
-        var needsLoad = false
-        var needsNetwork = false
-        var needsCores = false
-        let inspectKey: (String?) -> Void = { key in
-            guard let key else { return }
-            if key == "gpu.usage" {
-                reportFlags |= HardwareProvider.reportFlagGpuUsage
-            } else if key == "power.total" || key == "cpu.power" || key == "gpu.power" || key == "ane.power" {
-                reportFlags |= HardwareProvider.reportFlagEnergy
-            } else if key.hasPrefix("cpu.freq") || key == "gpu.freq" {
-                reportFlags |= HardwareProvider.reportFlagFreq
-            }
-            if key == "battery.watt" || key == "battery.systemLoad"
-                || key.hasPrefix("battery.input") {
-                needsPower = true
-            }
-            if key == "battery.temp" {
-                needsBatteryTemp = true
-            } else if key == "temp.cpu" {
-                thermalMask |= HardwareProvider.thermalMaskCpu
-            } else if key == "temp.gpu" {
-                thermalMask |= HardwareProvider.thermalMaskGpu
-            } else if key == "temp.soc" {
-                thermalMask |= HardwareProvider.thermalMaskSoc
-            } else if key == "temp.ane" {
-                thermalMask |= HardwareProvider.thermalMaskAne
-            } else if key.hasPrefix("fan.") {
-                thermalMask |= HardwareProvider.thermalMaskFan
-            }
-            if key.hasPrefix("disk.") || (key.hasPrefix("battery.") && key != "battery.state") {
-                needsStorage = true
-            }
-            if key.hasPrefix("swap.") { needsSwap = true }
-            if key == "mem.pressure" { needsPressure = true }
-            if key.hasPrefix("cpu.load") { needsLoad = true }
-            if key.hasPrefix("net.") { needsNetwork = true }
-            if key.hasPrefix("cpu.core.") || key.hasPrefix("cpu.usage.") { needsCores = true }
-        }
-        for item in config.menubar.items { inspectKey(item.metric) }
-        for alert in config.alerts { inspectKey(alert.metric) }
+        var demand = FastSamplingDemand()
+        for item in config.menubar.items { demand.include(item.metric) }
+        for alert in config.alerts { demand.include(alert.metric) }
         if runner.enabled {
-            inspectKey(runner.metric)
+            demand.include(runner.metric)
             for state in runner.states ?? [] where state.isEnabled {
-                inspectKey(state.metric)
-                inspectKey(state.speedMetric)
+                demand.include(state.metric)
+                demand.include(state.speedMetric)
             }
         }
-        configReportFastFlags = reportFlags
-        configThermalFastMask = thermalMask
-        configNeedsFastPower = needsPower
-        configNeedsFastStorage = needsStorage
-        configNeedsFastBatteryTemp = needsBatteryTemp
-        configNeedsFastSwap = needsSwap
-        configNeedsFastPressure = needsPressure
-        configNeedsFastLoad = needsLoad
-        configNeedsFastNetwork = needsNetwork
-        configNeedsFastCores = needsCores
+        configFastSampling = demand
+        refreshFastSamplingDemand()
         store.configureHistory(windows: config.panel.curveWindow)
         L10n.prewarm(config.language)
         DispatchQueue.main.async { self.onConfig?(config, issue) }
@@ -621,14 +807,19 @@ final class Sampler {
         } else {
             store.evictColdHistory()
         }
+        malloc_zone_pressure_relief(nil, 0)
     }
 
     private static let runnerCoalescingWindow = 0.03
 
     private struct MainDelivery {
         var sample: (values: [String: Double], trends: [String: [MetricPoint]], idle: Bool, runner: ResolvedRunner?, menuDue: Bool, snapshot: PanelSnapshot?, history: HistorySnapshot?)?
+        var deliverHistoryOverlay = false
+        var historyOverlay: HistorySnapshot?
         var dashSnapshot: PanelSnapshot?
         var dashHistory: HistorySnapshot?
+        var deliverDashHistoryOverlay = false
+        var dashHistoryOverlay: HistorySnapshot?
         var alerts: [AlertEvent] = []
         var ports: (rows: [PortRow]?, forced: Bool)?
         var processes: (rows: [ProcessRow]?, forced: Bool)?
@@ -636,7 +827,8 @@ final class Sampler {
         var previewFrame: (Int, (Int) -> Void)?
 
         var isEmpty: Bool {
-            sample == nil && dashSnapshot == nil && dashHistory == nil && alerts.isEmpty
+            sample == nil && !deliverHistoryOverlay && dashSnapshot == nil && dashHistory == nil
+                && !deliverDashHistoryOverlay && alerts.isEmpty
                 && ports == nil && processes == nil && runnerFrame == nil && previewFrame == nil
         }
     }
@@ -656,7 +848,7 @@ final class Sampler {
         }
         let scanSlack = sampleDue ? Self.processCoalescingWindow : 0.005
         if portsScanActive, uptime >= lastScan + scanInterval(at: uptime) - scanSlack {
-            let rows = PortScanner.scan()
+            let rows = readPorts()
             lastScan = uptime
             delivery.ports = (rows, false)
         }
@@ -689,8 +881,14 @@ final class Sampler {
             if let s = delivery.sample {
                 self.onSample?(s.values, s.trends, s.idle, s.runner, s.menuDue, s.snapshot, s.history)
             }
+            if delivery.deliverHistoryOverlay {
+                self.onHistoryOverlay?(delivery.historyOverlay)
+            }
             if delivery.dashSnapshot != nil || delivery.dashHistory != nil {
                 self.onDashboardSample?(delivery.dashSnapshot, delivery.dashHistory)
+            }
+            if delivery.deliverDashHistoryOverlay {
+                self.onDashboardHistoryOverlay?(delivery.dashHistoryOverlay)
             }
             if let p = delivery.ports {
                 self.onPorts?(p.rows, p.forced)
@@ -713,14 +911,18 @@ final class Sampler {
         let refresh = file.config.ports.refresh
         return now < rescanUntil ? min(0.8, refresh) : refresh
     }
-    private func saveHistory(at now: Double) {
+    private func saveHistory(at now: Double, fullCheckpoint: Bool = false) {
         lastHistorySave = now
-        hasUnsavedHistory = !store.saveToDisk(monotonicNow: now, evictCold: !needsLiveColdHistory)
+        hasUnsavedHistory = !store.saveToDisk(monotonicNow: now, evictCold: !needsLiveColdHistory, fullCheckpoint: fullCheckpoint)
     }
 
     private static func reportFlag(for metric: String) -> UInt32 {
-        if metric == "gpu.usage" { return HardwareProvider.reportFlagGpuUsage }
-        if metric == "power.total" || metric == "cpu.power" || metric == "gpu.power" || metric == "ane.power" {
+        if metric == "gpu.usage" || metric == "gpu.mem.inUse" || metric == "gpu.mem.alloc"
+            || metric == "gpu.renderer" || metric == "gpu.tiler" {
+            return HardwareProvider.reportFlagGpuUsage
+        }
+        if metric == "power.total" || metric == "cpu.power" || metric == "gpu.power"
+            || metric == "ane.power" || metric == "dram.power" {
             return HardwareProvider.reportFlagEnergy
         }
         if metric.hasPrefix("cpu.freq") || metric == "gpu.freq" { return HardwareProvider.reportFlagFreq }
@@ -742,16 +944,35 @@ final class Sampler {
         return 5.0
     }
 
+    @inline(never)
+    private func refreshFastSamplingDemand() {
+        if panelOpen || (dashboard.overview && !dashboard.compactHUD) || !file.config.sampling.throttleBackgroundMetrics {
+            fastSampling = FastSamplingDemand(report: HardwareProvider.reportFlagAll, thermal: HardwareProvider.thermalMaskAll, options: .max)
+            return
+        }
+        var demand = configFastSampling
+        if historyOpen && !historyPaused {
+            demand.include(historyMetric, history: true)
+            demand.include(historyOverlayMetric, history: true)
+        }
+        if dashboard.history && !dashboard.historyPaused {
+            demand.include(dashboard.historyMetric, history: true)
+            demand.include(dashboard.historyOverlayMetric, history: true)
+        }
+        if dashboard.compactHUD {
+            demand.report |= HardwareProvider.reportFlagAll
+            demand.thermal |= HardwareProvider.thermalMaskCpu | HardwareProvider.thermalMaskGpu | HardwareProvider.thermalMaskFan
+            demand.options |= FastSamplingDemand.power | FastSamplingDemand.network
+        }
+        fastSampling = demand
+    }
+
+    private static func needsPurgeableMetric(_ metric: String?) -> Bool {
+        metric == "disk.free" || metric == "disk.purgeable"
+    }
+
     private func sample(uptime: Double, into delivery: inout MainDelivery) {
         let now = monotonicNow()
-        if now - lastConfigCheck >= 3.0 {
-            lastConfigCheck = now
-            if file.reload() {
-                publishConfig()
-                syncPauseState()
-                if effectivelyPaused { return }
-            }
-        }
         if now - lastPowerCheck >= (hasPowerNotification ? 60 : 5) {
             refreshPowerSource(now: now)
             if shouldPause() {
@@ -759,67 +980,34 @@ final class Sampler {
                 return
             }
         }
-        let fastAll = panelOpen || dashboard.overview || !file.config.sampling.throttleBackgroundMetrics
-        let fastPower = fastAll
-            || (historyOpen && historyMetric.hasPrefix("battery."))
-            || (dashboard.history && dashboard.historyMetric.hasPrefix("battery."))
-            || configNeedsFastPower
-        let fastStorage = fastAll
-            || (historyOpen && (historyMetric.hasPrefix("disk.") || historyMetric.hasPrefix("battery.")))
-            || (dashboard.history && (dashboard.historyMetric.hasPrefix("disk.") || dashboard.historyMetric.hasPrefix("battery.")))
-            || configNeedsFastStorage
-        let fastBatteryTemp = fastAll
-            || (historyOpen && historyMetric == "battery.temp")
-            || (dashboard.history && dashboard.historyMetric == "battery.temp")
-            || configNeedsFastBatteryTemp
-        let reportFastFlags: UInt32 = fastAll ? HardwareProvider.reportFlagAll : (
-            configReportFastFlags
-            | (historyOpen ? Self.reportFlag(for: historyMetric) : 0)
-            | (dashboard.history ? Self.reportFlag(for: dashboard.historyMetric) : 0)
-        )
-        let thermalFastMask: UInt32 = fastAll ? HardwareProvider.thermalMaskAll : (
-            configThermalFastMask
-            | (historyOpen ? Self.thermalMask(for: historyMetric) : 0)
-            | (dashboard.history ? Self.thermalMask(for: dashboard.historyMetric) : 0)
-        )
-        let fastSwap = fastAll
-            || (historyOpen && historyMetric.hasPrefix("swap."))
-            || (dashboard.history && dashboard.historyMetric.hasPrefix("swap."))
-            || configNeedsFastSwap
-        let fastPressure = fastAll
-            || (historyOpen && historyMetric == "mem.pressure")
-            || (dashboard.history && dashboard.historyMetric == "mem.pressure")
-            || configNeedsFastPressure
-        let fastLoad = fastAll
-            || (historyOpen && historyMetric.hasPrefix("cpu.load"))
-            || (dashboard.history && dashboard.historyMetric.hasPrefix("cpu.load"))
-            || configNeedsFastLoad
-        let fastNetwork = fastAll
-            || (historyOpen && historyMetric.hasPrefix("net."))
-            || (dashboard.history && dashboard.historyMetric.hasPrefix("net."))
-            || configNeedsFastNetwork
-        let fastCores = fastAll
-            || (historyOpen && (historyMetric.hasPrefix("cpu.core.") || historyMetric.hasPrefix("cpu.usage.")))
-            || (dashboard.history && (dashboard.historyMetric.hasPrefix("cpu.core.") || dashboard.historyMetric.hasPrefix("cpu.usage.")))
-            || configNeedsFastCores
-        let values = providers.sample(
+        let fast = fastSampling
+        let needsPurgeable = panelOpen || (dashboard.overview && !dashboard.compactHUD)
+            || (configFastSampling.options & FastSamplingDemand.diskSpace != 0)
+            || (historyOpen && (Self.needsPurgeableMetric(historyMetric) || Self.needsPurgeableMetric(historyOverlayMetric)))
+            || (dashboard.history && (Self.needsPurgeableMetric(dashboard.historyMetric) || Self.needsPurgeableMetric(dashboard.historyOverlayMetric)))
+        var values = providers.sample(
             at: now,
             cadence: interval,
-            reportFastFlags: reportFastFlags,
-            thermalFastMask: thermalFastMask,
-            fastPower: fastPower,
-            fastStorage: fastStorage,
-            fastBatteryTemp: fastBatteryTemp,
-            fastSwap: fastSwap,
-            fastPressure: fastPressure,
-            fastLoad: fastLoad,
-            fastNetwork: fastNetwork,
-            fastCores: fastCores
+            reportFastFlags: fast.report,
+            thermalFastMask: fast.thermal,
+            fastPower: fast.options & FastSamplingDemand.power != 0,
+            fastStorage: fast.options & FastSamplingDemand.storage != 0,
+            queryPurgeable: needsPurgeable,
+            fastBatteryTemp: fast.options & FastSamplingDemand.batteryTemp != 0,
+            fastSwap: fast.options & FastSamplingDemand.swap != 0,
+            fastPressure: fast.options & FastSamplingDemand.pressure != 0,
+            fastLoad: fast.options & FastSamplingDemand.load != 0,
+            fastNetwork: fast.options & FastSamplingDemand.network != 0,
+            fastCores: fast.options & FastSamplingDemand.cores != 0
         )
-        if store.frame >= 1 && (now - lastMemoryRelief >= 30.0) {
-            lastMemoryRelief = now
-            malloc_zone_pressure_relief(nil, 0)
+        if startupReliefPending {
+            startupSampleTicks &+= 1
+            if startupSampleTicks >= 6 {
+                startupReliefPending = false
+                malloc_zone_pressure_relief(nil, 0)
+            }
         }
+        values["thermal.state"] = Double(thermalState.rawValue)
         let screenInactive = isScreenInactive
         store.record(values, at: now, segment: segment)
         if persistHistory {
@@ -828,7 +1016,8 @@ final class Sampler {
                 saveHistory(at: now)
             }
         }
-        let events = rules.evaluate(file.config.alerts, values: values, at: now)
+        let alerts = file.config.alerts
+        let events = rules.evaluate(alerts, values: values, at: now, muted: AlertCenter.isMutedNow())
         if runnerConfig.enabled && !screenInactive && !menuBarOccluded {
             let nextResolved = runnerStateEvaluator.evaluate(
                 config: runnerConfig, values: values, idle: idle,
@@ -857,11 +1046,23 @@ final class Sampler {
             return
         }
         let history: HistorySnapshot?
-        if historyOpen, now - lastHistoryPush >= Self.historyRefreshCadence(for: historyWindow) - 0.05 {
+        let historyOverlay: HistorySnapshot?
+        let deliverHistoryOverlay: Bool
+        if historyOpen, !historyPaused,
+           now - lastHistoryPush >= Self.historyRefreshCadence(for: historyWindow) - 0.05 {
             lastHistoryPush = now
             history = store.historySnapshot(for: historyMetric, window: historyWindow)
+            if let overlayMetric = historyOverlayMetric, !overlayMetric.isEmpty {
+                historyOverlay = store.historySnapshot(for: overlayMetric, window: historyWindow)
+                deliverHistoryOverlay = true
+            } else {
+                historyOverlay = nil
+                deliverHistoryOverlay = false
+            }
         } else {
             history = nil
+            historyOverlay = nil
+            deliverHistoryOverlay = false
         }
         let snapshot = panelOpen ? store.snapshot(trendKeys: overviewTrendKeys) : nil
         let dashSnapshot: PanelSnapshot?
@@ -880,11 +1081,23 @@ final class Sampler {
             dashSnapshot = nil
         }
         let dashHistory: HistorySnapshot?
-        if dashboard.history, now - lastDashHistoryPush >= Self.historyRefreshCadence(for: dashboard.historyWindow) - 0.05 {
+        let dashHistoryOverlay: HistorySnapshot?
+        let deliverDashHistoryOverlay: Bool
+        if dashboard.history, !dashboard.historyPaused,
+           now - lastDashHistoryPush >= Self.historyRefreshCadence(for: dashboard.historyWindow) - 0.05 {
             lastDashHistoryPush = now
             dashHistory = store.historySnapshot(for: dashboard.historyMetric, window: dashboard.historyWindow)
+            if let overlayMetric = dashboard.historyOverlayMetric, !overlayMetric.isEmpty {
+                dashHistoryOverlay = store.historySnapshot(for: overlayMetric, window: dashboard.historyWindow)
+                deliverDashHistoryOverlay = true
+            } else {
+                dashHistoryOverlay = nil
+                deliverDashHistoryOverlay = false
+            }
         } else {
             dashHistory = nil
+            dashHistoryOverlay = nil
+            deliverDashHistoryOverlay = false
         }
         let isIdle = idle
         let activeRunner: ResolvedRunner? = runnerConfig.enabled ? resolvedRunner : nil
@@ -904,8 +1117,12 @@ final class Sampler {
         if needsSample {
             delivery.sample = (values, trends, isIdle, activeRunner, menuDue, snapshot, history)
         }
+        delivery.deliverHistoryOverlay = deliverHistoryOverlay
+        delivery.historyOverlay = historyOverlay
         delivery.dashSnapshot = dashSnapshot
         delivery.dashHistory = dashHistory
+        delivery.deliverDashHistoryOverlay = deliverDashHistoryOverlay
+        delivery.dashHistoryOverlay = dashHistoryOverlay
     }
 
     private func scheduleNextTick(refreshCadence: Bool = true, now knownNow: Double? = nil) {
@@ -941,9 +1158,11 @@ final class Sampler {
     }
     private func updateCadence(at now: Double) {
         let sampling = file.config.sampling
+        let lowPowerFloor = max(sampling.onBattery, 2.0)
         let preferred: Double
         if isScreenInactive {
-            preferred = max(sampling.idle, onBattery ? sampling.onBattery : sampling.active)
+            let base = max(sampling.idle, onBattery ? sampling.onBattery : sampling.active)
+            preferred = lowPowerMode ? max(base, lowPowerFloor) : base
         } else {
             if idle || now >= nextIdleCheck {
                 let elapsed = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)
@@ -952,7 +1171,12 @@ final class Sampler {
             }
             let dashTelemetryOpen = dashboard.overview || dashboard.history || dashboard.ports || dashboard.processes
             let anyLivePanel = panelOpen || historyOpen || portsOpen || dashTelemetryOpen
-            preferred = anyLivePanel ? sampling.panelOpen : idle ? sampling.idle : onBattery ? sampling.onBattery : sampling.active
+            if anyLivePanel {
+                preferred = sampling.panelOpen
+            } else {
+                let base = idle ? sampling.idle : onBattery ? sampling.onBattery : sampling.active
+                preferred = lowPowerMode ? max(base, lowPowerFloor) : base
+            }
         }
         interval = min(60, max(0.25, preferred))
     }
