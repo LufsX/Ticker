@@ -19,8 +19,9 @@ unsafe extern "C" {
 
 static ANCESTOR_LOCK: AtomicBool = AtomicBool::new(false);
 static mut ANCESTOR_PPID: Pid = -1;
+static mut ANCESTOR_PPID_START: u64 = 0;
 static mut ANCESTOR_COUNT: usize = 0;
-static mut ANCESTOR_PIDS: [Pid; 64] = [0; 64];
+static mut ANCESTOR_PIDS: [(Pid, u64); 64] = [(0, 0); 64];
 
 fn identity(pid: Pid, start: u64) -> Result<BsdInfo, c_int> {
     if pid <= 0 || start == 0 {
@@ -45,14 +46,22 @@ fn protected_name(name: &[c_char]) -> bool {
                 .zip(protected)
                 .all(|(&actual, &expected)| actual as u8 == expected)
     };
-    equals(b"launchd") || equals(b"WindowServer") || equals(b"kernel_task")
+    equals(b"launchd")
+        || equals(b"WindowServer")
+        || equals(b"kernel_task")
+        || equals(b"loginwindow")
 }
 
-fn check_ancestors(target: Pid, this_pid: Pid) -> Result<(), c_int> {
+fn check_ancestors(target: Pid, target_start: u64, this_pid: Pid) -> Result<(), c_int> {
     if target == this_pid {
         return Err(EPERM);
     }
     let ppid = unsafe { getppid() };
+    let ppid_start = if ppid > 1 {
+        bsd_info(ppid).map_or(0, |info| info.start_time())
+    } else {
+        0
+    };
     while ANCESTOR_LOCK
         .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
@@ -68,7 +77,7 @@ fn check_ancestors(target: Pid, this_pid: Pid) -> Result<(), c_int> {
     let _guard = Guard;
 
     unsafe {
-        if ANCESTOR_PPID != ppid {
+        if ANCESTOR_PPID != ppid || ANCESTOR_PPID_START != ppid_start {
             let mut count = 0usize;
             let mut ancestor = ppid;
             let mut ok = false;
@@ -80,12 +89,15 @@ fn check_ancestors(target: Pid, this_pid: Pid) -> Result<(), c_int> {
                 if ancestor <= 0 {
                     break;
                 }
-                ANCESTOR_PIDS[count] = ancestor;
-                count += 1;
-                let Ok(info) = short_bsd_info(ancestor) else {
+                let Ok(info) = bsd_info(ancestor) else {
                     break;
                 };
-                if info.pid != ancestor as u32 || info.parent_pid == 0 {
+                if info.pid != ancestor as u32 {
+                    break;
+                }
+                ANCESTOR_PIDS[count] = (ancestor, info.start_time());
+                count += 1;
+                if info.parent_pid == 0 {
                     break;
                 }
                 let Ok(next) = Pid::try_from(info.parent_pid) else {
@@ -98,10 +110,12 @@ fn check_ancestors(target: Pid, this_pid: Pid) -> Result<(), c_int> {
             }
             ANCESTOR_COUNT = count;
             ANCESTOR_PPID = ppid;
+            ANCESTOR_PPID_START = ppid_start;
         }
         let mut i = 0;
         while i < ANCESTOR_COUNT {
-            if ANCESTOR_PIDS[i] == target {
+            let (anc_pid, anc_start) = ANCESTOR_PIDS[i];
+            if anc_pid == target && (target_start == 0 || anc_start == 0 || anc_start == target_start) {
                 return Err(EPERM);
             }
             i += 1;
@@ -152,7 +166,7 @@ fn validate(pid: Pid, start: u64) -> Result<(SignalFn, AuditToken), c_int> {
         return Err(EPERM);
     }
     let signal = signal_fn().ok_or(EACCES)?;
-    check_ancestors(pid, this_pid)?;
+    check_ancestors(pid, start, this_pid)?;
 
     // Pin this execution before reading the target's identity and credentials.
     let token = audit_token(pid)?;
@@ -168,7 +182,7 @@ fn is_protected_fast(pid: Pid, start: u64) -> bool {
     if pid <= 1 || pid == this_pid {
         return true;
     }
-    if signal_fn().is_none() || check_ancestors(pid, this_pid).is_err() {
+    if signal_fn().is_none() || check_ancestors(pid, start, this_pid).is_err() {
         return true;
     }
     let Ok(info) = identity(pid, start) else {

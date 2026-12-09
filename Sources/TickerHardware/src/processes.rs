@@ -114,13 +114,26 @@ pub unsafe extern "C" fn ticker_process_path(
             unsafe { buffer.write(0) };
             return ESRCH;
         }
-        return 0;
+        match bsd_info(pid) {
+            Ok(after) if after.pid == pid as u32 && after.uid == uid && after.start_time() == start => return 0,
+            _ => {
+                unsafe { buffer.write(0) };
+                return ESRCH;
+            }
+        }
     }
     let mut path_buf = [0u8; PROC_PIDPATHINFO_MAXSIZE];
     let len = pid_path(pid, &mut path_buf);
     if len == 0 {
         unsafe { buffer.write(0) };
         return ESRCH;
+    }
+    match bsd_info(pid) {
+        Ok(after) if after.pid == pid as u32 && after.uid == uid && after.start_time() == start => {}
+        _ => {
+            unsafe { buffer.write(0) };
+            return ESRCH;
+        }
     }
     let count = len.min(size - 1);
     unsafe {

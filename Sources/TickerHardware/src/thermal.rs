@@ -59,6 +59,7 @@ struct Sensor {
     service: CfObject,
     group: Group,
     last_value: f64,
+    failures: u8,
 }
 
 type CreateClient = unsafe extern "C" fn(CfRef) -> CfRef;
@@ -181,6 +182,7 @@ impl Sensors {
                     service,
                     group,
                     last_value: initial,
+                    failures: 0,
                 }) {
                     return None;
                 }
@@ -197,9 +199,11 @@ impl Sensors {
         })
     }
 
-    fn temperatures(&mut self, mask: u32, out: &mut [f64; 8]) {
+    fn temperatures(&mut self, mask: u32, out: &mut [f64; 8]) -> bool {
         let mut sums = [0.0; 4];
         let mut counts = [0u32; 4];
+        let mut polled = [0u32; 4];
+        let mut failed = [0u32; 4];
         let mut stride = [1usize; 4];
         let mut seen = [0usize; 4];
         for i in 0..4 {
@@ -216,8 +220,16 @@ impl Sensors {
             let pos = seen[idx];
             seen[idx] = pos + 1;
             if stride[idx] == 1 || (pos % stride[idx]) == usize::from(self.group_phase[idx]) {
+                polled[idx] += 1;
                 if let Some(value) = self.client.temperature(sensor.service.as_ref()) {
                     sensor.last_value = value;
+                    sensor.failures = 0;
+                } else {
+                    failed[idx] += 1;
+                    sensor.failures = sensor.failures.saturating_add(1);
+                    if sensor.failures >= 2 {
+                        sensor.last_value = f64::NAN;
+                    }
                 }
             }
             if sensor.last_value.is_finite() && sensor.last_value > 0.0 {
@@ -225,14 +237,23 @@ impl Sensors {
                 counts[idx] += 1;
             }
         }
+        let mut needs_reopen = false;
         for i in 0..4 {
             if (mask & (1u32 << i)) != 0 {
                 if stride[i] > 1 {
                     self.group_phase[i] = ((usize::from(self.group_phase[i]) + 1) % stride[i]) as u8;
                 }
-                out[i] = sums[i] / f64::from(counts[i]);
+                if polled[i] > 0 && failed[i] == polled[i] && counts[i] == 0 {
+                    needs_reopen = true;
+                }
+                out[i] = if counts[i] > 0 {
+                    sums[i] / f64::from(counts[i])
+                } else {
+                    f64::NAN
+                };
             }
         }
+        needs_reopen
     }
 }
 
@@ -350,12 +371,29 @@ impl Drop for SmcConnection {
     }
 }
 
-struct FanKeys {
-    count: c_int,
+const MAX_FANS: usize = 4;
+
+#[derive(Clone, Copy)]
+struct FanSlot {
     actual: FanKey,
     target: FanKey,
     min_rpm: f64,
     max_rpm: f64,
+}
+
+impl FanSlot {
+    const EMPTY: Self = Self {
+        actual: FanKey { key: 0, info: KeyInfo { size: 0, data_type: 0, attributes: 0, _padding: [0; 3] } },
+        target: FanKey { key: 0, info: KeyInfo { size: 0, data_type: 0, attributes: 0, _padding: [0; 3] } },
+        min_rpm: f64::NAN,
+        max_rpm: f64::NAN,
+    };
+}
+
+struct FanKeys {
+    count: c_int,
+    len: usize,
+    slots: [FanSlot; MAX_FANS],
 }
 
 impl FanKeys {
@@ -368,15 +406,21 @@ impl FanKeys {
         if !raw.is_finite() || raw <= 0.0 {
             return None;
         }
-        let min_v = smc.read_key(smc.lookup_key(*b"F0Mn"));
-        let max_v = smc.read_key(smc.lookup_key(*b"F0Mx"));
-        Some(Self {
-            count: raw as c_int,
-            actual: smc.lookup_key(*b"F0Ac"),
-            target: smc.lookup_key(*b"F0Tg"),
-            min_rpm: if min_v.is_finite() && min_v >= 0.0 { min_v } else { f64::NAN },
-            max_rpm: if max_v.is_finite() && max_v >= 0.0 { max_v } else { f64::NAN },
-        })
+        let count = raw as c_int;
+        let len = (count as usize).min(MAX_FANS);
+        let mut slots = [FanSlot::EMPTY; MAX_FANS];
+        for (idx, slot) in slots.iter_mut().take(len).enumerate() {
+            let digit = b'0' + (idx as u8);
+            let min_v = smc.read_key(smc.lookup_key([b'F', digit, b'M', b'n']));
+            let max_v = smc.read_key(smc.lookup_key([b'F', digit, b'M', b'x']));
+            *slot = FanSlot {
+                actual: smc.lookup_key([b'F', digit, b'A', b'c']),
+                target: smc.lookup_key([b'F', digit, b'T', b'g']),
+                min_rpm: if min_v.is_finite() && min_v >= 0.0 { min_v } else { f64::NAN },
+                max_rpm: if max_v.is_finite() && max_v >= 0.0 { max_v } else { f64::NAN },
+            };
+        }
+        Some(Self { count, len, slots })
     }
 }
 
@@ -504,19 +548,38 @@ pub unsafe extern "C" fn ticker_thermal_read_masked(
     let mut values = [f64::NAN; 8];
     let mut fan_count = 0;
     if let Some(handle) = unsafe { handle.as_mut() } {
-        if (effective & 0x0F) != 0
-            && let Some(sensors) = &mut handle.sensors
-        {
-            sensors.temperatures(effective, &mut values);
+        if (effective & 0x0F) != 0 {
+            let needs_reopen = if let Some(sensors) = &mut handle.sensors {
+                sensors.temperatures(effective, &mut values)
+            } else {
+                true
+            };
+            if needs_reopen {
+                handle.sensors = Sensors::open();
+                if let Some(sensors) = &mut handle.sensors {
+                    let _ = sensors.temperatures(effective, &mut values);
+                }
+            }
         }
         if let (Some(smc), Some(fans)) = (&handle.smc, &handle.fans) {
             fan_count = fans.count;
             if (effective & THERMAL_MASK_FAN) != 0 {
-                let actual = smc.read_key(fans.actual);
-                values[4] = if actual.is_finite() && actual >= 0.0 { actual } else { f64::NAN };
-                values[5] = fans.min_rpm;
-                values[6] = fans.max_rpm;
-                let target = smc.read_key(fans.target);
+                let mut best_actual = f64::NAN;
+                let mut best_slot = 0usize;
+                for i in 0..fans.len {
+                    let actual = smc.read_key(fans.slots[i].actual);
+                    if actual.is_finite() && actual >= 0.0
+                        && (!best_actual.is_finite() || actual > best_actual)
+                    {
+                        best_actual = actual;
+                        best_slot = i;
+                    }
+                }
+                let slot = &fans.slots[best_slot];
+                values[4] = best_actual;
+                values[5] = slot.min_rpm;
+                values[6] = slot.max_rpm;
+                let target = smc.read_key(slot.target);
                 values[7] = if target.is_finite() && target >= 0.0 { target } else { f64::NAN };
             }
         }

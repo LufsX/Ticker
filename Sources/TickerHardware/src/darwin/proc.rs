@@ -19,7 +19,6 @@ const PROC_PIDTASKALLINFO: c_int = 2;
 const PROC_PIDTBSDINFO: c_int = 3;
 const PROC_PIDTASKINFO: c_int = 4;
 const PROC_PIDVNODEPATHINFO: c_int = 9;
-const PROC_PIDT_SHORTBSDINFO: c_int = 13;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
 const RUSAGE_INFO_V0: c_int = 0;
 
@@ -32,7 +31,7 @@ pub struct BsdInfo {
     pub status: u32,
     _exit_status: u32,
     pub pid: u32,
-    _parent_pid: u32,
+    pub parent_pid: u32,
     pub uid: Uid,
     _gid: u32,
     pub real_uid: Uid,
@@ -57,13 +56,6 @@ impl BsdInfo {
     pub fn start_time(&self) -> u64 {
         self.start_seconds * 1_000_000 + self.start_microseconds
     }
-}
-
-#[repr(C)]
-pub struct ShortBsdInfo {
-    pub pid: u32,
-    pub parent_pid: u32,
-    _unused: [u32; 14],
 }
 
 #[repr(C)]
@@ -144,6 +136,7 @@ const _: () = {
     assert!(size_of::<BsdInfo>() == 136);
     assert!(offset_of!(BsdInfo, status) == 4);
     assert!(offset_of!(BsdInfo, pid) == 12);
+    assert!(offset_of!(BsdInfo, parent_pid) == 16);
     assert!(offset_of!(BsdInfo, uid) == 20);
     assert!(offset_of!(BsdInfo, real_uid) == 28);
     assert!(offset_of!(BsdInfo, saved_uid) == 36);
@@ -151,9 +144,6 @@ const _: () = {
     assert!(offset_of!(BsdInfo, name) == 64);
     assert!(offset_of!(BsdInfo, start_seconds) == 120);
     assert!(offset_of!(BsdInfo, start_microseconds) == 128);
-    assert!(size_of::<ShortBsdInfo>() == 64);
-    assert!(offset_of!(ShortBsdInfo, pid) == 0);
-    assert!(offset_of!(ShortBsdInfo, parent_pid) == 4);
     assert!(size_of::<FdInfo>() == 8);
     assert!(offset_of!(FdInfo, fd) == 0);
     assert!(offset_of!(FdInfo, fd_type) == 4);
@@ -248,11 +238,6 @@ unsafe fn info_opt<T>(pid: Pid, flavor: c_int) -> Option<T> {
 #[inline]
 pub fn bsd_info(pid: Pid) -> Result<BsdInfo, c_int> {
     unsafe { info(pid, PROC_PIDTBSDINFO) }
-}
-
-#[inline]
-pub fn short_bsd_info(pid: Pid) -> Result<ShortBsdInfo, c_int> {
-    unsafe { info(pid, PROC_PIDT_SHORTBSDINFO) }
 }
 
 #[inline]

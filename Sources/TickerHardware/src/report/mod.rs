@@ -110,10 +110,10 @@ impl Report {
         let driver_id = symbol!(library, c"IOReportChannelGetDriverID", ChannelU64)?;
         let channel_id = symbol!(library, c"IOReportChannelGetChannelID", ChannelU64)?;
         let unit_fn = symbol!(library, c"IOReportChannelGetUnitLabel", ChannelString);
-        let energy_api = unit_fn.is_some().then(|| {
+        let energy_api = unit_fn.and_then(|_| {
             symbol!(library, c"IOReportSimpleGetIntegerValue", Integer)
                 .map(|integer| EnergyApi { integer })
-        })?;
+        });
         let freq_api = (|| {
             Some(FrequencyApi {
                 count: symbol!(library, c"IOReportStateGetCount", StateCount)?,
@@ -393,10 +393,15 @@ impl Report {
                     } else {
                         f64::NAN
                     };
+                    let add_power = |slot: &mut f64, val: f64| {
+                        if val.is_finite() {
+                            *slot = if slot.is_finite() { *slot + val } else { val };
+                        }
+                    };
                     match slot.kind {
-                        SlotKind::Cpu => out[0] = mw,
-                        SlotKind::Gpu => out[1] = mw,
-                        SlotKind::Ane => out[2] = mw,
+                        SlotKind::Cpu => add_power(&mut out[0], mw),
+                        SlotKind::Gpu => add_power(&mut out[1], mw),
+                        SlotKind::Ane => add_power(&mut out[2], mw),
                         _ => {}
                     }
                 }
