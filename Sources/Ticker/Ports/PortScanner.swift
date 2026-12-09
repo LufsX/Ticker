@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-enum PortScanner {
+final class PortScanner {
     private static func tcpStateName(_ code: Int) -> String? {
         switch code {
         case 0: return "CLOSED"
@@ -34,17 +34,15 @@ enum PortScanner {
         var seenProcs: [ProcessRow.ID: CachedProc] = [:]
     }
 
-    private static var cacheLock = os_unfair_lock()
-    private static var procCache: [ProcessRow.ID: CachedProc] = [:]
+    private var procCache: [ProcessRow.ID: CachedProc] = [:]
+    private var handle: UnsafeMutableRawPointer?
 
-    static func scan(pid: Int32 = 0) -> [PortRow] {
-        os_unfair_lock_lock(&cacheLock)
-        let prev = procCache
-        os_unfair_lock_unlock(&cacheLock)
+    deinit { ticker_port_scanner_destroy(handle) }
 
-        var ctx = ScanContext(previousProcs: prev)
+    func scan(pid: Int32 = 0) -> [PortRow] {
+        var ctx = ScanContext(previousProcs: procCache)
         ctx.rows.reserveCapacity(64)
-        ctx.seenProcs.reserveCapacity(min(prev.count, 128))
+        ctx.seenProcs.reserveCapacity(min(procCache.count, 128))
         let receive: TickerPortCallback = { meta, ptrs, lens, context in
             guard let meta, let ptrs, let lens, let context else { return }
             let statePtr = context.assumingMemoryBound(to: ScanContext.self)
@@ -81,13 +79,15 @@ enum PortScanner {
             let row = PortRow(pid: pid, start: start, uid: uid, name: statePtr.pointee.lastName, path: statePtr.pointee.lastPath, localAddress: str(2), localPort: localPort, remoteAddress: str(3), remotePort: remotePort, transport: tcp ? "TCP" : "UDP", state: state)
             statePtr.pointee.rows.append(row)
         }
-        let result = withUnsafeMutablePointer(to: &ctx) { ticker_ports_scan(pid, receive, $0) }
-        if result != 0 { NSLog("Ticker port scan: %@", String(cString: strerror(result))) }
-        if pid == 0 {
-            os_unfair_lock_lock(&cacheLock)
-            procCache = ctx.seenProcs
-            os_unfair_lock_unlock(&cacheLock)
+        if pid == 0 && handle == nil { handle = ticker_port_scanner_create() }
+        let result: Int32 = withUnsafeMutablePointer(to: &ctx) { ctxPtr in
+            if let handle {
+                return ticker_port_scanner_scan(handle, pid, receive, ctxPtr)
+            }
+            return ticker_ports_scan(pid, receive, ctxPtr)
         }
+        if result != 0 { NSLog("Ticker port scan: %@", String(cString: strerror(result))) }
+        if pid == 0 { procCache = ctx.seenProcs }
         ctx.rows.sort { lhs, rhs in
             if lhs.localPort != rhs.localPort { return lhs.localPort < rhs.localPort }
             if lhs.pid != rhs.pid { return lhs.pid < rhs.pid }
@@ -98,5 +98,23 @@ enum PortScanner {
             return lhs.remotePort < rhs.remotePort
         }
         return ctx.rows
+    }
+    static func listeningPorts(for id: ProcessRow.ID) -> [PortRow] {
+        guard id.pid > 0 else { return [] }
+        let rows = PortScanner().scan(pid: id.pid)
+        var seen = Set<String>()
+        return rows.filter { row in
+            guard row.start == id.start, row.localPort > 0,
+                  row.state == "LISTEN" || row.state == "BOUND" else { return false }
+            let scope = Self.bindScope(for: row.localAddress)
+            return seen.insert("\(row.transport):\(row.localPort):\(scope)").inserted
+        }
+    }
+    static func bindScope(for address: String) -> String {
+        switch address {
+        case "127.0.0.1", "::1": return "localhost"
+        case "", "*", "0.0.0.0", "::": return "*"
+        default: return address
+        }
     }
 }

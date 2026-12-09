@@ -128,10 +128,10 @@ struct StoragePowerProvider {
 
     private final class PurgeableCache: @unchecked Sendable {
         private var lock = os_unfair_lock()
-        private var value = 0.0
+        private var value: Double?
         private var inFlight = false
 
-        var current: Double {
+        var current: Double? {
             os_unfair_lock_lock(&lock)
             let v = value
             os_unfair_lock_unlock(&lock)
@@ -156,7 +156,11 @@ struct StoragePowerProvider {
                     computed = max(0, available - physicalFree)
                 }
                 os_unfair_lock_lock(&lock)
-                if let computed { value = computed }
+                if let computed {
+                    value = computed
+                } else if value == nil {
+                    value = 0.0
+                }
                 inFlight = false
                 os_unfair_lock_unlock(&lock)
             }
@@ -171,6 +175,7 @@ struct StoragePowerProvider {
     private let purgeableCache = PurgeableCache()
     private var lastPurgeableCheck = -Double.infinity
     private var lastPurgeableFree = -Double.infinity
+    private var hasPublishedPurgeable = false
     private var lastBatteryRead = -Double.infinity
     private var cachedBattery: [String: Double] = [:]
     private var cachedDesignCap: Double?
@@ -183,6 +188,7 @@ struct StoragePowerProvider {
     init() {}
 
     var hasBattery: Bool { (services?.battery ?? 0) != 0 }
+    var hasQueriedPurgeable: Bool { hasPublishedPurgeable }
 
     mutating func ensureServices(at now: Double) -> Bool {
         if services == nil {
@@ -204,7 +210,7 @@ struct StoragePowerProvider {
         lastBatteryRead = -.infinity
     }
 
-    mutating func sample(into values: inout [String: Double], at now: Double, smcMask: UInt8 = 0) {
+    mutating func sample(into values: inout [String: Double], at now: Double, smcMask: UInt8 = 0, queryPurgeable: Bool = true) {
         values.removeAll(keepingCapacity: true)
         let refreshSlowMetrics: Bool
         if let existing = services {
@@ -227,17 +233,22 @@ struct StoragePowerProvider {
             let total = Double(fs.f_blocks) * blockSize
             // Query macOS purgeable space via CacheDelete off Sampler.queue at most once per minute
             // (or after a >= 256 MB shift with a 10s cooldown) so XPC never stalls sampling/runner ticks.
-            let elapsed = now - lastPurgeableCheck
-            let significantShift = abs(physicalFree - lastPurgeableFree) >= 256_000_000 && elapsed >= 10
-            if elapsed >= 60 || significantShift {
-                purgeableCache.refreshAsync(physicalFree: physicalFree, total: total)
-                lastPurgeableCheck = now
-                lastPurgeableFree = physicalFree
+            if queryPurgeable {
+                let elapsed = now - lastPurgeableCheck
+                let significantShift = abs(physicalFree - lastPurgeableFree) >= 256_000_000 && elapsed >= 10
+                if elapsed >= 60 || significantShift {
+                    purgeableCache.refreshAsync(physicalFree: physicalFree, total: total)
+                    lastPurgeableCheck = now
+                    lastPurgeableFree = physicalFree
+                }
             }
-            let available = min(total, physicalFree + purgeableCache.current)
-            values["disk.free"] = available
             values["disk.physicalFree"] = physicalFree
-            values["disk.purgeable"] = max(0, available - physicalFree)
+            if let purgeable = purgeableCache.current {
+                let available = min(total, physicalFree + purgeable)
+                values["disk.free"] = available
+                values["disk.purgeable"] = max(0, available - physicalFree)
+                hasPublishedPurgeable = true
+            }
             if total > 0 { values["disk.total"] = total }
         }
         guard let services else { return }

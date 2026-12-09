@@ -20,7 +20,7 @@ const PROC_PIDTBSDINFO: c_int = 3;
 const PROC_PIDTASKINFO: c_int = 4;
 const PROC_PIDVNODEPATHINFO: c_int = 9;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
-const RUSAGE_INFO_V0: c_int = 0;
+const RUSAGE_INFO_V4: c_int = 4;
 
 pub type Pid = i32;
 pub type Uid = u32;
@@ -112,14 +112,20 @@ pub struct TaskAllInfo {
 }
 
 #[repr(C)]
-pub struct RUsageInfoV0 {
-    _head: [u8; 16],
+pub struct RUsageInfoV4 {
+    _uuid: [u8; 16],
     pub user_time: u64,
     pub system_time: u64,
-    _mid: [u8; 32],
+    pub pkg_idle_wkups: u64,
+    pub interrupt_wkups: u64,
+    _pageins: u64,
+    _wired_size: u64,
     pub resident_size: u64,
     pub phys_footprint: u64,
-    _tail: [u8; 16],
+    _mid: [u64; 8],
+    pub diskio_bytesread: u64,
+    pub diskio_byteswritten: u64,
+    _tail: [u64; 17],
 }
 
 #[repr(C)]
@@ -168,11 +174,15 @@ const _: () = {
     assert!(size_of::<TaskAllInfo>() == 232);
     assert!(offset_of!(TaskAllInfo, bsd) == 0);
     assert!(offset_of!(TaskAllInfo, task) == 136);
-    assert!(size_of::<RUsageInfoV0>() == 96);
-    assert!(offset_of!(RUsageInfoV0, user_time) == 16);
-    assert!(offset_of!(RUsageInfoV0, system_time) == 24);
-    assert!(offset_of!(RUsageInfoV0, resident_size) == 64);
-    assert!(offset_of!(RUsageInfoV0, phys_footprint) == 72);
+    assert!(size_of::<RUsageInfoV4>() == 296);
+    assert!(offset_of!(RUsageInfoV4, user_time) == 16);
+    assert!(offset_of!(RUsageInfoV4, system_time) == 24);
+    assert!(offset_of!(RUsageInfoV4, pkg_idle_wkups) == 32);
+    assert!(offset_of!(RUsageInfoV4, interrupt_wkups) == 40);
+    assert!(offset_of!(RUsageInfoV4, resident_size) == 64);
+    assert!(offset_of!(RUsageInfoV4, phys_footprint) == 72);
+    assert!(offset_of!(RUsageInfoV4, diskio_bytesread) == 144);
+    assert!(offset_of!(RUsageInfoV4, diskio_byteswritten) == 152);
     assert!(size_of::<AuditToken>() == 32);
 };
 
@@ -251,9 +261,9 @@ pub fn task_all_info_opt(pid: Pid) -> Option<TaskAllInfo> {
 }
 
 #[inline]
-pub fn pid_rusage(pid: Pid) -> Option<RUsageInfoV0> {
-    let mut output = MaybeUninit::<RUsageInfoV0>::uninit();
-    let status = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V0, output.as_mut_ptr().cast()) };
+pub fn pid_rusage(pid: Pid) -> Option<RUsageInfoV4> {
+    let mut output = MaybeUninit::<RUsageInfoV4>::uninit();
+    let status = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V4, output.as_mut_ptr().cast()) };
     (status == 0).then(|| unsafe { output.assume_init() })
 }
 

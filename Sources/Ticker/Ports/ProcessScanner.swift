@@ -27,6 +27,34 @@ struct ProcessRow: Identifiable, Equatable {
     let cpuPercent: Double
     let memoryBytes: UInt64
     let threads: Int
+    let ppid: Int32
+    let diskReadPerSec: Double
+    let diskWritePerSec: Double
+    let wakeupsPerSec: Double
+
+    init(
+        pid: Int32,
+        start: UInt64,
+        name: String,
+        cpuPercent: Double,
+        memoryBytes: UInt64,
+        threads: Int,
+        ppid: Int32 = 0,
+        diskReadPerSec: Double = 0,
+        diskWritePerSec: Double = 0,
+        wakeupsPerSec: Double = 0
+    ) {
+        self.pid = pid
+        self.start = start
+        self.name = name
+        self.cpuPercent = cpuPercent
+        self.memoryBytes = memoryBytes
+        self.threads = threads
+        self.ppid = ppid
+        self.diskReadPerSec = diskReadPerSec
+        self.diskWritePerSec = diskWritePerSec
+        self.wakeupsPerSec = wakeupsPerSec
+    }
 
     var id: ID { ID(pid: pid, start: start) }
 }
@@ -34,31 +62,38 @@ struct ProcessRow: Identifiable, Equatable {
 final class ProcessScanner {
     private struct Sample {
         let cpuNs: UInt64
-        let residentBytes: UInt64
-        let memoryBytes: UInt64
+        let diskReadBytes: UInt64
+        let diskWriteBytes: UInt64
+        let wakeups: UInt64
         let name: String
     }
 
     private static let maxCPU = Double(ProcessInfo.processInfo.processorCount) * 100
+    private var handle: UnsafeMutableRawPointer?
     private var previous: [ProcessRow.ID: Sample] = [:]
     private var current: [ProcessRow.ID: Sample] = [:]
     private var rows: [ProcessRow] = []
     private var lastTime: Double?
+    private var elapsedSec = 0.0
     private var elapsedNs = 0.0
-    private var scanGeneration: UInt8 = 0
+
+    deinit {
+        ticker_process_scanner_destroy(handle)
+    }
 
     var hasBaseline: Bool { lastTime != nil }
 
     func reset() {
+        ticker_process_scanner_destroy(handle)
+        handle = nil
         previous = [:]
         current = [:]
         lastTime = nil
-        scanGeneration = 0
     }
 
     func scan(now: Double) -> [ProcessRow]? {
-        elapsedNs = lastTime.map { (now - $0) * 1_000_000_000 } ?? 0
-        scanGeneration &+= 1
+        elapsedSec = lastTime.map { now - $0 } ?? 0
+        elapsedNs = elapsedSec * 1_000_000_000
         current.removeAll(keepingCapacity: true)
         rows.reserveCapacity(max(64, previous.count))
         let receive: TickerProcessCallback = { meta, namePtr, nameLen, context in
@@ -66,7 +101,13 @@ final class ProcessScanner {
             let scanner = Unmanaged<ProcessScanner>.fromOpaque(context).takeUnretainedValue()
             scanner.append(meta, name: UnsafeBufferPointer(start: namePtr, count: nameLen))
         }
-        let rc = ticker_processes_scan(receive, Unmanaged.passUnretained(self).toOpaque())
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        if handle == nil { handle = ticker_process_scanner_create() }
+        let rc = if let handle {
+            ticker_process_scanner_scan(handle, receive, context)
+        } else {
+            ticker_processes_scan(receive, context)
+        }
         let result = rows
         // The snapshot owns this buffer until the UI releases it.
         rows = []
@@ -80,7 +121,16 @@ final class ProcessScanner {
     }
 
     private func append(_ meta: UnsafePointer<UInt64>, name: UnsafeBufferPointer<UInt8>) {
-        let pid = Int32(truncatingIfNeeded: meta[0]), start = meta[1], cpuNs = meta[2], resident = meta[3]
+        let pid = Int32(truncatingIfNeeded: meta[0])
+        let start = meta[1]
+        let cpuNs = meta[2]
+        let resident = meta[3]
+        let threads = Int(truncatingIfNeeded: meta[4])
+        let ppid = Int32(truncatingIfNeeded: meta[5])
+        let physFootprint = meta[6]
+        let diskReadBytes = meta[7]
+        let diskWriteBytes = meta[8]
+        let wakeups = meta[9]
         let id = ProcessRow.ID(pid: pid, start: start)
         let prior = previous[id]
         let cpu: Double
@@ -89,24 +139,50 @@ final class ProcessScanner {
         } else {
             cpu = 0
         }
-        let memoryBytes: UInt64
-        if let prior,
-           resident == prior.residentBytes,
-           (UInt8(truncatingIfNeeded: pid) & 7) != (scanGeneration & 7) {
-            memoryBytes = prior.memoryBytes
+        let diskReadPerSec: Double
+        let diskWritePerSec: Double
+        let wakeupsPerSec: Double
+        if elapsedSec > 0, let prior {
+            diskReadPerSec = diskReadBytes >= prior.diskReadBytes
+                ? Double(diskReadBytes - prior.diskReadBytes) / elapsedSec
+                : 0
+            diskWritePerSec = diskWriteBytes >= prior.diskWriteBytes
+                ? Double(diskWriteBytes - prior.diskWriteBytes) / elapsedSec
+                : 0
+            wakeupsPerSec = wakeups >= prior.wakeups
+                ? Double(wakeups - prior.wakeups) / elapsedSec
+                : 0
         } else {
-            let footprint = ticker_process_footprint(pid)
-            memoryBytes = footprint > 0 ? footprint : resident
+            diskReadPerSec = 0
+            diskWritePerSec = 0
+            wakeupsPerSec = 0
         }
+        let memoryBytes = physFootprint > 0 ? physFootprint : resident
         let internedName: String
         if let cached = prior?.name, cached.utf8.elementsEqual(name) {
             internedName = cached
         } else {
             internedName = String(decoding: name, as: UTF8.self)
         }
-        current[id] = Sample(cpuNs: cpuNs, residentBytes: resident, memoryBytes: memoryBytes, name: internedName)
-        rows.append(ProcessRow(pid: pid, start: start, name: internedName,
-                               cpuPercent: cpu, memoryBytes: memoryBytes, threads: Int(truncatingIfNeeded: meta[4])))
+        current[id] = Sample(
+            cpuNs: cpuNs,
+            diskReadBytes: diskReadBytes,
+            diskWriteBytes: diskWriteBytes,
+            wakeups: wakeups,
+            name: internedName
+        )
+        rows.append(ProcessRow(
+            pid: pid,
+            start: start,
+            name: internedName,
+            cpuPercent: cpu,
+            memoryBytes: memoryBytes,
+            threads: threads,
+            ppid: ppid,
+            diskReadPerSec: diskReadPerSec,
+            diskWritePerSec: diskWritePerSec,
+            wakeupsPerSec: wakeupsPerSec
+        ))
     }
 
     static func resolvePath(pid: Int32, start: UInt64) -> String {

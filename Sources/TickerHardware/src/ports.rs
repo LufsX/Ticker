@@ -1,5 +1,5 @@
 use crate::darwin::proc::*;
-use crate::darwin::{RawBuf, getuid};
+use crate::darwin::{RawBuf, drop_handle, getuid, into_handle};
 use core::ffi::{CStr, c_char, c_int, c_void};
 use core::ptr;
 
@@ -506,32 +506,90 @@ fn scan_pid(
     Ok(())
 }
 
-fn scan(pid: Pid, callback: PortCallback, context: *mut c_void) -> Result<(), c_int> {
-    let uid = unsafe { getuid() };
-    let mut fds = RawBuf::new();
-    let mut pending = RawBuf::new();
-    // Single heap-allocated 4 KiB path buffer shared across all scanned PIDs.
-    let mut path_buf = RawBuf::<[u8; PROC_PIDPATHINFO_MAXSIZE]>::new();
-    if !path_buf.reserve_total(1) {
-        return Err(ENOMEM);
-    }
-    let path_ref = unsafe { &mut *path_buf.as_mut_ptr() };
-    path_ref[0] = 0;
+pub struct TickerPortScanner {
+    pids: RawBuf<Pid>,
+    fds: RawBuf<FdInfo>,
+    pending: RawBuf<PendingSocket>,
+    path_buf: RawBuf<[u8; PROC_PIDPATHINFO_MAXSIZE]>,
+}
 
-    if pid != 0 {
-        return scan_pid(pid, uid, &mut fds, &mut pending, path_ref, callback, context);
-    }
-    let mut pids = RawBuf::new();
-    user_pids(uid, &mut pids)?;
-    for &p in pids.as_slice() {
-        if p > 0
-            && let Err(error @ (ENOMEM | EOVERFLOW)) =
-                scan_pid(p, uid, &mut fds, &mut pending, path_ref, callback, context)
-        {
-            return Err(error);
+impl TickerPortScanner {
+    fn new() -> Self {
+        Self {
+            pids: RawBuf::new(),
+            fds: RawBuf::new(),
+            pending: RawBuf::new(),
+            path_buf: RawBuf::new(),
         }
     }
-    Ok(())
+
+    fn scan(
+        &mut self,
+        pid: Pid,
+        callback: PortCallback,
+        context: *mut c_void,
+    ) -> Result<(), c_int> {
+        let uid = unsafe { getuid() };
+        if !self.path_buf.reserve_total(1) {
+            return Err(ENOMEM);
+        }
+        let path_ref = unsafe { &mut *self.path_buf.as_mut_ptr() };
+        path_ref[0] = 0;
+
+        if pid != 0 {
+            return scan_pid(
+                pid,
+                uid,
+                &mut self.fds,
+                &mut self.pending,
+                path_ref,
+                callback,
+                context,
+            );
+        }
+        user_pids(uid, &mut self.pids)?;
+        for &p in self.pids.as_slice() {
+            if p > 0
+                && let Err(error @ (ENOMEM | EOVERFLOW)) = scan_pid(
+                    p,
+                    uid,
+                    &mut self.fds,
+                    &mut self.pending,
+                    path_ref,
+                    callback,
+                    context,
+                )
+            {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ticker_port_scanner_create() -> *mut TickerPortScanner {
+    into_handle(TickerPortScanner::new())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_port_scanner_scan(
+    handle: *mut TickerPortScanner,
+    pid: Pid,
+    callback: Option<PortCallback>,
+    context: *mut c_void,
+) -> c_int {
+    match (unsafe { handle.as_mut() }, callback) {
+        (Some(scanner), Some(callback)) if pid >= 0 => {
+            scanner.scan(pid, callback, context).err().unwrap_or(0)
+        }
+        _ => EINVAL,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_port_scanner_destroy(handle: *mut TickerPortScanner) {
+    unsafe { drop_handle(handle) };
 }
 
 #[unsafe(no_mangle)]
@@ -541,7 +599,10 @@ pub unsafe extern "C" fn ticker_ports_scan(
     context: *mut c_void,
 ) -> c_int {
     match callback {
-        Some(callback) if pid >= 0 => scan(pid, callback, context).err().unwrap_or(0),
+        Some(callback) if pid >= 0 => TickerPortScanner::new()
+            .scan(pid, callback, context)
+            .err()
+            .unwrap_or(0),
         _ => EINVAL,
     }
 }
@@ -597,5 +658,40 @@ mod tests {
         let len = parse_procargs2(&raw, &mut out);
         assert_eq!(&out[..len], b"node --port=3000 \"my app.js\"");
         assert_eq!(out[len], 0);
+    }
+
+    #[test]
+    fn persistent_port_scanner_reuses_buffers_and_validates_args() {
+        unsafe extern "C" fn noop(
+            _meta: *const u64,
+            _ptrs: *const *const u8,
+            _lens: *const usize,
+            _ctx: *mut c_void,
+        ) {
+        }
+        let handle = ticker_port_scanner_create();
+        assert!(!handle.is_null());
+        assert_eq!(
+            unsafe { ticker_port_scanner_scan(ptr::null_mut(), 0, Some(noop), ptr::null_mut()) },
+            EINVAL
+        );
+        assert_eq!(
+            unsafe { ticker_port_scanner_scan(handle, -1, Some(noop), ptr::null_mut()) },
+            EINVAL
+        );
+        assert_eq!(
+            unsafe { ticker_port_scanner_scan(handle, 0, None, ptr::null_mut()) },
+            EINVAL
+        );
+        assert_eq!(
+            unsafe { ticker_port_scanner_scan(handle, 0, Some(noop), ptr::null_mut()) },
+            0
+        );
+        assert_eq!(
+            unsafe { ticker_port_scanner_scan(handle, 0, Some(noop), ptr::null_mut()) },
+            0
+        );
+        unsafe { ticker_port_scanner_destroy(handle) };
+        unsafe { ticker_port_scanner_destroy(ptr::null_mut()) };
     }
 }

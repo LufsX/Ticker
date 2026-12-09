@@ -24,7 +24,12 @@ final class HardwareProvider {
     private var lastFastThermal = -Double.infinity, lastSlowThermal = -Double.infinity
     private var lastSlowReport = -Double.infinity, slowReportWarmup = 0
     private var lastStorage = -Double.infinity, lastPower = -Double.infinity
-    private static let emptyReport = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
+    private static let emptyReport = (
+        Double.nan, Double.nan, Double.nan, Double.nan,
+        Double.nan, Double.nan, Double.nan, Double.nan,
+        Double.nan, Double.nan, Double.nan, Double.nan,
+        Double.nan
+    )
     private var reportValues = emptyReport
     private static let emptySensors = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
     private var sensors = emptySensors
@@ -61,6 +66,7 @@ final class HardwareProvider {
         thermalFastMask: UInt32 = HardwareProvider.thermalMaskAll,
         fastPower: Bool = true,
         fastStorage: Bool = true,
+        queryPurgeable: Bool = true,
         fastBatteryTemp: Bool = false
     ) {
         let slowCadence = 10.0 * max(1, cadence)
@@ -69,16 +75,16 @@ final class HardwareProvider {
         if reportMask != 0 {
             var r = Self.emptyReport
             withUnsafeMutablePointer(to: &r) {
-                $0.withMemoryRebound(to: Double.self, capacity: 8) { ticker_report_read_extended(report, reportMask, $0) }
+                $0.withMemoryRebound(to: Double.self, capacity: 13) { ticker_report_read_v2(report, reportMask, $0) }
             }
             if (reportMask & Self.reportFlagEnergy) != 0 {
-                reportValues.0 = r.0; reportValues.1 = r.1; reportValues.2 = r.2
+                reportValues.0 = r.0; reportValues.1 = r.1; reportValues.2 = r.2; reportValues.8 = r.8
             }
             if (reportMask & Self.reportFlagFreq) != 0 {
                 reportValues.3 = r.3; reportValues.4 = r.4; reportValues.6 = r.6; reportValues.7 = r.7
             }
             if (reportMask & Self.reportFlagGpuUsage) != 0 {
-                reportValues.5 = r.5
+                reportValues.5 = r.5; reportValues.9 = r.9; reportValues.10 = r.10; reportValues.11 = r.11; reportValues.12 = r.12
             }
             if slowReportDue {
                 lastSlowReport = now
@@ -94,6 +100,11 @@ final class HardwareProvider {
         if r.5.isFinite { values["gpu.usage"] = r.5 }
         if r.6.isFinite { values["gpu.freq"] = r.6 }
         if r.7.isFinite { values["cpu.freq.s"] = r.7 }
+        if r.8.isFinite { values["dram.power"] = r.8 }
+        if r.9.isFinite { values["gpu.mem.inUse"] = r.9 }
+        if r.10.isFinite { values["gpu.mem.alloc"] = r.10 }
+        if r.11.isFinite { values["gpu.renderer"] = r.11 }
+        if r.12.isFinite { values["gpu.tiler"] = r.12 }
         // The short menu metric selects the highest available cluster (Super -> Performance -> Efficiency).
         if r.7.isFinite { values["cpu.freq"] = r.7 }
         else if r.4.isFinite { values["cpu.freq"] = r.4 }
@@ -122,7 +133,7 @@ final class HardwareProvider {
             hasFans = fanCount > 0
         }
         let storageInterval = (fastStorage ? 5.0 : 10.0) * max(1, cadence)
-        let storageDue = now - lastStorage >= storageInterval - 0.1
+        let storageDue = now - lastStorage >= storageInterval - 0.1 || (queryPurgeable && !storage.hasQueriedPurgeable)
         let hasBattery = storage.ensureServices(at: now)
         // AppleSmartBattery's IORegistry telemetry updates only ~every 30s; overlay live
         // AppleSMC readings with a minimal key mask (3 keys on battery, +3 on AC, temp on demand/slow cadence).
@@ -167,7 +178,7 @@ final class HardwareProvider {
         }
         if storageDue {
             lastStorage = now
-            storage.sample(into: &disks, at: now, smcMask: smcMask)
+            storage.sample(into: &disks, at: now, smcMask: smcMask, queryPurgeable: queryPurgeable)
         }
         if sensors.0.isFinite { values["temp.cpu"] = sensors.0 }
         if sensors.1.isFinite { values["temp.gpu"] = sensors.1 }

@@ -23,6 +23,9 @@ func ticker_report_read(_ handle: UnsafeMutableRawPointer?, _ out: UnsafeMutable
 @_extern(c, "ticker_report_read_extended")
 func ticker_report_read_extended(_ handle: UnsafeMutableRawPointer?, _ flags: UInt32, _ out: UnsafeMutablePointer<Double>)
 
+@_extern(c, "ticker_report_read_v2")
+func ticker_report_read_v2(_ handle: UnsafeMutableRawPointer?, _ flags: UInt32, _ out: UnsafeMutablePointer<Double>)
+
 @_extern(c, "ticker_report_reset")
 func ticker_report_reset(_ handle: UnsafeMutableRawPointer?)
 
@@ -64,8 +67,35 @@ func ticker_thermal_scan_close(_ handle: UnsafeMutableRawPointer?)
 @_extern(c, "ticker_ports_scan")
 func ticker_ports_scan(_ pid: Int32, _ callback: TickerPortCallback?, _ context: UnsafeMutableRawPointer?) -> Int32
 
+@_extern(c, "ticker_port_scanner_create")
+func ticker_port_scanner_create() -> UnsafeMutableRawPointer?
+
+@_extern(c, "ticker_port_scanner_scan")
+func ticker_port_scanner_scan(
+    _ handle: UnsafeMutableRawPointer?,
+    _ pid: Int32,
+    _ callback: TickerPortCallback?,
+    _ context: UnsafeMutableRawPointer?
+) -> Int32
+
+@_extern(c, "ticker_port_scanner_destroy")
+func ticker_port_scanner_destroy(_ handle: UnsafeMutableRawPointer?)
+
 @_extern(c, "ticker_processes_scan")
 func ticker_processes_scan(_ callback: TickerProcessCallback?, _ context: UnsafeMutableRawPointer?) -> Int32
+
+@_extern(c, "ticker_process_scanner_create")
+func ticker_process_scanner_create() -> UnsafeMutableRawPointer?
+
+@_extern(c, "ticker_process_scanner_scan")
+func ticker_process_scanner_scan(
+    _ handle: UnsafeMutableRawPointer?,
+    _ callback: TickerProcessCallback?,
+    _ context: UnsafeMutableRawPointer?
+) -> Int32
+
+@_extern(c, "ticker_process_scanner_destroy")
+func ticker_process_scanner_destroy(_ handle: UnsafeMutableRawPointer?)
 
 @_extern(c, "ticker_process_footprint")
 func ticker_process_footprint(_ pid: Int32) -> UInt64

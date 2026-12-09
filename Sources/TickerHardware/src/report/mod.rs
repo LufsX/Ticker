@@ -177,6 +177,8 @@ impl Report {
                 };
                 let mut seen_frequency = [false; 4];
                 let mut has_native_ane = false;
+                let mut has_exact_dram = false;
+                let mut dram_fallback = RawBuf::<CfRef>::new();
                 let mut pmp_channel: CfRef = null();
                 for index in 0..CFArrayGetCount(raw_channels) {
                     let ch = CFArrayGetValueAtIndex(raw_channels, index);
@@ -193,9 +195,14 @@ impl Report {
                     ) {
                         SlotKind::Unknown => {}
                         SlotKind::PmpAne => pmp_channel = ch,
-                        kind @ (SlotKind::Cpu | SlotKind::Gpu | SlotKind::Ane) => {
+                        SlotKind::DramIndexed => {
+                            let _ = dram_fallback.push(ch);
+                        }
+                        kind @ (SlotKind::Cpu | SlotKind::Gpu | SlotKind::Ane | SlotKind::Dram) => {
                             if kind == SlotKind::Ane {
                                 has_native_ane = true;
+                            } else if kind == SlotKind::Dram {
+                                has_exact_dram = true;
                             }
                             CFArrayAppendValue(sel_energy.as_mut_ptr(), ch);
                         }
@@ -215,6 +222,11 @@ impl Report {
                                 CFArrayAppendValue(sel_freq.as_mut_ptr(), ch);
                             }
                         }
+                    }
+                }
+                if !has_exact_dram {
+                    for &ch in dram_fallback.as_slice() {
+                        CFArrayAppendValue(sel_energy.as_mut_ptr(), ch);
                     }
                 }
                 if CFArrayGetCount(sel_energy.as_ref()) == 0
@@ -266,7 +278,7 @@ impl Report {
                     }
                     for index in 0..subbed_len {
                         let ch = CFArrayGetValueAtIndex(subbed_arr, index as CfIndex);
-                        let kind = classify(
+                        let raw_kind = classify(
                             group_fn,
                             subgroup_fn,
                             name_fn,
@@ -277,10 +289,16 @@ impl Report {
                             &labels,
                             ch,
                         );
+                        let kind = match raw_kind {
+                            SlotKind::DramIndexed => SlotKind::Dram,
+                            other => other,
+                        };
                         let scale = match kind {
-                            SlotKind::Cpu | SlotKind::Gpu | SlotKind::Ane | SlotKind::PmpAne => {
-                                unit_scale(unit_fn, &labels, ch)
-                            }
+                            SlotKind::Cpu
+                            | SlotKind::Gpu
+                            | SlotKind::Ane
+                            | SlotKind::Dram
+                            | SlotKind::PmpAne => unit_scale(unit_fn, &labels, ch),
                             _ => f64::NAN,
                         };
                         let _ = slots.push(Slot {
@@ -366,7 +384,7 @@ impl Report {
         result
     }
 
-    fn read(&mut self, flags: u32, out: &mut [f64; 8]) {
+    fn read(&mut self, flags: u32, out: &mut [f64; 13]) {
         let now = unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) };
         if (flags & REPORT_FLAG_ENERGY) != 0 {
             let pmp_ane = self
@@ -402,6 +420,7 @@ impl Report {
                         SlotKind::Cpu => add_power(&mut out[0], mw),
                         SlotKind::Gpu => add_power(&mut out[1], mw),
                         SlotKind::Ane => add_power(&mut out[2], mw),
+                        SlotKind::Dram => add_power(&mut out[8], mw),
                         _ => {}
                     }
                 }
@@ -459,6 +478,42 @@ pub extern "C" fn ticker_report_create() -> *mut TickerReport {
     })
 }
 
+/// Writes 13 metrics:
+/// - `[0..8]`: `[cpu_mw, gpu_mw, ane_mw, e_mhz, p_mhz, gpu_percent, gpu_mhz, s_mhz]`
+/// - `[8..13]`: `[dram_mw, gpu_mem_in_use, gpu_mem_alloc, gpu_renderer_pct, gpu_tiler_pct]`
+/// Flags: `1` = GPU usage/memory/utilization, `2` = energy/power, `4` = frequencies; `0` = all.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_report_read_v2(
+    handle: *mut TickerReport,
+    flags: u32,
+    out: *mut f64,
+) {
+    if out.is_null() {
+        return;
+    }
+    let out = out.cast::<[f64; 13]>();
+    let values = unsafe {
+        out.write([f64::NAN; 13]);
+        &mut *out
+    };
+    let effective = if flags == 0 { REPORT_FLAG_ALL } else { flags };
+    if let Some(handle) = unsafe { handle.as_mut() } {
+        if (effective & REPORT_FLAG_GPU_USAGE) != 0
+            && let Some(gpu) = &handle.gpu
+        {
+            let stats = gpu.stats();
+            values[5] = stats.usage;
+            values[9] = stats.mem_in_use;
+            values[10] = stats.mem_alloc;
+            values[11] = stats.renderer;
+            values[12] = stats.tiler;
+        }
+        if let Some(report) = &mut handle.report {
+            report.read(effective, values);
+        }
+    }
+}
+
 /// Writes the legacy seven metrics plus super-core MHz at index 7.
 /// Flags: `1` = GPU usage, `2` = energy/power, `4` = frequencies; `0` = all.
 #[unsafe(no_mangle)]
@@ -470,22 +525,9 @@ pub unsafe extern "C" fn ticker_report_read_extended(
     if out.is_null() {
         return;
     }
-    let out = out.cast::<[f64; 8]>();
-    let values = unsafe {
-        out.write([f64::NAN; 8]);
-        &mut *out
-    };
-    let effective = if flags == 0 { REPORT_FLAG_ALL } else { flags };
-    if let Some(handle) = unsafe { handle.as_mut() } {
-        if (effective & REPORT_FLAG_GPU_USAGE) != 0
-            && let Some(gpu) = &handle.gpu
-        {
-            values[5] = gpu.usage();
-        }
-        if let Some(report) = &mut handle.report {
-            report.read(effective, values);
-        }
-    }
+    let mut values = [f64::NAN; 13];
+    unsafe { ticker_report_read_v2(handle, flags, values.as_mut_ptr()) };
+    unsafe { slice::from_raw_parts_mut(out, 8).copy_from_slice(&values[..8]) };
 }
 
 /// Writes `[cpu_mw, gpu_mw, ane_mw, e_mhz, p_mhz, gpu_percent, gpu_mhz]` for the enabled groups.
@@ -512,13 +554,32 @@ pub unsafe extern "C" fn ticker_report_read(handle: *mut TickerReport, out: *mut
 #[cfg(test)]
 #[test]
 fn masked_report_keeps_legacy_buffer_size() {
-    let mut output = [0.0; 8];
+    let mut output = [0.0; 13];
     unsafe { ticker_report_read_masked(null_mut(), REPORT_FLAG_FREQ, output.as_mut_ptr()) };
     assert!(output[..7].iter().all(|value| value.is_nan()));
-    assert_eq!(output[7], 0.0);
+    assert!(output[7..].iter().all(|&value| value == 0.0));
 
     unsafe { ticker_report_read_extended(null_mut(), REPORT_FLAG_FREQ, output.as_mut_ptr()) };
+    assert!(output[..8].iter().all(|value| value.is_nan()));
+    assert!(output[8..].iter().all(|&value| value == 0.0));
+
+    unsafe { ticker_report_read_v2(null_mut(), REPORT_FLAG_FREQ, output.as_mut_ptr()) };
     assert!(output.iter().all(|value| value.is_nan()));
+}
+
+#[cfg(test)]
+#[test]
+fn report_v2_reads_gpu_memory_and_utilization_on_host() {
+    let handle = ticker_report_create();
+    assert!(!handle.is_null());
+    let mut out = [f64::NAN; 13];
+    unsafe { ticker_report_read_v2(handle, REPORT_FLAG_GPU_USAGE, out.as_mut_ptr()) };
+    assert!((0.0..=100.0).contains(&out[5]));
+    assert!(out[9].is_finite() && out[9] >= 0.0);
+    assert!(out[10].is_finite() && out[10] >= 0.0);
+    assert!((0.0..=100.0).contains(&out[11]));
+    assert!((0.0..=100.0).contains(&out[12]));
+    unsafe { ticker_report_destroy(handle) };
 }
 
 #[unsafe(no_mangle)]

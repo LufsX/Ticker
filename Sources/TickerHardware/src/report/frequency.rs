@@ -252,10 +252,34 @@ impl Frequency {
     }
 }
 
+pub(super) struct GpuStats {
+    pub(super) usage: f64,
+    pub(super) mem_in_use: f64,
+    pub(super) mem_alloc: f64,
+    pub(super) renderer: f64,
+    pub(super) tiler: f64,
+}
+
+impl GpuStats {
+    const fn nan() -> Self {
+        Self {
+            usage: f64::NAN,
+            mem_in_use: f64::NAN,
+            mem_alloc: f64::NAN,
+            renderer: f64::NAN,
+            tiler: f64::NAN,
+        }
+    }
+}
+
 pub(super) struct Gpu {
     pub(super) service: IoService,
     pub(super) statistics_key: CfObject,
     pub(super) utilization_key: CfObject,
+    pub(super) mem_in_use_key: CfObject,
+    pub(super) mem_alloc_key: CfObject,
+    pub(super) renderer_key: CfObject,
+    pub(super) tiler_key: CfObject,
 }
 
 impl Gpu {
@@ -264,27 +288,52 @@ impl Gpu {
             service: IoService::matching(c"IOAccelerator")?,
             statistics_key: CfObject::string(c"PerformanceStatistics")?,
             utilization_key: CfObject::string(c"Device Utilization %")?,
+            mem_in_use_key: CfObject::string(c"In use system memory")?,
+            mem_alloc_key: CfObject::string(c"Alloc system memory")?,
+            renderer_key: CfObject::string(c"Renderer Utilization %")?,
+            tiler_key: CfObject::string(c"Tiler Utilization %")?,
         })
     }
 
-    pub(super) fn usage(&self) -> f64 {
+    #[inline]
+    unsafe fn read_number(dict: CfRef, key: &CfObject) -> f64 {
         let mut value = f64::NAN;
-        if let Some(stats) = self.service.property(&self.statistics_key) {
-            unsafe {
-                if CFGetTypeID(stats.as_ref()) == CFDictionaryGetTypeID() {
-                    let percent =
-                        CFDictionaryGetValue(stats.as_ref(), self.utilization_key.as_ref());
-                    if !percent.is_null() && CFGetTypeID(percent) == CFNumberGetTypeID() {
-                        CFNumberGetValue(percent, CF_NUMBER_DOUBLE, from_mut(&mut value).cast());
-                    }
-                }
-            }
-        }
-        if (0.0..=100.0).contains(&value) {
+        let raw = unsafe { CFDictionaryGetValue(dict, key.as_ref()) };
+        if !raw.is_null()
+            && unsafe { CFGetTypeID(raw) == CFNumberGetTypeID() }
+            && unsafe { CFNumberGetValue(raw, CF_NUMBER_DOUBLE, from_mut(&mut value).cast()) } != 0
+        {
             value
         } else {
             f64::NAN
         }
+    }
+
+    #[inline]
+    fn valid_percent(v: f64) -> f64 {
+        if (0.0..=100.0).contains(&v) { v } else { f64::NAN }
+    }
+
+    #[inline]
+    fn valid_bytes(v: f64) -> f64 {
+        if v.is_finite() && v >= 0.0 { v } else { f64::NAN }
+    }
+
+    pub(super) fn stats(&self) -> GpuStats {
+        let mut out = GpuStats::nan();
+        if let Some(stats) = self.service.property(&self.statistics_key) {
+            unsafe {
+                if CFGetTypeID(stats.as_ref()) == CFDictionaryGetTypeID() {
+                    let dict = stats.as_ref();
+                    out.usage = Self::valid_percent(Self::read_number(dict, &self.utilization_key));
+                    out.mem_in_use = Self::valid_bytes(Self::read_number(dict, &self.mem_in_use_key));
+                    out.mem_alloc = Self::valid_bytes(Self::read_number(dict, &self.mem_alloc_key));
+                    out.renderer = Self::valid_percent(Self::read_number(dict, &self.renderer_key));
+                    out.tiler = Self::valid_percent(Self::read_number(dict, &self.tiler_key));
+                }
+            }
+        }
+        out
     }
 }
 
