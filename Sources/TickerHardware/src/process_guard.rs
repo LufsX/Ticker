@@ -2,6 +2,7 @@ use crate::darwin::proc::*;
 use crate::darwin::{IoHandle, geteuid, getpid, getuid, task_self};
 use core::ffi::{c_char, c_int};
 use core::ptr::from_mut;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 const SZOMB: u32 = 5;
 const TASK_AUDIT_TOKEN: u32 = 15;
@@ -10,10 +11,16 @@ const SIGTERM: c_int = 15;
 const SIGKILL: c_int = 9;
 
 unsafe extern "C" {
+    fn getppid() -> Pid;
     fn task_name_for_pid(task: IoHandle, pid: Pid, name: *mut IoHandle) -> c_int;
     fn task_info(task: IoHandle, flavor: u32, info: *mut c_int, count: *mut u32) -> c_int;
     fn mach_port_deallocate(task: IoHandle, name: IoHandle) -> c_int;
 }
+
+static ANCESTOR_LOCK: AtomicBool = AtomicBool::new(false);
+static mut ANCESTOR_PPID: Pid = -1;
+static mut ANCESTOR_COUNT: usize = 0;
+static mut ANCESTOR_PIDS: [Pid; 64] = [0; 64];
 
 fn identity(pid: Pid, start: u64) -> Result<BsdInfo, c_int> {
     if pid <= 0 || start == 0 {
@@ -41,21 +48,66 @@ fn protected_name(name: &[c_char]) -> bool {
     equals(b"launchd") || equals(b"WindowServer") || equals(b"kernel_task")
 }
 
-fn check_ancestors(target: Pid, mut ancestor: Pid) -> Result<(), c_int> {
-    for _ in 0..1024 {
-        if ancestor == target {
-            return Err(EPERM);
-        }
-        if ancestor == 1 {
-            return Ok(());
-        }
-        let info = short_bsd_info(ancestor).map_err(|_| EACCES)?;
-        if info.pid != ancestor as u32 || info.parent_pid == 0 {
-            return Err(EACCES);
-        }
-        ancestor = Pid::try_from(info.parent_pid).map_err(|_| EACCES)?;
+fn check_ancestors(target: Pid, this_pid: Pid) -> Result<(), c_int> {
+    if target == this_pid {
+        return Err(EPERM);
     }
-    Err(EACCES)
+    let ppid = unsafe { getppid() };
+    while ANCESTOR_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ANCESTOR_LOCK.store(false, Ordering::Release);
+        }
+    }
+    let _guard = Guard;
+
+    unsafe {
+        if ANCESTOR_PPID != ppid {
+            let mut count = 0usize;
+            let mut ancestor = ppid;
+            let mut ok = false;
+            for _ in 0..64 {
+                if ancestor == 1 {
+                    ok = true;
+                    break;
+                }
+                if ancestor <= 0 {
+                    break;
+                }
+                ANCESTOR_PIDS[count] = ancestor;
+                count += 1;
+                let Ok(info) = short_bsd_info(ancestor) else {
+                    break;
+                };
+                if info.pid != ancestor as u32 || info.parent_pid == 0 {
+                    break;
+                }
+                let Ok(next) = Pid::try_from(info.parent_pid) else {
+                    break;
+                };
+                ancestor = next;
+            }
+            if !ok {
+                return Err(EACCES);
+            }
+            ANCESTOR_COUNT = count;
+            ANCESTOR_PPID = ppid;
+        }
+        let mut i = 0;
+        while i < ANCESTOR_COUNT {
+            if ANCESTOR_PIDS[i] == target {
+                return Err(EPERM);
+            }
+            i += 1;
+        }
+    }
+    Ok(())
 }
 
 fn audit_token(pid: Pid) -> Result<AuditToken, c_int> {
@@ -81,6 +133,19 @@ fn audit_token(pid: Pid) -> Result<AuditToken, c_int> {
     Ok(token)
 }
 
+#[inline]
+fn is_unowned_or_protected(info: &BsdInfo) -> bool {
+    let uid = unsafe { getuid() };
+    let euid = unsafe { geteuid() };
+    euid != uid
+        || info.uid != uid
+        || info.real_uid != uid
+        || info.saved_uid != uid
+        || (info.name[0] == 0 && info.comm[0] == 0)
+        || protected_name(&info.name)
+        || protected_name(&info.comm)
+}
+
 fn validate(pid: Pid, start: u64) -> Result<(SignalFn, AuditToken), c_int> {
     let this_pid = unsafe { getpid() };
     if pid <= 1 || pid == this_pid {
@@ -92,18 +157,33 @@ fn validate(pid: Pid, start: u64) -> Result<(SignalFn, AuditToken), c_int> {
     // Pin this execution before reading the target's identity and credentials.
     let token = audit_token(pid)?;
     let info = identity(pid, start)?;
-    let uid = unsafe { getuid() };
-    if unsafe { geteuid() } != uid
-        || info.uid != uid
-        || info.real_uid != uid
-        || info.saved_uid != uid
-        || (info.name[0] == 0 && info.comm[0] == 0)
-        || protected_name(&info.name)
-        || protected_name(&info.comm)
-    {
+    if is_unowned_or_protected(&info) {
         return Err(EPERM);
     }
     Ok((signal, token))
+}
+
+fn is_protected_fast(pid: Pid, start: u64) -> bool {
+    let this_pid = unsafe { getpid() };
+    if pid <= 1 || pid == this_pid {
+        return true;
+    }
+    if signal_fn().is_none() || check_ancestors(pid, this_pid).is_err() {
+        return true;
+    }
+    let Ok(info) = identity(pid, start) else {
+        return true;
+    };
+    if is_unowned_or_protected(&info) {
+        return true;
+    }
+    let task = task_self();
+    let mut port = 0;
+    if unsafe { task_name_for_pid(task, pid, &mut port) } != 0 {
+        return true;
+    }
+    unsafe { mach_port_deallocate(task, port) };
+    false
 }
 
 #[unsafe(no_mangle)]
@@ -113,7 +193,7 @@ pub extern "C" fn ticker_process_alive(pid: Pid, start: u64) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ticker_process_protected(pid: Pid, start: u64) -> bool {
-    validate(pid, start).is_err()
+    is_protected_fast(pid, start)
 }
 
 #[unsafe(no_mangle)]

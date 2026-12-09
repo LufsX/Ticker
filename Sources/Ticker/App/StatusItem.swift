@@ -6,11 +6,12 @@ import AppKit
 /// white/translucent selection bezel around the status item on click.
 private final class StatusDrawingView: NSView {
     var leftPadding: CGFloat = 0
-    var renderer = MenuBarRenderer(Config.Menu())
+    var renderer: MenuBarRenderer?
     var segments: [MenuBarSegment] = []
     var runnerRGB: UInt32?
     var placeholder: String?
     var scale: CGFloat = 2
+    var isDark = false
     var onPrimaryClick: (() -> Void)?
     var onContextClick: (() -> Void)?
     var onAppearanceChange: (() -> Void)?
@@ -70,9 +71,9 @@ private final class StatusDrawingView: NSView {
         if let placeholder {
             (placeholder as NSString).draw(at: .zero, withAttributes: [.foregroundColor: NSColor.labelColor])
         } else {
-            renderer.draw(segments, scale: scale, runnerFrame: runnerHost.frameIndex, runnerRGB: runnerRGB,
-                          dirtyRect: dirtyRect.offsetBy(dx: -leftPadding, dy: -(bounds.height - height) / 2),
-                          includeRunner: false)
+            renderer?.draw(segments, scale: scale, runnerFrame: runnerHost.frameIndex, runnerRGB: runnerRGB,
+                           dirtyRect: dirtyRect.offsetBy(dx: -leftPadding, dy: -(bounds.height - height) / 2),
+                           includeRunner: false, isDark: isDark)
         }
     }
 }
@@ -89,12 +90,16 @@ final class StatusItem: NSObject {
     var onSelectTheme: ((String) -> Void)?
     var onSelectPreset: ((MenuBarPreset) -> Void)?
     var onSelectSavedPreset: ((String) -> Void)?
+    var onOcclusionChange: ((Bool) -> Void)?
 
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let drawing = StatusDrawingView()
     private let menuAnchor = NSView(frame: .zero)
-    private var dsl = MenuDSL(Config.Menu())
+    private var dsl: MenuDSL?
+    private var isConfigured = false
+    private weak var observedWindow: NSWindow?
+    private var occlusionObserver: NSObjectProtocol?
     private var hideWhenIdle = false, idle = false, revealed = false
     private var runnerEnabled = false
     private var runnerConfig = Config.Menu.Runner()
@@ -136,8 +141,29 @@ final class StatusItem: NSObject {
             button.addSubview(menuAnchor)
             button.addSubview(drawing)
         }
-        applySpacing(Config.Menu())
-        refresh()
+    }
+
+    deinit {
+        if let occlusionObserver {
+            NotificationCenter.default.removeObserver(occlusionObserver)
+        }
+    }
+
+    private func ensureOcclusionObserver() {
+        guard let window = item.button?.window, observedWindow !== window else { return }
+        if let occlusionObserver {
+            NotificationCenter.default.removeObserver(occlusionObserver)
+        }
+        observedWindow = window
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification,
+            object: window,
+            queue: .main
+        ) { [weak self, weak window] _ in
+            guard let self, let window else { return }
+            let occluded = NSScreen.screens.count <= 1 && !window.occlusionState.contains(.visible)
+            self.onOcclusionChange?(occluded)
+        }
     }
 
     func rebuildMenu() {
@@ -288,6 +314,16 @@ final class StatusItem: NSObject {
     }
 
     func configure(_ config: Config.Menu, theme: String = "system") {
+        let themeChanged = activeTheme != theme
+        if isConfigured && currentMenuConfig == config {
+            if themeChanged {
+                activeTheme = theme
+                menuAnchor.appearance = Self.resolvedThemeAppearance(for: theme)
+                rebuildMenu()
+            }
+            return
+        }
+        isConfigured = true
         dsl = MenuDSL(config)
         hideWhenIdle = config.hideWhenIdle
         let nextPresets = config.presets ?? []
@@ -298,7 +334,7 @@ final class StatusItem: NSObject {
             || runnerConfig.style != config.runner.style
             || savedPresets != nextPresets
             || currentMenuConfig != config
-            || activeTheme != theme
+            || themeChanged
         runnerEnabled = config.runner.enabled
         runnerConfig = config.runner
         savedPresets = nextPresets
@@ -334,41 +370,44 @@ final class StatusItem: NSObject {
     }
 
     private func refresh() {
-        guard let button = item.button else { return }
+        guard let button = item.button, let renderer = drawing.renderer, dsl != nil else { return }
+        ensureOcclusionObserver()
         let appearance = button.effectiveAppearance
         let scale = button.window?.backingScaleFactor ?? 2
         let env = Environment(appearance: appearance.name, scale: scale)
         let hidden = hideWhenIdle && idle && !revealed
-        let oldWidth = drawing.renderer.width
-        let stateChanged = !hidden && drawing.renderer.setResolvedRunner(resolvedRunner)
-        let changedMask: UInt64 = hidden ? 0 : dsl.updateSegmentsMask(&drawing.segments, values: values, trends: trends)
+        let oldWidth = renderer.width
+        let stateChanged = !hidden && renderer.setResolvedRunner(resolvedRunner)
+        let changedMask: UInt64 = hidden ? 0 : dsl!.updateSegmentsMask(&drawing.segments, values: values, trends: trends)
         let changed = changedMask != 0
-        let nextRunnerRGB = hidden ? nil : dsl.runnerRGB(
+        let activeRunner = hidden ? nil : renderer.activeResolvedRunner
+        let nextRunnerRGB: UInt32? = activeRunner == nil ? nil : dsl!.runnerRGB(
             values: values,
-            overrideColor: drawing.renderer.activeResolvedRunner?.color,
-            metric: drawing.renderer.activeResolvedRunner?.speedMetric
+            overrideColor: activeRunner?.color,
+            metric: activeRunner?.speedMetric
         )
         let runnerColorChanged = drawing.runnerRGB != nextRunnerRGB
-        let assetChanged = !hidden && drawing.renderer.activeResolvedRunner?.style == RunnerStyle.custom.rawValue
-            && drawing.renderer.activeRunnerAsset == nil && drawing.renderer.refreshCustomAsset()
-        let widthChanged = oldWidth != drawing.renderer.width
+        let assetChanged = !hidden && activeRunner?.style == RunnerStyle.custom.rawValue
+            && renderer.activeRunnerAsset == nil && renderer.refreshCustomAsset()
+        let widthChanged = oldWidth != renderer.width
         let geometryChanged = widthChanged || environment != env || wasHidden != hidden
         let spriteChanged = stateChanged || assetChanged || runnerColorChanged || geometryChanged
         guard spriteChanged || changed else { return }
         let needsTextRedraw = changed || geometryChanged
         environment = env
         drawing.scale = scale
+        drawing.isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         drawing.runnerRGB = nextRunnerRGB
-        drawing.placeholder = hidden ? "·" : drawing.renderer.width * scale > 16384 ? "—" : nil
+        drawing.placeholder = hidden ? "·" : renderer.width * scale > 16384 ? "—" : nil
         if spriteChanged { drawing.syncRunnerSprites(appearance: appearance) }
-        let length = (drawing.placeholder == nil ? drawing.renderer.width : 12) + horizontalPadding
+        let length = (drawing.placeholder == nil ? renderer.width : 12) + horizontalPadding
         if item.length != length { item.length = length }
         wasHidden = hidden
         if needsTextRedraw {
             if geometryChanged || drawing.placeholder != nil {
                 drawing.needsDisplay = true
             } else {
-                drawing.renderer.invalidateChangedSegments(changedMask, in: drawing, leftPadding: drawing.leftPadding)
+                renderer.invalidateChangedSegments(changedMask, in: drawing, leftPadding: drawing.leftPadding)
             }
             if NSWorkspace.shared.isVoiceOverEnabled {
                 let a11y: String

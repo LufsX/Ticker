@@ -143,9 +143,9 @@ pub(super) fn classify(
 ) -> SlotKind {
     unsafe {
         let group = group_fn(channel);
-        let name = name_fn(channel);
         if has_energy {
             if labels.energy_model.equals(group) {
+                let name = name_fn(channel);
                 if labels.cpu_energy.equals(name) {
                     return SlotKind::Cpu;
                 }
@@ -155,37 +155,43 @@ pub(super) fn classify(
                 if labels.ane_energy.equals(name) || labels.ane.equals(name) {
                     return SlotKind::Ane;
                 }
+                return SlotKind::Unknown;
             }
             if labels.pmp.equals(group)
                 && subgroup_fn.is_some_and(|sg| labels.energy_counters.equals(sg(channel)))
-                && labels.ane.equals(name)
             {
-                return SlotKind::PmpAne;
+                let name = name_fn(channel);
+                if labels.ane.equals(name) {
+                    return SlotKind::PmpAne;
+                }
+                return SlotKind::Unknown;
             }
         }
-        if has_freq
-            && labels.cpu_stats.equals(group)
-            && subgroup_fn.is_some_and(|sg| labels.complex_states.equals(sg(channel)))
-        {
-            if cluster_name(name, &labels.super_cluster) {
-                return SlotKind::Super;
+        if has_freq {
+            if labels.cpu_stats.equals(group)
+                && subgroup_fn.is_some_and(|sg| labels.complex_states.equals(sg(channel)))
+            {
+                let name = name_fn(channel);
+                if cluster_name(name, &labels.super_cluster) {
+                    return SlotKind::Super;
+                }
+                if cluster_name(name, &labels.performance) {
+                    return pcpu_kind;
+                }
+                if cluster_name(name, &labels.medium) {
+                    return SlotKind::Performance;
+                }
+                if cluster_name(name, &labels.efficiency) {
+                    return ecpu_kind;
+                }
+                return SlotKind::Unknown;
             }
-            if cluster_name(name, &labels.performance) {
-                return pcpu_kind;
+            if labels.gpu_stats.equals(group)
+                && subgroup_fn.is_some_and(|sg| labels.gpu_states.equals(sg(channel)))
+                && labels.gpuph.equals(name_fn(channel))
+            {
+                return SlotKind::GpuFreq;
             }
-            if cluster_name(name, &labels.medium) {
-                return SlotKind::Performance;
-            }
-            if cluster_name(name, &labels.efficiency) {
-                return ecpu_kind;
-            }
-        }
-        if has_freq
-            && labels.gpu_stats.equals(group)
-            && subgroup_fn.is_some_and(|sg| labels.gpu_states.equals(sg(channel)))
-            && labels.gpuph.equals(name)
-        {
-            return SlotKind::GpuFreq;
         }
     }
     SlotKind::Unknown

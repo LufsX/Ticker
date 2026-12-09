@@ -254,7 +254,6 @@ enum AlertNotifications {
             ) else { return false }
             return writePNG(pngImage, to: tempURL)
         }
-        malloc_zone_pressure_relief(nil, 0)
         guard wrote else { return nil }
         do {
             let att = try UNNotificationAttachment(identifier: "ticker.pet", url: tempURL, options: nil)
@@ -322,32 +321,32 @@ enum AlertNotifications {
         let items = MenuBarRunner.sortedRunnerURLs()
         guard !items.isEmpty else { return nil }
 
-        // First pass: exact folder/file name, pet pack id, or pet pack display name
+        // Single pass: exact match returns immediately; remember first prefix match as fallback
+        // so each pet pack's manifest.json is read at most once.
+        var prefixMatch: URL?
         for url in items {
             let name = url.lastPathComponent.lowercased()
             let stem = url.deletingPathExtension().lastPathComponent.lowercased()
             if name == needle || stem == needle { return url }
-            if let manifest = PetPack.loadManifest(in: url) {
-                if manifest.id.lowercased() == needle || manifest.displayName.lowercased() == needle {
-                    return url
-                }
+            if prefixMatch == nil && (name.hasPrefix(needle + "-") || name.hasPrefix(needle)) {
+                prefixMatch = url
             }
-        }
-        // Second pass: prefix match on folder/file name, pet pack id, or display name
-        // (e.g. "cal" / "calico" -> "calico-8235ce", "whale" / "鲸" -> "whale-girl-66a37c")
-        for url in items {
-            let name = url.lastPathComponent.lowercased()
-            if name.hasPrefix(needle + "-") || name.hasPrefix(needle) { return url }
             if let manifest = PetPack.loadManifest(in: url) {
-                if manifest.id.lowercased().hasPrefix(needle) || manifest.displayName.lowercased().hasPrefix(needle) {
+                let idLow = manifest.id.lowercased()
+                let dispLow = manifest.displayName.lowercased()
+                if idLow == needle || dispLow == needle {
                     return url
                 }
-            } else if let display = MenuBarRunner.displayName(forStoredPath: url.lastPathComponent)?.lowercased(),
+                if prefixMatch == nil && (idLow.hasPrefix(needle) || dispLow.hasPrefix(needle)) {
+                    prefixMatch = url
+                }
+            } else if prefixMatch == nil,
+                      let display = MenuBarRunner.displayName(forStoredPath: url.lastPathComponent)?.lowercased(),
                       display.hasPrefix(needle) {
-                return url
+                prefixMatch = url
             }
         }
-        return nil
+        return prefixMatch
     }
 
     private static func renderFromAssetURL(_ url: URL, action: String?, size: Int) -> CGImage? {

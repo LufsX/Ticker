@@ -1,7 +1,7 @@
 import Foundation
 
 enum MetricFormat {
-    private static let rawCatalog = """
+    private static let rawCatalog: StaticString = """
     cpu.usage\tCPU\tCPU 使用率\t24
     cpu.usage.s\tS-CPU\t超级核占用\t32
     cpu.usage.p\tP-CPU\t性能核占用\t28
@@ -69,7 +69,7 @@ enum MetricFormat {
     static let labels: [String: (caption: String, name: String)] = {
         var lbls: [String: (caption: String, name: String)] = [:]
         lbls.reserveCapacity(64)
-        for line in rawCatalog.split(separator: "\n") {
+        for line in rawCatalog.description.split(separator: "\n") {
             let cols = line.split(separator: "\t")
             guard cols.count >= 3 else { continue }
             lbls[String(cols[0])] = (String(cols[1]), String(cols[2]))
@@ -81,7 +81,7 @@ enum MetricFormat {
     static let previewSamples: [String: Double] = {
         var smps: [String: Double] = [:]
         smps.reserveCapacity(64)
-        for line in rawCatalog.split(separator: "\n") {
+        for line in rawCatalog.description.split(separator: "\n") {
             let cols = line.split(separator: "\t")
             guard cols.count == 4, let v = Double(cols[3]) else { continue }
             smps[String(cols[0])] = v
@@ -117,33 +117,99 @@ enum MetricFormat {
         }
     }
 
+    /// Scans `rawCatalog` UTF-8 bytes directly so config validation at cold launch
+    /// does not materialize the full `labels` dictionary (~192 Strings).
+    static func hasCatalogKey(_ key: String) -> Bool {
+        guard !key.isEmpty else { return false }
+        var key = key
+        return key.withUTF8 { target in
+            rawCatalog.withUTF8Buffer { buf in
+                var lineStart = 0
+                while lineStart < buf.count {
+                    var tab = lineStart
+                    while tab < buf.count && buf[tab] != 0x09 { tab += 1 }
+                    if tab - lineStart == target.count,
+                       memcmp(buf.baseAddress! + lineStart, target.baseAddress!, target.count) == 0 {
+                        return true
+                    }
+                    while tab < buf.count && buf[tab] != 0x0A { tab += 1 }
+                    lineStart = tab + 1
+                }
+                return false
+            }
+        }
+    }
+
+    enum FormatKind: UInt8 {
+        case memPressure, batteryState, batteryTime, batteryCycles, batteryHealth, batteryTemp
+        case netRate, powerW, powerMW, voltage, current, adapterW, mAh, load, percent, temp, freq, fan
+        case bytes, byteRate
+    }
+
+    static func formatKind(for key: String) -> FormatKind {
+        switch key {
+        case "mem.pressure": return .memPressure
+        case "battery.state": return .batteryState
+        case "battery.time": return .batteryTime
+        case "battery.cycles": return .batteryCycles
+        case "battery.health": return .batteryHealth
+        case "battery.temp": return .batteryTemp
+        case "net.up", "net.down": return .netRate
+        case "power.total", "battery.watt", "battery.inputPower", "battery.systemLoad": return .powerW
+        case "cpu.power", "gpu.power", "ane.power": return .powerMW
+        case "battery.inputVoltage": return .voltage
+        case "battery.inputCurrent": return .current
+        case "battery.adapter": return .adapterW
+        case "battery.maxCap", "battery.designCap": return .mAh
+        case "cpu.load1", "cpu.load5", "cpu.load15": return .load
+        case "mem.pct", "battery.pct", "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage": return .percent
+        case "disk.io", "disk.read", "disk.write": return .byteRate
+        case let id where id.hasPrefix("cpu.core."): return .percent
+        case let id where id.hasPrefix("temp."): return .temp
+        case let id where id.hasPrefix("cpu.freq") || id == "gpu.freq": return .freq
+        case let id where id.hasPrefix("fan."): return .fan
+        default: return .bytes
+        }
+    }
+
     static func parts(_ key: String, _ value: Double, wholeDegrees: Bool = false,
                       displayUnit: String? = nil, rateScaleValue: Double? = nil) -> (String, String) {
+        parts(kind: formatKind(for: key), value, wholeDegrees: wholeDegrees, displayUnit: displayUnit, rateScaleValue: rateScaleValue)
+    }
+
+    static func parts(kind: FormatKind, _ value: Double, wholeDegrees: Bool = false,
+                      displayUnit: String? = nil, rateScaleValue: Double? = nil) -> (String, String) {
         var number = value, unit = "", digits = 0
-        switch key {
-        case "mem.pressure":
-            guard value.isFinite, value > 0 else { return (L("未知"), "") }
-            if value < 1.5 { return (L("正常"), "") }
-            if value < 3.0 { return (L("警告"), "") }
-            return (L("严重"), "")
-        case "battery.state":
+        switch kind {
+        case .memPressure:
+            let lang = L10n.resolved
+            guard value.isFinite, value > 0 else {
+                return (lang == .en ? "Unknown" : "未知", "")
+            }
+            if value < 1.5 { return (lang == .en ? "Normal" : "正常", "") }
+            if value < 3.0 { return (lang == .en ? "Warning" : "警告", "") }
+            return (lang == .en ? "Critical" : (lang == .zhHant ? "嚴重" : "严重"), "")
+        case .batteryState:
+            let lang = L10n.resolved
             switch value.rounded() {
-            case 0: return (L("使用电池"), "")
-            case 1: return (L("充电中"), "")
-            case 2: return (L("电源供电"), "")
+            case 0: return (lang == .en ? "Battery" : (lang == .zhHant ? "使用電池" : "使用电池"), "")
+            case 1: return (lang == .en ? "Charging" : (lang == .zhHant ? "充電中" : "充电中"), "")
+            case 2: return (lang == .en ? "AC Power" : (lang == .zhHant ? "電源供電" : "电源供电"), "")
             default: return (String(value), "")
             }
-        case "battery.time":
+        case .batteryTime:
             if let seconds = Int(exactly: (value * 60).rounded()) {
                 return (L10n.duration(seconds), "")
             }
-            return (String(value), L("分钟"))
-        case "battery.cycles": unit = L("次")
-        case "battery.health":
+            let lang = L10n.resolved
+            return (String(value), lang == .en ? "min" : (lang == .zhHant ? "分鐘" : "分钟"))
+        case .batteryCycles:
+            unit = L10n.resolved == .en ? "cycles" : "次"
+        case .batteryHealth:
             unit = "%"; digits = 1
-        case "battery.temp":
+        case .batteryTemp, .temp:
             unit = "°C"; digits = wholeDegrees ? 0 : 1
-        case "net.up", "net.down":
+        case .netRate:
             var divisor = 1000.0
             var index = 0
             let magnitude = abs(rateScaleValue ?? value)
@@ -161,29 +227,27 @@ enum MetricFormat {
             default: unit = "E/s"
             }
             digits = abs(value) < 99.95 * divisor ? 1 : 0
-        case "power.total", "battery.watt", "battery.inputPower", "battery.systemLoad", "cpu.power", "gpu.power", "ane.power":
-            let native = (key == "power.total" || key == "battery.watt" || key == "battery.inputPower" || key == "battery.systemLoad") ? "W" : "mW"
+        case .powerW, .powerMW:
+            let native = kind == .powerW ? "W" : "mW"
             unit = displayUnit ?? native
             if native != unit { number *= unit == "W" ? 0.001 : 1000 }
             digits = unit == "W" ? 2 : 0
-        case "battery.inputVoltage":
+        case .voltage:
             unit = "V"; digits = 2
-        case "battery.inputCurrent":
+        case .current:
             unit = displayUnit ?? "A"
             if unit == "mA" { number *= 1000; digits = 0 }
             else { digits = 2 }
-        case "battery.adapter": unit = "W"; digits = 0
-        case "battery.maxCap", "battery.designCap": unit = "mAh"; digits = 0
-        case "cpu.load1", "cpu.load5", "cpu.load15": unit = ""; digits = 2
-        case "mem.pct", "battery.pct", "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage": unit = "%"
-        case let id where id.hasPrefix("cpu.core."): unit = "%"
-        case let id where id.hasPrefix("temp."): unit = "°C"; digits = wholeDegrees ? 0 : 1
-        case let id where id.hasPrefix("cpu.freq") || id == "gpu.freq":
+        case .adapterW: unit = "W"; digits = 0
+        case .mAh: unit = "mAh"; digits = 0
+        case .load: unit = ""; digits = 2
+        case .percent: unit = "%"
+        case .freq:
             unit = displayUnit ?? "MHz"
             if unit == "GHz" { number /= 1000; digits = 2 }
-        case let id where id.hasPrefix("fan."): unit = "RPM"
-        default:
-            let rate = key == "disk.io" || key == "disk.read" || key == "disk.write"
+        case .fan: unit = "RPM"
+        case .bytes, .byteRate:
+            let rate = kind == .byteRate
             var i = 0
             while abs(number) >= 1000, i < 4 { number /= 1000; i += 1 }
             switch (i, rate) {

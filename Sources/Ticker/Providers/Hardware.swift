@@ -100,7 +100,7 @@ final class HardwareProvider {
         else if r.3.isFinite { values["cpu.freq"] = r.3 }
         if r.0.isFinite, r.1.isFinite { values["power.total"] = (r.0 + r.1 + (r.2.isFinite ? r.2 : 0)) / 1000 }
 
-        let fastThermalDue = thermalFastMask != 0 && (now - lastFastThermal >= 2.0 * max(1, cadence) - 0.1)
+        let fastThermalDue = thermalFastMask != 0 && (now - lastFastThermal >= 3.0 * max(1, cadence) - 0.1)
         let slowThermalDue = now - lastSlowThermal >= slowCadence - 0.1
         var thermalMask: UInt32 = 0
         if fastThermalDue { thermalMask |= thermalFastMask }
@@ -123,27 +123,16 @@ final class HardwareProvider {
         }
         let storageInterval = (fastStorage ? 5.0 : 10.0) * max(1, cadence)
         let storageDue = now - lastStorage >= storageInterval - 0.1
-        if storageDue {
-            lastStorage = now
-            storage.sample(into: &disks, at: now, smcMask: smcMask)
-        }
-        if sensors.0.isFinite { values["temp.cpu"] = sensors.0 }
-        if sensors.1.isFinite { values["temp.gpu"] = sensors.1 }
-        if sensors.2.isFinite { values["temp.soc"] = sensors.2 }
-        if sensors.3.isFinite { values["temp.ane"] = sensors.3 }
-        if hasFans {
-            if sensors.4.isFinite { values["fan.rpm"] = sensors.4 }
-            if sensors.5.isFinite { values["fan.min"] = sensors.5 }
-            if sensors.6.isFinite { values["fan.max"] = sensors.6 }
-            if sensors.7.isFinite { values["fan.target"] = sensors.7 }
-        }
-        for (k, v) in disks { values[k] = v }
+        let hasBattery = storage.ensureServices(at: now)
         // AppleSmartBattery's IORegistry telemetry updates only ~every 30s; overlay live
         // AppleSMC readings with a minimal key mask (3 keys on battery, +3 on AC, temp on demand/slow cadence).
-        if storage.hasBattery {
-            let powerDue = fastPower || (now - lastPower >= slowCadence - 0.1)
-            let external = (disks["battery.state"] ?? 0) > 0
-            let tempDue = (fastBatteryTemp ? (fastThermalDue || slowThermalDue) : storageDue) || lastPower == -.infinity
+        // Run SMC before storage.sample so tick #1 populates smcMask before AppleSmartBattery fallback.
+        if hasBattery {
+            let powerInterval = fastPower ? max(1.0, cadence) : slowCadence
+            let powerDue = now - lastPower >= powerInterval - 0.1
+            let isFirstPower = lastPower == -.infinity
+            let external = isFirstPower ? true : ((disks["battery.state"] ?? 0) > 0)
+            let tempDue = (fastBatteryTemp ? (fastThermalDue || slowThermalDue) : storageDue) || isFirstPower
             var flags: UInt32 = 0
             if powerDue {
                 flags |= Self.powerFlagCore
@@ -175,6 +164,24 @@ final class HardwareProvider {
                 if power.5.isFinite { mask |= StoragePowerProvider.smcTempBit }
                 smcMask = mask
             }
+        }
+        if storageDue {
+            lastStorage = now
+            storage.sample(into: &disks, at: now, smcMask: smcMask)
+        }
+        if sensors.0.isFinite { values["temp.cpu"] = sensors.0 }
+        if sensors.1.isFinite { values["temp.gpu"] = sensors.1 }
+        if sensors.2.isFinite { values["temp.soc"] = sensors.2 }
+        if sensors.3.isFinite { values["temp.ane"] = sensors.3 }
+        if hasFans {
+            if sensors.4.isFinite { values["fan.rpm"] = sensors.4 }
+            if sensors.5.isFinite { values["fan.min"] = sensors.5 }
+            if sensors.6.isFinite { values["fan.max"] = sensors.6 }
+            if sensors.7.isFinite { values["fan.target"] = sensors.7 }
+        }
+        for (k, v) in disks { values[k] = v }
+        if hasBattery {
+            let external = (disks["battery.state"] ?? 0) > 0
             if power.0.isFinite { values["battery.systemLoad"] = power.0 }
             if power.1.isFinite { values["battery.watt"] = power.1 }
             if external {

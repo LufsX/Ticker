@@ -233,7 +233,15 @@ extension MenuBarRunner {
         cacheLock.unlock()
 
         var st = stat()
-        guard stat(resolvedPath, &st) == 0 else { return nil }
+        guard stat(resolvedPath, &st) == 0 else {
+            // Cache missing-file results with the same 2s TTL so broken custom paths don't stat() every tick.
+            let missingKey = CacheKey(path: resolvedPath, animation: animKey, mtimeSec: -1, mtimeNsec: -1, size: -1, maxWidth: maxW)
+            cacheLock.lock()
+            cache.removeAll { $0.key.path == resolvedPath && $0.key.animation == animKey && $0.key.maxWidth == maxW && $0.thumbnailOnly == thumbnailOnly }
+            cache.append(CacheEntry(key: missingKey, thumbnailOnly: thumbnailOnly, checkedAt: now, asset: nil))
+            cacheLock.unlock()
+            return nil
+        }
         let key = CacheKey(path: resolvedPath, animation: animKey, mtimeSec: st.st_mtimespec.tv_sec,
                            mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size, maxWidth: maxW)
         cacheLock.lock()
@@ -268,7 +276,7 @@ extension MenuBarRunner {
         cache.removeAll {
             $0.key.path == key.path && $0.key.animation == key.animation && $0.key.maxWidth == key.maxWidth && $0.key != key
         }
-        let limit = thumbnailOnly ? 24 : (previewAllExpanded ? 20 : 2)
+        let limit = thumbnailOnly ? 24 : (previewAllExpanded ? 20 : 4)
         if cache.count(where: { $0.thumbnailOnly == thumbnailOnly }) >= limit,
            let oldest = cache.firstIndex(where: { $0.thumbnailOnly == thumbnailOnly }) {
             cache.remove(at: oldest)

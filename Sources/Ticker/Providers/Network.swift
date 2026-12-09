@@ -42,13 +42,25 @@ struct NetworkProvider {
     private var lastTime: Double?
     private var sessionReceived: UInt64 = 0
     private var sessionSent: UInt64 = 0
+    private var cachedDown: Double?
+    private var cachedUp: Double?
 
     mutating func resetDelta() {
         previous.removeAll(keepingCapacity: true)
         lastTime = nil
+        cachedDown = nil
+        cachedUp = nil
     }
 
-    mutating func sample(into values: inout [String: Double], at now: Double) {
+    mutating func sample(into values: inout [String: Double], at now: Double, cadence: Double = 1, fastNetwork: Bool = true) {
+        let slowInterval = 10.0 * max(1, cadence)
+        if !fastNetwork, let lastTime, now - lastTime < slowInterval - 0.1 {
+            if let down = cachedDown { values["net.down"] = down }
+            if let up = cachedUp { values["net.up"] = up }
+            values["net.sessionDown"] = Double(sessionReceived)
+            values["net.sessionUp"] = Double(sessionSent)
+            return
+        }
         var mib: (Int32, Int32, Int32, Int32, Int32, Int32) = (CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0)
         if routeBuffer.isEmpty { routeBuffer = ContiguousArray(repeating: 0, count: 16384) }
         var len = routeBuffer.count
@@ -115,10 +127,24 @@ struct NetworkProvider {
         }
         sessionReceived &+= received
         sessionSent &+= sent
-        values["net.down"] = Double(received) / (now - lastTime)
-        values["net.up"] = Double(sent) / (now - lastTime)
+        let down = Double(received) / (now - lastTime)
+        let up = Double(sent) / (now - lastTime)
+        cachedDown = down
+        cachedUp = up
+        values["net.down"] = down
+        values["net.up"] = up
         values["net.sessionDown"] = Double(sessionReceived)
         values["net.sessionUp"] = Double(sessionSent)
+    }
+
+    @inline(__always)
+    private static func cStringHasPrefix(_ ptr: UnsafePointer<CChar>, _ prefix: StaticString) -> Bool {
+        prefix.withUTF8Buffer { buf in
+            for i in 0..<buf.count {
+                if UInt8(bitPattern: ptr[i]) != buf[i] { return false }
+            }
+            return true
+        }
     }
 
     /// On-demand lookup called only while the Network card is expanded in the panel.
@@ -134,24 +160,30 @@ struct NetworkProvider {
         while let pointer = cursor {
             let entry = pointer.pointee
             cursor = entry.ifa_next
-            guard let addr = entry.ifa_addr else { continue }
+            guard let addr = entry.ifa_addr, let rawName = entry.ifa_name else { continue }
             let flags = Int32(entry.ifa_flags)
             guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0, (flags & IFF_LOOPBACK) == 0,
                   addr.pointee.sa_family == UInt8(AF_INET) else { continue }
-            let name = String(cString: entry.ifa_name)
             var sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
-            guard inet_ntop(AF_INET, &sin, &ipBuf, socklen_t(ipBuf.count)) != nil else { continue }
-            let ip = String(cString: ipBuf)
-            if ip.hasPrefix("169.254.") || ip == "0.0.0.0" { continue }
-            if name.hasPrefix("utun") || name.hasPrefix("ipsec") || name.hasPrefix("ppp") {
+            // Skip 0.0.0.0 and link-local 169.254.0.0/16 (little-endian: 0xFEA9) before string formatting.
+            if sin.s_addr == 0 || (sin.s_addr & 0xFFFF) == 0xFEA9 { continue }
+            if cStringHasPrefix(rawName, "utun") || cStringHasPrefix(rawName, "ipsec") || cStringHasPrefix(rawName, "ppp") {
                 vpnActive = true
                 continue
             }
-            if ["awdl", "llw", "bridge", "anpi"].contains(where: name.hasPrefix) { continue }
-            let priority = name == "en0" ? 0 : (name.hasPrefix("en") ? 1 : 2)
-            if best == nil || priority < best!.priority {
-                best = (priority, name, ip)
+            if cStringHasPrefix(rawName, "awdl") || cStringHasPrefix(rawName, "llw")
+                || cStringHasPrefix(rawName, "bridge") || cStringHasPrefix(rawName, "anpi") {
+                continue
             }
+            let priority: Int
+            if rawName[0] == 101 && rawName[1] == 110 { // "en"
+                priority = (rawName[2] == 48 && rawName[3] == 0) ? 0 : 1 // "en0" vs "en*"
+            } else {
+                priority = 2
+            }
+            if let existing = best, priority >= existing.priority { continue }
+            guard inet_ntop(AF_INET, &sin, &ipBuf, socklen_t(ipBuf.count)) != nil else { continue }
+            best = (priority, String(cString: rawName), String(cString: ipBuf))
         }
         guard let best else { return nil }
         return ActiveNetworkInfo(interface: best.name, ip: best.ip, vpnActive: vpnActive)

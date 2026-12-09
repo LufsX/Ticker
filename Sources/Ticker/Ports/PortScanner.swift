@@ -19,17 +19,32 @@ enum PortScanner {
         }
     }
 
+    private struct CachedProc {
+        let name: String
+        let path: String
+    }
+
     private struct ScanContext {
         var rows: [PortRow] = []
         var lastPID: Int32 = -1
         var lastStart: UInt64 = 0
         var lastName = ""
         var lastPath = ""
+        var previousProcs: [ProcessRow.ID: CachedProc]
+        var seenProcs: [ProcessRow.ID: CachedProc] = [:]
     }
 
+    private static var cacheLock = os_unfair_lock()
+    private static var procCache: [ProcessRow.ID: CachedProc] = [:]
+
     static func scan(pid: Int32 = 0) -> [PortRow] {
-        var ctx = ScanContext()
+        os_unfair_lock_lock(&cacheLock)
+        let prev = procCache
+        os_unfair_lock_unlock(&cacheLock)
+
+        var ctx = ScanContext(previousProcs: prev)
         ctx.rows.reserveCapacity(64)
+        ctx.seenProcs.reserveCapacity(min(prev.count, 128))
         let receive: TickerPortCallback = { meta, ptrs, lens, context in
             guard let meta, let ptrs, let lens, let context else { return }
             let statePtr = context.assumingMemoryBound(to: ScanContext.self)
@@ -39,12 +54,22 @@ enum PortScanner {
             }
             let pid = Int32(truncatingIfNeeded: meta[0])
             let start = meta[1]
-            // Reuse heap Strings across multiple sockets belonging to the same process.
+            // Reuse heap Strings across sockets of the same process and across scans.
             if statePtr.pointee.lastPID != pid || statePtr.pointee.lastStart != start {
                 statePtr.pointee.lastPID = pid
                 statePtr.pointee.lastStart = start
-                statePtr.pointee.lastName = str(0)
-                statePtr.pointee.lastPath = str(1)
+                let key = ProcessRow.ID(pid: pid, start: start)
+                if let cached = statePtr.pointee.previousProcs[key] {
+                    statePtr.pointee.lastName = cached.name
+                    statePtr.pointee.lastPath = cached.path
+                    statePtr.pointee.seenProcs[key] = cached
+                } else {
+                    let name = str(0)
+                    let path = str(1)
+                    statePtr.pointee.lastName = name
+                    statePtr.pointee.lastPath = path
+                    statePtr.pointee.seenProcs[key] = CachedProc(name: name, path: path)
+                }
             }
             let uid = UInt32(truncatingIfNeeded: meta[2])
             let proto = Int32(truncatingIfNeeded: meta[5])
@@ -58,8 +83,19 @@ enum PortScanner {
         }
         let result = withUnsafeMutablePointer(to: &ctx) { ticker_ports_scan(pid, receive, $0) }
         if result != 0 { NSLog("Ticker port scan: %@", String(cString: strerror(result))) }
-        ctx.rows.sort {
-            ($0.localPort, $0.pid, $0.transport, $0.remoteAddress, $0.remotePort) < ($1.localPort, $1.pid, $1.transport, $1.remoteAddress, $1.remotePort)
+        if pid == 0 {
+            os_unfair_lock_lock(&cacheLock)
+            procCache = ctx.seenProcs
+            os_unfair_lock_unlock(&cacheLock)
+        }
+        ctx.rows.sort { lhs, rhs in
+            if lhs.localPort != rhs.localPort { return lhs.localPort < rhs.localPort }
+            if lhs.pid != rhs.pid { return lhs.pid < rhs.pid }
+            if lhs.transport != rhs.transport { return lhs.transport == "TCP" }
+            if lhs.remoteAddress != rhs.remoteAddress {
+                return lhs.remoteAddress.utf8.lexicographicallyPrecedes(rhs.remoteAddress.utf8)
+            }
+            return lhs.remotePort < rhs.remotePort
         }
         return ctx.rows
     }

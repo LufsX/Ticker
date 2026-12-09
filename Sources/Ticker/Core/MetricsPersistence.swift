@@ -5,7 +5,9 @@ extension MetricsStore {
     // MARK: - Compact Binary Persistence
 
     private static let fileMagic: [UInt8] = [0x54, 0x4B, 0x48, 0x53] // "TKHS"
-    private static let fileVersion: UInt16 = 2
+    private static let fileVersion: UInt16 = 3
+    private static let persistenceTicksPerSecond = 64.0
+    private static let invPersistenceTicksPerSecond = 1.0 / 64.0
 
     private static func writeAll(_ fd: Int32, _ data: Data) -> Bool {
         data.withUnsafeBytes { raw in
@@ -164,8 +166,16 @@ extension MetricsStore {
             return false
         }
         var count: UInt32 = 0
-        var chunk = Data()
+        var writeBuf = Data(capacity: 65_536)
         let timeDelta = wallNow - monotonicNow
+
+        func flushWriteBuf() -> Bool {
+            guard !writeBuf.isEmpty else { return true }
+            let ok = Self.writeAll(fd, writeBuf)
+            writeBuf.removeAll(keepingCapacity: true)
+            if !ok { NSLog("Ticker: failed to save history: write errno=%d", errno) }
+            return ok
+        }
 
         func writeSeries(_ key: String, _ r0: MetricRing, _ r1: MetricRing, _ r2: MetricRing, _ r3: MetricRing) -> Bool {
             guard let length = UInt16(exactly: key.utf8.count), length > 0 else { return true }
@@ -176,22 +186,20 @@ extension MetricsStore {
             let i2 = r2.pointIndices(at: monotonicNow, since: clearedAt)
             let i3 = r3.pointIndices(at: monotonicNow, since: clearedAt)
             guard !i0.isEmpty || !i1.isEmpty || !i2.isEmpty || !i3.isEmpty else { return true }
-            chunk.removeAll(keepingCapacity: true)
-            appendU16(length, to: &chunk)
-            chunk.append(contentsOf: key.utf8)
+            appendU16(length, to: &writeBuf)
+            writeBuf.append(contentsOf: key.utf8)
             let s0 = r0.firstSegment(in: i0), s1 = r1.firstSegment(in: i1)
             let fineBase = s0.flatMap { a in s1.map { min(a, $0) } ?? a } ?? s1
             let s2 = r2.firstSegment(in: i2), s3 = r3.firstSegment(in: i3)
             let coarseBase = s2.flatMap { a in s3.map { min(a, $0) } ?? a } ?? s3
-            encodeTier(r0, indices: i0, baseOverride: fineBase, timeDelta: timeDelta, to: &chunk)
-            encodeTier(r1, indices: i1, baseOverride: fineBase, timeDelta: timeDelta, to: &chunk)
-            encodeTier(r2, indices: i2, baseOverride: coarseBase, timeDelta: timeDelta, to: &chunk)
-            encodeTier(r3, indices: i3, baseOverride: coarseBase, timeDelta: timeDelta, to: &chunk)
-            guard Self.writeAll(fd, chunk) else {
-                NSLog("Ticker: failed to save history: write errno=%d", errno)
-                return false
-            }
+            encodeTier(r0, indices: i0, baseOverride: fineBase, timeDelta: timeDelta, to: &writeBuf)
+            encodeTier(r1, indices: i1, baseOverride: fineBase, timeDelta: timeDelta, to: &writeBuf)
+            encodeTier(r2, indices: i2, baseOverride: coarseBase, timeDelta: timeDelta, to: &writeBuf)
+            encodeTier(r3, indices: i3, baseOverride: coarseBase, timeDelta: timeDelta, to: &writeBuf)
             count += 1
+            if writeBuf.count >= 65_536 {
+                return flushWriteBuf()
+            }
             return true
         }
 
@@ -200,11 +208,10 @@ extension MetricsStore {
             let mergeOK: Bool = existingData.withUnsafeBytes { buf in
                 var cursor = 4
                 guard buf.prefix(4).elementsEqual(Self.fileMagic),
-                      let version = readU16(from: buf, at: &cursor), version == 1 || version == Self.fileVersion,
+                      let version = readU16(from: buf, at: &cursor), version >= 1 && version <= Self.fileVersion,
                       let _ = readU16(from: buf, at: &cursor),
                       let saved = readU64(from: buf, at: &cursor), Double(bitPattern: saved).isFinite,
                       let diskCount = readU32(from: buf, at: &cursor), diskCount <= 2048 else { return true }
-                let allowBounds = version >= 2
                 let maxLongAge = Double(min(longestWindow, HistoryWindows.longMaximum))
                 let maxLongCap = HistoryWindows.longMaximum / HistoryWindows.longTermBucketSeconds + 1
                 let maxExtCap = HistoryWindows.maximum / HistoryWindows.extendedBucketSeconds + 1
@@ -213,24 +220,25 @@ extension MetricsStore {
                           cursor + Int(length) <= buf.count,
                           let key = String(bytes: buf[cursor..<cursor + Int(length)], encoding: .utf8) else { return true }
                     cursor += Int(length)
-                    guard let recent = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: 60, capacity: 60, allowBounds: allowBounds),
-                          let medium = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: Double(historyCapacity * 10), capacity: HistoryWindows.mediumMaximum / 10 + 1, allowBounds: allowBounds),
-                          let long = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: maxLongAge, capacity: maxLongCap, allowBounds: allowBounds)
+                    guard let recent = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: 60, capacity: 60, version: version),
+                          let medium = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: Double(historyCapacity * 10), capacity: HistoryWindows.mediumMaximum / 10 + 1, version: version),
+                          let long = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: maxLongAge, capacity: maxLongCap, version: version)
                     else { return true }
                     let extended: [MetricPoint]
                     if version >= 2 {
-                        guard let ext = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: Double(longestWindow), capacity: maxExtCap, allowBounds: true)
+                        guard let ext = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: Double(longestWindow), capacity: maxExtCap, version: version)
                         else { return true }
                         extended = ext
                     } else {
                         extended = []
                     }
                     let live = lock.withLock { series[key] }
+                    writtenKeys.insert(key)
+                    if Self.isStaticMetadataKey(key) { continue }
                     let merged = buildRestoredSeries(
                         key: key, recent: recent, medium: medium, long: long, extended: extended,
                         live: live, monotonicNow: monotonicNow
                     )
-                    writtenKeys.insert(key)
                     if !writeSeries(key, merged.recent, merged.history, merged.longTerm, merged.extended) {
                         return false
                     }
@@ -244,6 +252,7 @@ extension MetricsStore {
             guard let pair = lock.withLock({ series[key].map { ($0.recent, $0.history, $0.longTerm, $0.extended) } }) else { continue }
             if !writeSeries(key, pair.0, pair.1, pair.2, pair.3) { return false }
         }
+        guard flushWriteBuf() else { return false }
         var countLE = count.littleEndian
         let seekOK = Darwin.lseek(fd, off_t(header.count - 4), SEEK_SET) == off_t(header.count - 4)
         let patchOK = seekOK && withUnsafeBytes(of: &countLE) { raw in
@@ -270,55 +279,79 @@ extension MetricsStore {
     @discardableResult
     func hydrateFromDisk(monotonicNow: Double) -> Bool {
         guard monotonicNow.isFinite else { return false }
+        let (shouldLoad, snapLongest, snapHistCap) = lock.withLock {
+            (diskHistoryDeferred, longestWindow, historyCapacity)
+        }
+        guard shouldLoad else { return true }
+
         let url = Self.historyURL
         let wallNow = Date().timeIntervalSince1970
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count >= 20 else {
             lock.withLock { diskHistoryDeferred = false }
             return false
         }
-        lock.lock()
-        defer { lock.unlock() }
-        guard diskHistoryDeferred else { return true }
-        diskHistoryDeferred = false
-        return data.withUnsafeBytes { buf in
+
+        struct DecodedSeries {
+            let key: String
+            let recent: [MetricPoint]
+            let medium: [MetricPoint]
+            let long: [MetricPoint]
+            let extended: [MetricPoint]
+        }
+
+        // Decode binary file outside store.lock so sampling and snapshots never block during I/O & parsing.
+        let decoded: [DecodedSeries]? = data.withUnsafeBytes { buf in
             var cursor = 4
             guard buf.prefix(4).elementsEqual(Self.fileMagic),
-                  let version = readU16(from: buf, at: &cursor), version == 1 || version == Self.fileVersion,
+                  let version = readU16(from: buf, at: &cursor), version >= 1 && version <= Self.fileVersion,
                   let _ = readU16(from: buf, at: &cursor),
                   let saved = readU64(from: buf, at: &cursor), Double(bitPattern: saved).isFinite,
-                  let count = readU32(from: buf, at: &cursor), count <= 2048 else { return false }
-            let allowBounds = version >= 2
-            let maxLongAge = Double(min(longestWindow, HistoryWindows.longMaximum))
+                  let count = readU32(from: buf, at: &cursor), count <= 2048 else { return nil }
+            let maxLongAge = Double(min(snapLongest, HistoryWindows.longMaximum))
             let maxLongCap = HistoryWindows.longMaximum / HistoryWindows.longTermBucketSeconds + 1
             let maxExtCap = HistoryWindows.maximum / HistoryWindows.extendedBucketSeconds + 1
-            var restored: [String: Series] = [:]
-            restored.reserveCapacity(max(Int(count), series.count))
+            var items: [DecodedSeries] = []
+            items.reserveCapacity(Int(count))
+            var seen = Set<String>(minimumCapacity: Int(count))
             for _ in 0..<count {
                 guard let length = readU16(from: buf, at: &cursor), length > 0,
                       cursor + Int(length) <= buf.count,
                       let key = String(bytes: buf[cursor..<cursor + Int(length)], encoding: .utf8),
-                      restored[key] == nil else { return false }
+                      seen.insert(key).inserted else { return nil }
                 cursor += Int(length)
-                guard let recent = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: 60, capacity: 60, allowBounds: allowBounds),
-                      let medium = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: Double(historyCapacity * 10), capacity: HistoryWindows.mediumMaximum / 10 + 1, allowBounds: allowBounds),
-                      let long = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: maxLongAge, capacity: maxLongCap, allowBounds: allowBounds)
-                else { return false }
+                guard let recent = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: 60, capacity: 60, version: version),
+                      let medium = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: Double(snapHistCap * 10), capacity: HistoryWindows.mediumMaximum / 10 + 1, version: version),
+                      let long = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: maxLongAge, capacity: maxLongCap, version: version)
+                else { return nil }
                 let extended: [MetricPoint]
                 if version >= 2 {
-                    guard let ext = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: Double(longestWindow), capacity: maxExtCap, allowBounds: true)
-                    else { return false }
+                    guard let ext = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: Double(snapLongest), capacity: maxExtCap, version: version)
+                    else { return nil }
                     extended = ext
                 } else {
                     extended = []
                 }
-                let live = series[key]
-                guard live != nil || !recent.isEmpty || !medium.isEmpty || !long.isEmpty || !extended.isEmpty else { continue }
-                restored[key] = buildRestoredSeries(
-                    key: key, recent: recent, medium: medium, long: long, extended: extended,
+                items.append(DecodedSeries(key: key, recent: recent, medium: medium, long: long, extended: extended))
+            }
+            guard cursor == buf.count else { return nil }
+            return items
+        }
+
+        let ok: Bool = lock.withLock {
+            guard diskHistoryDeferred else { return true }
+            diskHistoryDeferred = false
+            guard let decoded else { return false }
+            var restored: [String: Series] = [:]
+            restored.reserveCapacity(max(decoded.count, series.count))
+            for item in decoded {
+                if Self.isStaticMetadataKey(item.key) { continue }
+                let live = series[item.key]
+                guard live != nil || !item.recent.isEmpty || !item.medium.isEmpty || !item.long.isEmpty || !item.extended.isEmpty else { continue }
+                restored[item.key] = buildRestoredSeries(
+                    key: item.key, recent: item.recent, medium: item.medium, long: item.long, extended: item.extended,
                     live: live, monotonicNow: monotonicNow
                 )
             }
-            guard cursor == buf.count else { return false }
             for (key, live) in series where restored[key] == nil {
                 restored[key] = live
             }
@@ -327,9 +360,10 @@ extension MetricsStore {
                 invalidateKeyCaches()
                 if !timestamp.isFinite { timestamp = monotonicNow }
             }
-            malloc_zone_pressure_relief(nil, 0)
             return true
         }
+        if ok { malloc_zone_pressure_relief(nil, 0) }
+        return ok
     }
 
     @discardableResult
@@ -364,9 +398,14 @@ extension MetricsStore {
         let flags: UInt8 = (hasSegments ? 1 : 0) | (hasBounds ? 2 : 0)
         data.append(flags)
 
-        let pairBytes = indices.count * 16
+        // Format v3: 8-byte baseWallTime once per tier, then 8-byte (Int32 1/64s tick offset + Float32 value)
+        // and optional 8-byte (Float32 low, Float32 high) bounds — matching MetricRing precision at ~50% disk size.
+        let baseWall = ring.timestamp(at: indices.lowerBound) + timeDelta
+        appendU64(baseWall.bitPattern, to: &data)
+
+        let pairBytes = indices.count * 8
         let segBytes = hasSegments ? indices.count * 4 : 0
-        let boundBytes = hasBounds ? indices.count * 16 : 0
+        let boundBytes = hasBounds ? indices.count * 8 : 0
         let baseOffset = data.count
         data.count += pairBytes + segBytes + boundBytes
         data.withUnsafeMutableBytes { raw in
@@ -375,22 +414,24 @@ extension MetricsStore {
             var segOffset = baseOffset + pairBytes
             var boundOffset = segOffset + segBytes
             ring.forEachPoint(in: indices) { p in
-                var wallBits = (p.timestamp + timeDelta).bitPattern.littleEndian
-                var valBits = p.value.bitPattern.littleEndian
-                memcpy(base + offset, &wallBits, 8)
-                memcpy(base + offset + 8, &valBits, 8)
-                offset += 16
+                let wall = p.timestamp + timeDelta
+                let deltaTicks = Int32(clamping: Int64(((wall - baseWall) * Self.persistenceTicksPerSecond).rounded()))
+                var tickBits = deltaTicks.littleEndian
+                var valBits = Float(p.value).bitPattern.littleEndian
+                memcpy(base + offset, &tickBits, 4)
+                memcpy(base + offset + 4, &valBits, 4)
+                offset += 8
                 if hasSegments {
                     var segBits = Int32(clamping: p.segment - segmentBase).littleEndian
                     memcpy(base + segOffset, &segBits, 4)
                     segOffset += 4
                 }
                 if hasBounds {
-                    var loBits = p.min.bitPattern.littleEndian
-                    var hiBits = p.max.bitPattern.littleEndian
-                    memcpy(base + boundOffset, &loBits, 8)
-                    memcpy(base + boundOffset + 8, &hiBits, 8)
-                    boundOffset += 16
+                    var loBits = Float(p.min).bitPattern.littleEndian
+                    var hiBits = Float(p.max).bitPattern.littleEndian
+                    memcpy(base + boundOffset, &loBits, 4)
+                    memcpy(base + boundOffset + 4, &hiBits, 4)
+                    boundOffset += 8
                 }
             }
         }
@@ -398,20 +439,31 @@ extension MetricsStore {
 
     private func decodeTier(from buf: UnsafeRawBufferPointer, at cursor: inout Int,
                             wallNow: Double, monotonicNow: Double, maxAge: Double, capacity: Int,
-                            allowBounds: Bool) -> [MetricPoint]? {
+                            version: UInt16) -> [MetricPoint]? {
         guard let countRaw = readU32(from: buf, at: &cursor), countRaw <= capacity else { return nil }
         let count = Int(countRaw)
         guard count > 0 else { return [] }
         guard cursor < buf.count else { return nil }
+        let allowBounds = version >= 2
         let flags = buf[cursor]
         guard flags <= (allowBounds ? 3 : 1) else { return nil }
         let hasSegments = (flags & 1) != 0
         let hasBounds = allowBounds && (flags & 2) != 0
         cursor += 1
 
-        let pairBytes = count * 16
+        let isV3 = version >= 3
+        var baseWall = 0.0
+        if isV3 {
+            guard let baseBits = readU64(from: buf, at: &cursor) else { return nil }
+            baseWall = Double(bitPattern: baseBits)
+            guard baseWall.isFinite else { return nil }
+        }
+
+        let pairStride = isV3 ? 8 : 16
+        let boundStride = isV3 ? 8 : 16
+        let pairBytes = count * pairStride
         let segBytes = hasSegments ? count * 4 : 0
-        let boundBytes = hasBounds ? count * 16 : 0
+        let boundBytes = hasBounds ? count * boundStride : 0
         guard cursor + pairBytes + segBytes + boundBytes <= buf.count else { return nil }
 
         let pairBase = cursor
@@ -419,15 +471,24 @@ extension MetricsStore {
         let boundBase = segBase + segBytes
         cursor += pairBytes + segBytes + boundBytes
 
-        var result: [MetricPoint] = []
         guard maxAge.isFinite else { return [] }
+        var result: [MetricPoint] = []
         result.reserveCapacity(count)
         for i in 0..<count {
-            let pOff = pairBase + i * 16
-            let tBits = UInt64(littleEndian: buf.loadUnaligned(fromByteOffset: pOff, as: UInt64.self))
-            let vBits = UInt64(littleEndian: buf.loadUnaligned(fromByteOffset: pOff + 8, as: UInt64.self))
-            let wallTime = Double(bitPattern: tBits)
-            let value = Double(bitPattern: vBits)
+            let pOff = pairBase + i * pairStride
+            let wallTime: Double
+            let value: Double
+            if isV3 {
+                let ticks = Int32(littleEndian: buf.loadUnaligned(fromByteOffset: pOff, as: Int32.self))
+                let vBits = UInt32(littleEndian: buf.loadUnaligned(fromByteOffset: pOff + 4, as: UInt32.self))
+                wallTime = baseWall + Double(ticks) * Self.invPersistenceTicksPerSecond
+                value = Double(Float(bitPattern: vBits))
+            } else {
+                let tBits = UInt64(littleEndian: buf.loadUnaligned(fromByteOffset: pOff, as: UInt64.self))
+                let vBits = UInt64(littleEndian: buf.loadUnaligned(fromByteOffset: pOff + 8, as: UInt64.self))
+                wallTime = Double(bitPattern: tBits)
+                value = Double(bitPattern: vBits)
+            }
             guard wallTime.isFinite, value.isFinite else { continue }
             let age = wallNow - wallTime
             guard age >= -5, age <= maxAge else { continue }
@@ -439,9 +500,16 @@ extension MetricsStore {
             var lo = value
             var hi = value
             if hasBounds {
-                let bOff = boundBase + i * 16
-                let rawLo = Double(bitPattern: UInt64(littleEndian: buf.loadUnaligned(fromByteOffset: bOff, as: UInt64.self)))
-                let rawHi = Double(bitPattern: UInt64(littleEndian: buf.loadUnaligned(fromByteOffset: bOff + 8, as: UInt64.self)))
+                let bOff = boundBase + i * boundStride
+                let rawLo: Double
+                let rawHi: Double
+                if isV3 {
+                    rawLo = Double(Float(bitPattern: UInt32(littleEndian: buf.loadUnaligned(fromByteOffset: bOff, as: UInt32.self))))
+                    rawHi = Double(Float(bitPattern: UInt32(littleEndian: buf.loadUnaligned(fromByteOffset: bOff + 4, as: UInt32.self))))
+                } else {
+                    rawLo = Double(bitPattern: UInt64(littleEndian: buf.loadUnaligned(fromByteOffset: bOff, as: UInt64.self)))
+                    rawHi = Double(bitPattern: UInt64(littleEndian: buf.loadUnaligned(fromByteOffset: bOff + 8, as: UInt64.self)))
+                }
                 if rawLo.isFinite, rawHi.isFinite {
                     lo = Swift.min(rawLo, value)
                     hi = Swift.max(rawHi, value)

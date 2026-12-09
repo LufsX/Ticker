@@ -58,6 +58,7 @@ fn sensor_group(name: &[u8]) -> Option<Group> {
 struct Sensor {
     service: CfObject,
     group: Group,
+    last_value: f64,
 }
 
 type CreateClient = unsafe extern "C" fn(CfRef) -> CfRef;
@@ -159,6 +160,8 @@ impl TemperatureClient {
 struct Sensors {
     // Drop retained services before their client.
     sensors: RawBuf<Sensor>,
+    group_counts: [u16; 4],
+    group_phase: [u8; 4],
     client: TemperatureClient,
 }
 
@@ -166,35 +169,67 @@ impl Sensors {
     fn open() -> Option<Self> {
         let client = TemperatureClient::open()?;
         let mut sensors = RawBuf::new();
+        let mut group_counts = [0u16; 4];
         client.visit(|service, name| {
             // Skip disconnected/invalid sensors upfront so periodic polls never waste Mach IPC.
+            // Keep the valid initial reading so rolling refreshes can average all sensors immediately.
             if let Some(group) = sensor_group(name)
-                && client.temperature(service).is_some()
+                && let Some(initial) = client.temperature(service)
                 && let Some(service) = unsafe { CfObject::retain(service) }
-                && !sensors.push(Sensor { service, group })
             {
-                return None;
+                if !sensors.push(Sensor {
+                    service,
+                    group,
+                    last_value: initial,
+                }) {
+                    return None;
+                }
+                let idx = group as usize;
+                group_counts[idx] = group_counts[idx].saturating_add(1);
             }
             Some(())
         })?;
-        Some(Self { sensors, client })
+        Some(Self {
+            sensors,
+            group_counts,
+            group_phase: [0; 4],
+            client,
+        })
     }
 
-    fn temperatures(&self, mask: u32, out: &mut [f64; 8]) {
+    fn temperatures(&mut self, mask: u32, out: &mut [f64; 8]) {
         let mut sums = [0.0; 4];
         let mut counts = [0u32; 4];
-        for sensor in self.sensors.as_slice() {
+        let mut stride = [1usize; 4];
+        let mut seen = [0usize; 4];
+        for i in 0..4 {
+            let n = usize::from(self.group_counts[i]);
+            if n > 4 {
+                stride[i] = n.div_ceil(4);
+            }
+        }
+        for sensor in self.sensors.as_mut_slice() {
             let idx = sensor.group as usize;
             if (mask & (1u32 << idx)) == 0 {
                 continue;
             }
-            if let Some(value) = self.client.temperature(sensor.service.as_ref()) {
-                sums[idx] += value;
+            let pos = seen[idx];
+            seen[idx] = pos + 1;
+            if stride[idx] == 1 || (pos % stride[idx]) == usize::from(self.group_phase[idx]) {
+                if let Some(value) = self.client.temperature(sensor.service.as_ref()) {
+                    sensor.last_value = value;
+                }
+            }
+            if sensor.last_value.is_finite() && sensor.last_value > 0.0 {
+                sums[idx] += sensor.last_value;
                 counts[idx] += 1;
             }
         }
         for i in 0..4 {
             if (mask & (1u32 << i)) != 0 {
+                if stride[i] > 1 {
+                    self.group_phase[i] = ((usize::from(self.group_phase[i]) + 1) % stride[i]) as u8;
+                }
                 out[i] = sums[i] / f64::from(counts[i]);
             }
         }
@@ -468,9 +503,9 @@ pub unsafe extern "C" fn ticker_thermal_read_masked(
     let effective = if mask == 0 { THERMAL_MASK_ALL } else { mask };
     let mut values = [f64::NAN; 8];
     let mut fan_count = 0;
-    if let Some(handle) = unsafe { handle.as_ref() } {
+    if let Some(handle) = unsafe { handle.as_mut() } {
         if (effective & 0x0F) != 0
-            && let Some(sensors) = &handle.sensors
+            && let Some(sensors) = &mut handle.sensors
         {
             sensors.temperatures(effective, &mut values);
         }
@@ -547,6 +582,7 @@ impl ThermalScanner {
         let client = TemperatureClient::open()?;
         let mut sensors = RawBuf::new();
         let mut names = RawBuf::new();
+        let _ = names.reserve_total(512);
         client.visit(|service, name| {
             // Skip disconnected/invalid sensors (such as -21°C PMU tdev channels) upfront
             // so repeated expanded-panel scans avoid both CopyServices/CopyProperty and dead IPC.
@@ -554,10 +590,6 @@ impl ThermalScanner {
                 && let Ok(len) = u16::try_from(name.len())
                 && let Ok(offset) = u32::try_from(names.as_slice().len())
             {
-                let needed = names.as_slice().len().checked_add(name.len())?;
-                if !names.reserve_total(needed.max(256)) {
-                    return None;
-                }
                 for &b in name {
                     if !names.push(b) {
                         return None;

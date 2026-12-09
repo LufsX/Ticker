@@ -137,12 +137,68 @@ struct ResolvedRunner: Equatable {
 }
 
 struct RunnerStateEvaluator {
-    private var lastRules: [Config.Menu.Runner.StateRule] = []
+    private enum TriggerKind {
+        case manual, idle, alert, metric, unknown
+    }
+
+    private struct CompiledStateRule {
+        let index: Int
+        let trigger: TriggerKind
+        let metric: String?
+        let op: String?
+        let target: RuleValue?
+        let duration: Double
+        let resolved: ResolvedRunner
+    }
+
+    private var lastConfig: Config.Menu.Runner?
+    private var compiledPinned: ResolvedRunner?
+    private var compiledBase: ResolvedRunner = ResolvedRunner.base(from: Config.Menu.Runner())
+    private var compiledRules: [CompiledStateRule] = []
     private var pendingSince: [Int: Double] = [:]
 
     mutating func reset() {
-        lastRules = []
+        lastConfig = nil
+        compiledPinned = nil
+        compiledRules = []
         pendingSince.removeAll(keepingCapacity: true)
+    }
+
+    private mutating func compileIfNeeded(_ config: Config.Menu.Runner) {
+        if lastConfig == config { return }
+        lastConfig = config
+        pendingSince.removeAll(keepingCapacity: true)
+        compiledBase = ResolvedRunner.base(from: config)
+        if let pinned = config.activeState?.trimmingCharacters(in: .whitespacesAndNewlines), !pinned.isEmpty {
+            compiledPinned = Self.resolvePinned(config: config, stateName: pinned)
+            compiledRules = []
+            return
+        }
+        compiledPinned = nil
+        let rules = config.states ?? []
+        var out: [CompiledStateRule] = []
+        out.reserveCapacity(rules.count)
+        for (idx, rule) in rules.enumerated() where rule.isEnabled {
+            let trigger: TriggerKind
+            switch rule.resolvedTrigger {
+            case "manual": trigger = .manual
+            case "idle": trigger = .idle
+            case "alert": trigger = .alert
+            case "metric": trigger = .metric
+            default: trigger = .unknown
+            }
+            if trigger == .manual || trigger == .unknown { continue }
+            out.append(CompiledStateRule(
+                index: idx,
+                trigger: trigger,
+                metric: rule.metric,
+                op: rule.op,
+                target: rule.value,
+                duration: rule.duration ?? 0,
+                resolved: ResolvedRunner.applying(rule, to: config)
+            ))
+        }
+        compiledRules = out
     }
 
     mutating func evaluate(
@@ -152,61 +208,43 @@ struct RunnerStateEvaluator {
         hasActiveAlert: Bool,
         at now: Double
     ) -> ResolvedRunner {
-        if let pinned = config.activeState?.trimmingCharacters(in: .whitespacesAndNewlines), !pinned.isEmpty {
-            return Self.resolvePinned(config: config, stateName: pinned)
-        }
-        let rules = config.states ?? []
-        guard !rules.isEmpty else {
-            if !lastRules.isEmpty { reset() }
-            return ResolvedRunner.base(from: config)
-        }
-        if rules != lastRules {
-            lastRules = rules
-            pendingSince.removeAll(keepingCapacity: true)
-        }
+        compileIfNeeded(config)
+        if let pinned = compiledPinned { return pinned }
+        guard !compiledRules.isEmpty else { return compiledBase }
 
-        var matchedIndex: Int?
-        for (idx, rule) in rules.enumerated() {
-            guard rule.isEnabled else {
-                pendingSince.removeValue(forKey: idx)
-                continue
-            }
-            let trigger = rule.resolvedTrigger
+        var matchedResolved: ResolvedRunner?
+        for rule in compiledRules {
             let matched: Bool
-            switch trigger {
-            case "manual":
-                pendingSince.removeValue(forKey: idx)
-                continue
-            case "idle":
+            switch rule.trigger {
+            case .idle:
                 matched = idle
-            case "alert":
+            case .alert:
                 matched = hasActiveAlert
-            case "metric":
-                if let metric = rule.metric, let op = rule.op, let target = rule.value,
+            case .metric:
+                if let metric = rule.metric, let op = rule.op, let target = rule.target,
                    let sample = values[metric], sample.isFinite {
                     matched = Rules.matchesMetric(metric: metric, op: op, value: target, sample: sample)
                 } else {
                     matched = false
                 }
-            default:
+            case .manual, .unknown:
                 matched = false
             }
             guard matched else {
-                pendingSince.removeValue(forKey: idx)
+                pendingSince.removeValue(forKey: rule.index)
                 continue
             }
-            let duration = rule.duration ?? 0
-            if duration > 0 && now.isFinite {
-                let start = pendingSince[idx] ?? now
-                pendingSince[idx] = min(start, now)
-                if now - start >= duration, matchedIndex == nil {
-                    matchedIndex = idx
+            if rule.duration > 0 && now.isFinite {
+                let start = pendingSince[rule.index] ?? now
+                pendingSince[rule.index] = min(start, now)
+                if now - start >= rule.duration, matchedResolved == nil {
+                    matchedResolved = rule.resolved
                 }
-            } else if matchedIndex == nil {
-                matchedIndex = idx
+            } else if matchedResolved == nil {
+                matchedResolved = rule.resolved
             }
         }
-        return matchedIndex.map { ResolvedRunner.applying(rules[$0], to: config) } ?? ResolvedRunner.base(from: config)
+        return matchedResolved ?? compiledBase
     }
 
     static func resolvePinned(config: Config.Menu.Runner, stateName: String?) -> ResolvedRunner {
@@ -391,28 +429,50 @@ final class RunnerSpriteLayerHost {
     private struct CacheKey: Equatable {
         let style: String
         let template: Bool
-        let appearance: NSAppearance.Name
         let scale: CGFloat
-        let rgb: UInt32?
         let firstAssetFrame: ObjectIdentifier?
     }
+
+    private struct TintKey: Equatable {
+        let appearance: NSAppearance.Name
+        let rgb: UInt32?
+    }
+
+    private static let disabledActions: [String: CAAction] = {
+        let null = NSNull()
+        return ["contents": null, "bounds": null, "position": null, "frame": null,
+                "hidden": null, "contentsScale": null, "backgroundColor": null, "mask": null]
+    }()
 
     let layer: CALayer = {
         let l = CALayer()
         l.contentsGravity = .resize
-        let null = NSNull()
-        l.actions = ["contents": null, "bounds": null, "position": null, "frame": null, "hidden": null, "contentsScale": null]
+        l.actions = disabledActions
         l.isHidden = true
         return l
     }()
 
+    private lazy var maskLayer: CALayer = {
+        let l = CALayer()
+        l.contentsGravity = .resize
+        l.actions = Self.disabledActions
+        return l
+    }()
+
     private var frames: [CGImage] = []
+    private var isTemplate = false
     private var cacheKey: CacheKey?
+    private var tintKey: TintKey?
     private(set) var frameIndex = 0
 
     func clear() {
         layer.isHidden = true
         layer.contents = nil
+        layer.mask = nil
+        layer.backgroundColor = nil
+        maskLayer.contents = nil
+        isTemplate = false
+        tintKey = nil
         releaseFrames()
     }
 
@@ -433,6 +493,11 @@ final class RunnerSpriteLayerHost {
         let targetFrame = CGRect(x: leftPadding + rb.minX, y: y, width: rb.width, height: rb.height)
         if layer.frame != targetFrame { layer.frame = targetFrame }
         if layer.contentsScale != scale { layer.contentsScale = scale }
+        if isTemplate {
+            let maskFrame = CGRect(origin: .zero, size: targetFrame.size)
+            if maskLayer.frame != maskFrame { maskLayer.frame = maskFrame }
+            if maskLayer.contentsScale != scale { maskLayer.contentsScale = scale }
+        }
         if layer.isHidden && !frames.isEmpty { layer.isHidden = false }
     }
 
@@ -443,21 +508,58 @@ final class RunnerSpriteLayerHost {
             return
         }
         let asset = renderer.activeRunnerAsset
-        let template = asset.map { resolved.template ?? $0.isMonochrome } ?? true
+        let hasCustom = resolved.style == RunnerStyle.custom.rawValue && asset != nil && !(asset?.frames.isEmpty ?? true)
+        let template = hasCustom ? (resolved.template ?? asset!.isMonochrome) : true
         let key = CacheKey(
             style: resolved.style,
             template: template,
-            appearance: appearance.name,
             scale: scale,
-            rgb: template ? rgb : nil,
             firstAssetFrame: asset?.frames.first.map { ObjectIdentifier($0) }
         )
-        if cacheKey != key {
+        let framesChanged = cacheKey != key
+        if framesChanged {
             cacheKey = key
-            frames = MenuBarRunner.renderFrames(resolved: resolved, asset: asset, scale: scale,
-                                                appearance: appearance, rgb: rgb)
-            applyFrame()
+            isTemplate = template
+            if hasCustom {
+                // Both template and full-color custom assets reuse `asset.frames` directly with zero duplication.
+                // Template tinting uses `maskLayer.contents` alpha channel + `layer.backgroundColor` on the GPU.
+                frames = asset!.frames
+            } else {
+                // Built-in vector styles render alpha masks once per (style, scale); color/appearance changes are O(1).
+                frames = MenuBarRunner.renderFrames(resolved: resolved, asset: nil, scale: scale,
+                                                    appearance: appearance, rgb: 0xFFFFFF)
+            }
+            if template {
+                layer.contents = nil
+                layer.mask = maskLayer
+            } else {
+                layer.mask = nil
+                layer.backgroundColor = nil
+                maskLayer.contents = nil
+                tintKey = nil
+            }
         }
+        if template {
+            let nextTint = TintKey(appearance: appearance.name, rgb: rgb)
+            if framesChanged || tintKey != nextTint {
+                tintKey = nextTint
+                if let rgb {
+                    layer.backgroundColor = CGColor(
+                        srgbRed: CGFloat(rgb >> 16) / 255,
+                        green: CGFloat((rgb >> 8) & 255) / 255,
+                        blue: CGFloat(rgb & 255) / 255,
+                        alpha: 1
+                    )
+                } else {
+                    var resolvedColor: CGColor?
+                    appearance.performAsCurrentDrawingAppearance {
+                        resolvedColor = NSColor.labelColor.cgColor
+                    }
+                    layer.backgroundColor = resolvedColor
+                }
+            }
+        }
+        if framesChanged { applyFrame() }
         layout(in: hostView, renderer: renderer, leftPadding: leftPadding, barHeight: MenuBarRenderer.barHeight, scale: scale)
     }
 
@@ -473,7 +575,11 @@ final class RunnerSpriteLayerHost {
             return
         }
         let image = frames[abs(frameIndex) % frames.count]
-        if (layer.contents as AnyObject?) !== image { layer.contents = image }
+        if isTemplate {
+            if (maskLayer.contents as AnyObject?) !== image { maskLayer.contents = image }
+        } else {
+            if (layer.contents as AnyObject?) !== image { layer.contents = image }
+        }
         if layer.isHidden { layer.isHidden = false }
     }
 }

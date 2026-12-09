@@ -13,27 +13,38 @@ struct ThermalSensorReading: Identifiable, Equatable {
 final class OverviewThermalScanner {
     private var handle: UnsafeMutableRawPointer?
     private var readings: [String: Double] = [:]
+    private var nameCache: [UInt: String] = [:]
 
     deinit { ticker_thermal_scan_close(handle) }
 
     func scan() -> [ThermalSensorReading] {
-        if handle == nil { handle = ticker_thermal_scan_open() }
+        if handle == nil {
+            handle = ticker_thermal_scan_open()
+            nameCache.removeAll(keepingCapacity: true)
+        }
         guard let handle else { return [] }
         readings.removeAll(keepingCapacity: true)
         let callback: TickerSensorCallback = { namePtr, len, value, ctx in
             guard let namePtr, let ctx, len > 0, value.isFinite else { return }
-            let readings = ctx.assumingMemoryBound(to: [String: Double].self)
-            let name = String(decoding: UnsafeBufferPointer(start: namePtr, count: len), as: UTF8.self)
-            let previous = readings.pointee[name] ?? value
-            readings.pointee[name] = max(previous, value)
+            let scanner = Unmanaged<OverviewThermalScanner>.fromOpaque(ctx).takeUnretainedValue()
+            let key = UInt(bitPattern: namePtr)
+            let name: String
+            if let cached = scanner.nameCache[key] {
+                name = cached
+            } else {
+                let decoded = String(decoding: UnsafeBufferPointer(start: namePtr, count: len), as: UTF8.self)
+                scanner.nameCache[key] = decoded
+                name = decoded
+            }
+            let previous = scanner.readings[name] ?? value
+            scanner.readings[name] = max(previous, value)
         }
-        let count = withUnsafeMutablePointer(to: &readings) { context in
-            ticker_thermal_scan_all(handle, callback, UnsafeMutableRawPointer(context))
-        }
+        let count = ticker_thermal_scan_all(handle, callback, Unmanaged.passUnretained(self).toOpaque())
         if count <= 0 {
             // Reconnect next time if HID services disappeared during sleep or reconfiguration.
             ticker_thermal_scan_close(handle)
             self.handle = nil
+            nameCache.removeAll(keepingCapacity: true)
         }
         var result: [ThermalSensorReading] = []
         result.reserveCapacity(readings.count)
@@ -92,40 +103,67 @@ enum OverviewExtras {
         max(0, Int((Date().timeIntervalSince1970 - bootTime).rounded()))
     }
 
+    private static let baseVolumeKeys: [URLResourceKey] = [
+        .volumeNameKey,
+        .volumeTotalCapacityKey,
+        .volumeAvailableCapacityKey,
+        .volumeIsInternalKey,
+        .volumeIsReadOnlyKey
+    ]
+    private static let baseVolumeKeySet = Set(baseVolumeKeys)
+    private static let importantAvailKeySet: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey]
+    private static var volumeCacheLock = os_unfair_lock()
+    private static var importantAvailCache: [String: (checkedAt: Double, value: Double)] = [:]
+
     /// Reads secondary mounted volumes (external SSDs, USB drives, extra partitions),
     /// skipping the root volume (shown in the main disk row) and read-only disk images.
     static func mountedSecondaryVolumes() -> [MountedVolumeInfo] {
-        let keys: [URLResourceKey] = [
-            .volumeNameKey,
-            .volumeTotalCapacityKey,
-            .volumeAvailableCapacityForImportantUsageKey,
-            .volumeAvailableCapacityKey,
-            .volumeIsInternalKey,
-            .volumeIsReadOnlyKey
-        ]
         guard let urls = FileManager.default.mountedVolumeURLs(
-            includingResourceValuesForKeys: keys,
+            includingResourceValuesForKeys: baseVolumeKeys,
             options: [.skipHiddenVolumes]
         ) else { return [] }
-        let keySet = Set(keys)
+        let now = ProcessInfo.processInfo.systemUptime
         var result: [MountedVolumeInfo] = []
+        var activePaths = Set<String>()
         for url in urls where url.path != "/" {
-            guard let rv = try? url.resourceValues(forKeys: keySet),
+            guard let rv = try? url.resourceValues(forKeys: baseVolumeKeySet),
                   rv.volumeIsReadOnly != true,
                   let total = rv.volumeTotalCapacity, total > 0 else { continue }
+            let path = url.path
+            activePaths.insert(path)
+            // Only query CacheDelete (.volumeAvailableCapacityForImportantUsageKey) for writable
+            // non-root volumes, cached for 60s per volume to avoid XPC churn.
+            var importantAvail: Double?
+            os_unfair_lock_lock(&volumeCacheLock)
+            if let cached = importantAvailCache[path], now - cached.checkedAt < 60.0 {
+                importantAvail = cached.value
+            }
+            os_unfair_lock_unlock(&volumeCacheLock)
+            if importantAvail == nil {
+                let fetched = (try? url.resourceValues(forKeys: importantAvailKeySet))?
+                    .volumeAvailableCapacityForImportantUsage.map(Double.init) ?? 0
+                importantAvail = fetched
+                os_unfair_lock_lock(&volumeCacheLock)
+                importantAvailCache[path] = (now, fetched)
+                os_unfair_lock_unlock(&volumeCacheLock)
+            }
             // Non-APFS filesystems (ExFAT/FAT/NTFS) report 0 for ImportantUsage; fall back to standard capacity.
-            let importantAvail = rv.volumeAvailableCapacityForImportantUsage.map(Double.init) ?? 0
             let standardAvail = rv.volumeAvailableCapacity.map(Double.init) ?? 0
-            let avail = importantAvail > 0 ? importantAvail : standardAvail
+            let avail = (importantAvail ?? 0) > 0 ? (importantAvail ?? 0) : standardAvail
             let name = rv.volumeName ?? url.lastPathComponent
             result.append(MountedVolumeInfo(
-                path: url.path,
+                path: path,
                 name: name,
                 total: Double(total),
                 available: min(Double(total), max(0, avail)),
                 isInternal: rv.volumeIsInternal ?? false
             ))
         }
+        os_unfair_lock_lock(&volumeCacheLock)
+        if importantAvailCache.count > activePaths.count {
+            importantAvailCache = importantAvailCache.filter { activePaths.contains($0.key) }
+        }
+        os_unfair_lock_unlock(&volumeCacheLock)
         tickerInsertionSort(&result) { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         return result
     }
@@ -133,6 +171,20 @@ enum OverviewExtras {
     private static let bluetoothHandle: UnsafeMutableRawPointer? = {
         dlopen("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth", RTLD_LAZY)
     }()
+    private static let hasBluetoothUsageDescription: Bool = {
+        Bundle.main.object(forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription") != nil
+    }()
+    private static let bluetoothDeviceClass: NSObject.Type? = {
+        guard hasBluetoothUsageDescription, bluetoothHandle != nil else { return nil }
+        return NSClassFromString("IOBluetoothDevice") as? NSObject.Type
+    }()
+    private static let selPairedDevices = NSSelectorFromString("pairedDevices")
+    private static let selIsConnected = NSSelectorFromString("isConnected")
+    private static let selBatteryLeft = NSSelectorFromString("batteryPercentLeft")
+    private static let selBatteryRight = NSSelectorFromString("batteryPercentRight")
+    private static let selBatteryCase = NSSelectorFromString("batteryPercentCase")
+    private static let selBatterySingle = NSSelectorFromString("batteryPercentSingle")
+    private static let selBatteryCombined = NSSelectorFromString("batteryPercentCombined")
 
     /// Reads connected wireless / Bluetooth accessory batteries from IOKit HID,
     /// IOKit Power Sources, and (via runtime dlopen) IOBluetoothDevice when authorized.
@@ -217,20 +269,11 @@ enum OverviewExtras {
 
         // 3. Runtime-loaded IOBluetooth (AirPods Left/Right/Case & Bluetooth audio headsets).
         // Only queries when the bundle declares NSBluetoothAlwaysUsageDescription.
-        let pairedSel = NSSelectorFromString("pairedDevices")
-        if Bundle.main.object(forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription") != nil,
-           bluetoothHandle != nil,
-           let deviceClass = NSClassFromString("IOBluetoothDevice") as? NSObject.Type,
-           deviceClass.responds(to: pairedSel),
-           let paired = deviceClass.perform(pairedSel)?.takeUnretainedValue() as? [NSObject] {
-            let isConnectedSel = NSSelectorFromString("isConnected")
-            let leftSel = NSSelectorFromString("batteryPercentLeft")
-            let rightSel = NSSelectorFromString("batteryPercentRight")
-            let caseSel = NSSelectorFromString("batteryPercentCase")
-            let singleSel = NSSelectorFromString("batteryPercentSingle")
-            let combinedSel = NSSelectorFromString("batteryPercentCombined")
+        if let deviceClass = bluetoothDeviceClass,
+           deviceClass.responds(to: selPairedDevices),
+           let paired = deviceClass.perform(selPairedDevices)?.takeUnretainedValue() as? [NSObject] {
             for device in paired {
-                guard device.responds(to: isConnectedSel),
+                guard device.responds(to: selIsConnected),
                       (device.value(forKey: "connected") as? Bool) == true else { continue }
                 guard let name = (device.value(forKey: "name") as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !name.isEmpty else { continue }
@@ -246,17 +289,17 @@ enum OverviewExtras {
                 }
 
                 var parts: [BluetoothBatteryPart] = []
-                if let left = safeBattery("batteryPercentLeft", leftSel) {
+                if let left = safeBattery("batteryPercentLeft", selBatteryLeft) {
                     parts.append(BluetoothBatteryPart(label: L("左"), percent: left))
                 }
-                if let right = safeBattery("batteryPercentRight", rightSel) {
+                if let right = safeBattery("batteryPercentRight", selBatteryRight) {
                     parts.append(BluetoothBatteryPart(label: L("右"), percent: right))
                 }
-                if let casePct = safeBattery("batteryPercentCase", caseSel) {
+                if let casePct = safeBattery("batteryPercentCase", selBatteryCase) {
                     parts.append(BluetoothBatteryPart(label: L("盒"), percent: casePct))
                 }
                 if parts.isEmpty,
-                   let single = safeBattery("batteryPercentSingle", singleSel) ?? safeBattery("batteryPercentCombined", combinedSel) {
+                   let single = safeBattery("batteryPercentSingle", selBatterySingle) ?? safeBattery("batteryPercentCombined", selBatteryCombined) {
                     parts.append(BluetoothBatteryPart(label: nil, percent: single))
                 }
                 guard !parts.isEmpty else { continue }

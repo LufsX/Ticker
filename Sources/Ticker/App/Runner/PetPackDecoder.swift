@@ -244,8 +244,19 @@ extension PetPack {
             return decodeFileAnimation(at: sheetURL, manifest: manifest, thumbnailOnly: thumbnailOnly)
         }
         guard !anim.frames.isEmpty, anim.frameW > 0, anim.frameH > 0, anim.cols > 0 else { return nil }
-        let retainSheet = thumbnailOnly || maximumSpriteWidth != nil || MenuBarRunner.isPreviewAllActive
-        guard let sheet = loadSheetImage(at: sheetURL, allowCache: retainSheet) else { return nil }
+        // Never retain a 14-64 MB full spritesheet in static cache for one-off thumbnail decodes
+        // (e.g. listLibrary() across distinct packs or AlertNotifications temp ZIP extractions).
+        let retainSheet = !thumbnailOnly && (maximumSpriteWidth != nil || MenuBarRunner.isPreviewAllActive)
+        let sheet: CGImage
+        if thumbnailOnly {
+            guard let src = CGImageSourceCreateWithURL(sheetURL as CFURL, MenuBarRunner.uncachedSourceOptions),
+                  let raw = CGImageSourceCreateImageAtIndex(src, 0, MenuBarRunner.uncachedSourceOptions),
+                  raw.width > 0, raw.height > 0 else { return nil }
+            sheet = raw
+        } else {
+            guard let loaded = loadSheetImage(at: sheetURL, allowCache: retainSheet) else { return nil }
+            sheet = loaded
+        }
         defer {
             if !retainSheet {
                 malloc_zone_pressure_relief(nil, 0)

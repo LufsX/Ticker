@@ -99,13 +99,14 @@ struct MenuDSL {
     }
 
     private struct Item {
-        let key: String, parts: [Part], explicitUnit: Bool, implicitRateUnit: Bool, needsRange: Bool
+        let key: String, formatKind: MetricFormat.FormatKind, parts: [Part], explicitUnit: Bool, implicitRateUnit: Bool, needsRange: Bool
         let stacked: Bool
         let graph: MenuBarGraph, width: Int, gradient: Bool, palette: [UInt32]
         let threshold: CompiledThreshold?
         let unit: String?
         var previous: (Double, Double, Double)?
         var text = ""
+        var sparkScratch: [Int] = []
 
         mutating func segment(_ value: Double, values: [String: Double], points: [MetricPoint], wholeDegrees: Bool) -> MenuBarSegment {
             var low = value, high = value
@@ -116,12 +117,12 @@ struct MenuDSL {
             }
             let keyValues = (value, low, high)
             if previous.map({ $0 != keyValues }) ?? true {
-                let scale = needsRange && explicitUnit && MetricFormat.isNetworkRate(key) ? max(abs(low), abs(high)) : nil
+                let scale = needsRange && explicitUnit && formatKind == .netRate ? max(abs(low), abs(high)) : nil
                 func format(_ n: Double) -> (String, String) {
-                    MetricFormat.parts(key, n, wholeDegrees: wholeDegrees, displayUnit: unit, rateScaleValue: scale)
+                    MetricFormat.parts(kind: formatKind, n, wholeDegrees: wholeDegrees, displayUnit: unit, rateScaleValue: scale)
                 }
                 let current = format(value)
-                text = ""
+                text.removeAll(keepingCapacity: true)
                 for part in parts {
                     switch part {
                     case .literal(let literal): text += literal
@@ -133,7 +134,7 @@ struct MenuDSL {
                         if explicitUnit, formatted.1 != current.1, let factor = MenuDSL.scaleForUnit(current.1) {
                             text += String(format: "%.*f", factor == 1 ? 0 : 1, number / factor)
                         } else { text += formatted.0 }
-                        if implicitRateUnit { text += " " + formatted.1 }
+                        if implicitRateUnit { text += " "; text += formatted.1 }
                     }
                 }
                 previous = keyValues
@@ -148,7 +149,8 @@ struct MenuDSL {
             case .none: break
             case .sparkline:
                 if width > 0 {
-                    segment.heights = MenuDSL.spark(key: key, current: value, values: values, points: points, width: width)
+                    MenuDSL.fillSpark(into: &sparkScratch, key: key, current: value, values: values, points: points, width: width)
+                    segment.heights = sparkScratch
                 }
             case .bar, .ring:
                 segment.level = MenuDSL.normalizedLevel(key: key, value: value, values: values)
@@ -317,7 +319,7 @@ struct MenuDSL {
             let graph = spec.resolvedGraph
             let w = spec.sparkWidth ?? 24
             let useGradient = spec.gradient == true
-            return Item(key: key, parts: parts, explicitUnit: template.contains("{u}"),
+            return Item(key: key, formatKind: MetricFormat.formatKind(for: key), parts: parts, explicitUnit: template.contains("{u}"),
                         implicitRateUnit: rate && !template.contains("{u}") && !template.contains("/s"),
                         needsRange: template.contains("{min}") || template.contains("{max}"),
                         stacked: spec.resolvedStacked(defaultLayout: config.layout),
@@ -384,12 +386,13 @@ struct MenuDSL {
     }
 
     /// Do not connect across a sleep/resume. Quantize to 0...20 drawing coordinates with metric-aware scaling.
-    private static func spark(key: String, current: Double, values: [String: Double], points: [MetricPoint], width: Int) -> [Int] {
-        guard let last = points.last else { return [] }
+    private static func fillSpark(into out: inout [Int], key: String, current: Double, values: [String: Double], points: [MetricPoint], width: Int) {
+        out.removeAll(keepingCapacity: true)
+        guard let last = points.last else { return }
         var start = points.count - 1
         while start > 0, points[start - 1].segment == last.segment { start -= 1 }
         let samples = points[start...]
-        guard samples.count >= 2 else { return [] }
+        guard samples.count >= 2 else { return }
 
         var rawLo = current, rawHi = current
         for p in samples where p.value.isFinite {
@@ -445,8 +448,9 @@ struct MenuDSL {
 
         let span = max(1e-9, hiBound - loBound)
         let n = min(width, samples.count)
-        guard n >= 2 else { return [] }
-        return (0..<n).map { i in
+        guard n >= 2 else { return }
+        if out.capacity < n { out.reserveCapacity(n) }
+        for i in 0..<n {
             let sampleValue: Double
             if i == n - 1 {
                 // Always pin the rightmost endpoint to the exact live value so the indicator matches the number.
@@ -471,7 +475,7 @@ struct MenuDSL {
                 }
             }
             let frac = min(1, max(0, (sampleValue - loBound) / span))
-            return Int((frac * 20).rounded())
+            out.append(Int((frac * 20).rounded()))
         }
     }
 }

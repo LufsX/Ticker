@@ -20,7 +20,7 @@ struct PortRow: Identifiable, Equatable {
 
     private func endpoint(_ address: String, _ port: Int) -> String {
         let host = address.isEmpty ? "*" : address
-        return host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
+        return host.utf8.contains(UInt8(ascii: ":")) ? "[\(host)]:\(port)" : "\(host):\(port)"
     }
 
     var localEndpoint: String { endpoint(localAddress, localPort) }

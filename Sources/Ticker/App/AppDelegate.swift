@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor private var dashboard: DashboardWindowController?
     private var launchedAt: TimeInterval = 0
     private var autoCheckTick = 0
+    private var mainMenuInstalled = false
     private var config = Config()
     private var configIssue: String?
     private var hotkeyIssue: String?
@@ -34,12 +35,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, let dash = self.dashboard else { return }
                 self.sampler.setDashboardDemand(demand)
                 if demand.overview {
-                    dash.telemetry.snapshot = self.sampler.store.snapshot(trendKeys: demand.trendKeys, window: demand.curveWindow)
+                    self.sampler.requestSnapshot(trendKeys: demand.trendKeys, window: demand.curveWindow) { [weak dash] snap in
+                        guard let dash, dash.showing(.dashboard) else { return }
+                        dash.telemetry.snapshot = snap
+                    }
                 }
                 if demand.settingsVisible {
                     let keys = Sampler.extractMenuTrendKeys(from: self.config.menubar.items)
-                    let snap = self.sampler.store.snapshot(trendKeys: keys)
-                    dash.updateLivePreview(values: snap.values, trends: snap.recent, force: true)
+                    self.sampler.requestSnapshot(trendKeys: keys) { [weak dash] snap in
+                        guard let dash, dash.showing(.settings) else { return }
+                        dash.updateLivePreview(values: snap.values, trends: snap.recent, force: true)
+                    }
                 }
             }
             controller.onRescanPorts = { [weak self] in self?.sampler.rescanPorts() }
@@ -55,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 self.dashboard = nil
                 self.syncActivationPolicy()
-                if self.panel == nil {
+                if self.panel == nil, AppUpdater.isInitialized {
                     AppUpdater.shared.applyPendingInstallIfReady()
                 }
                 DispatchQueue.main.async {
@@ -146,7 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.sampler.setOverviewTrendKeys(nil)
                 if !hasUnsavedDraft {
                     self.panel = nil
-                    if self.dashboard == nil {
+                    if self.dashboard == nil, AppUpdater.isInitialized {
                         AppUpdater.shared.applyPendingInstallIfReady()
                     }
                 }
@@ -175,7 +181,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var powerSourceRunLoopSource: CFRunLoopSource?
     func applicationDidFinishLaunching(_ notification: Notification) {
         launchedAt = ProcessInfo.processInfo.systemUptime
-        installMainMenu()
         let item = StatusItem()
         statusItem = item
         item.onOpenDashboard = { [weak self] in self?.openDashboard() }
@@ -199,6 +204,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.onSelectSavedPreset = { [weak self] name in
             guard let self, let saved = self.config.menubar.presets?.first(where: { $0.name == name }) else { return }
             self.quickApplyConfig(.savedPreset(saved))
+        }
+        item.onOcclusionChange = { [weak self] occluded in
+            self?.sampler.setMenuBarOccluded(occluded)
         }
         sampler.onPorts = { [weak self] rows, forced in
             if let panel = self?.panel, panel.showing(.ports), panel.shell.activitySubPage == .ports {
@@ -226,9 +234,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.config = config
             self.configIssue = issue
-            if L10n.shared.setLanguage(config.language) {
+            let langChanged = L10n.shared.setLanguage(config.language)
+            if !self.mainMenuInstalled || langChanged {
+                self.mainMenuInstalled = true
                 self.installMainMenu()
-                item.rebuildMenu()
+                if langChanged { item.rebuildMenu() }
             }
             self.configureHotkey()
             // Keep NSApp.appearance unset so the macOS status bar item always adapts to the
@@ -236,8 +246,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if NSApp.appearance != nil { NSApp.appearance = nil }
             item.configure(config.menubar, theme: config.theme)
             AlertNotifications.configure(runner: config.menubar.runner)
-            AppUpdater.shared.canAutoRelaunch = { [weak self] in self?.panel == nil && self?.dashboard == nil }
-            AppUpdater.shared.configure(config.updates)
+            if config.updates.autoCheck || AppUpdater.isInitialized {
+                AppUpdater.shared.canAutoRelaunch = { [weak self] in self?.panel == nil && self?.dashboard == nil }
+                AppUpdater.shared.configure(config.updates)
+            }
             self.panel?.configure(config, issue: self.issue)
             self.dashboard?.configure(config, issue: self.issue)
         }
@@ -262,7 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if dash.showing(.settings) { dash.updateLivePreview(values: values, trends: trends) }
             }
             self?.panel?.checkIdleAutoClose()
-            if let self {
+            if let self, self.config.updates.autoCheck {
                 self.autoCheckTick &+= 1
                 if self.autoCheckTick == 15 || self.autoCheckTick % 60 == 0 {
                     AppUpdater.shared.maybeAutoCheck()

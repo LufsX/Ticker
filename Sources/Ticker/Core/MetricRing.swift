@@ -139,9 +139,13 @@ struct MetricRing {
         }
         let fVal = Float(storedValue)
         guard fVal.isFinite else { return }
-        let fLo = min(Float(lo).isFinite ? Float(lo) : fVal, fVal)
-        let fHi = max(Float(hi).isFinite ? Float(hi) : fVal, fVal)
-        let needsBounds = aggregation != .latest && (fLo < fVal || fHi > fVal)
+        var fLo = fVal, fHi = fVal
+        if aggregation != .latest {
+            let low = Float(lo), high = Float(hi)
+            if low.isFinite { fLo = min(low, fVal) }
+            if high.isFinite { fHi = max(high, fVal) }
+        }
+        let needsBounds = fLo < fVal || fHi > fVal
         if needsBounds && bounds.isEmpty {
             bounds.reserveCapacity(max(slots.capacity, min(capacity, 8)))
             for existing in slots { bounds.append(Bounds(low: existing.value, high: existing.value)) }
@@ -233,8 +237,8 @@ struct MetricRing {
     }
 
     private static let empty = MetricRing(capacity: 0, seconds: 1)
-    static var emptyLongTerm: MetricRing { MetricRing(capacity: 0, seconds: Double(HistoryWindows.longTermBucketSeconds)) }
-    static var emptyExtended: MetricRing { MetricRing(capacity: 0, seconds: Double(HistoryWindows.extendedBucketSeconds)) }
+    static let emptyLongTerm = MetricRing(capacity: 0, seconds: Double(HistoryWindows.longTermBucketSeconds))
+    static let emptyExtended = MetricRing(capacity: 0, seconds: Double(HistoryWindows.extendedBucketSeconds))
 
     func firstSegment(in indices: Range<Int>) -> Int? {
         guard !indices.isEmpty else { return nil }

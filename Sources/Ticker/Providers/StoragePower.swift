@@ -126,14 +126,53 @@ struct StoragePowerProvider {
         let read: UInt64, write: UInt64
     }
 
+    private final class PurgeableCache: @unchecked Sendable {
+        private var lock = os_unfair_lock()
+        private var value = 0.0
+        private var inFlight = false
+
+        var current: Double {
+            os_unfair_lock_lock(&lock)
+            let v = value
+            os_unfair_lock_unlock(&lock)
+            return v
+        }
+
+        func refreshAsync(physicalFree: Double, total: Double) {
+            os_unfair_lock_lock(&lock)
+            if inFlight {
+                os_unfair_lock_unlock(&lock)
+                return
+            }
+            inFlight = true
+            os_unfair_lock_unlock(&lock)
+            DispatchQueue.global(qos: .utility).async { [self] in
+                var computed: Double?
+                if let important = try? StoragePowerProvider.rootURL
+                    .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+                    .volumeAvailableCapacityForImportantUsage,
+                   important >= 0 {
+                    let available = max(physicalFree, min(total, Double(important)))
+                    computed = max(0, available - physicalFree)
+                }
+                os_unfair_lock_lock(&lock)
+                if let computed { value = computed }
+                inFlight = false
+                os_unfair_lock_unlock(&lock)
+            }
+        }
+    }
+
     private var services: Services?
     private var refreshedAt = -Double.infinity
     private var previous: [UInt64: Counters] = [:]
     private var current: [UInt64: Counters] = [:]
     private var lastSample: Double?
-    private var cachedPurgeable = 0.0
+    private let purgeableCache = PurgeableCache()
     private var lastPurgeableCheck = -Double.infinity
     private var lastPurgeableFree = -Double.infinity
+    private var lastBatteryRead = -Double.infinity
+    private var cachedBattery: [String: Double] = [:]
     private var cachedDesignCap: Double?
     private var cachedMaxCap: Double?
     private var cachedCycles: Double?
@@ -145,6 +184,14 @@ struct StoragePowerProvider {
 
     var hasBattery: Bool { (services?.battery ?? 0) != 0 }
 
+    mutating func ensureServices(at now: Double) -> Bool {
+        if services == nil {
+            services = Services()
+            refreshedAt = now
+        }
+        return hasBattery
+    }
+
     mutating func resetDelta() {
         previous.removeAll(keepingCapacity: true)
         lastSample = nil
@@ -154,6 +201,7 @@ struct StoragePowerProvider {
         cachedAdapterWatts = nil
         cachedAdapterVoltage = nil
         lastExternalConnected = nil
+        lastBatteryRead = -.infinity
     }
 
     mutating func sample(into values: inout [String: Double], at now: Double, smcMask: UInt8 = 0) {
@@ -177,129 +225,131 @@ struct StoragePowerProvider {
             let blockSize = Double(fs.f_bsize)
             let physicalFree = Double(fs.f_bavail) * blockSize
             let total = Double(fs.f_blocks) * blockSize
-            // Query macOS purgeable space via CacheDelete at most once per minute
-            // (or after a >= 256 MB shift with a 10s cooldown) to avoid XPC churn.
+            // Query macOS purgeable space via CacheDelete off Sampler.queue at most once per minute
+            // (or after a >= 256 MB shift with a 10s cooldown) so XPC never stalls sampling/runner ticks.
             let elapsed = now - lastPurgeableCheck
             let significantShift = abs(physicalFree - lastPurgeableFree) >= 256_000_000 && elapsed >= 10
             if elapsed >= 60 || significantShift {
-                if let important = try? Self.rootURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
-                   important >= 0 {
-                    let available = max(physicalFree, min(total, Double(important)))
-                    cachedPurgeable = max(0, available - physicalFree)
-                }
+                purgeableCache.refreshAsync(physicalFree: physicalFree, total: total)
                 lastPurgeableCheck = now
                 lastPurgeableFree = physicalFree
             }
-            let available = min(total, physicalFree + cachedPurgeable)
+            let available = min(total, physicalFree + purgeableCache.current)
             values["disk.free"] = available
             values["disk.physicalFree"] = physicalFree
             values["disk.purgeable"] = max(0, available - physicalFree)
             if total > 0 { values["disk.total"] = total }
         }
         guard let services else { return }
+        // AppleSmartBattery IORegistry telemetry updates ~every 30s; read at most every 15s
+        // (and immediately on first sample or power-source change via invalidateAdapterCache).
         if services.battery != 0 {
-            func prop(_ key: CFString) -> CFTypeRef? {
-                IORegistryEntryCreateCFProperty(services.battery, key, kCFAllocatorDefault, 0)?.takeRetainedValue()
-            }
-            if let capacity = Self.cfDouble(prop(Self.kCurrentCapacity)),
-               let maximum = Self.cfDouble(prop(Self.kMaxCapacity)), maximum > 0, (0...maximum).contains(capacity) {
-                values["battery.pct"] = 100 * capacity / maximum
-            }
-            if (smcMask & Self.smcWattBit) == 0,
-               let millivolts = Self.cfDouble(prop(Self.kVoltage)), millivolts > 0,
-               let milliamps = Self.cfInt32(prop(Self.kAmperage)) ?? Self.cfInt32(prop(Self.kInstantAmperage)) {
-                // Signed mA, including drivers that expose a negative value as unsigned bits.
-                values["battery.watt"] = millivolts * Double(milliamps) / 1_000_000
-            }
-            if refreshSlowMetrics {
-                if cachedDesignCap == nil, let design = Self.cfDouble(prop(Self.kDesignCapacity)), design > 0 {
-                    cachedDesignCap = design
+            if lastBatteryRead == -.infinity || refreshSlowMetrics || now - lastBatteryRead >= 15.0 - 0.1 {
+                lastBatteryRead = now
+                cachedBattery.removeAll(keepingCapacity: true)
+                func prop(_ key: CFString) -> CFTypeRef? {
+                    IORegistryEntryCreateCFProperty(services.battery, key, kCFAllocatorDefault, 0)?.takeRetainedValue()
                 }
-                if let nominal = Self.cfDouble(prop(Self.kNominalChargeCapacity)) ?? Self.cfDouble(prop(Self.kAppleRawMaxCapacity)), nominal > 0 {
-                    cachedMaxCap = nominal
+                if let capacity = Self.cfDouble(prop(Self.kCurrentCapacity)),
+                   let maximum = Self.cfDouble(prop(Self.kMaxCapacity)), maximum > 0, (0...maximum).contains(capacity) {
+                    cachedBattery["battery.pct"] = 100 * capacity / maximum
                 }
-                if let cycles = Self.cfDouble(prop(Self.kCycleCount)), cycles >= 0 {
-                    cachedCycles = cycles
+                if (smcMask & Self.smcWattBit) == 0,
+                   let millivolts = Self.cfDouble(prop(Self.kVoltage)), millivolts > 0,
+                   let milliamps = Self.cfInt32(prop(Self.kAmperage)) ?? Self.cfInt32(prop(Self.kInstantAmperage)) {
+                    cachedBattery["battery.watt"] = millivolts * Double(milliamps) / 1_000_000
                 }
-            }
-            if let design = cachedDesignCap, let nominal = cachedMaxCap {
-                values["battery.health"] = min(120, 100 * nominal / design)
-                values["battery.designCap"] = design
-                values["battery.maxCap"] = nominal
-            }
-            if let cycles = cachedCycles {
-                values["battery.cycles"] = cycles
-            }
-            if (smcMask & Self.smcTempBit) == 0,
-               let rawTemp = Self.cfDouble(prop(Self.kTemperature)) {
-                let celsius = rawTemp / 100.0
-                if (0...100).contains(celsius) { values["battery.temp"] = celsius }
-            }
-            let isCharging = Self.cfBool(prop(Self.kIsCharging)) ?? false
-            let external = Self.cfBool(prop(Self.kExternalConnected)) ?? false
-            values["battery.state"] = isCharging ? 1 : (external ? 2 : 0)
-            if external != lastExternalConnected || refreshSlowMetrics {
-                lastExternalConnected = external
-                cachedAdapterWatts = nil
-                cachedAdapterVoltage = nil
-                if external, let adapter = Self.cfDict(services.battery, Self.kAdapterDetails) {
-                    if let watts = Self.cfDouble(Self.dictValue(adapter, Self.kWatts)), watts > 0 {
-                        cachedAdapterWatts = watts
+                if refreshSlowMetrics || cachedDesignCap == nil {
+                    if cachedDesignCap == nil, let design = Self.cfDouble(prop(Self.kDesignCapacity)), design > 0 {
+                        cachedDesignCap = design
                     }
-                    if let rawAdapterV = Self.cfDouble(Self.dictValue(adapter, Self.kAdapterVoltage)), (1...100_000).contains(rawAdapterV) {
-                        cachedAdapterVoltage = rawAdapterV / 1000.0
+                    if let nominal = Self.cfDouble(prop(Self.kNominalChargeCapacity)) ?? Self.cfDouble(prop(Self.kAppleRawMaxCapacity)), nominal > 0 {
+                        cachedMaxCap = nominal
+                    }
+                    if let cycles = Self.cfDouble(prop(Self.kCycleCount)), cycles >= 0 {
+                        cachedCycles = cycles
                     }
                 }
-            }
-            if external, let watts = cachedAdapterWatts {
-                values["battery.adapter"] = watts
-            }
-            let smcInputAll: UInt8 = Self.smcInputPowerBit | Self.smcInputVoltageBit | Self.smcInputCurrentBit
-            let needsTelemetry = (smcMask & Self.smcLoadBit) == 0 || (external && (smcMask & smcInputAll) != smcInputAll)
-            if needsTelemetry, let telemetry = Self.cfDict(services.battery, Self.kPowerTelemetryData) {
-                if (smcMask & Self.smcLoadBit) == 0,
-                   let rawLoad = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemLoad)), (0...500_000).contains(rawLoad) {
-                    values["battery.systemLoad"] = rawLoad / 1000.0
+                if let design = cachedDesignCap, let nominal = cachedMaxCap {
+                    cachedBattery["battery.health"] = min(120, 100 * nominal / design)
+                    cachedBattery["battery.designCap"] = design
+                    cachedBattery["battery.maxCap"] = nominal
+                }
+                if let cycles = cachedCycles {
+                    cachedBattery["battery.cycles"] = cycles
+                }
+                if (smcMask & Self.smcTempBit) == 0,
+                   let rawTemp = Self.cfDouble(prop(Self.kTemperature)) {
+                    let celsius = rawTemp / 100.0
+                    if (0...100).contains(celsius) { cachedBattery["battery.temp"] = celsius }
+                }
+                let isCharging = Self.cfBool(prop(Self.kIsCharging)) ?? false
+                let external = Self.cfBool(prop(Self.kExternalConnected)) ?? false
+                cachedBattery["battery.state"] = isCharging ? 1 : (external ? 2 : 0)
+                if external != lastExternalConnected || refreshSlowMetrics {
+                    lastExternalConnected = external
+                    cachedAdapterWatts = nil
+                    cachedAdapterVoltage = nil
+                    if external, let adapter = Self.cfDict(services.battery, Self.kAdapterDetails) {
+                        if let watts = Self.cfDouble(Self.dictValue(adapter, Self.kWatts)), watts > 0 {
+                            cachedAdapterWatts = watts
+                        }
+                        if let rawAdapterV = Self.cfDouble(Self.dictValue(adapter, Self.kAdapterVoltage)), (1...100_000).contains(rawAdapterV) {
+                            cachedAdapterVoltage = rawAdapterV / 1000.0
+                        }
+                    }
+                }
+                if external, let watts = cachedAdapterWatts {
+                    cachedBattery["battery.adapter"] = watts
+                }
+                let smcInputAll: UInt8 = Self.smcInputPowerBit | Self.smcInputVoltageBit | Self.smcInputCurrentBit
+                let needsTelemetry = (smcMask & Self.smcLoadBit) == 0 || (external && (smcMask & smcInputAll) != smcInputAll)
+                if needsTelemetry, let telemetry = Self.cfDict(services.battery, Self.kPowerTelemetryData) {
+                    if (smcMask & Self.smcLoadBit) == 0,
+                       let rawLoad = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemLoad)), (0...500_000).contains(rawLoad) {
+                        cachedBattery["battery.systemLoad"] = rawLoad / 1000.0
+                    }
+                    if external {
+                        if (smcMask & Self.smcInputPowerBit) == 0,
+                           let rawPowerIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemPowerIn)), (0...500_000).contains(rawPowerIn) {
+                            cachedBattery["battery.inputPower"] = rawPowerIn / 1000.0
+                        }
+                        if (smcMask & Self.smcInputVoltageBit) == 0,
+                           let rawVoltageIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemVoltageIn)), (1...100_000).contains(rawVoltageIn) {
+                            cachedBattery["battery.inputVoltage"] = rawVoltageIn / 1000.0
+                        }
+                        if (smcMask & Self.smcInputCurrentBit) == 0,
+                           let rawCurrentIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemCurrentIn)), (0...50_000).contains(rawCurrentIn) {
+                            cachedBattery["battery.inputCurrent"] = rawCurrentIn / 1000.0
+                        }
+                    }
                 }
                 if external {
-                    if (smcMask & Self.smcInputPowerBit) == 0,
-                       let rawPowerIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemPowerIn)), (0...500_000).contains(rawPowerIn) {
-                        values["battery.inputPower"] = rawPowerIn / 1000.0
-                    }
                     if (smcMask & Self.smcInputVoltageBit) == 0,
-                       let rawVoltageIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemVoltageIn)), (1...100_000).contains(rawVoltageIn) {
-                        values["battery.inputVoltage"] = rawVoltageIn / 1000.0
+                       cachedBattery["battery.inputVoltage"] == nil,
+                       let adapterV = cachedAdapterVoltage {
+                        cachedBattery["battery.inputVoltage"] = adapterV
                     }
-                    if (smcMask & Self.smcInputCurrentBit) == 0,
-                       let rawCurrentIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemCurrentIn)), (0...50_000).contains(rawCurrentIn) {
-                        values["battery.inputCurrent"] = rawCurrentIn / 1000.0
+                    if (smcMask & Self.smcInputPowerBit) == 0,
+                       cachedBattery["battery.inputPower"] == nil,
+                       let v = cachedBattery["battery.inputVoltage"],
+                       let a = cachedBattery["battery.inputCurrent"] {
+                        cachedBattery["battery.inputPower"] = v * a
                     }
                 }
-            }
-            if external {
-                if (smcMask & Self.smcInputVoltageBit) == 0,
-                   values["battery.inputVoltage"] == nil,
-                   let adapterV = cachedAdapterVoltage {
-                    values["battery.inputVoltage"] = adapterV
+                let rawTime: Double?
+                if isCharging {
+                    rawTime = Self.cfDouble(prop(Self.kAvgTimeToFull)) ?? Self.cfDouble(prop(Self.kTimeRemaining))
+                } else if !external {
+                    rawTime = Self.cfDouble(prop(Self.kAvgTimeToEmpty)) ?? Self.cfDouble(prop(Self.kTimeRemaining))
+                } else {
+                    rawTime = nil
                 }
-                if (smcMask & Self.smcInputPowerBit) == 0,
-                   values["battery.inputPower"] == nil,
-                   let v = values["battery.inputVoltage"],
-                   let a = values["battery.inputCurrent"] {
-                    values["battery.inputPower"] = v * a
+                if let mins = rawTime, (1...14400).contains(mins) {
+                    cachedBattery["battery.time"] = mins
                 }
             }
-            let rawTime: Double?
-            if isCharging {
-                rawTime = Self.cfDouble(prop(Self.kAvgTimeToFull)) ?? Self.cfDouble(prop(Self.kTimeRemaining))
-            } else if !external {
-                rawTime = Self.cfDouble(prop(Self.kAvgTimeToEmpty)) ?? Self.cfDouble(prop(Self.kTimeRemaining))
-            } else {
-                rawTime = nil
-            }
-            if let mins = rawTime, (1...14400).contains(mins) {
-                values["battery.time"] = mins
-            }
+            for (k, v) in cachedBattery { values[k] = v }
         }
 
         current.removeAll(keepingCapacity: true)

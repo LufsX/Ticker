@@ -44,7 +44,7 @@ fn scan(callback: ProcessCallback, context: *mut c_void) -> Result<(), c_int> {
         if pid <= 0 {
             continue;
         }
-        let Ok(all) = task_all_info(pid) else {
+        let Some(all) = task_all_info_opt(pid) else {
             continue;
         };
         if all.bsd.pid != pid as u32 || all.bsd.uid != uid || all.bsd.status == SZOMB {

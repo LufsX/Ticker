@@ -90,15 +90,34 @@ final class L10n: ObservableObject {
 
     private static var lock = os_unfair_lock()
     private static var currentResolved: AppLanguage.Resolved = AppLanguage.system.resolved
+    private static var isSimplifiedChinese: Bool = AppLanguage.system.resolved == .zhHans
     private static var activeTable: FlatTable?
 
     @MainActor @Published private(set) var language: AppLanguage = .system
     @MainActor @Published private(set) var revision: Int = 0
 
     static var resolved: AppLanguage.Resolved {
+        if isSimplifiedChinese { return .zhHans }
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
         return currentResolved
+    }
+
+    /// Pre-loads the translation table off the main thread during cold startup so the
+    /// subsequent `@MainActor` `setLanguage` + `installMainMenu` never stalls on LZMA decode.
+    static func prewarm(_ spec: String) {
+        let nextResolved = (AppLanguage(rawValue: spec) ?? .system).resolved
+        guard nextResolved != .zhHans else { return }
+        os_unfair_lock_lock(&lock)
+        let alreadyReady = currentResolved == nextResolved && activeTable != nil
+        os_unfair_lock_unlock(&lock)
+        if alreadyReady { return }
+        let parsed = parseTranslations(lang: nextResolved)
+        os_unfair_lock_lock(&lock)
+        currentResolved = nextResolved
+        isSimplifiedChinese = false
+        activeTable = parsed
+        os_unfair_lock_unlock(&lock)
     }
 
     @MainActor @discardableResult
@@ -108,6 +127,7 @@ final class L10n: ObservableObject {
         os_unfair_lock_lock(&Self.lock)
         let changed = Self.currentResolved != nextResolved
         Self.currentResolved = nextResolved
+        Self.isSimplifiedChinese = (nextResolved == .zhHans)
         if changed { Self.activeTable = nil }
         os_unfair_lock_unlock(&Self.lock)
         if language != next { language = next }
@@ -116,6 +136,7 @@ final class L10n: ObservableObject {
     }
 
     private static func translationTable() -> FlatTable? {
+        if isSimplifiedChinese { return nil }
         os_unfair_lock_lock(&lock)
         if let activeTable {
             os_unfair_lock_unlock(&lock)
@@ -272,22 +293,22 @@ final class L10n: ObservableObject {
 
     private static func decompressLZMA(_ source: Data) -> Data? {
         guard !source.isEmpty else { return nil }
-        var capacity = max(65_536, source.count * 4)
+        var capacity = max(96_000, source.count * 5)
         for _ in 0..<4 {
-            var output = Data(count: capacity)
+            let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
             let written = source.withUnsafeBytes { src in
-                output.withUnsafeMutableBytes { dst in
-                    compression_decode_buffer(
-                        dst.bindMemory(to: UInt8.self).baseAddress!, capacity,
-                        src.bindMemory(to: UInt8.self).baseAddress!, source.count,
-                        nil, COMPRESSION_LZMA
-                    )
-                }
+                compression_decode_buffer(
+                    buf, capacity,
+                    src.bindMemory(to: UInt8.self).baseAddress!, source.count,
+                    nil, COMPRESSION_LZMA
+                )
             }
             if written > 0 && written < capacity {
-                output.count = written
-                return output
+                return Data(bytesNoCopy: buf, count: written, deallocator: .custom { ptr, _ in
+                    ptr.deallocate()
+                })
             }
+            buf.deallocate()
             capacity *= 2
         }
         return nil

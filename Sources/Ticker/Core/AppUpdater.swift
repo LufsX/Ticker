@@ -62,6 +62,7 @@ enum UpdateMirror: String, CaseIterable, Identifiable {
 @MainActor
 final class AppUpdater: ObservableObject {
     static let shared = AppUpdater()
+    private(set) static var isInitialized = false
     nonisolated static let repo = "LufsX/Ticker"
 
     final class ReleaseInfo: Sendable {
@@ -148,7 +149,9 @@ final class AppUpdater: ObservableObject {
     private var pendingInstall: PendingInstall?
     private var cleanedOrphans = false
 
-    private init() {}
+    private init() {
+        Self.isInitialized = true
+    }
 
     var isBusy: Bool {
         switch state {
@@ -174,7 +177,9 @@ final class AppUpdater: ObservableObject {
         }
         if !cleanedOrphans {
             cleanedOrphans = true
-            Self.cleanupStaleStagingDirectories()
+            DispatchQueue.global(qos: .utility).async {
+                Self.cleanupStaleStagingDirectories()
+            }
         }
         if enabledChanged || nextAutoCheckAt == .greatestFiniteMagnitude {
             let now = Date().timeIntervalSinceReferenceDate
@@ -328,7 +333,9 @@ final class AppUpdater: ObservableObject {
         }
         if !cleanedOrphans {
             cleanedOrphans = true
-            Self.cleanupStaleStagingDirectories()
+            DispatchQueue.global(qos: .utility).async {
+                Self.cleanupStaleStagingDirectories()
+            }
         }
         activeOp?.cancel()
         clearPendingInstall()

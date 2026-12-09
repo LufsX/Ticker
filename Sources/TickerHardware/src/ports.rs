@@ -230,7 +230,7 @@ fn write_u16_dec(mut n: u16, out: &mut [u8]) -> usize {
     len
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct SocketAddress {
     bytes: [u8; 16],
     zone: u16,
@@ -377,15 +377,17 @@ fn scan_pid(
         let remote_port = u16::from_be(socket.foreign_port as u16);
         let local = SocketAddress::new(family, socket.local_address, socket.ifindex);
         let remote = SocketAddress::new(family, socket.foreign_address, socket.ifindex);
-        let duplicate = pending.as_slice().iter().any(|item| {
-            item.protocol == socket.protocol
-                && item.family == family
-                && item.local_port == local_port
-                && item.remote_port == remote_port
-                && item.local == local
-                && item.remote == remote
-        });
-        if duplicate {
+        // Fast linear dedup for typical small socket sets; larger sets deduplicate via sort below.
+        if pending.as_slice().len() <= 16
+            && pending.as_slice().iter().any(|item| {
+                item.protocol == socket.protocol
+                    && item.family == family
+                    && item.local_port == local_port
+                    && item.remote_port == remote_port
+                    && item.local == local
+                    && item.remote == remote
+            })
+        {
             continue;
         }
         if !pending.push(PendingSocket {
@@ -400,6 +402,46 @@ fn scan_pid(
         }) {
             return Err(ENOMEM);
         }
+    }
+
+    if pending.as_slice().len() > 16 {
+        let slice = pending.as_mut_slice();
+        slice.sort_unstable_by(|a, b| {
+            (
+                a.protocol,
+                a.family,
+                a.local_port,
+                a.remote_port,
+                a.local,
+                a.remote,
+                a.fd,
+            )
+                .cmp(&(
+                    b.protocol,
+                    b.family,
+                    b.local_port,
+                    b.remote_port,
+                    b.local,
+                    b.remote,
+                    b.fd,
+                ))
+        });
+        let mut write = 1usize;
+        for read in 1..slice.len() {
+            let prev = slice[write - 1];
+            let cur = slice[read];
+            if cur.protocol != prev.protocol
+                || cur.family != prev.family
+                || cur.local_port != prev.local_port
+                || cur.remote_port != prev.remote_port
+                || cur.local != prev.local
+                || cur.remote != prev.remote
+            {
+                slice[write] = cur;
+                write += 1;
+            }
+        }
+        unsafe { pending.set_len(write) };
     }
 
     if pending.as_slice().is_empty() {

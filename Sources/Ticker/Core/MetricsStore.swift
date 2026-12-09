@@ -85,10 +85,20 @@ final class MetricsStore {
     let lock = NSLock()
     var series: [String: Series] = [:]
     var cachedSortedKeys: [String]?
-    private var cachedHistoryKeys: (frame: UInt64, keys: [String])?
+    private var cachedHistoryKeys: (time: Double, seriesCount: Int, keys: [String])?
     var frame: UInt64 = 0
     var current: [String: Double] = [:]
     var timestamp = -Double.infinity
+
+    /// Fixed hardware specs that never change during a session and do not belong in History charts.
+    static func isStaticMetadataKey(_ key: String) -> Bool {
+        switch key {
+        case "mem.total", "disk.total", "battery.designCap", "fan.min", "fan.max":
+            return true
+        default:
+            return false
+        }
+    }
 
     var longestWindow = HistoryWindows.defaults.max()!
     var historyCapacity = (HistoryWindows.defaults.max()! + 9) / 10 + 1
@@ -206,6 +216,7 @@ final class MetricsStore {
                 current.removeValue(forKey: key)
                 continue
             }
+            if Self.isStaticMetadataKey(key) { continue }
             let samples: Series
             if let existing = series[key] {
                 samples = existing
@@ -345,7 +356,9 @@ final class MetricsStore {
         defer { lock.unlock() }
         let now = timestamp.isFinite ? timestamp : 0
         let keys: [String]
-        if let cached = cachedHistoryKeys, cached.frame == frame {
+        if let cached = cachedHistoryKeys,
+           cached.seriesCount == series.count,
+           now - cached.time < 15.0 {
             keys = cached.keys
         } else {
             let allKeys: [String]
@@ -357,10 +370,10 @@ final class MetricsStore {
                 allKeys = sorted
             }
             let active = allKeys.filter { key in
-                guard let s = series[key] else { return false }
+                guard !Self.isStaticMetadataKey(key), let s = series[key] else { return false }
                 return seriesHasPoints(s, at: now)
             }
-            cachedHistoryKeys = (frame, active)
+            cachedHistoryKeys = (now, series.count, active)
             keys = active
         }
         let key = keys.contains(requested) ? requested : keys.first ?? requested

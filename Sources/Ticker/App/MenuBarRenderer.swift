@@ -51,7 +51,9 @@ final class MenuBarRenderer {
     private struct GlyphRun {
         let line: CTLine, width: CGFloat
     }
-    // Bounded CTLine cache so oscillating metric readings avoid repeated CoreText allocations.
+    // Separate static captions/separators from dynamic reading CTLine cache so
+    // oscillating readings never evict static labels.
+    private var staticRuns: [GlyphKey: GlyphRun] = [:]
     private var runs: [GlyphKey: GlyphRun] = [:]
     private var fontAttrs: [ObjectIdentifier: CFDictionary] = [:]
 
@@ -89,13 +91,21 @@ final class MenuBarRenderer {
         return dict
     }
 
-    private func glyphs(_ text: String, font: NSFont) -> GlyphRun {
+    private func glyphs(_ text: String, font: NSFont, isStatic: Bool = false) -> GlyphRun {
         let key = GlyphKey(font: ObjectIdentifier(font), text: text)
+        if isStatic {
+            if let cached = staticRuns[key] { return cached }
+            let string = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, textAttributes(for: font))!
+            let line = CTLineCreateWithAttributedString(string)
+            let run = GlyphRun(line: line, width: CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+            staticRuns[key] = run
+            return run
+        }
         if let cached = runs[key] { return cached }
         let string = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, textAttributes(for: font))!
         let line = CTLineCreateWithAttributedString(string)
         let run = GlyphRun(line: line, width: CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
-        if runs.count >= 64 { runs.removeAll(keepingCapacity: true) }
+        if runs.count >= 192 { runs.removeAll(keepingCapacity: true) }
         runs[key] = run
         return run
     }
@@ -413,8 +423,8 @@ final class MenuBarRenderer {
     }
 
     @inline(never)
-    private func washGradient(rgb: UInt32?) -> CGGradient? {
-        let isDark = rgb == nil && (NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+    private func washGradient(rgb: UInt32?, isDark darkOverride: Bool?) -> CGGradient? {
+        let isDark = rgb == nil && (darkOverride ?? (NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua))
         let keyRGB = rgb ?? UInt32.max
         for entry in washGradCache where entry.0 == keyRGB && entry.1 == isDark {
             return entry.2
@@ -488,7 +498,7 @@ final class MenuBarRenderer {
     }
 
     func draw(_ segments: [MenuBarSegment], scale: CGFloat, runnerFrame: Int = 0, runnerRGB: UInt32? = nil,
-              dirtyRect: CGRect? = nil, includeRunner: Bool = true) {
+              dirtyRect: CGRect? = nil, includeRunner: Bool = true, isDark: Bool? = nil) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let labelCGColor = NSColor.labelColor.cgColor
         let bounds = runnerBounds
@@ -505,9 +515,9 @@ final class MenuBarRenderer {
             }
         }
         context.textMatrix = .identity
-        func drawText(_ string: String, font: NSFont, rgb: UInt32?, x: CGFloat, midY: CGFloat, room: CGFloat, leading: Bool = false) {
+        func drawText(_ string: String, font: NSFont, rgb: UInt32?, x: CGFloat, midY: CGFloat, room: CGFloat, leading: Bool = false, isStatic: Bool = false) {
             guard !string.isEmpty else { return }
-            let run = glyphs(string, font: font)
+            let run = glyphs(string, font: font, isStatic: isStatic)
             let fit = min(1, room / max(1, run.width))
             let left = leading ? x : x + ((room - run.width * fit) / 2).rounded()
             let baseline = ((midY - (font.ascender + font.descender) / 2) * scale).rounded() / scale
@@ -525,14 +535,14 @@ final class MenuBarRenderer {
             }
         }
         var x: CGFloat = runnerConfig != nil && runnerPosition == .leading ? runnerWidth + runnerGap : 0
-        if columns.isEmpty && runnerConfig == nil { drawText("—", font: labelFont, rgb: nil, x: 0, midY: 11, room: width) }
+        if columns.isEmpty && runnerConfig == nil { drawText("—", font: labelFont, rgb: nil, x: 0, midY: 11, room: width, isStatic: true) }
         for (index, col) in columns.enumerated() {
             if index > 0 {
                 if dirtyRect == nil || (x + gap >= dirtyRect!.minX && x <= dirtyRect!.maxX) {
                     if separator == "|" {
                         Self.setFillRGB(nil, in: context, labelColor: labelCGColor, alpha: 0.75)
                         context.fill(CGRect(x: x + floor(gap / 2), y: 3, width: 1 / scale, height: 16))
-                    } else { drawText(separator, font: labelFont, rgb: nil, x: x, midY: 11, room: gap) }
+                    } else { drawText(separator, font: labelFont, rgb: nil, x: x, midY: 11, room: gap, isStatic: true) }
                 }
                 x += gap
             }
@@ -576,7 +586,7 @@ final class MenuBarRenderer {
                         context.clip()
                         if useGradient, let fillGrad = paletteGradient(palette: segment.palette, alpha: 0.24) {
                             context.drawLinearGradient(fillGrad, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
-                        } else if let wash = washGradient(rgb: segment.rgb) {
+                        } else if let wash = washGradient(rgb: segment.rgb, isDark: isDark) {
                             context.drawLinearGradient(wash, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
                         }
                         context.restoreGState()
@@ -656,7 +666,7 @@ final class MenuBarRenderer {
                     if frac > 0 {
                         let start = CGFloat.pi / 2
                         if useGradient {
-                            let steps = max(2, Int((frac * 20).rounded(.up)))
+                            let steps = max(2, Int((frac * 12).rounded(.up)))
                             let totalSweep = CGFloat.pi * 2 * frac
                             for s in 0..<steps {
                                 let t0 = CGFloat(s) / CGFloat(steps)
@@ -678,7 +688,7 @@ final class MenuBarRenderer {
                     context.restoreGState()
                 }
             }
-            if let label = col.caption { drawText(label, font: col.captionFont, rgb: nil, x: x, midY: 4.5, room: col.width) }
+            if let label = col.caption { drawText(label, font: col.captionFont, rgb: nil, x: x, midY: 4.5, room: col.width, isStatic: true) }
             x += col.width
         }
     }

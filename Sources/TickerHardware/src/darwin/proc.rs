@@ -238,6 +238,14 @@ unsafe fn info<T>(pid: Pid, flavor: c_int) -> Result<T, c_int> {
 }
 
 #[inline]
+unsafe fn info_opt<T>(pid: Pid, flavor: c_int) -> Option<T> {
+    let mut output = MaybeUninit::<T>::uninit();
+    let size = size_of::<T>() as c_int;
+    let bytes = unsafe { proc_pidinfo(pid, flavor, 0, output.as_mut_ptr().cast(), size) };
+    (bytes == size).then(|| unsafe { output.assume_init() })
+}
+
+#[inline]
 pub fn bsd_info(pid: Pid) -> Result<BsdInfo, c_int> {
     unsafe { info(pid, PROC_PIDTBSDINFO) }
 }
@@ -253,8 +261,8 @@ pub fn task_info(pid: Pid) -> Result<TaskInfo, c_int> {
 }
 
 #[inline]
-pub fn task_all_info(pid: Pid) -> Result<TaskAllInfo, c_int> {
-    unsafe { info(pid, PROC_PIDTASKALLINFO) }
+pub fn task_all_info_opt(pid: Pid) -> Option<TaskAllInfo> {
+    unsafe { info_opt(pid, PROC_PIDTASKALLINFO) }
 }
 
 #[inline]
@@ -318,7 +326,7 @@ pub fn pid_path(pid: Pid, path: &mut [u8; PROC_PIDPATHINFO_MAXSIZE]) -> usize {
 
 pub fn user_pids(uid: Uid, buf: &mut RawBuf<Pid>) -> Result<(), c_int> {
     unsafe {
-        read_list(buf, 512, |ptr, size| {
+        read_list(buf, 1024, |ptr, size| {
             proc_listpids(PROC_UID_ONLY, uid, ptr, size)
         })
     }

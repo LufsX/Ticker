@@ -1,6 +1,11 @@
+import Darwin
 import Foundation
 
 enum Killer {
+    private static var lock = os_unfair_lock()
+    private static var protectedCache: [ProcessRow.ID: Bool] = [:]
+    private static var cacheUpdatedAt = 0.0
+
     static func signal(pid: Int32, start: UInt64, force: Bool) throws {
         let error = ticker_process_signal(pid, start, force)
         guard error == 0 else {
@@ -13,7 +18,30 @@ enum Killer {
     }
 
     static func isProtected(pid: Int32, start: UInt64) -> Bool {
-        ticker_process_protected(pid, start)
+        let key = ProcessRow.ID(pid: pid, start: start)
+        let now = ProcessInfo.processInfo.systemUptime
+        os_unfair_lock_lock(&lock)
+        if now - cacheUpdatedAt >= 15.0 || protectedCache.count >= 512 {
+            protectedCache.removeAll(keepingCapacity: true)
+            cacheUpdatedAt = now
+        } else if let cached = protectedCache[key] {
+            os_unfair_lock_unlock(&lock)
+            return cached
+        }
+        os_unfair_lock_unlock(&lock)
+
+        let value = ticker_process_protected(pid, start)
+        os_unfair_lock_lock(&lock)
+        protectedCache[key] = value
+        os_unfair_lock_unlock(&lock)
+        return value
+    }
+
+    static func clearProtectedCache() {
+        os_unfair_lock_lock(&lock)
+        protectedCache.removeAll(keepingCapacity: false)
+        cacheUpdatedAt = 0
+        os_unfair_lock_unlock(&lock)
     }
 }
 

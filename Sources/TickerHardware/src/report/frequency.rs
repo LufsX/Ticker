@@ -303,13 +303,19 @@ impl PmpSubscription {
     }
 
     pub(super) fn read(&mut self, api: &RuntimeApi, channels_key: &CfObject, now: u64) -> f64 {
-        // After the first valid delta, coalesce PMP co-processor queries to ~2s cadence
-        // since PMP IOReport sampling blocks ~2ms on Apple Silicon while accumulating exact mJ.
+        // After the first valid delta, coalesce PMP co-processor queries (~2s while ANE is active,
+        // ~5s while ANE is idle at 0 mW) since PMP IOReport sampling blocks ~2ms while accumulating exact mJ.
         if self.last_mw.is_finite()
             && let Some((_, prev_ts)) = self.previous.as_ref()
-            && now.saturating_sub(*prev_ts) < 1_900_000_000
         {
-            return self.last_mw;
+            let min_interval_ns = if self.last_mw <= 0.0 {
+                4_900_000_000
+            } else {
+                1_900_000_000
+            };
+            if now.saturating_sub(*prev_ts) < min_interval_ns {
+                return self.last_mw;
+            }
         }
         let Some(energy) = &api.energy else {
             return f64::NAN;

@@ -76,7 +76,9 @@ struct MemoryProvider {
             values["mem.physicalUsed"] = (Double(vm.active_count) + Double(vm.inactive_count) + Double(vm.wire_count) + Double(vm.compressor_page_count)) * page
         }
         let slowInterval = 10.0 * max(1, cadence)
-        if fastSwap || cachedSwap == nil || now - lastSwapCheck >= slowInterval - 0.1 {
+        let fastInterval = max(2.0, cadence)
+        let swapInterval = fastSwap ? fastInterval : slowInterval
+        if cachedSwap == nil || now - lastSwapCheck >= swapInterval - 0.1 {
             var swap = xsw_usage()
             if Self.readSysctl(Self.swapMIB, fallback: "vm.swapusage", into: &swap) {
                 cachedSwap = (Double(swap.xsu_used), Double(swap.xsu_total))
@@ -87,7 +89,8 @@ struct MemoryProvider {
             values["swap.used"] = swap.used
             values["swap.total"] = swap.total
         }
-        if fastPressure || cachedPressure == nil || now - lastPressureCheck >= slowInterval - 0.1 {
+        let pressureInterval = fastPressure ? fastInterval : slowInterval
+        if cachedPressure == nil || now - lastPressureCheck >= pressureInterval - 0.1 {
             var pressure: Int32 = 0
             if Self.readSysctl(Self.pressureMIB, fallback: "kern.memorystatus_vm_pressure_level", into: &pressure) {
                 cachedPressure = Double(pressure)

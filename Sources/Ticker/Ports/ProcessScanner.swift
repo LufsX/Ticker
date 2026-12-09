@@ -91,7 +91,6 @@ final class ProcessScanner {
         }
         let memoryBytes: UInt64
         if let prior,
-           cpuNs == prior.cpuNs,
            resident == prior.residentBytes,
            (UInt8(truncatingIfNeeded: pid) & 7) != (scanGeneration & 7) {
             memoryBytes = prior.memoryBytes
