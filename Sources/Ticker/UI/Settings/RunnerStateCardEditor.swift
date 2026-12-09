@@ -229,9 +229,10 @@ extension RunnerSettingsSection {
                                         } else if next == "battery.state" {
                                             entry["op"] = "=="
                                             entry["value"] = "charging"
-                                        } else if entry["value"] is String {
-                                            entry["op"] = ">="
-                                            entry["value"] = 60.0
+                                        } else if metric != next {
+                                            let spec = ThresholdUnit.defaultRange(for: next)
+                                            entry["op"] = spec.direction == .below ? "<=" : ">="
+                                            entry["value"] = spec.low
                                         }
                                     }
                                 }
@@ -270,17 +271,17 @@ extension RunnerSettingsSection {
                                 animate: true
                             )
                         } else {
+                            let unit = ThresholdUnit.forMetric(metric)
                             DoubleTextField(
                                 placeholder: L("值"),
                                 value: Binding(
-                                    get: { (row["value"] as? NSNumber)?.doubleValue ?? 60 },
-                                    set: { next in store.mutateState(at: i) { $0["value"] = next } }
+                                    get: { ((row["value"] as? NSNumber)?.doubleValue ?? 60) / unit.scale },
+                                    set: { next in store.mutateState(at: i) { $0["value"] = next * unit.scale } }
                                 ),
                                 width: 62
                             )
-                            let unit = MetricFormat.parts(metric, 0).1
-                            if !unit.isEmpty {
-                                Text(unit).font(.caption).foregroundStyle(.secondary)
+                            if !unit.label.isEmpty {
+                                Text(unit.label).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         Spacer(minLength: 0)

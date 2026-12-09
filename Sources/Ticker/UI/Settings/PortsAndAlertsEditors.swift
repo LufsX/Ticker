@@ -109,13 +109,20 @@ struct AlertsEditor: View {
             case "critical": valStr = L("严重")
             default: valStr = text
             }
+        } else if metric == "battery.state", let text = rawVal as? String {
+            switch text.lowercased() {
+            case "battery": valStr = L("使用电池")
+            case "charging": valStr = L("充电中")
+            case "ac": valStr = L("电源供电")
+            default: valStr = text
+            }
         } else if let num = (rawVal as? NSNumber)?.doubleValue {
-            let unit = MetricFormat.parts(metric, 0).1
-            let numText = cleanNumberString(num)
-            valStr = unit.isEmpty ? numText : "\(numText) \(unit)"
+            let unit = ThresholdUnit.forMetric(metric)
+            let numText = cleanNumberString(num / unit.scale)
+            valStr = unit.label.isEmpty ? numText : "\(numText) \(unit.label)"
         } else {
-            let unit = MetricFormat.parts(metric, 0).1
-            valStr = "\(rawVal ?? "")\(unit.isEmpty ? "" : " " + unit)"
+            let unit = ThresholdUnit.forMetric(metric)
+            valStr = "\(rawVal ?? "")\(unit.label.isEmpty ? "" : " " + unit.label)"
         }
         let duration = Int((row["for"] as? Double ?? 0).rounded())
         return L10n.alertSummary(metricName: MetricFormat.label(metric).name, op: op, value: valStr, durationSeconds: duration)
@@ -159,6 +166,8 @@ struct AlertsEditor: View {
     private func alertRuleCard(_ i: Int, row: Entry) -> CardBox {
         let metric = row["metric"] as? String ?? "cpu.usage"
         let isPressure = metric == "mem.pressure"
+        let isBatteryState = metric == "battery.state"
+        let unit = ThresholdUnit.forMetric(metric)
 
         return CardBox(
             radius: 9,
@@ -194,9 +203,13 @@ struct AlertsEditor: View {
                             if next == "mem.pressure" {
                                 entry["op"] = "=="
                                 entry["value"] = "critical"
-                            } else if entry["value"] is String {
-                                entry["op"] = ">"
-                                entry["value"] = 85.0
+                            } else if next == "battery.state" {
+                                entry["op"] = "=="
+                                entry["value"] = "battery"
+                            } else if metric != next {
+                                let spec = ThresholdUnit.defaultRange(for: next)
+                                entry["op"] = spec.direction == .below ? "<" : ">"
+                                entry["value"] = spec.high
                             }
                         }
                     }
@@ -223,15 +236,31 @@ struct AlertsEditor: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
+                } else if isBatteryState {
+                    Picker(L("状态"), selection: Binding(
+                        get: { (row["value"] as? String)?.lowercased() ?? "battery" },
+                        set: { st in mutate(at: i) { $0["value"] = st } }
+                    )) {
+                        Text(L("电池")).tag("battery")
+                        Text(L("充电")).tag("charging")
+                        Text(L("电源")).tag("ac")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
                 } else {
                     DoubleTextField(
                         placeholder: L("触发值"),
                         value: Binding(
-                            get: { (row["value"] as? NSNumber)?.doubleValue ?? 85 },
-                            set: { next in mutate(at: i) { $0["value"] = next } }
+                            get: { ((row["value"] as? NSNumber)?.doubleValue ?? 85) / unit.scale },
+                            set: { next in mutate(at: i) { $0["value"] = next * unit.scale } }
                         ),
-                        width: 78
+                        width: 72
                     )
+                    if !unit.label.isEmpty {
+                        Text(unit.label)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer(minLength: 0)
             })

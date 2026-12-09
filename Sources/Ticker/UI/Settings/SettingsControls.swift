@@ -384,6 +384,7 @@ struct HotkeyRecorderControl: View {
     let onRecordingChanged: (Bool) -> Void
     @State private var recording = false
     @State private var monitor: Any?
+    @State private var clickMonitor: Any?
     @State private var hint: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -519,6 +520,10 @@ struct HotkeyRecorderControl: View {
             }
             return nil
         }
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
+            stopRecording()
+            return event
+        }
     }
 
     private func stopRecording() {
@@ -527,6 +532,10 @@ struct HotkeyRecorderControl: View {
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
+        }
+        if let clickMonitor {
+            NSEvent.removeMonitor(clickMonitor)
+            self.clickMonitor = nil
         }
         if wasRecording { onRecordingChanged(false) }
     }

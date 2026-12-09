@@ -239,7 +239,7 @@ private struct FontBrowserPopover: View {
                         }
                     }
                 })
-                .containerRelativeFrame(.horizontal, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
                 .stabilizeVerticalScroll()
             }
             .frame(width: 220, height: 220)

@@ -14,12 +14,15 @@ struct DoubleTextField: View {
     var width: CGFloat = 64
 
     @State private var rawText: String?
+    @FocusState private var focused: Bool
 
     var body: some View {
         TextField(placeholder, text: Binding(
             get: {
-                if let rawText, Double(rawText.trimmingCharacters(in: .whitespaces)) == value {
-                    return rawText
+                if let rawText {
+                    if focused || Double(rawText.trimmingCharacters(in: .whitespaces)) == value {
+                        return rawText
+                    }
                 }
                 return cleanNumberString(value)
             },
@@ -31,6 +34,10 @@ struct DoubleTextField: View {
                 }
             }
         ))
+        .focused($focused)
+        .onChange(of: focused) { _, isFocused in
+            if !isFocused { rawText = nil }
+        }
         .textFieldStyle(.roundedBorder)
         .frame(width: width)
         .monospacedDigit()

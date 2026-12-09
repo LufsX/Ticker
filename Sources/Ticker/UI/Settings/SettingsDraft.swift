@@ -216,14 +216,7 @@ final class SettingsDraft {
         }
 
         if touchedMenuPreview { cachedPreviewMenu = nil }
-        if touchedRunnerPaths && !pendingRunners.isEmpty {
-            let referenced = referencedRunnerPaths(in: storage)
-            let orphaned = pendingRunners.subtracting(referenced)
-            for path in orphaned {
-                try? FileManager.default.removeItem(at: MenuBarRunner.runnersDirectory.appendingPathComponent(path))
-                pendingRunners.remove(path)
-            }
-        }
+        _ = touchedRunnerPaths
 
         let nextDirty = !dirtyKeys.isEmpty
         if dirty != nextDirty { dirty = nextDirty }
@@ -363,6 +356,7 @@ final class SettingsDraft {
         original = [:]
         storage = [:]
         dirtyKeys.removeAll()
+        pendingRunners.removeAll()
         cachedPreviewMenu = nil
         cachedStatesRev = -1
         cachedStates = nil
@@ -433,6 +427,7 @@ final class SettingsDraft {
         original = fields
         storage = fields
         dirtyKeys.removeAll()
+        pendingRunners.removeAll()
         cachedPreviewMenu = nil
         cachedStatesRev = -1
         cachedStates = nil

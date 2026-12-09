@@ -529,9 +529,9 @@ struct RunnerSettingsSection: View {
             } else if metric == "battery.state", let s = (row["value"] as? String)?.lowercased() {
                 valStr = s == "battery" ? L("电池") : s == "charging" ? L("充电") : s == "ac" ? L("电源") : s
             } else if let n = (row["value"] as? NSNumber)?.doubleValue {
-                let unit = MetricFormat.parts(metric, 0).1
-                let num = cleanNumberString(n)
-                valStr = unit.isEmpty ? num : "\(num)\(unit)"
+                let unit = ThresholdUnit.forMetric(metric)
+                let num = cleanNumberString(n / unit.scale)
+                valStr = unit.label.isEmpty ? num : "\(num) \(unit.label)"
             } else {
                 valStr = String(describing: row["value"] ?? "")
             }

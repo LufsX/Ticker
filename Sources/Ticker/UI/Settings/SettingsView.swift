@@ -181,7 +181,6 @@ struct SettingsView: View {
                     .padding(.horizontal, horizontalPadding)
                     .padding(.vertical, verticalPadding)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .containerRelativeFrame(.horizontal, alignment: .top)
                     .trackScrollActivity(scrollTracker)
                 }
                 .id(category)
