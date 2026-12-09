@@ -470,13 +470,13 @@ enum TickerMeta {
         let built = [
             MetricGroup(id: "cpu", title: "CPU", icon: "cpu", keys: cpuKeys),
             MetricGroup(id: "gpu", title: L("GPU 与神经引擎"), icon: "square.grid.3x3.topleft.filled",
-                        keys: keys("gpu.usage gpu.freq gpu.power ane.power")),
+                        keys: keys("gpu.usage gpu.renderer gpu.tiler gpu.freq gpu.mem.inUse gpu.mem.alloc gpu.power ane.power")),
             MetricGroup(id: "memory", title: L("内存与交换"), icon: "memorychip",
                         keys: keys("mem.pct mem.used mem.app mem.physicalUsed mem.wired mem.compressed mem.total mem.pressure swap.used swap.total")),
             MetricGroup(id: "network", title: L("网络"), icon: "network",
                         keys: keys("net.down net.up net.sessionDown net.sessionUp")),
             MetricGroup(id: "thermal", title: L("温度与功耗"), icon: "thermometer.medium",
-                        keys: keys("temp.cpu temp.gpu temp.soc temp.ane power.total")),
+                        keys: keys("temp.cpu temp.gpu temp.soc temp.ane thermal.state power.total dram.power")),
             MetricGroup(id: "disk", title: L("磁盘"), icon: "internaldrive",
                         keys: keys("disk.free disk.physicalFree disk.purgeable disk.total disk.io disk.read disk.write")),
             MetricGroup(id: "battery", title: L("电池"), icon: "battery.75percent",
@@ -501,7 +501,7 @@ enum TickerMeta {
         if key.hasPrefix("swap.") { return .indigo }
         if key == "net.down" { return .cyan }
         if key == "net.up" { return .blue }
-        if key.hasPrefix("temp.") || key == "power.total" { return .orange }
+        if key.hasPrefix("temp.") || key == "power.total" || key == "dram.power" || key == "thermal.state" { return .orange }
         if key.hasPrefix("disk.") { return .secondary }
         if key.hasPrefix("battery.") { return .green }
         if key.hasPrefix("fan.") { return .mint }
@@ -658,6 +658,7 @@ struct CardBox: View {
     let expandWidth: Bool
     let content: AnyView
 
+    @inline(never)
     init(
         erasedRadius radius: CGFloat = 8,
         fill: Color = Color.primary.opacity(0.035),
@@ -718,6 +719,7 @@ struct SurfaceCard: View {
     let content: AnyView
     @Environment(\.colorScheme) private var colorScheme
 
+    @inline(never)
     fileprivate init(
         erasedPadding padding: CGFloat,
         cornerRadius: CGFloat,

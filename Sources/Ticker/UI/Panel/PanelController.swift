@@ -13,6 +13,12 @@ final class PanelController: NSObject, NSPopoverDelegate {
             guard let self else { return }
             self.onOverviewTrendKeys?(self.metrics.activeTrendKeys(for: self.shell.cards, hiddenMetrics: self.shell.hiddenMetrics))
         }
+        processes.onInspectPort = { [weak self] row in
+            guard let self else { return }
+            self.ports.focusPort(row)
+            self.shell.activitySubPage = .ports
+            self.onActivitySubPage?(.ports)
+        }
     }
 
     var onPage: ((PanelPage?) -> Void)?

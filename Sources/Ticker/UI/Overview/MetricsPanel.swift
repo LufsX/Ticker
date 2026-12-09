@@ -9,11 +9,11 @@ struct PanelCardParam: Identifiable {
 enum PanelCardCatalog {
     private static let spec = """
     cpu:cpu.summary=系统/用户占比与运行时间|cpu.usage=总占用率|cpu.load=平均负载|cpu.freq.s=超级核频率|cpu.freq.p=性能核频率|cpu.freq.e=能效核频率|cpu.power=CPU 功耗|cpu.cores=单核负载网格|cpu.processes=CPU 占用排行入口
-    gpu:gpu.bar=占用进度条|gpu.usage=图形占用|gpu.freq=GPU 频率|gpu.power=GPU 功耗|ane.power=神经引擎功耗
+    gpu:gpu.bar=占用进度条|gpu.usage=图形占用|gpu.renderer=GPU 渲染占用|gpu.tiler=GPU 分块占用|gpu.mem.inUse=GPU 显存|gpu.mem.alloc=GPU 分配显存|gpu.freq=GPU 频率|gpu.power=GPU 功耗|ane.power=神经引擎功耗
     memory:mem.bar=内存分布条|mem.used=已用内存|mem.app=应用内存|mem.wired=固定内存|mem.compressed=压缩内存|mem.pressure=内存压力|swap.used=交换空间|mem.processes=内存占用排行入口
     swap:swap.used=已用交换|swap.total=交换总量
     network:net.down=下行速率|net.up=上行速率|net.sessionDown=本次累计下行|net.sessionUp=本次累计上行|net.interface=网卡与本机 IP
-    thermal:temp.cpu=CPU 芯片|temp.gpu=GPU 传感器|temp.soc=SoC 封装|temp.ane=神经引擎|power.total=总计算功耗|thermal.sensors=全部传感器列表
+    thermal:temp.cpu=CPU 芯片|temp.gpu=GPU 传感器|temp.soc=SoC 封装|temp.ane=神经引擎|power.total=总计算功耗|dram.power=DRAM 功耗|thermal.sensors=全部传感器列表
     fan:fan.rpm=当前转速|fan.target=目标转速|fan.min=最低转速|fan.max=最高转速
     disk:disk.bar=容量进度条|disk.free=可用空间|disk.physicalFree=直接剩余|disk.purgeable=可释放空间|disk.read=读取速率|disk.write=写入速率|disk.volumes=外接卷列表
     battery:battery.bar=电量进度条|battery.status=供电状态与充电器|battery.pct=剩余电量|battery.inputPower=输入功率|battery.inputVoltage=输入电压|battery.inputCurrent=输入电流|battery.systemLoad=整机功耗|battery.watt=电池功率|battery.health=电池健康度|battery.cycles=循环次数|battery.temp=电池温度|battery.capacity=最大容量
@@ -46,26 +46,47 @@ final class PanelModel: ObservableObject {
         }
     }
     @Published var collapsedCards: Set<String>
+    @Published var activeNetwork: ActiveNetworkInfo?
+    @Published var mountedVolumes: [MountedVolumeInfo] = []
     private(set) var coreKeys: [String] = []
     var scrollOffset: CGFloat = 0
     private var isScrolling = false
     private var deferredSnapshot: PanelSnapshot?
+    private var requiredTrendKeys: [String] = []
+
+    func setRequiredTrendKeys(_ keys: [String]) {
+        requiredTrendKeys = keys
+    }
 
     func setScrolling(_ scrolling: Bool) {
         guard isScrolling != scrolling else { return }
         isScrolling = scrolling
         if !scrolling, let pending = deferredSnapshot {
             deferredSnapshot = nil
-            snapshot = pending
+            snapshot = mergeMissingTrends(into: pending, from: snapshot)
         }
     }
 
     func deliver(_ next: PanelSnapshot) {
+        let merged = mergeMissingTrends(into: next, from: deferredSnapshot ?? snapshot)
         if isScrolling {
-            deferredSnapshot = next
+            deferredSnapshot = merged
         } else {
-            snapshot = next
+            snapshot = merged
         }
+    }
+
+    private func mergeMissingTrends(into next: PanelSnapshot, from previous: PanelSnapshot?) -> PanelSnapshot {
+        guard let previous, !requiredTrendKeys.isEmpty else { return next }
+        var recent = next.recent
+        var patched = false
+        for key in requiredTrendKeys where recent[key] == nil && next.values[key] != nil {
+            if let existing = previous.recent[key], !existing.isEmpty {
+                recent[key] = existing
+                patched = true
+            }
+        }
+        return patched ? PanelSnapshot(timestamp: next.timestamp, values: next.values, recent: recent) : next
     }
 
     init() {
@@ -112,6 +133,8 @@ struct MetricsPanel: View {
     @State private var scrollTracker = ScrollRowHoverTracker()
     private var snapshot: PanelSnapshot? { model.snapshot }
     private var extrasTick: Int { Int((snapshot?.timestamp ?? 0) / 20) }
+    private var networkTick: Int { Int((snapshot?.timestamp ?? 0) / 5) }
+    private var volumesTick: Int { Int((snapshot?.timestamp ?? 0) / 15) }
 
     var body: some View {
         ScrollView {
@@ -129,9 +152,55 @@ struct MetricsPanel: View {
                 model?.setScrolling(scrolling)
             }
             refreshBluetoothIfNeeded()
+            refreshActiveNetworkIfNeeded()
+            refreshVolumesIfNeeded()
         }
         .onChange(of: extrasTick) { _, _ in refreshBluetoothIfNeeded() }
-        .onChange(of: cards) { _, _ in refreshBluetoothIfNeeded() }
+        .onChange(of: networkTick) { _, _ in refreshActiveNetworkIfNeeded() }
+        .onChange(of: volumesTick) { _, _ in refreshVolumesIfNeeded() }
+        .onChange(of: cards) { _, _ in
+            refreshBluetoothIfNeeded()
+            refreshActiveNetworkIfNeeded()
+            refreshVolumesIfNeeded()
+        }
+        .onChange(of: hiddenMetrics) { _, _ in
+            refreshActiveNetworkIfNeeded()
+            refreshVolumesIfNeeded()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+            refreshVolumesIfNeeded()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+            refreshVolumesIfNeeded()
+        }
+    }
+
+    private func refreshActiveNetworkIfNeeded() {
+        guard cards.contains("network"), show("net.interface") else { return }
+        let animate = !reduced
+        overviewExtrasQueue.async {
+            let next = NetworkProvider.activeInterfaceInfo()
+            DispatchQueue.main.async { [weak model] in
+                guard let model, model.activeNetwork != next else { return }
+                withAnimation(PanelMotion.snappy(reduced: !animate)) {
+                    model.activeNetwork = next
+                }
+            }
+        }
+    }
+
+    private func refreshVolumesIfNeeded() {
+        guard cards.contains("disk"), show("disk.volumes") else { return }
+        let animate = !reduced
+        overviewExtrasQueue.async {
+            let list = OverviewExtras.mountedSecondaryVolumes()
+            DispatchQueue.main.async { [weak model] in
+                guard let model, model.mountedVolumes != list else { return }
+                withAnimation(PanelMotion.snappy(reduced: !animate)) {
+                    model.mountedVolumes = list
+                }
+            }
+        }
     }
 
     private func refreshBluetoothIfNeeded() {
@@ -244,9 +313,10 @@ struct MetricsPanel: View {
     private func metricCard(_ id: String, value: Double?, hero: String?, heroColor: Color) -> SurfaceCard {
         let meta = TickerMeta.card(id)
         let collapsed = model.collapsedCards.contains(id)
+        let badge = (id == "thermal" || id == "cpu") ? thermalThrottleBadgeInfo(snapshot?.values["thermal.state"]) : nil
         return SurfaceCard(padding: 8, cornerRadius: 10) {
             VStack(alignment: .leading, spacing: collapsed ? 0 : 6) {
-                MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed) {
+                MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed, badge: badge) {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed(id) }
                 }
 
@@ -276,6 +346,23 @@ struct MetricsPanel: View {
             return AnyView(Group {
                 if show("gpu.bar"), let usage = value { miniCardBar(fraction: usage / 100, tint: heroColor) }
                 if show("gpu.usage") { metricRow("gpu.usage", label: L("图形占用"), percent: true, tint: heroColor) }
+                if show("gpu.renderer") { detailRow("gpu.renderer", label: L("GPU 渲染占用")) }
+                if show("gpu.tiler") { detailRow("gpu.tiler", label: L("GPU 分块占用")) }
+                if show("gpu.mem.inUse"), let inUse = snapshot?.values["gpu.mem.inUse"] {
+                    if show("gpu.mem.alloc"), let alloc = snapshot?.values["gpu.mem.alloc"], alloc > 0 {
+                        SummaryMetricRow(
+                            title: L("GPU 显存"),
+                            trailingText: "\(MetricFormat.display("gpu.mem.inUse", inUse)) / \(MetricFormat.display("gpu.mem.alloc", alloc))",
+                            helpText: L("点击查看「%@」历史曲线", L("GPU 显存"))
+                        ) {
+                            onInspectMetric("gpu.mem.inUse")
+                        }
+                    } else {
+                        detailRow("gpu.mem.inUse", label: L("GPU 显存"))
+                    }
+                } else if show("gpu.mem.alloc") {
+                    detailRow("gpu.mem.alloc", label: L("GPU 分配显存"))
+                }
                 if show("gpu.freq") { detailRow("gpu.freq", label: L("GPU 频率")) }
                 if show("gpu.power") { metricRow("gpu.power", label: L("GPU 功耗"), tint: .purple, subtle: true) }
                 if show("ane.power") { detailRow("ane.power", label: L("神经引擎功耗")) }
@@ -291,13 +378,13 @@ struct MetricsPanel: View {
                 if show("net.down") { metricRow("net.down", label: L("下行速率"), tint: .cyan) }
                 if show("net.up") { metricRow("net.up", label: L("上行速率"), tint: .blue) }
                 detailRows("net.sessionDown=本次累计下行|net.sessionUp=本次累计上行")
-                if show("net.interface") { ActiveNetworkRow(tick: Int((snapshot?.timestamp ?? 0) / 5)) }
+                if show("net.interface") { ActiveNetworkRow(info: model.activeNetwork, tick: networkTick) }
             })
         case "thermal":
             return AnyView(Group {
                 if show("temp.cpu") { metricRow("temp.cpu", label: L("CPU 芯片"), tint: heroColor) }
                 if show("temp.gpu") { metricRow("temp.gpu", label: L("GPU 传感器"), tint: .orange) }
-                detailRows("temp.soc=SoC 封装|temp.ane=神经引擎|power.total=总计算功耗")
+                detailRows("temp.soc=SoC 封装|temp.ane=神经引擎|power.total=总计算功耗|dram.power=DRAM 功耗")
                 if show("thermal.sensors") {
                     overviewDivider().padding(.top, 2)
                     AllSensorsDisclosure(tick: Int((snapshot?.timestamp ?? 0) / 5))
@@ -318,7 +405,7 @@ struct MetricsPanel: View {
                     detailRows("disk.physicalFree=直接剩余|disk.purgeable=可释放空间")
                 }
                 detailRows("disk.read=读取速率|disk.write=写入速率")
-                if show("disk.volumes") { MountedVolumesStrip(tick: Int((snapshot?.timestamp ?? 0) / 15)) }
+                if show("disk.volumes") { MountedVolumesStrip(volumes: model.mountedVolumes) }
             })
         case "battery": return batteryCardRows(value: value, heroColor: heroColor)
         default: return AnyView(EmptyView())
@@ -479,6 +566,7 @@ struct MetricsPanel: View {
             isMatched: matchedMetric == key,
             metricNamespace: metricNamespace,
             subtle: subtle,
+            expectsSparkline: true,
             onTap: { onInspectMetric(key) }
         )
         .equatable())

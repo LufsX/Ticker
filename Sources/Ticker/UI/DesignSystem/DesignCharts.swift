@@ -475,6 +475,16 @@ enum ChartCurve {
         area.closeSubpath()
     }
 
+    @inline(never)
+    static func appendStroke(_ points: [CGPoint], to path: inout Path) {
+        traceSpline(
+            points,
+            move: { path.move(to: $0) },
+            line: { path.addLine(to: $0) },
+            curve: { to, c1, c2 in path.addCurve(to: to, control1: c1, control2: c2) }
+        )
+    }
+
     static func makeCGPaths(_ points: [CGPoint], baseline: CGFloat, filled: Bool) -> (stroke: CGPath, area: CGPath?) {
         let stroke = CGMutablePath()
         guard points.count >= 2, let first = points.first, let last = points.last else { return (stroke, nil) }

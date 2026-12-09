@@ -2,9 +2,7 @@ import AppKit
 import SwiftUI
 
 struct MountedVolumesStrip: View {
-    let tick: Int
-    @State private var volumes: [MountedVolumeInfo] = []
-    @Environment(\.accessibilityReduceMotion) private var reduced
+    let volumes: [MountedVolumeInfo]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -21,22 +19,6 @@ struct MountedVolumesStrip: View {
                         MountedVolumeRow(volume: vol)
                             .padding(.horizontal, 6)
                     }
-                }
-            }
-        }
-        .onAppear { reload() }
-        .onChange(of: tick) { _, _ in reload() }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in reload() }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in reload() }
-    }
-
-    private func reload() {
-        overviewExtrasQueue.async {
-            let list = OverviewExtras.mountedSecondaryVolumes()
-            DispatchQueue.main.async {
-                guard volumes != list else { return }
-                withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                    volumes = list
                 }
             }
         }
@@ -242,8 +224,8 @@ func bluetoothDeviceRow(_ device: BluetoothDeviceBattery) -> AnyView {
 }
 
 struct ActiveNetworkRow: View {
+    let info: ActiveNetworkInfo?
     let tick: Int
-    @State private var info: ActiveNetworkInfo?
     @State private var copied = false
     @State private var ipHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -282,7 +264,7 @@ struct ActiveNetworkRow: View {
                                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
                                         .font(.system(size: 9.5))
                                         .foregroundStyle(copied ? Color.green : (ipHovered ? Color.primary : Color.secondary))
-                                        .contentTransition(.symbolEffect(.replace))
+                                        .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                                 }
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
@@ -307,23 +289,9 @@ struct ActiveNetworkRow: View {
                 }
             }
         }
-        .onAppear { reload() }
         .onChange(of: tick) { _, _ in
             if copied {
                 withAnimation(PanelMotion.quick(reduced: reduced)) { copied = false }
-            }
-            reload()
-        }
-    }
-
-    private func reload() {
-        overviewExtrasQueue.async {
-            let next = NetworkProvider.activeInterfaceInfo()
-            DispatchQueue.main.async {
-                guard info != next else { return }
-                withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                    info = next
-                }
             }
         }
     }

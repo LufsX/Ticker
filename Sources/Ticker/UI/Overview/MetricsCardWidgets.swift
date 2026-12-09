@@ -215,11 +215,30 @@ struct CardFooterActionRow: View {
     }
 }
 
+struct ThermalThrottleBadge: Equatable {
+    let text: String
+    let color: Color
+    let filled: Bool
+}
+
+func thermalThrottleBadgeInfo(_ stateValue: Double?) -> ThermalThrottleBadge? {
+    guard let stateValue, stateValue.isFinite else { return nil }
+    let level = Int(stateValue.rounded())
+    guard level >= 1 else { return nil }
+    let label = MetricFormat.display("thermal.state", Double(level))
+    switch level {
+    case 1: return ThermalThrottleBadge(text: L("热节流 · %@", label), color: .orange, filled: false)
+    case 2: return ThermalThrottleBadge(text: L("热节流 · %@", label), color: .red, filled: false)
+    default: return ThermalThrottleBadge(text: L("热节流 · %@", label), color: .red, filled: true)
+    }
+}
+
 struct MetricCardHeader: View {
     let meta: CardMeta
     let hero: String?
     let heroColor: Color
     let collapsed: Bool
+    var badge: ThermalThrottleBadge? = nil
     let toggle: () -> Void
     @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -231,6 +250,10 @@ struct MetricCardHeader: View {
                 Text(meta.title)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.primary)
+                if let badge {
+                    StatusPill(text: badge.text, color: badge.color, filled: badge.filled)
+                        .transition(PanelMotion.badge(reduced: reduced))
+                }
                 Spacer(minLength: 4)
                 if let hero {
                     Text(hero)
@@ -243,6 +266,7 @@ struct MetricCardHeader: View {
                     .foregroundStyle(hovered ? .secondary : .tertiary)
                     .rotationEffect(.degrees(collapsed ? -90 : 0))
             }
+            .animation(PanelMotion.micro(reduced: reduced), value: badge)
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .background(
@@ -270,6 +294,7 @@ struct InteractiveMetricRow: View, Equatable {
     let isMatched: Bool
     let metricNamespace: Namespace.ID
     var subtle: Bool = false
+    var expectsSparkline: Bool = false
     let onTap: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -280,7 +305,8 @@ struct InteractiveMetricRow: View, Equatable {
               lhs.tint == rhs.tint,
               lhs.overlayTint == rhs.overlayTint,
               lhs.isMatched == rhs.isMatched,
-              lhs.subtle == rhs.subtle else { return false }
+              lhs.subtle == rhs.subtle,
+              lhs.expectsSparkline == rhs.expectsSparkline else { return false }
         let lhsHasPoints = !(lhs.points?.isEmpty ?? true)
         let rhsHasPoints = !(rhs.points?.isEmpty ?? true)
         guard lhsHasPoints == rhsHasPoints else { return false }
@@ -312,14 +338,21 @@ struct InteractiveMetricRow: View, Equatable {
                         .transition(.opacity)
                 }
                 Spacer(minLength: 4)
-                if let points, !points.isEmpty {
-                    let banded = metricKey.hasPrefix("temp.") || metricKey == "mem.used" || metricKey == "disk.free"
-                    AreaSparkline(points: points, overlayPoints: overlayPoints, overlayTint: overlayTint,
-                                  end: end, percentage: percent, banded: banded, tint: tint)
-                        .equatable()
-                        .frame(width: 60, height: 17)
-                        .optionalMatchedGeometry(id: "metric-plot-\(metricKey)", in: metricNamespace, active: matchActive)
-                        .accessibilityHidden(true)
+                let hasPoints = points?.isEmpty == false
+                if expectsSparkline || hasPoints {
+                    ZStack {
+                        if let points, !points.isEmpty {
+                            let banded = metricKey.hasPrefix("temp.") || metricKey == "mem.used" || metricKey == "disk.free"
+                            AreaSparkline(points: points, overlayPoints: overlayPoints, overlayTint: overlayTint,
+                                          end: end, percentage: percent, banded: banded, tint: tint)
+                                .equatable()
+                                .optionalMatchedGeometry(id: "metric-plot-\(metricKey)", in: metricNamespace, active: matchActive)
+                                .transition(.opacity)
+                        }
+                    }
+                    .frame(width: 60, height: 17)
+                    .animation(PanelMotion.quick(reduced: reduced), value: hasPoints)
+                    .accessibilityHidden(true)
                 }
                 if let value {
                     Text(value)

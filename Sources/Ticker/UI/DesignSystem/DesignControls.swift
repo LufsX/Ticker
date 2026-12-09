@@ -16,8 +16,9 @@ struct DoubleTextField: View {
     @State private var rawText: String?
     @FocusState private var focused: Bool
 
-    var body: some View {
-        TextField(placeholder, text: Binding(
+    @inline(never)
+    var body: AnyView {
+        AnyView(TextField(placeholder, text: Binding(
             get: {
                 if let rawText {
                     if focused || Double(rawText.trimmingCharacters(in: .whitespaces)) == value {
@@ -40,7 +41,7 @@ struct DoubleTextField: View {
         }
         .textFieldStyle(.roundedBorder)
         .frame(width: width)
-        .monospacedDigit()
+        .monospacedDigit())
     }
 }
 
@@ -51,8 +52,9 @@ struct ChoiceChipStrip: View {
     var animate: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        HStack(spacing: compact ? 4 : 5) {
+    @inline(never)
+    var body: AnyView {
+        AnyView(HStack(spacing: compact ? 4 : 5) {
             ForEach(choices, id: \.id) { choice in
                 FilterChipButton(title: choice.title, active: selection == choice.id, compact: compact) {
                     if animate {
@@ -62,7 +64,7 @@ struct ChoiceChipStrip: View {
                     }
                 }
             }
-        }
+        })
     }
 }
 
@@ -115,15 +117,15 @@ struct FormRow: View {
     }
 
     @inline(never)
-    var body: some View {
-        HStack(alignment: alignment, spacing: spacing) {
+    var body: AnyView {
+        AnyView(HStack(alignment: alignment, spacing: spacing) {
             Text(label)
                 .font(.system(size: primary ? 12 : 11.5))
                 .foregroundStyle(primary ? Color.primary : Color.secondary)
                 .frame(width: width, alignment: .leading)
                 .padding(.top, labelTopPadding)
             content
-        }
+        })
     }
 }
 
@@ -133,8 +135,9 @@ struct SwitchRow: View {
     @Binding var isOn: Bool
     var mini: Bool = false
 
-    var body: some View {
-        HStack(alignment: .center, spacing: mini ? 8 : 12) {
+    @inline(never)
+    var body: AnyView {
+        AnyView(HStack(alignment: .center, spacing: mini ? 8 : 12) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: mini ? 11.5 : 12))
                 if let detail, !detail.isEmpty {
@@ -147,7 +150,7 @@ struct SwitchRow: View {
                 .toggleStyle(.switch)
                 .controlSize(mini ? .mini : .small)
                 .accessibilityLabel(title)
-        }
+        })
     }
 }
 
@@ -157,14 +160,15 @@ struct TickerButtonStyle: ButtonStyle {
     var destructive: Bool = false
     var mini: Bool = false
 
-    func makeBody(configuration: Configuration) -> some View {
-        BodyView(
+    @inline(never)
+    func makeBody(configuration: Configuration) -> AnyView {
+        AnyView(BodyView(
             configuration: configuration,
             prominent: prominent,
             tint: destructive ? .red : tint,
             destructive: destructive,
             mini: mini
-        )
+        ))
     }
 
     private struct BodyView: View {
@@ -177,7 +181,8 @@ struct TickerButtonStyle: ButtonStyle {
         @Environment(\.accessibilityReduceMotion) private var reduced
         @State private var hovered = false
 
-        var body: some View {
+        @inline(never)
+        var body: AnyView {
             let pressed = configuration.isPressed
             let fg: Color = {
                 if prominent { return isEnabled ? .white : Color.secondary.opacity(0.6) }
@@ -201,7 +206,7 @@ struct TickerButtonStyle: ButtonStyle {
                 return Color.primary.opacity(hovered ? 0.2 : 0.12)
             }()
 
-            configuration.label
+            return AnyView(configuration.label
                 .font(.system(size: mini ? 10.5 : 11, weight: prominent ? .semibold : .medium))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
@@ -211,7 +216,7 @@ struct TickerButtonStyle: ButtonStyle {
                 .cardSurface(radius: mini ? 5 : 5.5, fill: bg, stroke: stroke)
                 .scaleEffect(pressed && isEnabled && !reduced ? 0.97 : 1.0)
                 .animation(PanelMotion.micro(reduced: reduced), value: (hovered ? 2 : 0) | (pressed ? 1 : 0))
-                .onHover { hovered = $0 }
+                .onHover { hovered = $0 })
         }
     }
 }
@@ -224,19 +229,19 @@ struct ActionButton: View {
     var destructive: Bool = false
     let action: () -> Void
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let role: ButtonRole? = destructive ? .destructive : nil
-        Button(role: role, action: action) { labelView }
-            .buttonStyle(TickerButtonStyle(prominent: prominent, destructive: destructive, mini: mini))
+        return AnyView(Button(role: role, action: action) { labelView }
+            .buttonStyle(TickerButtonStyle(prominent: prominent, destructive: destructive, mini: mini)))
     }
 
-    @ViewBuilder
-    private var labelView: some View {
+    @inline(never)
+    private var labelView: AnyView {
         if let icon {
-            Label(title, systemImage: icon)
-        } else {
-            Text(title)
+            return AnyView(Label(title, systemImage: icon))
         }
+        return AnyView(Text(title))
     }
 }
 
@@ -252,8 +257,8 @@ struct CopyActionButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
-    var body: some View {
-        Button(action: performCopy) {
+    var body: AnyView {
+        AnyView(Button(action: performCopy) {
             HStack(spacing: mini ? 3.5 : 4.5) {
                 Image(systemName: copied ? "checkmark" : icon)
                     .foregroundStyle(copied ? Color.green : Color.primary)
@@ -264,7 +269,7 @@ struct CopyActionButton: View {
         }
         .buttonStyle(TickerButtonStyle(mini: mini))
         .animation(PanelMotion.quick(reduced: reduced), value: copied)
-        .onDisappear { resetTask?.cancel() }
+        .onDisappear { resetTask?.cancel() })
     }
 
     @inline(never)
@@ -291,8 +296,9 @@ struct StatusPill: View {
     var color: Color = .secondary
     var filled: Bool = false
 
-    var body: some View {
-        Text(text)
+    @inline(never)
+    var body: AnyView {
+        AnyView(Text(text)
             .font(.system(size: 10, weight: .medium))
             .monospacedDigit()
             .lineLimit(1)
@@ -304,7 +310,7 @@ struct StatusPill: View {
                 fill: filled ? color : color.opacity(0.13),
                 stroke: color.opacity(filled ? 0 : 0.24),
                 lineWidth: 0.5
-            ))
+            )))
     }
 }
 
@@ -312,10 +318,11 @@ struct TactilePressStyle: ButtonStyle {
     var scale: CGFloat = 0.97
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+    @inline(never)
+    func makeBody(configuration: Configuration) -> AnyView {
+        AnyView(configuration.label
             .scaleEffect(configuration.isPressed && !reduced ? scale : 1.0)
-            .animation(PanelMotion.micro(reduced: reduced), value: configuration.isPressed)
+            .animation(PanelMotion.micro(reduced: reduced), value: configuration.isPressed))
     }
 }
 
@@ -328,7 +335,8 @@ struct FilterChipButton: View {
     @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         AnyView(Button(action: action) {
             AnyView(HStack(spacing: compact ? 3 : 4) {
                 if let icon {
@@ -348,9 +356,9 @@ struct FilterChipButton: View {
                 stroke: active ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.14 : 0.08)
             ))
             .animation(PanelMotion.micro(reduced: reduced), value: (active ? 2 : 0) | (hovered ? 1 : 0))
-        })
+        }
         .buttonStyle(TactilePressStyle(scale: 0.965))
-        .onHover { hovered = $0 }
+        .onHover { hovered = $0 })
     }
 }
 
@@ -361,14 +369,20 @@ struct EmptyStateView: View {
     var actionTitle: String? = nil
     var action: (() -> Void)? = nil
 
-    var body: some View {
-        VStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 20, weight: .regular))
-                .foregroundStyle(.secondary)
-                .frame(width: 44, height: 44)
-                .background(Color.primary.opacity(0.05), in: Circle())
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75))
+    @inline(never)
+    private var iconBadge: AnyView {
+        AnyView(Image(systemName: icon)
+            .font(.system(size: 20, weight: .regular))
+            .foregroundStyle(.secondary)
+            .frame(width: 44, height: 44)
+            .background(Color.primary.opacity(0.05), in: Circle())
+            .overlay(Circle().strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75)))
+    }
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(VStack(spacing: 8) {
+            iconBadge
             Text(title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.primary.opacity(0.82))
@@ -386,7 +400,7 @@ struct EmptyStateView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 28)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 16))
     }
 }
 
@@ -405,9 +419,7 @@ private struct VerticalRevealLayout: Layout, Animatable {
     func makeCache(subviews: Subviews) -> Cache { Cache() }
 
     func updateCache(_ cache: inout Cache, subviews: Subviews) {
-        if progress <= 0 || progress >= 1 {
-            cache.width = nil
-        }
+        cache.width = nil
     }
 
     private func measuredSize(for subview: LayoutSubview, width: CGFloat?, cache: inout Cache) -> CGSize {
@@ -456,6 +468,7 @@ struct StagedDisclosure: View {
     let content: () -> AnyView
     @Environment(\.accessibilityReduceMotion) private var reduced
 
+    @inline(never)
     fileprivate init(erasedIsExpanded isExpanded: Bool, content: @escaping () -> AnyView) {
         self.isExpanded = isExpanded
         self.content = content
@@ -467,8 +480,8 @@ struct StagedDisclosure: View {
     }
 
     @inline(never)
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    var body: AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 0) {
             if isExpanded {
                 content()
                     .transition(DisclosureTransition(reduced: reduced))
@@ -476,7 +489,7 @@ struct StagedDisclosure: View {
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .clipped()
-        .animation(PanelMotion.standard(reduced: reduced), value: isExpanded)
+        .animation(PanelMotion.standard(reduced: reduced), value: isExpanded))
     }
 }
 
@@ -488,8 +501,9 @@ struct SmoothSlider: View {
     @State private var dragging = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        GeometryReader { geo in
+    @inline(never)
+    var body: AnyView {
+        AnyView(GeometryReader { geo in
             let span = max(0.0001, range.upperBound - range.lowerBound)
             let fraction = min(max((value - range.lowerBound) / span, 0), 1)
             let knob: CGFloat = 12
@@ -527,7 +541,7 @@ struct SmoothSlider: View {
                     .onEnded { _ in dragging = false }
             )
         }
-        .frame(height: 18)
+        .frame(height: 18))
     }
 }
 
@@ -536,8 +550,9 @@ struct IssueBanner: View {
     var actionTitle: String? = nil
     var action: (() -> Void)? = nil
 
-    var body: some View {
-        HStack(spacing: 8) {
+    @inline(never)
+    var body: AnyView {
+        AnyView(HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 12))
                 .foregroundStyle(.orange)
@@ -553,6 +568,6 @@ struct IssueBanner: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .cardSurface(radius: 8, fill: Color.orange.opacity(0.11), stroke: Color.orange.opacity(0.28))
+        .cardSurface(radius: 8, fill: Color.orange.opacity(0.11), stroke: Color.orange.opacity(0.28)))
     }
 }
