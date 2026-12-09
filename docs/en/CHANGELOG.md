@@ -4,6 +4,26 @@
 
 ## Dev
 
+### 2026-12-09
+
+#### New Features
+
+- Added one-click **System Brief** copy in the app and `--brief` on the command line.
+- Added a compact floating **HUD** mode for the monitor window that stays on top and toggles back to full view in one click.
+- History now supports dual-metric overlay comparison (with suggested pairings, shared or dual Y-axes) and live pause/resume.
+- Processes now include a process tree view, disk I/O and wakeup metrics, and one-click termination for an entire process tree.
+- Alerts now keep a history list and support muting for 30 minutes or 1 hour from both Settings and the menu bar context menu.
+- Added GPU renderer usage, tiler usage, and allocated memory metrics to Overview and pickers.
+- Added `--processes`, `--ports`, and `--kill-port` commands to the CLI.
+
+#### Experience & Performance
+
+- Improved history saving and recovery so closing the window or restarting no longer leaves blank gaps or drops the last 60 seconds of high-resolution data.
+- Smoother transitions when switching History metrics, time ranges, and overlays, with full Reduce Motion support.
+- Expanding the Network card now shows interface, VPN badge, and IP without a delayed height jump, and Overview sparklines no longer shift the layout.
+- Clamped minimum and maximum sizes for the monitor window and compact HUD, and fixed a crash triggered after closing windows.
+- Smaller app bundle and lower idle CPU and memory usage for smoother menu bar rendering and longer battery life.
+
 ### 2026-12-06
 
 #### New Features
