@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SystemConfiguration
 
 struct ActiveNetworkInfo: Equatable {
     let interface: String
@@ -22,6 +23,10 @@ struct NetworkProvider {
                 return nil // "utun"
             } else if count >= 4 && b0 == 0x61 && ptr[1] == 0x77 && ptr[2] == 0x64 && ptr[3] == 0x6c {
                 return nil // "awdl"
+            } else if count >= 4 && b0 == 0x61 && ptr[1] == 0x6e && ptr[2] == 0x70 && ptr[3] == 0x69 {
+                return nil // "anpi"
+            } else if count >= 3 && b0 == 0x61 && ptr[1] == 0x70 && ptr[2] == 0x31 {
+                return nil // "ap1"
             } else if count >= 6 && b0 == 0x62 && ptr[1] == 0x72 && ptr[2] == 0x69 && ptr[3] == 0x64 && ptr[4] == 0x67 && ptr[5] == 0x65 {
                 return nil // "bridge"
             }
@@ -91,25 +96,28 @@ struct NetworkProvider {
             guard let base = raw.baseAddress else { return }
             var offset = 0
             while offset + MemoryLayout<if_msghdr>.size <= len {
-                let hdr = base.advanced(by: offset).assumingMemoryBound(to: if_msghdr.self).pointee
+                let hdr = raw.loadUnaligned(fromByteOffset: offset, as: if_msghdr.self)
                 let msglen = Int(hdr.ifm_msglen)
                 guard msglen > 0, offset + msglen <= len else { break }
                 if Int32(hdr.ifm_type) == RTM_IFINFO2, offset + msgStride + dlNameOffset <= len {
-                    let msg2 = base.advanced(by: offset).assumingMemoryBound(to: if_msghdr2.self).pointee
+                    let msg2 = raw.loadUnaligned(fromByteOffset: offset, as: if_msghdr2.self)
                     if (msg2.ifm_flags & IFF_UP) != 0 {
-                        let sdlPtr = base.advanced(by: offset + msgStride)
-                        let sdl = sdlPtr.assumingMemoryBound(to: sockaddr_dl.self).pointee
+                        let sdlOffset = offset + msgStride
+                        let sdl = raw.loadUnaligned(fromByteOffset: sdlOffset, as: sockaddr_dl.self)
                         let nlen = Int(sdl.sdl_nlen)
                         if sdl.sdl_family == UInt8(AF_LINK), nlen > 0,
-                           offset + msgStride + dlNameOffset + nlen <= len {
-                            let namePtr = sdlPtr.advanced(by: dlNameOffset).assumingMemoryBound(to: UInt8.self)
+                           sdlOffset + dlNameOffset + nlen <= len {
+                            let namePtr = base.advanced(by: sdlOffset + dlNameOffset).assumingMemoryBound(to: UInt8.self)
                             if let key = InterfaceKey(namePtr, count: nlen) {
                                 let counters = Counters(received: msg2.ifm_data.ifi_ibytes, sent: msg2.ifm_data.ifi_obytes)
                                 current[key] = counters
-                                if let old = previous[key],
-                                   counters.received >= old.received, counters.sent >= old.sent {
-                                    received &+= counters.received - old.received
-                                    sent &+= counters.sent - old.sent
+                                if let old = previous[key] {
+                                    if counters.received >= old.received {
+                                        received &+= counters.received - old.received
+                                    }
+                                    if counters.sent >= old.sent {
+                                        sent &+= counters.sent - old.sent
+                                    }
                                 }
                             }
                         }
@@ -147,43 +155,78 @@ struct NetworkProvider {
         }
     }
 
+    private static func primaryRoutedInterface() -> String? {
+        guard let store = SCDynamicStoreCreate(nil, "com.ticker.net" as CFString, nil, nil) else { return nil }
+        for key in ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"] {
+            if let dict = SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any],
+               let iface = dict["PrimaryInterface"] as? String, !iface.isEmpty {
+                return iface
+            }
+        }
+        return nil
+    }
+
     /// On-demand lookup called only while the Network card is expanded in the panel.
     static func activeInterfaceInfo() -> ActiveNetworkInfo? {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0 else { return nil }
         defer { freeifaddrs(head) }
 
+        let primaryName = primaryRoutedInterface()
         var best: (priority: Int, name: String, ip: String)?
         var vpnActive = false
-        var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        var ipBuf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
         var cursor = head
         while let pointer = cursor {
             let entry = pointer.pointee
             cursor = entry.ifa_next
             guard let addr = entry.ifa_addr, let rawName = entry.ifa_name else { continue }
             let flags = Int32(entry.ifa_flags)
-            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0, (flags & IFF_LOOPBACK) == 0,
-                  addr.pointee.sa_family == UInt8(AF_INET) else { continue }
-            var sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
-            // Skip 0.0.0.0 and link-local 169.254.0.0/16 (little-endian: 0xFEA9) before string formatting.
-            if sin.s_addr == 0 || (sin.s_addr & 0xFFFF) == 0xFEA9 { continue }
-            if cStringHasPrefix(rawName, "utun") || cStringHasPrefix(rawName, "ipsec") || cStringHasPrefix(rawName, "ppp") {
+            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0, (flags & IFF_LOOPBACK) == 0 else { continue }
+            let family = Int32(addr.pointee.sa_family)
+            guard family == AF_INET || family == AF_INET6 else { continue }
+
+            let isVPN = cStringHasPrefix(rawName, "utun") || cStringHasPrefix(rawName, "ipsec") || cStringHasPrefix(rawName, "ppp")
+            if !isVPN && (cStringHasPrefix(rawName, "awdl") || cStringHasPrefix(rawName, "llw")
+                || cStringHasPrefix(rawName, "bridge") || cStringHasPrefix(rawName, "anpi")
+                || cStringHasPrefix(rawName, "ap1")) {
+                continue
+            }
+
+            let ipText: String?
+            if family == AF_INET {
+                var sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                // Skip 0.0.0.0 and link-local 169.254.0.0/16 (little-endian: 0xFEA9) before string formatting.
+                if sin.s_addr == 0 || (sin.s_addr & 0xFFFF) == 0xFEA9 { continue }
+                ipText = inet_ntop(AF_INET, &sin, &ipBuf, socklen_t(ipBuf.count)) != nil ? String(cString: ipBuf) : nil
+            } else {
+                var sin6 = addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
+                // Skip link-local fe80::/10 and unspecified ::
+                let b0 = sin6.__u6_addr.__u6_addr8.0
+                let b1 = sin6.__u6_addr.__u6_addr8.1
+                let isLinkLocal = b0 == 0xFE && (b1 & 0xC0) == 0x80
+                if isLinkLocal { continue }
+                let formatted = inet_ntop(AF_INET6, &sin6, &ipBuf, socklen_t(ipBuf.count)) != nil ? String(cString: ipBuf) : nil
+                ipText = (formatted == "::") ? nil : formatted
+            }
+            guard let ip = ipText else { continue }
+            if isVPN {
                 vpnActive = true
                 continue
             }
-            if cStringHasPrefix(rawName, "awdl") || cStringHasPrefix(rawName, "llw")
-                || cStringHasPrefix(rawName, "bridge") || cStringHasPrefix(rawName, "anpi") {
-                continue
-            }
-            let priority: Int
-            if rawName[0] == 101 && rawName[1] == 110 { // "en"
-                priority = (rawName[2] == 48 && rawName[3] == 0) ? 0 : 1 // "en0" vs "en*"
+            let name = String(cString: rawName)
+            let familyPenalty = family == AF_INET ? 0 : 10
+            let basePriority: Int
+            if let primaryName, name == primaryName {
+                basePriority = 0
+            } else if rawName[0] == 101 && rawName[1] == 110 { // "en"
+                basePriority = (rawName[2] == 48 && rawName[3] == 0) ? 1 : 2
             } else {
-                priority = 2
+                basePriority = 3
             }
+            let priority = basePriority + familyPenalty
             if let existing = best, priority >= existing.priority { continue }
-            guard inet_ntop(AF_INET, &sin, &ipBuf, socklen_t(ipBuf.count)) != nil else { continue }
-            best = (priority, String(cString: rawName), String(cString: ipBuf))
+            best = (priority, name, ip)
         }
         guard let best else { return nil }
         return ActiveNetworkInfo(interface: best.name, ip: best.ip, vpnActive: vpnActive)

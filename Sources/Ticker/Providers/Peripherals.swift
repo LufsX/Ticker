@@ -90,17 +90,14 @@ struct BluetoothDeviceBattery: Identifiable, Equatable {
 /// On-demand hardware queries used exclusively while the Overview panel is open.
 /// Never runs on the background sampling timer so idle CPU and RSS stay untouched.
 enum OverviewExtras {
-    static let bootTime: TimeInterval = {
+    static func systemUptimeSeconds() -> Int {
         var bt = timeval()
         var size = MemoryLayout<timeval>.size
         guard sysctlbyname("kern.boottime", &bt, &size, nil, 0) == 0, bt.tv_sec > 0 else {
-            return Date().timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime
+            return max(0, Int(ProcessInfo.processInfo.systemUptime.rounded()))
         }
-        return Double(bt.tv_sec) + Double(bt.tv_usec) / 1_000_000
-    }()
-
-    static func systemUptimeSeconds() -> Int {
-        max(0, Int((Date().timeIntervalSince1970 - bootTime).rounded()))
+        let boot = Double(bt.tv_sec) + Double(bt.tv_usec) / 1_000_000
+        return max(0, Int((Date().timeIntervalSince1970 - boot).rounded()))
     }
 
     private static let baseVolumeKeys: [URLResourceKey] = [
@@ -190,12 +187,37 @@ enum OverviewExtras {
     /// IOKit Power Sources, and (via runtime dlopen) IOBluetoothDevice when authorized.
     static func scanBluetoothBatteries() -> [BluetoothDeviceBattery] {
         var byKey: [String: BluetoothDeviceBattery] = [:]
+        var keyByLowerName: [String: String] = [:]
 
         func normalizeKey(address: String?, name: String) -> String {
             if let address, !address.isEmpty {
                 return address.lowercased().replacingOccurrences(of: "-", with: ":")
             }
             return "name:\(name.lowercased())"
+        }
+
+        func upsert(address: String?, name: String, icon: String, parts: [BluetoothBatteryPart], overwrite: Bool) {
+            let lowerName = name.lowercased()
+            let key = normalizeKey(address: address, name: name)
+            let targetKey: String
+            if byKey[key] != nil {
+                targetKey = key
+            } else if let existingKey = keyByLowerName[lowerName] {
+                if address != nil && existingKey.hasPrefix("name:") {
+                    let prev = byKey.removeValue(forKey: existingKey)
+                    if let prev { byKey[key] = prev }
+                    keyByLowerName[lowerName] = key
+                    targetKey = key
+                } else {
+                    targetKey = existingKey
+                }
+            } else {
+                targetKey = key
+            }
+            if overwrite || byKey[targetKey] == nil || parts.count > (byKey[targetKey]?.parts.count ?? 0) {
+                byKey[targetKey] = BluetoothDeviceBattery(id: targetKey, name: name, icon: icon, parts: parts)
+            }
+            keyByLowerName[lowerName] = targetKey
         }
 
         func inferIcon(name: String, major: Int = 0, minor: Int = 0) -> String {
@@ -238,11 +260,8 @@ enum OverviewExtras {
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 guard !name.isEmpty else { continue }
                 let addr = regProp(svc, "DeviceAddress" as CFString) as? String
-                let key = normalizeKey(address: addr, name: name)
-                byKey[key] = BluetoothDeviceBattery(
-                    id: key, name: name, icon: inferIcon(name: name),
-                    parts: [BluetoothBatteryPart(label: nil, percent: pct)]
-                )
+                upsert(address: addr, name: name, icon: inferIcon(name: name),
+                       parts: [BluetoothBatteryPart(label: nil, percent: pct)], overwrite: true)
             }
         }
 
@@ -257,13 +276,8 @@ enum OverviewExtras {
                       let cur = (desc[kIOPSCurrentCapacityKey] as? NSNumber)?.doubleValue,
                       let maxVal = (desc[kIOPSMaxCapacityKey] as? NSNumber)?.doubleValue, maxVal > 0 else { continue }
                 let pct = min(100, max(0, Int((100 * cur / maxVal).rounded())))
-                let key = normalizeKey(address: nil, name: name)
-                if byKey[key] == nil {
-                    byKey[key] = BluetoothDeviceBattery(
-                        id: key, name: name, icon: inferIcon(name: name),
-                        parts: [BluetoothBatteryPart(label: nil, percent: pct)]
-                    )
-                }
+                upsert(address: nil, name: name, icon: inferIcon(name: name),
+                       parts: [BluetoothBatteryPart(label: nil, percent: pct)], overwrite: false)
             }
         }
 
@@ -303,14 +317,9 @@ enum OverviewExtras {
                     parts.append(BluetoothBatteryPart(label: nil, percent: single))
                 }
                 guard !parts.isEmpty else { continue }
-                let key = normalizeKey(address: addr, name: name)
                 // Prefer multi-part IOBluetooth reading (e.g. AirPods L/R/Case) over single IOKit fallback.
-                if byKey[key] == nil || parts.count > (byKey[key]?.parts.count ?? 0) {
-                    byKey[key] = BluetoothDeviceBattery(
-                        id: key, name: name, icon: inferIcon(name: name, major: major, minor: minor),
-                        parts: parts
-                    )
-                }
+                upsert(address: addr, name: name, icon: inferIcon(name: name, major: major, minor: minor),
+                       parts: parts, overwrite: false)
             }
         }
 
