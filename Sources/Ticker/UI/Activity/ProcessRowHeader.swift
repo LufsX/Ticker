@@ -367,7 +367,7 @@ final class ProcessHeaderButton: NSButton {
                 secondaryWidth = Self.measureCTWidth(secondary, attrs: Self.secondaryAttrs)
             }
         }
-        if textChanged { needsDisplay = true }
+        if textChanged || iconRefresh { needsDisplay = true }
     }
 
     @objc private func press() { presentation?.onPress() }

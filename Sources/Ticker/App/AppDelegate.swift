@@ -2,7 +2,7 @@ import AppKit
 import Darwin
 import IOKit.ps
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let sampler = Sampler()
     private var statusItem: StatusItem?
     @MainActor private var panel: PanelController?
@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launchedAt: TimeInterval = 0
     private var autoCheckTick = 0
     private var mainMenuInstalled = false
+    private weak var viewMenu: NSMenu?
     private var config = Config()
     private var configIssue: String?
     private var hotkeyIssue: String?
@@ -181,6 +182,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var powerSourceRunLoopSource: CFRunLoopSource?
     func applicationDidFinishLaunching(_ notification: Notification) {
         launchedAt = ProcessInfo.processInfo.systemUptime
+        AlertNotifications.onActivate = { [weak self] metric in
+            guard let self else { return }
+            if let metric, ConfigFile.isKnownMetric(metric) {
+                if self.dashboard?.isVisible == true {
+                    self.openDashboard(page: .history, historyMetric: metric)
+                } else if let button = self.statusItem?.button {
+                    self.showPanel(button, page: .history)
+                    self.panel?.history.metric = metric
+                    if let panel = self.panel { self.refreshHistory(in: panel) }
+                }
+            } else if self.dashboard?.isVisible == true {
+                self.openDashboard(page: .dashboard)
+            } else {
+                self.open(.metrics)
+            }
+        }
+        AlertNotifications.installDelegate()
         let item = StatusItem()
         statusItem = item
         item.onOpenDashboard = { [weak self] in self?.openDashboard() }
@@ -388,7 +406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.setIssue(issue)
     }
 
-    private func installMainMenu() {
+    @MainActor private func installMainMenu() {
         let main = NSMenu()
 
         let appItem = NSMenuItem()
@@ -417,22 +435,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: L("视图"))
-        let dashEntry = viewMenu.addItem(withTitle: L("打开监控面板…"), action: #selector(menuOpenDashboard), keyEquivalent: "0")
-        dashEntry.target = self
-        viewMenu.addItem(.separator())
-        for (title, action, key) in [
-            (L("概览"), #selector(menuOpenMetrics), "1"),
-            (L("活动"), #selector(menuOpenPorts), "2"),
-            (L("历史"), #selector(menuOpenHistory), "3"),
-            (L("设置"), #selector(menuOpenTab4), "4"),
-        ] {
-            let entry = viewMenu.addItem(withTitle: title, action: action, keyEquivalent: key)
-            entry.target = self
-        }
+        viewMenu.delegate = self
+        self.viewMenu = viewMenu
+        rebuildViewMenu(viewMenu)
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 
         NSApp.mainMenu = main
+    }
+
+    @MainActor private func rebuildViewMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let dashEntry = menu.addItem(withTitle: L("打开监控面板…"), action: #selector(menuOpenDashboard), keyEquivalent: "0")
+        dashEntry.target = self
+        menu.addItem(.separator())
+        let entries: [(String, Selector, String)]
+        if dashboard?.isKeyWindow == true {
+            entries = [
+                (L("概览"), #selector(menuOpenMetrics), "1"),
+                (L("进程"), #selector(menuOpenPorts), "2"),
+                (L("端口"), #selector(menuOpenHistory), "3"),
+                (L("历史"), #selector(menuOpenTab4), "4"),
+                (L("设置"), #selector(menuOpenTab5), "5"),
+            ]
+        } else {
+            entries = [
+                (L("概览"), #selector(menuOpenMetrics), "1"),
+                (L("活动"), #selector(menuOpenPorts), "2"),
+                (L("历史"), #selector(menuOpenHistory), "3"),
+                (L("设置"), #selector(menuOpenTab4), "4"),
+            ]
+        }
+        for (title, action, key) in entries {
+            let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            entry.target = self
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        MainActor.assumeIsolated {
+            if menu === viewMenu {
+                rebuildViewMenu(menu)
+            }
+        }
     }
 
     @MainActor @objc private func menuOpenDashboard() { openDashboard() }
@@ -452,12 +497,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if dashboard?.isKeyWindow == true { dashboard?.selectPage(.history, viaKeyboard: true) }
         else { open(.settings, byKeyboard: true) }
     }
+    @MainActor @objc private func menuOpenTab5() {
+        if dashboard?.isKeyWindow == true { dashboard?.selectPage(.settings, viaKeyboard: true) }
+    }
     @MainActor @objc private func menuOpenSettings() {
         if dashboard?.isKeyWindow == true { dashboard?.selectPage(.settings, viaKeyboard: true) }
         else { open(.settings, byKeyboard: true) }
     }
     @MainActor @objc private func menuClosePanel() {
         if dashboard?.isKeyWindow == true { dashboard?.close() }
+        else if panel?.isKeyWindow == true { panel?.close() }
+        else if let key = NSApp.keyWindow { key.performClose(nil) }
         else { panel?.close() }
     }
     private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ reason: String, _ paused: Bool) {

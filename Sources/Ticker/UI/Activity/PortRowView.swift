@@ -46,11 +46,13 @@ struct PortSubView: View {
 
             HStack(spacing: 0) {
                 WindowPortTable(model: model, reduced: reduced)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
                 Divider().opacity(0.38)
                 WindowPortInspector(model: model, reduced: reduced)
                     .frame(width: 316)
                     .frame(maxHeight: .infinity)
+                    .clipped()
                     .overlay(alignment: .bottom) {
                         ProcessActionBannersView(
                             state: $model.processAction,
@@ -60,7 +62,7 @@ struct PortSubView: View {
                         )
                     }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
 
             userScopeFooter(
                 text: L("仅显示当前用户 %@ 的端口", ProcessIconCache.currentUserName),
@@ -163,7 +165,7 @@ private struct PortList: View {
                                     }
                                 },
                                 onCopy: { text, field in model.copy(text, field: field) },
-                                onOpenBrowser: { model.openInBrowser(row.localPort) },
+                                onOpenBrowser: { model.openInBrowser(row) },
                                 onReveal: { model.revealInFinder(row.path) },
                                 onEnd: { model.requestEnd(row) }
                             )
@@ -175,7 +177,7 @@ private struct PortList: View {
                     .padding(.horizontal, 10)
                     .padding(.top, 2)
                     .padding(.bottom, 6)
-                    .containerRelativeFrame(.horizontal, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                     .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
                     .trackScrollActivity(hoverTracker)
                 })
@@ -326,9 +328,9 @@ private struct PortRowCard: View, Equatable {
             detailLine(L("可执行文件"), value: row.path.isEmpty ? L("无法读取") : row.path, copyKey: row.path.isEmpty ? nil : "path")
 
             HStack(spacing: 6) {
-                if row.state == "LISTEN" && row.transport.hasPrefix("TCP") && row.localPort > 0 {
+                if let browserURL = PortsModel.browserURL(for: row) {
                     ActionButton(title: L("打开网页"), icon: "safari", action: onOpenBrowser)
-                        .help("http://localhost:\(row.localPort)")
+                        .help(browserURL.absoluteString)
                 }
                 if !row.path.isEmpty {
                     ActionButton(title: L("在访达中显示"), icon: "folder", action: onReveal)
@@ -511,7 +513,7 @@ private struct WindowPortTable: View {
                         })
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .containerRelativeFrame(.horizontal, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                         .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
                         .animation(PanelMotion.reorder(reduced: reduced), value: model.sortRevision)
                         .trackScrollActivity(hoverTracker)
@@ -671,7 +673,7 @@ private struct WindowPortInspector: View {
                     )
                 })
                 .padding(14)
-                .containerRelativeFrame(.horizontal, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
                 .stabilizeVerticalScroll()
             }
 
@@ -679,9 +681,9 @@ private struct WindowPortInspector: View {
 
             AnyView(VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
-                    if row.state == "LISTEN" && row.transport.hasPrefix("TCP") && row.localPort > 0 {
-                        ActionButton(title: L("打开网页"), icon: "safari") { model.openInBrowser(row.localPort) }
-                            .help("http://localhost:\(row.localPort)")
+                    if let browserURL = PortsModel.browserURL(for: row) {
+                        ActionButton(title: L("打开网页"), icon: "safari") { model.openInBrowser(row) }
+                            .help(browserURL.absoluteString)
                     }
                     if !row.path.isEmpty {
                         ActionButton(title: L("在访达中显示"), icon: "folder") { model.revealInFinder(row.path) }

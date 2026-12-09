@@ -34,6 +34,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     let shell = PanelShellModel()
     let previewSamples = PreviewSampleModel()
 
+    var isKeyWindow: Bool { popover?.contentViewController?.view.window?.isKeyWindow == true }
     var hasUnsavedDraft: Bool { settings.dirty }
 
     private weak var anchorButton: NSStatusBarButton?

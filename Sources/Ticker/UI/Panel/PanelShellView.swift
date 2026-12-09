@@ -262,6 +262,7 @@ private struct PanelHeaderBar: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .keyboardShortcut(item.shortcut, modifiers: .command)
                     .onHover { over in hoveredTab = over ? item : (hoveredTab == item ? nil : hoveredTab) }
                     .help("\(item.title) (⌘\(item.shortcut.character))")
                 }

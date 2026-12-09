@@ -467,7 +467,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
                     next.trendKeys = model.activeTrendKeys
                     next.curveWindow = model.curveWindow
                     next.processes = model.showProcesses
-                    next.processesPaused = model.showProcesses && processesModel?.isPaused == true
+                    next.processesPaused = false
                 }
             case .history:
                 next.history = true
@@ -670,6 +670,12 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             onInspectProcesses: { [weak self] sort in
                 guard let self else { return }
                 self.ensureProcesses().sort = sort
+                self.navigate(.processes, viaKeyboard: false)
+            },
+            onSelectProcess: { [weak self] row in
+                guard let self else { return }
+                let proc = self.ensureProcesses()
+                proc.focusProcess(row)
                 self.navigate(.processes, viaKeyboard: false)
             },
             onRecordingHotkey: { [weak self] recording in

@@ -188,6 +188,7 @@ struct VectorSparkline: NSViewRepresentable {
     var axisUnit: String = ""
     var hoverUnit: String = ""
     var filled: Bool = true
+    var windowSeconds: Double? = nil
 
     final class SparkView: NSView {
         private typealias HoverLayers = (line: CAShapeLayer, dot: CALayer, pill: CALayer, text: CATextLayer)
@@ -219,6 +220,7 @@ struct VectorSparkline: NSViewRepresentable {
         private var lastAxisUnit = ""
         private var lastHoverUnit = ""
         private var lastFilled = true
+        private var lastWindowSeconds: Double? = nil
         private var lastColor: NSColor = .systemBlue
         private var currentCeiling: Double = 100
         private var currentPlotW: CGFloat = 0
@@ -385,7 +387,7 @@ struct VectorSparkline: NSViewRepresentable {
                 && lastPoints.last == chart.points.last
             let curveChanged = axisChanged || lastScale != chart.valueScale || lastFixedMax != chart.fixedMax
                 || lastMinCeiling != chart.minCeiling || lastFilled != chart.filled
-                || lastHoverUnit != hoverUnit || !sameSeries
+                || lastHoverUnit != hoverUnit || lastWindowSeconds != chart.windowSeconds || !sameSeries
             if colorChanged {
                 lastColor = color
                 lastFilled = chart.filled
@@ -403,6 +405,7 @@ struct VectorSparkline: NSViewRepresentable {
             lastAxisWidth = chart.axisWidth
             lastAxisUnit = chart.axisUnit
             lastHoverUnit = hoverUnit
+            lastWindowSeconds = chart.windowSeconds
             rebuildPaths(axisChanged: axisChanged)
         }
 
@@ -465,15 +468,22 @@ struct VectorSparkline: NSViewRepresentable {
             return dPrev <= dCurr ? (lo - 1) : lo
         }
 
+        private func timeRange() -> (start: Double, end: Double, span: Double)? {
+            guard let firstT = lastPoints.first?.timestamp, let lastT = lastPoints.last?.timestamp else { return nil }
+            let startT = lastWindowSeconds.map { min(firstT, lastT - $0) } ?? firstT
+            return (startT, lastT, max(1, lastT - startT))
+        }
+
         private func updateHoverOverlay() {
             guard let hx = hoverX, currentPlotW > 10, hx >= -2, hx <= currentPlotW + 2,
                   lastPoints.count >= 2,
-                  let firstT = lastPoints.first?.timestamp,
-                  let lastT = lastPoints.last?.timestamp else {
+                  let range = timeRange() else {
                 hideHoverOverlay()
                 return
             }
-            let span = max(1, lastT - firstT)
+            let firstT = range.start
+            let lastT = range.end
+            let span = range.span
             let clampedX = min(max(hx, 0), currentPlotW)
             let targetT = firstT + Double(clampedX / currentPlotW) * span
 
@@ -567,19 +577,40 @@ struct VectorSparkline: NSViewRepresentable {
             screenPoints.removeAll(keepingCapacity: true)
             let strokePath: CGPath?
             let areaPath: CGPath?
-            if lastPoints.count >= 2, let firstT = lastPoints.first?.timestamp, let lastT = lastPoints.last?.timestamp {
-                let span = max(1, lastT - firstT)
-                screenPoints.reserveCapacity(lastPoints.count)
+            if lastPoints.count >= 2, let range = timeRange() {
+                let firstT = range.start
+                let span = range.span
                 let divisor = max(0.0001, ceiling)
-                for p in lastPoints {
-                    let x = CGFloat((p.timestamp - firstT) / span) * plotW
-                    let frac = min(max(p.value * lastScale / divisor, 0), 1)
-                    let y = baseline - CGFloat(frac) * plotH
-                    screenPoints.append(CGPoint(x: x, y: y))
+                let combinedStroke = CGMutablePath()
+                let combinedArea = lastFilled ? CGMutablePath() : nil
+                var hasAnySegment = false
+
+                var segStart = 0
+                while segStart < lastPoints.count {
+                    let segID = lastPoints[segStart].segment
+                    var segEnd = segStart + 1
+                    while segEnd < lastPoints.count && lastPoints[segEnd].segment == segID {
+                        segEnd += 1
+                    }
+                    if segEnd - segStart >= 2 {
+                        screenPoints.removeAll(keepingCapacity: true)
+                        screenPoints.reserveCapacity(segEnd - segStart)
+                        for i in segStart..<segEnd {
+                            let p = lastPoints[i]
+                            let x = CGFloat((p.timestamp - firstT) / span) * plotW
+                            let frac = min(max(p.value * lastScale / divisor, 0), 1)
+                            let y = baseline - CGFloat(frac) * plotH
+                            screenPoints.append(CGPoint(x: x, y: y))
+                        }
+                        let paths = ChartCurve.makeCGPaths(screenPoints, baseline: baseline, filled: lastFilled)
+                        combinedStroke.addPath(paths.stroke)
+                        if let area = paths.area { combinedArea?.addPath(area) }
+                        hasAnySegment = true
+                    }
+                    segStart = segEnd
                 }
-                let paths = ChartCurve.makeCGPaths(screenPoints, baseline: baseline, filled: lastFilled)
-                strokePath = paths.stroke
-                areaPath = paths.area
+                strokePath = hasAnySegment ? combinedStroke : nil
+                areaPath = hasAnySegment ? combinedArea : nil
             } else {
                 strokePath = nil
                 areaPath = nil
@@ -789,6 +820,7 @@ struct ProcessorClusterRow: View {
     let values: [String: Double]
     let points: [MetricPoint]
     let accent: Color
+    var windowSeconds: Double = 60
     let onHoverChange: (Bool) -> Void
     let onTap: () -> Void
 
@@ -866,7 +898,8 @@ struct ProcessorClusterRow: View {
                     showBottomAxis: true,
                     axisWidth: 32,
                     axisUnit: showFrequency ? "MHz" : "%",
-                    hoverUnit: showFrequency ? "MHz" : "%"
+                    hoverUnit: showFrequency ? "MHz" : "%",
+                    windowSeconds: windowSeconds
                 )
                 .frame(height: 54)
             })
@@ -1000,6 +1033,7 @@ struct PowerChartRow: View {
     let valueColor: Color
     let stroke: Color
     let minCeiling: Double
+    var windowSeconds: Double = 60
     let onHoverChange: (Bool) -> Void
     let onTap: () -> Void
 
@@ -1055,7 +1089,8 @@ struct PowerChartRow: View {
                         axisWidth: 30,
                         axisUnit: "",
                         hoverUnit: "W",
-                        filled: true
+                        filled: true,
+                        windowSeconds: windowSeconds
                     )
                     .frame(height: 70)
                 }
@@ -1083,6 +1118,7 @@ struct InlinePowerRow: View {
     let points: [MetricPoint]
     let tint: Color
     let minCeiling: Double
+    var windowSeconds: Double = 60
     let onHoverChange: (Bool) -> Void
     let onTap: () -> Void
 
@@ -1112,7 +1148,8 @@ struct InlinePowerRow: View {
                     axisWidth: 30,
                     axisUnit: " W",
                     hoverUnit: "W",
-                    filled: false
+                    filled: false,
+                    windowSeconds: windowSeconds
                 )
                 .frame(height: 25)
             })
@@ -1557,9 +1594,10 @@ private struct ActiveInspectorPillBody: View {
 struct DashboardOptionalProcessesStrip: View {
     let processes: ProcessesModel
     let onViewAll: () -> Void
+    let onSelectProcess: (ProcessRow) -> Void
 
     var body: some View {
-        let top = processes.items.prefix(3)
+        let top = processes.topCPUItems
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(L("Top 进程"))
@@ -1585,7 +1623,9 @@ struct DashboardOptionalProcessesStrip: View {
             } else {
                 HStack(spacing: 12) {
                     ForEach(top) { item in
-                        Button(action: onViewAll) {
+                        Button {
+                            onSelectProcess(item.primary)
+                        } label: {
                             HStack(spacing: 6) {
                                 Text(item.name)
                                     .font(.system(size: 11.5, weight: .medium))

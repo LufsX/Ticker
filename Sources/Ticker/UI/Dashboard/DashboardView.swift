@@ -9,6 +9,7 @@ struct DashboardView: View {
     let onInspectMetric: (String) -> Void
     let onReturnFromHistory: () -> Void
     let onInspectProcesses: (ProcessSort) -> Void
+    let onSelectProcess: (ProcessRow) -> Void
     let onRecordingHotkey: (Bool) -> Void
     let onPreviewTheme: (String) -> Void
     let onClearHistoryCache: () async throws -> Void
@@ -42,7 +43,7 @@ struct DashboardView: View {
                 }
 
                 stageContent
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .clipped()
                     .background(DashboardPalette.canvasTint(scheme))
             }
@@ -157,7 +158,7 @@ struct DashboardView: View {
                 .id(model.page)
                 .transition(transition)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(PanelMotion.stage(reduced: reduced, keyboard: model.keyboardTriggered), value: model.page))
     }
 
@@ -171,7 +172,8 @@ struct DashboardView: View {
                 telemetry: telemetry,
                 hoverState: hoverState,
                 onInspectMetric: onInspectMetric,
-                onViewProcesses: { onInspectProcesses(.cpu) }
+                onViewProcesses: { onInspectProcesses(.cpu) },
+                onSelectProcess: onSelectProcess
             ))
         case .processes:
             return AnyView(ProcessesSubView(model: controller.ensureProcesses(), windowMode: true))
@@ -209,6 +211,7 @@ private struct DashboardOverviewPage: View {
     let hoverState: DashboardHoverState
     let onInspectMetric: (String) -> Void
     let onViewProcesses: () -> Void
+    let onSelectProcess: (ProcessRow) -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -275,7 +278,8 @@ private struct DashboardOverviewPage: View {
                             Divider().opacity(0.35)
                             DashboardOptionalProcessesStrip(
                                 processes: controller.ensureProcesses(),
-                                onViewAll: onViewProcesses
+                                onViewAll: onViewProcesses,
+                                onSelectProcess: onSelectProcess
                             )
                         }
                         .padding(.top, 11)
@@ -285,7 +289,7 @@ private struct DashboardOverviewPage: View {
             .padding(.horizontal, 22)
             .padding(.top, 10)
             .padding(.bottom, model.showProcesses ? 20 : 12)
-            .containerRelativeFrame(.horizontal, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
             .trackScrollActivity(scrollTracker)
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -603,6 +607,7 @@ private struct DashboardMainColumns: View {
                             values: vals,
                             points: recent[showFreq ? "cpu.freq.s" : "cpu.usage.s"] ?? [],
                             accent: DashboardPalette.superCoral(scheme),
+                            windowSeconds: Double(curveWindow),
                             onHoverChange: { hoverState.set(.superCores, hovering: $0) },
                             onTap: { onInspectMetric(showFreq ? "cpu.freq.s" : "cpu.usage.s") }
                         )
@@ -619,6 +624,7 @@ private struct DashboardMainColumns: View {
                             values: vals,
                             points: recent[showFreq ? "cpu.freq.p" : "cpu.usage.p"] ?? [],
                             accent: DashboardPalette.perfBlue(scheme),
+                            windowSeconds: Double(curveWindow),
                             onHoverChange: { hoverState.set(.perfCores, hovering: $0) },
                             onTap: { onInspectMetric(showFreq ? "cpu.freq.p" : "cpu.usage.p") }
                         )
@@ -635,6 +641,7 @@ private struct DashboardMainColumns: View {
                             values: vals,
                             points: recent[showFreq ? "cpu.freq.e" : "cpu.usage.e"] ?? [],
                             accent: DashboardPalette.effMint(scheme),
+                            windowSeconds: Double(curveWindow),
                             onHoverChange: { hoverState.set(.effCores, hovering: $0) },
                             onTap: { onInspectMetric(showFreq ? "cpu.freq.e" : "cpu.usage.e") }
                         )
@@ -650,6 +657,7 @@ private struct DashboardMainColumns: View {
                         values: vals,
                         points: recent[showFreq ? "cpu.freq" : "cpu.usage"] ?? [],
                         accent: DashboardPalette.perfBlue(scheme),
+                        windowSeconds: Double(curveWindow),
                         onHoverChange: { hoverState.set(.cpu, hovering: $0) },
                         onTap: { onInspectMetric(showFreq ? "cpu.freq" : "cpu.usage") }
                     )
@@ -667,6 +675,7 @@ private struct DashboardMainColumns: View {
                     values: vals,
                     points: recent[showFreq ? "gpu.freq" : "gpu.usage"] ?? [],
                     accent: DashboardPalette.gpuLavender(scheme),
+                    windowSeconds: Double(curveWindow),
                     onHoverChange: { hoverState.set(.gpu, hovering: $0) },
                     onTap: { onInspectMetric(showFreq ? "gpu.freq" : "gpu.usage") }
                 )
@@ -714,6 +723,7 @@ private struct DashboardMainColumns: View {
                         valueColor: .primary,
                         stroke: DashboardPalette.systemLine(scheme),
                         minCeiling: 15,
+                        windowSeconds: Double(curveWindow),
                         onHoverChange: { hoverState.set(.systemPower, hovering: $0) },
                         onTap: { onInspectMetric("battery.systemLoad") }
                     )
@@ -727,6 +737,7 @@ private struct DashboardMainColumns: View {
                     valueColor: DashboardPalette.perfBlue(scheme),
                     stroke: DashboardPalette.perfBlue(scheme),
                     minCeiling: 10,
+                    windowSeconds: Double(curveWindow),
                     onHoverChange: { hoverState.set(.computePower, hovering: $0) },
                     onTap: { onInspectMetric("power.total") }
                 )
@@ -740,6 +751,7 @@ private struct DashboardMainColumns: View {
                         points: recent["cpu.power"] ?? [],
                         tint: DashboardPalette.perfBlue(scheme),
                         minCeiling: 10,
+                        windowSeconds: Double(curveWindow),
                         onHoverChange: { hoverState.set(.cpuPower, hovering: $0) },
                         onTap: { onInspectMetric("cpu.power") }
                     )
@@ -749,6 +761,7 @@ private struct DashboardMainColumns: View {
                         points: recent["gpu.power"] ?? [],
                         tint: DashboardPalette.gpuLavender(scheme),
                         minCeiling: 2,
+                        windowSeconds: Double(curveWindow),
                         onHoverChange: { hoverState.set(.gpuPower, hovering: $0) },
                         onTap: { onInspectMetric("gpu.power") }
                     )
@@ -758,6 +771,7 @@ private struct DashboardMainColumns: View {
                         points: recent["ane.power"] ?? [],
                         tint: DashboardPalette.effMint(scheme),
                         minCeiling: 1,
+                        windowSeconds: Double(curveWindow),
                         onHoverChange: { hoverState.set(.anePower, hovering: $0) },
                         onTap: { onInspectMetric("ane.power") }
                     )

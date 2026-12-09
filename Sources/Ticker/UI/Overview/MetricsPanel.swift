@@ -120,7 +120,6 @@ struct MetricsPanel: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .containerRelativeFrame(.horizontal, alignment: .topLeading)
             .background(OverviewScrollKeeper(model: model))
             .trackScrollActivity(scrollTracker)
         }

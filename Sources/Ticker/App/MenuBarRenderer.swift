@@ -243,6 +243,8 @@ final class MenuBarRenderer {
             if MetricFormat.isNetworkRate(key) { example = "88.8" }
             else if key.hasPrefix("disk.") || key.hasPrefix("mem.") && !["mem.pct", "mem.pressure"].contains(key) || key.hasPrefix("swap.") { example = "888.8" }
             else if key == "mem.pressure" { example = "warning" }
+            else if key == "battery.state" { example = L("使用电池") }
+            else if key == "battery.time" { example = L10n.duration(8 * 3600 + 58 * 60) }
             else if key.hasPrefix("temp.") { example = itemStacked ? "888" : "888.8" }
             else if unit == "W" { example = "88.88" }
             else if unit == "GHz" { example = "8.88" }

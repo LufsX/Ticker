@@ -41,7 +41,7 @@ struct AxisScale {
         }
 
         // Percentage metrics (0% .. 100%)
-        if key == "cpu.usage" || key == "cpu.user" || key == "cpu.system" || key == "gpu.usage" || key == "mem.pct" || key == "battery.pct" || key == "battery.health" || key.hasPrefix("cpu.core.") {
+        if key == "cpu.usage" || key.hasPrefix("cpu.usage.") || key == "cpu.user" || key == "cpu.system" || key == "gpu.usage" || key == "mem.pct" || key == "battery.pct" || key == "battery.health" || key.hasPrefix("cpu.core.") {
             if key == "battery.health" {
                 return banded(low: low, high: high, unitScale: 1, unit: "%", minSpan: 4, hardMin: 0, hardMax: 105)
             }

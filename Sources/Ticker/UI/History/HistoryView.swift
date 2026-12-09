@@ -617,13 +617,21 @@ private struct HistoryMetricSidebar: View, Equatable {
                     })
                     .padding(.horizontal, 10)
                     .padding(.vertical, 12)
-                    .containerRelativeFrame(.horizontal, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                     .trackScrollActivity(hoverTracker)
                 })
                 .onAppear {
-                    if selectedMetric.hasPrefix("cpu.core.") { showCores = true }
+                    let expandingCores = selectedMetric.hasPrefix("cpu.core.") && !showCores
+                    if expandingCores { showCores = true }
                     if scrollOnAppear {
-                        proxy.scrollTo(selectedMetric, anchor: .center)
+                        let target = selectedMetric
+                        if expandingCores {
+                            DispatchQueue.main.async {
+                                proxy.scrollTo(target, anchor: .center)
+                            }
+                        } else {
+                            proxy.scrollTo(target, anchor: .center)
+                        }
                     }
                 }
                 .onChange(of: selectedMetric) { _, next in

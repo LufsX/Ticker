@@ -17,9 +17,21 @@ enum AlertNotifications {
             }
             completionHandler(options)
         }
+
+        func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                    withCompletionHandler completionHandler: @escaping () -> Void) {
+            let metric = response.notification.request.content.userInfo["metric"] as? String
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    AlertNotifications.onActivate?(metric)
+                }
+            }
+            completionHandler()
+        }
     }
 
     private static let presentationDelegate = PresentationDelegate()
+    @MainActor static var onActivate: ((String?) -> Void)?
     @MainActor private static var pending: [AlertEvent] = []
     @MainActor private static var checkingPermission = false
     @MainActor private static var runnerConfig: Config.Menu.Runner?
@@ -220,6 +232,9 @@ enum AlertNotifications {
         if !event.subtitle.isEmpty { content.subtitle = event.subtitle }
         content.body = event.body
         if event.sound { content.sound = .default }
+        if let metric = event.metric, !metric.isEmpty {
+            content.userInfo = ["metric": metric]
+        }
         var tempURL: URL?
         if event.attachIcon, let built = makeAttachment(for: event, runner: runner) {
             content.attachments = [built.attachment]

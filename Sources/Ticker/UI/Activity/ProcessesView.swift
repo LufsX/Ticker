@@ -57,11 +57,13 @@ struct ProcessesSubView: View {
 
             HStack(spacing: 0) {
                 WindowProcessTable(model: model, reduced: reduced)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
                 Divider().opacity(0.38)
                 WindowProcessInspector(model: model, reduced: reduced)
                     .frame(width: 316)
                     .frame(maxHeight: .infinity)
+                    .clipped()
                     .overlay(alignment: .bottom) {
                         ProcessActionBannersView(
                             state: $model.processAction,
@@ -71,7 +73,7 @@ struct ProcessesSubView: View {
                         )
                     }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
 
             userScopeFooter(
                 text: footerScopeText,
@@ -218,7 +220,7 @@ private struct WindowProcessTable: View {
                         })
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .containerRelativeFrame(.horizontal, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                         .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
                         .trackScrollActivity(hoverTracker)
                     })
@@ -302,7 +304,7 @@ private struct ProcessList: View {
                     .padding(.horizontal, 10)
                     .padding(.top, 2)
                     .padding(.bottom, 6)
-                    .containerRelativeFrame(.horizontal, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                     .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
                     .animation(PanelMotion.snappy(reduced: reduced), value: model.selection)
                     .trackScrollActivity(scrollTracker)
@@ -758,7 +760,7 @@ private struct WindowProcessInspector: View {
                     }
                 })
                 .padding(14)
-                .containerRelativeFrame(.horizontal, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
                 .stabilizeVerticalScroll()
             }
 

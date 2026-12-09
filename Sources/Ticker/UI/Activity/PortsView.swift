@@ -148,10 +148,24 @@ final class PortsModel {
         processRSS = details.rss
     }
 
-    func openInBrowser(_ port: Int) {
-        guard port > 0 else { return }
-        let scheme = (port == 443 || port == 8443) ? "https" : "http"
-        if let url = URL(string: "\(scheme)://localhost:\(port)") {
+    private static let nonWebPorts: Set<Int> = [22, 25, 53, 389, 636, 1433, 1521, 2379, 2380, 3306, 4222, 5432, 5672, 6379, 6380, 9092, 11211, 27017]
+
+    static func browserURL(for row: PortRow) -> URL? {
+        guard row.state == "LISTEN", row.transport.hasPrefix("TCP"), row.localPort > 0,
+              !nonWebPorts.contains(row.localPort) else { return nil }
+        let scheme = (row.localPort == 443 || row.localPort == 8443) ? "https" : "http"
+        let host: String
+        switch row.localAddress {
+        case "", "*", "0.0.0.0", "::", "127.0.0.1", "::1":
+            host = "localhost"
+        default:
+            host = row.localAddress.contains(":") ? "[\(row.localAddress)]" : row.localAddress
+        }
+        return URL(string: "\(scheme)://\(host):\(row.localPort)")
+    }
+
+    func openInBrowser(_ row: PortRow) {
+        if let url = Self.browserURL(for: row) {
             NSWorkspace.shared.open(url)
         }
     }

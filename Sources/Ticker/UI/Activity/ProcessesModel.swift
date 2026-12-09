@@ -123,6 +123,7 @@ final class ProcessesModel {
         }
     }
     private(set) var items: [ProcessDisplayItem] = []
+    private(set) var topCPUItems: [ProcessDisplayItem] = []
     private(set) var visibleProcessCount = 0
     private(set) var orderRevision = 0
     private(set) var iconRevision = 0
@@ -210,8 +211,10 @@ final class ProcessesModel {
                 let live = Set(rows.lazy.map(\.id))
                 pathCache = pathCache.filter { live.contains($0.key) }
             }
+            updateTopCPUItems(from: rows)
         } else {
             if totalProcessCount != nil { totalProcessCount = nil }
+            if !topCPUItems.isEmpty { topCPUItems = [] }
             pathCache.removeAll()
         }
         let now = ProcessInfo.processInfo.systemUptime
@@ -291,6 +294,65 @@ final class ProcessesModel {
                     }
                 }
             }
+        }
+    }
+
+    private func updateTopCPUItems(from rows: [ProcessRow]) {
+        guard !rows.isEmpty else {
+            if !topCPUItems.isEmpty { topCPUItems = [] }
+            return
+        }
+        var best: [ProcessRow] = []
+        best.reserveCapacity(3)
+        for row in rows {
+            if best.count < 3 {
+                best.append(row)
+                var j = best.count - 1
+                while j > 0 && (best[j].cpuPercent > best[j - 1].cpuPercent
+                    || (best[j].cpuPercent == best[j - 1].cpuPercent && best[j].memoryBytes > best[j - 1].memoryBytes)) {
+                    best.swapAt(j, j - 1)
+                    j -= 1
+                }
+            } else if row.cpuPercent > best[2].cpuPercent
+                || (row.cpuPercent == best[2].cpuPercent && row.memoryBytes > best[2].memoryBytes) {
+                best[2] = row
+                var j = 2
+                while j > 0 && (best[j].cpuPercent > best[j - 1].cpuPercent
+                    || (best[j].cpuPercent == best[j - 1].cpuPercent && best[j].memoryBytes > best[j - 1].memoryBytes)) {
+                    best.swapAt(j, j - 1)
+                    j -= 1
+                }
+            }
+        }
+        let next = best.map {
+            ProcessDisplayItem(id: .process($0.id), primary: $0, memberCount: 1,
+                               cpuPercent: $0.cpuPercent, memoryBytes: $0.memoryBytes, threads: $0.threads)
+        }
+        if !Self.visuallyEqual(topCPUItems, next, selected: nil) {
+            topCPUItems = next
+        }
+    }
+
+    func focusProcess(_ row: ProcessRow) {
+        if !query.isEmpty { query = "" }
+        sort = .cpu
+        let targetID: ProcessDisplayItem.ID = groupByName ? .name(row.name.lowercased()) : .process(row.id)
+        if let matched = items.first(where: { $0.id == targetID }) {
+            copiedField = nil
+            selection = matched.id
+            if matched.isGroup {
+                retainedGroupID = matched.id
+                directory = ""
+                commandLine = ""
+                selectedPath = ""
+            } else {
+                loadDetails(for: matched.primary)
+            }
+        } else {
+            copiedField = nil
+            selection = targetID
+            if !groupByName { loadDetails(for: row) }
+            rebuild(userInitiated: true)
         }
     }
 
