@@ -61,7 +61,7 @@ final class PortsModel {
     var commandLine = ""
     var processRSS: UInt64 = 0
     var copiedField: String?
-    var processAction = ProcessActionState()
+    var processAction = ActivityActionState()
     var isPaused = false { didSet { if isPaused != oldValue { onPausedChange?(isPaused) } } }
 
     @ObservationIgnored private var snapshot: [PortRow]?
@@ -70,8 +70,11 @@ final class PortsModel {
     @ObservationIgnored private(set) var isScrolling = false
     @ObservationIgnored private var searchTerms: [SearchTerm] = []
     @ObservationIgnored private var excluded = Set<Int>()
+    @ObservationIgnored private var sortIndicesScratch: [Int] = []
     @ObservationIgnored private var configured = false
     @ObservationIgnored private(set) var defaults = Config.Ports()
+    @ObservationIgnored private var pendingFocusRow: PortRow?
+    @ObservationIgnored private var copyResetTask: Task<Void, Never>?
     private let username = ProcessIconCache.currentUserName.lowercased()
     private let uid = getuid()
     private let iconCache = ProcessIconCache.shared
@@ -99,7 +102,7 @@ final class PortsModel {
             return false
         }
         let lowerName = row.name.lowercased()
-        let scope = bindScope(for: row.localAddress)
+        let scope = PortScanner.bindScope(for: row.localAddress)
         let isIntentionalPort = row.localPort > 0
             && (row.localPort < ephemeralPortStart || scope == "*" || row.localPort == 50051)
         if tickerInDelimitedSet(lowerName, devProcList)
@@ -126,12 +129,8 @@ final class PortsModel {
         return false
     }
 
-    static func bindScope(for address: String) -> String {
-        switch address {
-        case "127.0.0.1", "::1": return "localhost"
-        case "", "*", "0.0.0.0", "::": return "*"
-        default: return address
-        }
+    static func isListener(_ row: PortRow) -> Bool {
+        row.state == "LISTEN" || row.state == "BOUND"
     }
 
     func icon(for row: PortRow) -> ProcessIcon {
@@ -139,9 +138,45 @@ final class PortsModel {
     }
 
     func select(_ row: PortRow) {
-        copiedField = nil
+        clearCopiedFeedback()
         if selection == row.id { selection = nil; return }
         selection = row.id
+        loadDetails(for: row)
+    }
+
+    func highlight(_ row: PortRow) {
+        guard selection != row.id else { return }
+        clearCopiedFeedback()
+        selection = row.id
+        loadDetails(for: row)
+    }
+
+    func focusPort(_ row: PortRow) {
+        var next = filters
+        next.query = ""
+        next.devOnly = false
+        let isListener = Self.isListener(row)
+        let isConnected = row.state == "ESTABLISHED" || row.state == "CONNECTED"
+        if isListener { next.listening = true }
+        if isConnected { next.established = true }
+        if next.transport != .all { next.transport = .all }
+        if next != filters { filters = next }
+
+        clearCopiedFeedback()
+        if let matched = visibleRows.first(where: { $0.id == row.id })
+            ?? visibleRows.first(where: { $0.pid == row.pid && $0.localPort == row.localPort && $0.transport == row.transport }) {
+            pendingFocusRow = nil
+            selection = matched.id
+            loadDetails(for: matched)
+        } else {
+            pendingFocusRow = row
+            selection = row.id
+            loadDetails(for: row)
+            if snapshot == nil { onRescan?() }
+        }
+    }
+
+    private func loadDetails(for row: PortRow) {
         let details = ProcessScanner.inspectDetails(pid: row.pid, start: row.start)
         directory = details.cwd
         commandLine = details.cmd
@@ -171,15 +206,22 @@ final class PortsModel {
     }
 
     func copy(_ text: String, field: String) {
-        let board = NSPasteboard.general
-        board.clearContents()
-        board.setString(text, forType: .string)
         copiedField = field
+        activityCopyToPasteboard(text, resetTask: &copyResetTask) { [weak self] in
+            guard let self else { return }
+            if self.copiedField == field { self.copiedField = nil }
+            self.copyResetTask = nil
+        }
+    }
+
+    func clearCopiedFeedback() {
+        copyResetTask?.cancel()
+        copyResetTask = nil
+        if copiedField != nil { copiedField = nil }
     }
 
     func revealInFinder(_ path: String) {
-        guard !path.isEmpty else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        activityRevealInFinder(path)
     }
 
     func setScrolling(_ scrolling: Bool) {
@@ -221,22 +263,22 @@ final class PortsModel {
     private enum SearchTerm {
         case port(ClosedRange<Int>?), user(UInt32?, currentUser: Bool), text(String, number: Int?)
 
+        @inline(never)
         init(_ term: Substring, username: String) {
-            if term.hasPrefix("port:") {
-                let spec = term.dropFirst(5)
-                if let dash = spec.firstIndex(of: "-"),
-                   let lo = Int(spec[..<dash]), let hi = Int(spec[spec.index(after: dash)...]), lo > 0, hi >= lo {
+            let s = String(term)
+            if s.hasPrefix("port:") {
+                let parts = s.dropFirst(5).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+                if parts.count == 2, let lo = Int(parts[0]), let hi = Int(parts[1]), lo > 0, hi >= lo {
                     self = .port(lo...hi)
-                } else if let p = Int(spec), p > 0 {
+                } else if parts.count == 1, let p = Int(parts[0]), p > 0 {
                     self = .port(p...p)
                 } else {
                     self = .port(nil)
                 }
-            } else if term.hasPrefix("user:") {
-                let user = term.dropFirst(5)
+            } else if s.hasPrefix("user:") {
+                let user = String(s.dropFirst(5))
                 self = .user(UInt32(user), currentUser: user == username)
             } else {
-                let s = String(term)
                 self = .text(s, number: Int(s))
             }
         }
@@ -265,6 +307,7 @@ final class PortsModel {
         let scope: String
     }
 
+    @inline(never)
     private func filter() {
         let filters = self.filters
         let terms = searchTerms
@@ -272,7 +315,7 @@ final class PortsModel {
         var matches: [PortRow] = []
         var listenerIndex: [DualStackKey: Int] = [:]
         for row in snapshot ?? [] {
-            let isListener = row.state == "LISTEN" || row.state == "BOUND"
+            let isListener = Self.isListener(row)
             let isConnected = row.state == "ESTABLISHED" || row.state == "CONNECTED"
             guard (filters.listening && isListener) || (filters.established && isConnected),
                   !excluded.contains(row.localPort) else { continue }
@@ -294,7 +337,7 @@ final class PortsModel {
                 matches.append(row)
                 continue
             }
-            let scope = Self.bindScope(for: row.localAddress)
+            let scope = PortScanner.bindScope(for: row.localAddress)
             guard scope == "localhost" || scope == "*" else {
                 matches.append(row)
                 continue
@@ -313,25 +356,33 @@ final class PortsModel {
         }
         if let sortColumn {
             let ascending = self.sortAscending
-            matches.sort { Self.orderedBefore($0, $1, column: sortColumn, ascending: ascending) }
+            activitySortIndices(&sortIndicesScratch, count: matches.count) { a, b in
+                Self.orderedBefore(matches[a], matches[b], column: sortColumn, ascending: ascending)
+            }
+            matches = sortIndicesScratch.map { matches[$0] }
+        }
+        if let pending = pendingFocusRow {
+            if let matched = matches.first(where: { $0.id == pending.id })
+                ?? matches.first(where: { $0.pid == pending.pid && $0.localPort == pending.localPort && $0.transport == pending.transport }) {
+                pendingFocusRow = nil
+                if selection != matched.id {
+                    clearCopiedFeedback()
+                    selection = matched.id
+                    loadDetails(for: matched)
+                }
+            } else if snapshot != nil {
+                pendingFocusRow = nil
+            }
         }
         if let selection, !matches.contains(where: { $0.id == selection }) { self.selection = nil }
         if visibleRows != matches { visibleRows = matches }
         if visibleCount != matches.count { visibleCount = matches.count }
         if !matches.isEmpty {
             iconCache.prefetchAppIcons(for: matches.prefix(32).map(\.path))
-        }
-        if matches.isEmpty {
-            let kind: EmptyStateKind
-            if snapshot == nil {
-                kind = .scanning
-            } else if snapshot?.isEmpty == true {
-                kind = .noPorts
-            } else if filters.devOnly && filters.query.isEmpty {
-                kind = .noDev
-            } else {
-                kind = .noMatch
-            }
+        } else {
+            let kind: EmptyStateKind = snapshot == nil ? .scanning
+                : (snapshot?.isEmpty == true ? .noPorts
+                    : (filters.devOnly && filters.query.isEmpty ? .noDev : .noMatch))
             if kind != emptyKind { emptyKind = kind }
         }
     }
@@ -341,9 +392,11 @@ final class PortsModel {
         isScrolling = false
         deferredRows = nil
         hasDeferredRows = false
-        processAction = ProcessActionState()
+        pendingFocusRow = nil
+        sortIndicesScratch.removeAll()
+        processAction = ActivityActionState()
         selection = nil
-        copiedField = nil
+        clearCopiedFeedback()
         directory = ""
         commandLine = ""
         processRSS = 0
@@ -392,8 +445,8 @@ final class PortsModel {
             if lhs.state != rhs.state {
                 return ascending ? (lhs.state < rhs.state) : (lhs.state > rhs.state)
             }
-            let lScope = bindScope(for: lhs.localAddress)
-            let rScope = bindScope(for: rhs.localAddress)
+            let lScope = PortScanner.bindScope(for: lhs.localAddress)
+            let rScope = PortScanner.bindScope(for: rhs.localAddress)
             if lScope != rScope {
                 return ascending ? (lScope < rScope) : (lScope > rScope)
             }
@@ -428,9 +481,10 @@ struct PortsView: View {
     @State private var hoveredSubPage: ActivitySubPage?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let slide = PanelMotion.slide(direction: subPage == .processes ? 1 : -1, distance: 14, reduced: reduced)
-        VStack(alignment: .leading, spacing: 8) {
+        return AnyView(VStack(alignment: .leading, spacing: 8) {
             subPageSwitcher
                 .padding(.horizontal, 10)
             ZStack(alignment: .topLeading) {
@@ -450,7 +504,37 @@ struct PortsView: View {
             .clipped()
             .animation(PanelMotion.stage(reduced: reduced), value: subPage)
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 10))
+    }
+
+    @inline(never)
+    private func subPageButton(_ item: ActivitySubPage) -> AnyView {
+        let active = subPage == item
+        let isHovered = hoveredSubPage == item && !active
+        return AnyView(Button {
+            onSelectSubPage(item)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: item == .ports ? "network" : "cpu")
+                    .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+                Text(item.title)
+                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? Color.primary : (isHovered ? Color.primary.opacity(0.85) : Color.secondary))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .fill(isHovered ? Color.primary.opacity(0.045) : Color.clear)
+            )
+            .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { over in
+            hoveredSubPage = over ? item : (hoveredSubPage == item ? nil : hoveredSubPage)
+        })
     }
 
     @inline(never)
@@ -470,32 +554,7 @@ struct PortsView: View {
 
             HStack(spacing: spacing) {
                 ForEach(items) { item in
-                    let active = subPage == item
-                    let isHovered = hoveredSubPage == item && !active
-                    Button {
-                        onSelectSubPage(item)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: item == .ports ? "network" : "cpu")
-                                .font(.system(size: 10.5, weight: active ? .semibold : .regular))
-                                .foregroundStyle(active ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
-                            Text(item.title)
-                                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                                .foregroundStyle(active ? Color.primary : (isHovered ? Color.primary.opacity(0.85) : Color.secondary))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                .fill(isHovered ? Color.primary.opacity(0.045) : Color.clear)
-                        )
-                        .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { over in
-                        hoveredSubPage = over ? item : (hoveredSubPage == item ? nil : hoveredSubPage)
-                    }
+                    subPageButton(item)
                 }
             }
         }

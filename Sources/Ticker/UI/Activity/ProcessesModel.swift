@@ -17,17 +17,45 @@ enum ProcessSort: String, CaseIterable, Identifiable {
     }
 }
 
-enum ProcessSortColumn: Equatable {
+enum ProcessSortColumn: String, Equatable, Identifiable {
     case name
     case pid
     case cpu
     case memory
+    case diskIO
+    case wakeups
+
+    var id: Self { self }
 
     init(_ sort: ProcessSort) {
         switch sort {
         case .cpu: self = .cpu
         case .memory: self = .memory
         case .name: self = .name
+        }
+    }
+
+    static let pickerCases: [ProcessSortColumn] = [.cpu, .memory, .diskIO, .wakeups, .name]
+
+    var title: String {
+        switch self {
+        case .cpu: return "CPU"
+        case .memory: return L("内存")
+        case .diskIO: return L("磁盘 I/O")
+        case .wakeups: return L("唤醒/秒")
+        case .name: return L("名称")
+        case .pid: return "PID"
+        }
+    }
+
+    var compactTitle: String {
+        switch self {
+        case .cpu: return "CPU"
+        case .memory: return L("内存")
+        case .diskIO: return "I/O"
+        case .wakeups: return L("唤醒/秒")
+        case .name: return L("名称")
+        case .pid: return "PID"
         }
     }
 }
@@ -42,9 +70,103 @@ struct ProcessDisplayItem: Identifiable, Equatable {
     let cpuPercent: Double
     let memoryBytes: UInt64
     let threads: Int
+    let diskReadPerSec: Double
+    let diskWritePerSec: Double
+    let wakeupsPerSec: Double
 
+    static func single(_ row: ProcessRow, id: ID? = nil) -> Self {
+        Self(
+            id: id ?? .process(row.id),
+            primary: row,
+            memberCount: 1,
+            previewMembers: [],
+            cpuPercent: row.cpuPercent,
+            memoryBytes: row.memoryBytes,
+            threads: row.threads,
+            diskReadPerSec: row.diskReadPerSec,
+            diskWritePerSec: row.diskWritePerSec,
+            wakeupsPerSec: row.wakeupsPerSec
+        )
+    }
+
+    var diskIOPerSec: Double { diskReadPerSec + diskWritePerSec }
     var name: String { primary.name }
     var isGroup: Bool { memberCount > 1 }
+
+    @inline(never)
+    static func visuallyMatches(_ a: ProcessDisplayItem, _ b: ProcessDisplayItem, includeDetail: Bool) -> Bool {
+        let aBand = a.cpuPercent >= 100 ? 2 : (a.cpuPercent >= 50 ? 1 : 0)
+        let bBand = b.cpuPercent >= 100 ? 2 : (b.cpuPercent >= 50 ? 1 : 0)
+        guard a.id == b.id, a.primary.id == b.primary.id, a.name == b.name,
+              a.memberCount == b.memberCount, a.threads == b.threads,
+              aBand == bBand,
+              processCPUTenths(a.cpuPercent) == processCPUTenths(b.cpuPercent),
+              memoryDisplayKey(a.memoryBytes) == memoryDisplayKey(b.memoryBytes),
+              diskRateDisplayKey(a.diskIOPerSec) == diskRateDisplayKey(b.diskIOPerSec),
+              wakeupsDisplayKey(a.wakeupsPerSec) == wakeupsDisplayKey(b.wakeupsPerSec) else {
+            return false
+        }
+        guard includeDetail else { return true }
+        guard diskRateDisplayKey(a.diskReadPerSec) == diskRateDisplayKey(b.diskReadPerSec),
+              diskRateDisplayKey(a.diskWritePerSec) == diskRateDisplayKey(b.diskWritePerSec) else {
+            return false
+        }
+        if a.isGroup {
+            let am = a.previewMembers, bm = b.previewMembers
+            guard am.count == bm.count else { return false }
+            for j in 0..<am.count {
+                let ma = am[j], mb = bm[j]
+                if ma.id != mb.id
+                    || processCPUTenths(ma.cpuPercent) != processCPUTenths(mb.cpuPercent)
+                    || memoryDisplayKey(ma.memoryBytes) != memoryDisplayKey(mb.memoryBytes) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+}
+
+@inline(never)
+func diskRateDisplayKey(_ bytesPerSec: Double) -> Int {
+    guard bytesPerSec.isFinite, bytesPerSec >= 1 else { return 0 }
+    var value = bytesPerSec
+    var unit = 0
+    while value >= (unit == 0 ? 1000 : 999.95), unit < 4 {
+        value /= 1000
+        unit += 1
+    }
+    let scaled = unit > 0 ? Int((value * 10).rounded()) : Int(value.rounded())
+    return ((unit + 1) << 16) | scaled
+}
+
+@inline(never)
+func wakeupsDisplayKey(_ wakeupsPerSec: Double) -> Int {
+    guard wakeupsPerSec.isFinite, wakeupsPerSec >= 0.5 else { return 0 }
+    if wakeupsPerSec < 999.5 {
+        return Int(wakeupsPerSec.rounded())
+    }
+    return 1_000_000 + Int((wakeupsPerSec / 100).rounded())
+}
+
+@inline(never)
+func formatProcessDiskRate(_ bytesPerSec: Double) -> String {
+    guard bytesPerSec.isFinite, bytesPerSec >= 1 else { return "—" }
+    return MetricFormat.display("disk.io", bytesPerSec)
+}
+
+@inline(never)
+func formatProcessWakeups(_ wakeupsPerSec: Double) -> String {
+    guard wakeupsPerSec.isFinite, wakeupsPerSec >= 0.5 else { return "—" }
+    if wakeupsPerSec < 999.5 {
+        return "\(Int(wakeupsPerSec.rounded()))/s"
+    }
+    let k = wakeupsPerSec / 1000
+    if k >= 99.95 {
+        return "\(Int(k.rounded()))k/s"
+    }
+    let tenths = Int((k * 10).rounded())
+    return "\(tenths / 10).\(tenths % 10)k/s"
 }
 
 func processCPUTenths(_ percent: Double) -> Int {
@@ -53,6 +175,7 @@ func processCPUTenths(_ percent: Double) -> Int {
 
 /// Matches `MetricFormat.display("mem.used", ...)` precision without allocating strings,
 /// so tiny page-level fluctuations that render identically skip SwiftUI and AppKit redraws.
+@inline(never)
 func memoryDisplayKey(_ bytes: UInt64) -> Int {
     var value = Double(bytes)
     var unit = 0
@@ -96,23 +219,31 @@ final class ProcessesModel {
         }
     }
     private struct SortOrder: Equatable {
-        let metric: ProcessSort
+        var column: ProcessSortColumn
         var ascending: Bool
-        var byPID = false
     }
 
-    private var sortOrder = SortOrder(metric: .cpu, ascending: false)
+    private var sortOrder = SortOrder(column: .cpu, ascending: false)
+    @ObservationIgnored private var lastBaseSort: ProcessSort = .cpu
     var sort: ProcessSort {
-        get { sortOrder.metric }
+        get {
+            switch sortOrder.column {
+            case .cpu: return .cpu
+            case .memory: return .memory
+            case .name: return .name
+            case .pid, .diskIO, .wakeups: return lastBaseSort
+            }
+        }
         set {
-            let order = SortOrder(metric: newValue, ascending: newValue == .name)
+            lastBaseSort = newValue
+            let order = SortOrder(column: ProcessSortColumn(newValue), ascending: newValue == .name)
             guard sortOrder != order else { return }
             sortOrder = order
             rebuild(userInitiated: true)
         }
     }
     var sortAscending: Bool { sortOrder.ascending }
-    var activeSortColumn: ProcessSortColumn { sortOrder.byPID ? .pid : ProcessSortColumn(sortOrder.metric) }
+    var activeSortColumn: ProcessSortColumn { sortOrder.column }
     var groupByName = false {
         didSet {
             guard groupByName != oldValue else { return }
@@ -128,12 +259,17 @@ final class ProcessesModel {
     private(set) var orderRevision = 0
     private(set) var iconRevision = 0
     private(set) var totalProcessCount: Int?
-    var selection: ProcessDisplayItem.ID?
+    var selection: ProcessDisplayItem.ID? {
+        didSet {
+            if selection != oldValue { clearAssociatedPorts() }
+        }
+    }
+    private(set) var associatedPorts: [PortRow] = []
     var directory = ""
     var commandLine = ""
     var selectedPath = ""
     var copiedField: String?
-    var processAction = ProcessActionState()
+    var processAction = ActivityActionState()
     var isPaused = false { didSet { if isPaused != oldValue { onPausedChange?(isPaused) } } }
     private(set) var displayLimit = 40
     @ObservationIgnored private(set) var isScrolling = false
@@ -156,14 +292,23 @@ final class ProcessesModel {
     @ObservationIgnored private var groupBuckets: [GroupBucket] = []
     @ObservationIgnored private var previousGroupMember: [Int] = []
     @ObservationIgnored private var rankedScratch: [ProcessRow] = []
+    @ObservationIgnored private var indexScratch: [Int] = []
     @ObservationIgnored private var lastSampleAt: Double = 0
     @ObservationIgnored private var lastReorderAt: Double = 0
     @ObservationIgnored private var retainedGroupID: ProcessDisplayItem.ID?
     @ObservationIgnored private var configured = false
     @ObservationIgnored private var defaults = Config.Ports()
+    @ObservationIgnored private var pendingFocusTarget: ProcessRow.ID?
+    @ObservationIgnored private var pendingFocusPID: Int32?
+    @ObservationIgnored private var copyResetTask: Task<Void, Never>?
     private let iconCache = ProcessIconCache.shared
     @ObservationIgnored var onRescan: (() -> Void)?
     @ObservationIgnored var onPausedChange: ((Bool) -> Void)?
+    @ObservationIgnored var onInspectPort: ((PortRow) -> Void)?
+    @ObservationIgnored private var associatedPortsWork: DispatchWorkItem?
+    @ObservationIgnored private var associatedPortsRevision = 0
+    @ObservationIgnored private var cachedChildCount: (pid: Int32, count: Int)?
+    @ObservationIgnored private var pathGeneration = 0
 
     func configure(_ config: Config.Ports) {
         let nextSort = ProcessSort(rawValue: config.processSort) ?? .cpu
@@ -205,6 +350,7 @@ final class ProcessesModel {
         }
         guard rows != snapshot else { return }
         snapshot = rows
+        cachedChildCount = nil
         if let rows {
             if totalProcessCount != rows.count { totalProcessCount = rows.count }
             if pathCache.count > rows.count + 32 {
@@ -212,6 +358,19 @@ final class ProcessesModel {
                 pathCache = pathCache.filter { live.contains($0.key) }
             }
             updateTopCPUItems(from: rows)
+            if pendingFocusTarget != nil || pendingFocusPID != nil {
+                let matched = pendingFocusTarget.flatMap { id in rows.first { $0.id == id } }
+                    ?? pendingFocusPID.flatMap { pid in rows.first { $0.pid == pid } }
+                pendingFocusTarget = nil
+                pendingFocusPID = nil
+                if let matched {
+                    applySelection(
+                        id: groupByName ? .name(matched.name) : .process(matched.id),
+                        row: matched,
+                        isGroup: groupByName
+                    )
+                }
+            }
         } else {
             if totalProcessCount != nil { totalProcessCount = nil }
             if !topCPUItems.isEmpty { topCPUItems = [] }
@@ -253,6 +412,8 @@ final class ProcessesModel {
     private func flushPathBatch() {
         pathBatchScheduled = false
         guard !pendingPathQueue.isEmpty else { return }
+        let generation = pathGeneration
+        let cacheGeneration = iconCache.generation
         let batch = pendingPathQueue
         pendingPathQueue.removeAll(keepingCapacity: true)
         ProcessIconCache.loaderQueue.async { [weak self] in
@@ -275,12 +436,16 @@ final class ProcessesModel {
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { return }
+                    guard let self, self.pathGeneration == generation else { return }
                     var anyNewAppIcon = false
+                    var anyNewPath = false
                     for entry in resolved {
                         self.inFlightPaths.remove(entry.id)
+                        if self.pathCache[entry.id] == nil && !entry.path.isEmpty {
+                            anyNewPath = true
+                        }
                         self.pathCache[entry.id] = entry.path
-                        if let appBundle = entry.appBundle, let cg = entry.cgIcon {
+                        if let appBundle = entry.appBundle, let cg = entry.cgIcon, self.iconCache.generation == cacheGeneration {
                             self.iconCache.storeRasterizedAppIcon(cg, for: appBundle)
                             anyNewAppIcon = true
                         }
@@ -291,6 +456,9 @@ final class ProcessesModel {
                         } else {
                             self.iconRevision &+= 1
                         }
+                    }
+                    if anyNewPath && !self.query.isEmpty && !self.isScrolling {
+                        self.rebuild(userInitiated: false)
                     }
                 }
             }
@@ -304,74 +472,118 @@ final class ProcessesModel {
         }
         var best: [ProcessRow] = []
         best.reserveCapacity(3)
+        let higher: (ProcessRow, ProcessRow) -> Bool = {
+            $0.cpuPercent > $1.cpuPercent || ($0.cpuPercent == $1.cpuPercent && $0.memoryBytes > $1.memoryBytes)
+        }
         for row in rows {
             if best.count < 3 {
                 best.append(row)
-                var j = best.count - 1
-                while j > 0 && (best[j].cpuPercent > best[j - 1].cpuPercent
-                    || (best[j].cpuPercent == best[j - 1].cpuPercent && best[j].memoryBytes > best[j - 1].memoryBytes)) {
-                    best.swapAt(j, j - 1)
-                    j -= 1
-                }
-            } else if row.cpuPercent > best[2].cpuPercent
-                || (row.cpuPercent == best[2].cpuPercent && row.memoryBytes > best[2].memoryBytes) {
+            } else if higher(row, best[2]) {
                 best[2] = row
-                var j = 2
-                while j > 0 && (best[j].cpuPercent > best[j - 1].cpuPercent
-                    || (best[j].cpuPercent == best[j - 1].cpuPercent && best[j].memoryBytes > best[j - 1].memoryBytes)) {
-                    best.swapAt(j, j - 1)
-                    j -= 1
-                }
+            } else {
+                continue
+            }
+            var j = best.count - 1
+            while j > 0 && higher(best[j], best[j - 1]) {
+                best.swapAt(j, j - 1)
+                j -= 1
             }
         }
-        let next = best.map {
-            ProcessDisplayItem(id: .process($0.id), primary: $0, memberCount: 1,
-                               cpuPercent: $0.cpuPercent, memoryBytes: $0.memoryBytes, threads: $0.threads)
-        }
+        let next = best.map { ProcessDisplayItem.single($0) }
         if !Self.visuallyEqual(topCPUItems, next, selected: nil) {
             topCPUItems = next
         }
     }
 
-    func focusProcess(_ row: ProcessRow) {
-        if !query.isEmpty { query = "" }
-        sort = .cpu
-        let targetID: ProcessDisplayItem.ID = groupByName ? .name(row.name.lowercased()) : .process(row.id)
-        if let matched = items.first(where: { $0.id == targetID }) {
-            copiedField = nil
-            selection = matched.id
-            if matched.isGroup {
-                retainedGroupID = matched.id
-                directory = ""
-                commandLine = ""
-                selectedPath = ""
-            } else {
-                loadDetails(for: matched.primary)
-            }
-        } else {
-            copiedField = nil
-            selection = targetID
-            if !groupByName { loadDetails(for: row) }
-            rebuild(userInitiated: true)
-        }
+    func parentProcess(for row: ProcessRow) -> ProcessRow? {
+        guard row.ppid > 0, row.ppid != row.pid, let snapshot else { return nil }
+        return snapshot.first { $0.pid == row.ppid }
     }
 
-    func select(_ item: ProcessDisplayItem) {
-        copiedField = nil
-        if selection == item.id {
-            selection = nil
-            return
+    @inline(never)
+    func childCount(for pid: Int32) -> Int {
+        guard pid > 0, let snapshot else { return 0 }
+        if let cachedChildCount, cachedChildCount.pid == pid { return cachedChildCount.count }
+        var childrenByParent: [Int32: [Int32]] = [:]
+        for row in snapshot where row.pid > 0 && row.ppid > 0 && row.pid != row.ppid {
+            childrenByParent[row.ppid, default: []].append(row.pid)
         }
-        selection = item.id
-        guard !item.isGroup else {
-            retainedGroupID = item.id
+        var visited: Set<Int32> = [pid]
+        var queue: [Int32] = [pid]
+        var head = 0
+        while head < queue.count {
+            let current = queue[head]
+            head += 1
+            if let children = childrenByParent[current] {
+                for child in children where visited.insert(child).inserted {
+                    queue.append(child)
+                }
+            }
+        }
+        let count = visited.count - 1
+        cachedChildCount = (pid, count)
+        return count
+    }
+
+    private func applySelection(
+        id: ProcessDisplayItem.ID,
+        row: ProcessRow,
+        isGroup: Bool,
+        rebuildNow: Bool = false,
+        userInitiated: Bool = false
+    ) {
+        clearCopiedFeedback()
+        selection = id
+        if isGroup {
+            retainedGroupID = id
             directory = ""
             commandLine = ""
             selectedPath = ""
-            rebuild()
+        } else {
+            loadDetails(for: row)
+        }
+        if rebuildNow {
+            rebuild(userInitiated: userInitiated)
+        }
+    }
+
+    func focusProcess(_ row: ProcessRow) {
+        pendingFocusTarget = nil
+        pendingFocusPID = nil
+        if !query.isEmpty { query = "" }
+        let targetID: ProcessDisplayItem.ID = groupByName ? .name(row.name) : .process(row.id)
+        if let matched = items.first(where: { $0.id == targetID }) {
+            applySelection(id: matched.id, row: matched.primary, isGroup: matched.isGroup, rebuildNow: matched.isGroup, userInitiated: true)
+        } else {
+            applySelection(id: targetID, row: row, isGroup: groupByName, rebuildNow: true, userInitiated: true)
+        }
+    }
+
+    func focusProcess(pid: Int32, start: UInt64 = 0) {
+        if !query.isEmpty { query = "" }
+        if groupByName { groupByName = false }
+        if let row = snapshot?.first(where: { $0.pid == pid && (start == 0 || $0.start == start) })
+            ?? snapshot?.first(where: { $0.pid == pid }) {
+            focusProcess(row)
+        } else {
+            pendingFocusTarget = start > 0 ? ProcessRow.ID(pid: pid, start: start) : nil
+            pendingFocusPID = pid
+            onRescan?()
+        }
+    }
+
+    func highlight(_ item: ProcessDisplayItem) {
+        guard selection != item.id else { return }
+        applySelection(id: item.id, row: item.primary, isGroup: item.isGroup, rebuildNow: item.isGroup)
+    }
+
+    func select(_ item: ProcessDisplayItem) {
+        if selection == item.id {
+            clearCopiedFeedback()
+            selection = nil
             return
         }
-        loadDetails(for: item.primary)
+        applySelection(id: item.id, row: item.primary, isGroup: item.isGroup, rebuildNow: item.isGroup)
     }
 
     private func loadDetails(for row: ProcessRow) {
@@ -379,18 +591,48 @@ final class ProcessesModel {
         let details = ProcessScanner.inspectDetails(pid: row.pid, start: row.start)
         directory = details.cwd
         commandLine = details.cmd
+        loadAssociatedPorts(for: row.id)
+    }
+
+    private func clearAssociatedPorts() {
+        associatedPortsRevision &+= 1
+        associatedPortsWork?.cancel()
+        associatedPortsWork = nil
+        if !associatedPorts.isEmpty { associatedPorts = [] }
+    }
+
+    private func loadAssociatedPorts(for id: ProcessRow.ID) {
+        clearAssociatedPorts()
+        let revision = associatedPortsRevision
+        let work = DispatchWorkItem { [weak self] in
+            let ports = PortScanner.listeningPorts(for: id)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.associatedPortsRevision == revision else { return }
+                self.associatedPortsWork = nil
+                if self.associatedPorts != ports { self.associatedPorts = ports }
+            }
+        }
+        associatedPortsWork = work
+        DispatchQueue.global(qos: .utility).async(execute: work)
     }
 
     func copy(_ text: String, field: String) {
-        let board = NSPasteboard.general
-        board.clearContents()
-        board.setString(text, forType: .string)
         copiedField = field
+        activityCopyToPasteboard(text, resetTask: &copyResetTask) { [weak self] in
+            guard let self else { return }
+            if self.copiedField == field { self.copiedField = nil }
+            self.copyResetTask = nil
+        }
+    }
+
+    func clearCopiedFeedback() {
+        copyResetTask?.cancel()
+        copyResetTask = nil
+        if copiedField != nil { copiedField = nil }
     }
 
     func revealInFinder(_ path: String) {
-        guard !path.isEmpty else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        activityRevealInFinder(path)
     }
 
     func close() {
@@ -399,12 +641,16 @@ final class ProcessesModel {
         deferredRows = nil
         hasDeferredRows = false
         pendingIconRevisionBump = false
+        pathGeneration &+= 1
         inFlightPaths.removeAll()
         pendingPathQueue.removeAll()
         pathBatchScheduled = false
-        processAction = ProcessActionState()
+        processAction = ActivityActionState()
+        pendingFocusTarget = nil
+        pendingFocusPID = nil
         selection = nil
-        copiedField = nil
+        clearAssociatedPorts()
+        clearCopiedFeedback()
         directory = ""
         commandLine = ""
         selectedPath = ""
@@ -415,91 +661,290 @@ final class ProcessesModel {
         groupBuckets.removeAll()
         previousGroupMember.removeAll()
         rankedScratch.removeAll()
+        indexScratch.removeAll()
         update(nil)
     }
 
     func tick() {
         guard processAction.waitingFor != nil else { return }
         var next = processAction
-        let refresh = next.tick()
+        let refresh = next.tick(childCount: { self.childCount(for: $0) })
         if next != processAction { processAction = next }
         if refresh { onRescan?() }
     }
 
     func requestEnd(_ row: ProcessRow) {
-        if processAction.request(.init(pid: row.pid, start: row.start, name: row.name), config: defaults) { onRescan?() }
+        if processAction.request(.init(pid: row.pid, start: row.start, name: row.name), config: defaults) {
+            onRescan?()
+        }
+    }
+
+    func requestEndTree(_ row: ProcessRow) {
+        let count = childCount(for: row.pid)
+        if processAction.request(.init(pid: row.pid, start: row.start, name: row.name), config: defaults, treeChildCount: count) {
+            onRescan?()
+        }
+    }
+
+    func confirmAction() {
+        if processAction.confirm(treeRows: snapshot ?? []) {
+            onRescan?()
+        }
+    }
+
+    func requestForceAction() {
+        let remaining = processAction.waitingFor.map { childCount(for: $0.pid) } ?? 0
+        processAction.requestForce(remainingChildren: remaining)
+    }
+
+    func selectSortColumn(_ column: ProcessSortColumn) {
+        switch column {
+        case .cpu: lastBaseSort = .cpu
+        case .memory: lastBaseSort = .memory
+        case .name: lastBaseSort = .name
+        case .pid, .diskIO, .wakeups: break
+        }
+        let defaultAscending = (column == .name) || (column == .pid && !groupByName)
+        let order = SortOrder(column: column, ascending: defaultAscending)
+        guard sortOrder != order else { return }
+        sortOrder = order
+        rebuild(userInitiated: true)
     }
 
     func toggleColumnSort(_ column: ProcessSortColumn) {
         if activeSortColumn == column {
             sortOrder.ascending.toggle()
+            rebuild(userInitiated: true)
         } else {
-            switch column {
-            case .name: sortOrder = SortOrder(metric: .name, ascending: true)
-            case .pid: sortOrder = SortOrder(metric: sort, ascending: !groupByName, byPID: true)
-            case .cpu: sortOrder = SortOrder(metric: .cpu, ascending: false)
-            case .memory: sortOrder = SortOrder(metric: .memory, ascending: false)
-            }
+            selectSortColumn(column)
         }
-        rebuild(userInitiated: true)
+    }
+
+    private struct SortMetrics {
+        let name: String
+        let cpu: Double
+        let memory: UInt64
+        let pid: Int32
+        let threads: Int
+        let diskIO: Double
+        let wakeups: Double
+
+        init(_ row: ProcessRow) {
+            name = row.name
+            cpu = row.cpuPercent
+            memory = row.memoryBytes
+            pid = row.pid
+            threads = row.threads
+            diskIO = row.diskReadPerSec + row.diskWritePerSec
+            wakeups = row.wakeupsPerSec
+        }
+
+        init(_ item: ProcessDisplayItem) {
+            name = item.name
+            cpu = item.cpuPercent
+            memory = item.memoryBytes
+            pid = item.primary.pid
+            threads = item.threads
+            diskIO = item.diskIOPerSec
+            wakeups = item.wakeupsPerSec
+        }
     }
 
     @inline(never)
     private static func orderedBefore(
+        _ lhs: SortMetrics,
+        _ rhs: SortMetrics,
         column: ProcessSortColumn,
         ascending: Bool,
-        byThreads: Bool,
-        lhsName: String, lhsCPU: Double, lhsMemory: UInt64, lhsPID: Int32, lhsThreads: Int,
-        rhsName: String, rhsCPU: Double, rhsMemory: UInt64, rhsPID: Int32, rhsThreads: Int
+        byThreads: Bool
     ) -> Bool {
         switch column {
         case .name:
-            if lhsName != rhsName {
-                let order = fastNameCompare(lhsName, rhsName)
+            if lhs.name != rhs.name {
+                let order = fastNameCompare(lhs.name, rhs.name)
                 if order != .orderedSame {
                     return ascending ? (order == .orderedAscending) : (order == .orderedDescending)
                 }
             }
         case .pid:
             if byThreads {
-                if lhsThreads != rhsThreads {
-                    return ascending ? (lhsThreads < rhsThreads) : (lhsThreads > rhsThreads)
-                }
-            } else if lhsPID != rhsPID {
-                return ascending ? (lhsPID < rhsPID) : (lhsPID > rhsPID)
+                if lhs.threads != rhs.threads { return ascending ? (lhs.threads < rhs.threads) : (lhs.threads > rhs.threads) }
+            } else if lhs.pid != rhs.pid {
+                return ascending ? (lhs.pid < rhs.pid) : (lhs.pid > rhs.pid)
             }
         case .memory:
-            if lhsMemory != rhsMemory {
-                return ascending ? (lhsMemory < rhsMemory) : (lhsMemory > rhsMemory)
-            }
+            if lhs.memory != rhs.memory { return ascending ? (lhs.memory < rhs.memory) : (lhs.memory > rhs.memory) }
+        case .diskIO:
+            let l = diskRateDisplayKey(lhs.diskIO), r = diskRateDisplayKey(rhs.diskIO)
+            if l != r { return ascending ? (l < r) : (l > r) }
+        case .wakeups:
+            let l = wakeupsDisplayKey(lhs.wakeups), r = wakeupsDisplayKey(rhs.wakeups)
+            if l != r { return ascending ? (l < r) : (l > r) }
         case .cpu:
             break
         }
         // Keep equally displayed CPU scores in a stable order across samples.
         let reverseCPU = column == .cpu && ascending
-        let lhsScore = processCPUTenths(lhsCPU)
-        let rhsScore = processCPUTenths(rhsCPU)
+        let lhsScore = processCPUTenths(lhs.cpu)
+        let rhsScore = processCPUTenths(rhs.cpu)
         if lhsScore != rhsScore { return reverseCPU ? lhsScore < rhsScore : lhsScore > rhsScore }
-        if lhsMemory != rhsMemory { return reverseCPU ? lhsMemory < rhsMemory : lhsMemory > rhsMemory }
-        return lhsPID < rhsPID
+        if lhs.memory != rhs.memory { return reverseCPU ? lhs.memory < rhs.memory : lhs.memory > rhs.memory }
+        return lhs.pid < rhs.pid
     }
 
     @inline(never)
-    private static func sortProcessRows(
-        _ rows: inout [ProcessRow],
+    private static func insertTopRow(
+        _ row: ProcessRow,
+        into dst: inout [ProcessRow],
+        limit: Int,
         column: ProcessSortColumn,
-        ascending: Bool,
-        byThreads: Bool = false
+        ascending: Bool
     ) {
-        rows.sort { lhs, rhs in
-            orderedBefore(
-                column: column, ascending: ascending, byThreads: byThreads,
-                lhsName: lhs.name, lhsCPU: lhs.cpuPercent, lhsMemory: lhs.memoryBytes, lhsPID: lhs.pid, lhsThreads: lhs.threads,
-                rhsName: rhs.name, rhsCPU: rhs.cpuPercent, rhsMemory: rhs.memoryBytes, rhsPID: rhs.pid, rhsThreads: rhs.threads
-            )
+        let key = SortMetrics(row)
+        if dst.count == limit && !orderedBefore(key, SortMetrics(dst[limit - 1]), column: column, ascending: ascending, byThreads: false) {
+            return
         }
+        var lo = 0, hi = dst.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if orderedBefore(key, SortMetrics(dst[mid]), column: column, ascending: ascending, byThreads: false) {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        dst.insert(row, at: lo)
+        if dst.count > limit { dst.removeLast() }
     }
 
+    @inline(never)
+    private func buildGroupedItems(
+        from filtered: [ProcessRow],
+        column: ProcessSortColumn,
+        ascending: Bool,
+        limit: Int
+    ) -> [ProcessDisplayItem] {
+        let memberColumn: ProcessSortColumn = switch column {
+        case .memory: .memory
+        case .diskIO: .diskIO
+        case .wakeups: .wakeups
+        default: .cpu
+        }
+        groupIndexByName.removeAll(keepingCapacity: true)
+        groupBuckets.removeAll(keepingCapacity: true)
+        previousGroupMember.removeAll(keepingCapacity: true)
+        previousGroupMember.reserveCapacity(filtered.count)
+        for (index, row) in filtered.enumerated() {
+            if let idx = groupIndexByName[row.name] {
+                previousGroupMember.append(groupBuckets[idx].head)
+                groupBuckets[idx].head = index
+                groupBuckets[idx].count += 1
+            } else {
+                groupIndexByName[row.name] = groupBuckets.count
+                groupBuckets.append(GroupBucket(head: index))
+                previousGroupMember.append(-1)
+            }
+        }
+        var groups: [ProcessDisplayItem] = []
+        groups.reserveCapacity(groupBuckets.count)
+        let activeGroupID = selection ?? retainedGroupID
+        for bucket in groupBuckets {
+            let head = filtered[bucket.head]
+            if bucket.count == 1 {
+                groups.append(.single(head, id: .name(head.name)))
+            } else {
+                let id = ProcessDisplayItem.ID.name(head.name)
+                let expanded = activeGroupID == id
+                if expanded { rankedScratch.removeAll(keepingCapacity: true) }
+                var primary = head
+                var cpu = 0.0, diskRead = 0.0, diskWrite = 0.0, wakeups = 0.0
+                var memory: UInt64 = 0
+                var threads = 0
+                var index = bucket.head
+                while index >= 0 {
+                    let member = filtered[index]
+                    if member.pid < primary.pid { primary = member }
+                    cpu += member.cpuPercent
+                    memory &+= member.memoryBytes
+                    threads += member.threads
+                    diskRead += member.diskReadPerSec
+                    diskWrite += member.diskWritePerSec
+                    wakeups += member.wakeupsPerSec
+                    if expanded {
+                        Self.insertTopRow(member, into: &rankedScratch, limit: 12, column: memberColumn, ascending: false)
+                    }
+                    index = previousGroupMember[index]
+                }
+                groups.append(ProcessDisplayItem(
+                    id: id, primary: primary, memberCount: bucket.count,
+                    previewMembers: expanded ? rankedScratch : [],
+                    cpuPercent: cpu, memoryBytes: memory, threads: threads,
+                    diskReadPerSec: diskRead, diskWritePerSec: diskWrite, wakeupsPerSec: wakeups
+                ))
+            }
+        }
+        activitySortIndices(&indexScratch, count: groups.count) { a, b in
+            Self.orderedBefore(SortMetrics(groups[a]), SortMetrics(groups[b]), column: column, ascending: ascending, byThreads: true)
+        }
+        let take = min(limit, indexScratch.count)
+        var top: [ProcessDisplayItem] = []
+        top.reserveCapacity(take + 1)
+        var hasSelection = false
+        for i in 0..<take {
+            let item = groups[indexScratch[i]]
+            if item.id == selection { hasSelection = true }
+            top.append(item)
+        }
+        if let selection, !hasSelection, let pinned = groups.first(where: { $0.id == selection }) {
+            top.append(pinned)
+        }
+        return top
+    }
+
+    @inline(never)
+    private func buildFlatItems(
+        from filtered: [ProcessRow],
+        column: ProcessSortColumn,
+        ascending: Bool,
+        limit: Int
+    ) -> [ProcessDisplayItem] {
+        var pinnedRow: ProcessRow?
+        let targetSelID: ProcessRow.ID?
+        if case let .process(id)? = selection { targetSelID = id } else { targetSelID = nil }
+        var top: [ProcessDisplayItem] = []
+        if limit < filtered.count / 2 {
+            // Partial top-K selection avoids full O(N log N) sort over ~400 processes on 0.25s ticks.
+            rankedScratch.removeAll(keepingCapacity: true)
+            rankedScratch.reserveCapacity(limit + 1)
+            for row in filtered {
+                if row.id == targetSelID { pinnedRow = row }
+                Self.insertTopRow(row, into: &rankedScratch, limit: limit, column: column, ascending: ascending)
+            }
+            top.reserveCapacity(rankedScratch.count + 1)
+            for row in rankedScratch { top.append(.single(row)) }
+        } else {
+            activitySortIndices(&indexScratch, count: filtered.count) { a, b in
+                Self.orderedBefore(SortMetrics(filtered[a]), SortMetrics(filtered[b]), column: column, ascending: ascending, byThreads: false)
+            }
+            let take = min(limit, indexScratch.count)
+            top.reserveCapacity(take + 1)
+            var foundSelected = false
+            for i in 0..<take {
+                let row = filtered[indexScratch[i]]
+                if row.id == targetSelID { foundSelected = true }
+                top.append(.single(row))
+            }
+            if !foundSelected, let targetSelID {
+                pinnedRow = filtered.first { $0.id == targetSelID }
+            }
+        }
+        if let pinned = pinnedRow, !top.contains(where: { $0.id == .process(pinned.id) }) {
+            top.append(.single(pinned))
+        }
+        return top
+    }
+
+    @inline(never)
     private func rebuild(userInitiated: Bool = false, sampleInterval: Double = 3.0, now: Double = 0) {
         guard let snapshot else {
             if !items.isEmpty {
@@ -510,178 +955,51 @@ final class ProcessesModel {
         }
         let terms = searchTerms
         let filtered = terms.isEmpty ? snapshot : snapshot.filter { row in
-            terms.allSatisfy { term in
-                row.pid == term.pid || row.name.localizedCaseInsensitiveContains(term.text)
+            let cachedPath = pathCache[row.id]
+            return terms.allSatisfy { term in
+                row.pid == term.pid
+                    || row.name.localizedCaseInsensitiveContains(term.text)
+                    || (cachedPath?.localizedCaseInsensitiveContains(term.text) == true)
             }
         }
         let column = self.activeSortColumn
         let ascending = self.sortAscending
         let limit = (column == .name || column == .pid || displayLimit == 0) ? Int.max : displayLimit
-        let memberColumn: ProcessSortColumn = column == .memory ? .memory : .cpu
         defer { rankedScratch.removeAll(keepingCapacity: true) }
-        var top: [ProcessDisplayItem]
-        if groupByName {
-            groupIndexByName.removeAll(keepingCapacity: true)
-            groupBuckets.removeAll(keepingCapacity: true)
-            previousGroupMember.removeAll(keepingCapacity: true)
-            previousGroupMember.reserveCapacity(filtered.count)
-            for (index, row) in filtered.enumerated() {
-                if let idx = groupIndexByName[row.name] {
-                    previousGroupMember.append(groupBuckets[idx].head)
-                    groupBuckets[idx].head = index
-                    groupBuckets[idx].count += 1
-                } else {
-                    groupIndexByName[row.name] = groupBuckets.count
-                    groupBuckets.append(GroupBucket(head: index))
-                    previousGroupMember.append(-1)
-                }
-            }
-            var groups: [ProcessDisplayItem] = []
-            groups.reserveCapacity(groupBuckets.count)
-            let activeGroupID = selection ?? retainedGroupID
-            for bucket in groupBuckets {
-                let head = filtered[bucket.head]
-                if bucket.count == 1 {
-                    groups.append(ProcessDisplayItem(id: .name(head.name), primary: head, memberCount: 1,
-                                                     cpuPercent: head.cpuPercent, memoryBytes: head.memoryBytes, threads: head.threads))
-                } else {
-                    let id = ProcessDisplayItem.ID.name(head.name)
-                    if activeGroupID == id {
-                        // Only sort members when this group is expanded to display its top-12 members.
-                        rankedScratch.removeAll(keepingCapacity: true)
-                        var index = bucket.head
-                        while index >= 0 {
-                            rankedScratch.append(filtered[index])
-                            index = previousGroupMember[index]
-                        }
-                        Self.sortProcessRows(&rankedScratch, column: memberColumn, ascending: false)
-                        var primary = rankedScratch[0]
-                        var cpu = 0.0
-                        var memory: UInt64 = 0
-                        var threads = 0
-                        for member in rankedScratch {
-                            if member.pid < primary.pid { primary = member }
-                            cpu += member.cpuPercent
-                            memory &+= member.memoryBytes
-                            threads += member.threads
-                        }
-                        let preview = Array(rankedScratch.prefix(12))
-                        groups.append(ProcessDisplayItem(id: id, primary: primary, memberCount: rankedScratch.count,
-                                                         previewMembers: preview, cpuPercent: cpu,
-                                                         memoryBytes: memory, threads: threads))
-                    } else {
-                        var primary = head
-                        var cpu = 0.0
-                        var memory: UInt64 = 0
-                        var threads = 0
-                        var index = bucket.head
-                        while index >= 0 {
-                            let member = filtered[index]
-                            if member.pid < primary.pid { primary = member }
-                            cpu += member.cpuPercent
-                            memory &+= member.memoryBytes
-                            threads += member.threads
-                            index = previousGroupMember[index]
-                        }
-                        groups.append(ProcessDisplayItem(id: id, primary: primary, memberCount: bucket.count,
-                                                         previewMembers: [], cpuPercent: cpu,
-                                                         memoryBytes: memory, threads: threads))
-                    }
-                }
-            }
-            groups.sort {
-                Self.orderedBefore(
-                    column: column, ascending: ascending, byThreads: true,
-                    lhsName: $0.name, lhsCPU: $0.cpuPercent, lhsMemory: $0.memoryBytes, lhsPID: $0.primary.pid, lhsThreads: $0.threads,
-                    rhsName: $1.name, rhsCPU: $1.cpuPercent, rhsMemory: $1.memoryBytes, rhsPID: $1.primary.pid, rhsThreads: $1.threads
-                )
-            }
-            top = groups.count > limit ? Array(groups.prefix(limit)) : groups
-            if let selection, !top.contains(where: { $0.id == selection }),
-               let pinned = groups.first(where: { $0.id == selection }) {
-                top.append(pinned)
-            }
-        } else {
-            let isBefore: (ProcessRow, ProcessRow) -> Bool = { a, b in
-                Self.orderedBefore(
-                    column: column, ascending: ascending, byThreads: false,
-                    lhsName: a.name, lhsCPU: a.cpuPercent, lhsMemory: a.memoryBytes, lhsPID: a.pid, lhsThreads: a.threads,
-                    rhsName: b.name, rhsCPU: b.cpuPercent, rhsMemory: b.memoryBytes, rhsPID: b.pid, rhsThreads: b.threads
-                )
-            }
-            var pinnedRow: ProcessRow?
-            let targetSelID: ProcessRow.ID?
-            if case let .process(id)? = selection { targetSelID = id } else { targetSelID = nil }
-            if limit < filtered.count / 2 {
-                // Partial top-K selection avoids full O(N log N) sort over ~400 processes on 0.25s ticks.
-                rankedScratch.removeAll(keepingCapacity: true)
-                rankedScratch.reserveCapacity(limit + 1)
-                for row in filtered {
-                    if row.id == targetSelID { pinnedRow = row }
-                    if rankedScratch.count == limit && !isBefore(row, rankedScratch[limit - 1]) {
-                        continue
-                    }
-                    var lo = 0, hi = rankedScratch.count
-                    while lo < hi {
-                        let mid = (lo + hi) >> 1
-                        if isBefore(row, rankedScratch[mid]) { hi = mid } else { lo = mid + 1 }
-                    }
-                    rankedScratch.insert(row, at: lo)
-                    if rankedScratch.count > limit { rankedScratch.removeLast() }
-                }
-            } else {
-                rankedScratch.append(contentsOf: filtered)
-                Self.sortProcessRows(&rankedScratch, column: column, ascending: ascending)
-                if rankedScratch.count > limit, let targetSelID {
-                    pinnedRow = rankedScratch.first { $0.id == targetSelID }
-                }
-            }
-            let slice = rankedScratch.prefix(limit)
-            top = []
-            top.reserveCapacity(slice.count + 1)
-            for row in slice {
-                top.append(ProcessDisplayItem(id: .process(row.id), primary: row, memberCount: 1,
-                                              cpuPercent: row.cpuPercent, memoryBytes: row.memoryBytes, threads: row.threads))
-            }
-            if let pinned = pinnedRow, !top.contains(where: { $0.id == .process(pinned.id) }) {
-                top.append(ProcessDisplayItem(id: .process(pinned.id), primary: pinned, memberCount: 1,
-                                              cpuPercent: pinned.cpuPercent, memoryBytes: pinned.memoryBytes, threads: pinned.threads))
-            }
-        }
+        let top = groupByName
+            ? buildGroupedItems(from: filtered, column: column, ascending: ascending, limit: limit)
+            : buildFlatItems(from: filtered, column: column, ascending: ascending, limit: limit)
         if let selection {
-            let next = top.first { $0.id == selection }
-            if let next, let old = items.first(where: { $0.id == selection }) {
-                if !next.isGroup && (old.isGroup || old.primary.id != next.primary.id) {
-                    copiedField = nil
+            if let next = top.first(where: { $0.id == selection }) {
+                if let old = items.first(where: { $0.id == selection }),
+                   !next.isGroup && (old.isGroup || old.primary.id != next.primary.id) {
+                    clearCopiedFeedback()
                     loadDetails(for: next.primary)
                 }
             } else {
                 self.selection = nil
             }
         }
-        if !Self.visuallyEqual(items, top, selected: selection ?? retainedGroupID) {
-            let commonCount = min(top.count, items.count)
-            var firstDiff = commonCount
-            for i in 0..<commonCount where top[i].id != items[i].id {
-                firstDiff = i
-                break
-            }
-            if firstDiff < commonCount || top.count != items.count {
-                if !items.isEmpty && !top.isEmpty {
-                    if userInitiated {
-                        orderRevision &+= 1
-                    } else if firstDiff < min(5, top.count),
-                              sampleInterval >= 1.0,
-                              (now - lastReorderAt) >= 4.5,
-                              (sort == .memory || top[firstDiff].cpuPercent >= 3.0) {
-                        lastReorderAt = now
-                        orderRevision &+= 1
-                    }
-                }
-            }
-            items = top
-            if visibleProcessCount != top.count { visibleProcessCount = top.count }
+        guard !Self.visuallyEqual(items, top, selected: selection ?? retainedGroupID) else { return }
+        let commonCount = min(top.count, items.count)
+        var firstDiff = commonCount
+        for i in 0..<commonCount where top[i].id != items[i].id {
+            firstDiff = i
+            break
         }
+        if (firstDiff < commonCount || top.count != items.count), !items.isEmpty, !top.isEmpty {
+            if userInitiated {
+                orderRevision &+= 1
+            } else if firstDiff < min(5, top.count),
+                      sampleInterval >= 1.0,
+                      (now - lastReorderAt) >= 4.5,
+                      (column == .memory || column == .diskIO || column == .wakeups || top[firstDiff].cpuPercent >= 3.0) {
+                lastReorderAt = now
+                orderRevision &+= 1
+            }
+        }
+        items = top
+        if visibleProcessCount != top.count { visibleProcessCount = top.count }
     }
 
     @inline(never)
@@ -689,24 +1007,9 @@ final class ProcessesModel {
                                       selected: ProcessDisplayItem.ID?) -> Bool {
         guard lhs.count == rhs.count else { return false }
         for i in 0..<lhs.count {
-            let a = lhs[i], b = rhs[i]
-            if a.id != b.id || a.primary.id != b.primary.id || a.name != b.name
-                || a.memberCount != b.memberCount || a.threads != b.threads
-                || processCPUTenths(a.cpuPercent) != processCPUTenths(b.cpuPercent)
-                || memoryDisplayKey(a.memoryBytes) != memoryDisplayKey(b.memoryBytes) {
+            let a = lhs[i]
+            if !ProcessDisplayItem.visuallyMatches(a, rhs[i], includeDetail: a.id == selected) {
                 return false
-            }
-            if a.id == selected && a.isGroup {
-                let am = a.previewMembers, bm = b.previewMembers
-                if am.count != bm.count { return false }
-                for j in 0..<am.count {
-                    let ma = am[j], mb = bm[j]
-                    if ma.id != mb.id
-                        || processCPUTenths(ma.cpuPercent) != processCPUTenths(mb.cpuPercent)
-                        || memoryDisplayKey(ma.memoryBytes) != memoryDisplayKey(mb.memoryBytes) {
-                        return false
-                    }
-                }
             }
         }
         return true

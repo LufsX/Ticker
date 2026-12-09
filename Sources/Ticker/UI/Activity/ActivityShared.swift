@@ -17,6 +17,7 @@ final class ProcessIconCache {
 
     /// Incremented in coalesced batches when async app icons finish decoding off-main-thread.
     private(set) var revision = 0
+    @ObservationIgnored private(set) var generation = 0
 
     @ObservationIgnored private var appIcons: [String: NSImage] = [:]
     @ObservationIgnored private var appIconOrder: [String] = []
@@ -29,6 +30,7 @@ final class ProcessIconCache {
     @ObservationIgnored private var batchScheduled = false
 
     func clear() {
+        generation &+= 1
         appIcons.removeAll()
         appIconOrder.removeAll()
         companionCache.removeAll()
@@ -156,12 +158,14 @@ final class ProcessIconCache {
             }
         } else if let candidates = Self.companionCandidates(for: lowerName), !inFlightCompanions.contains(lowerName) {
             inFlightCompanions.insert(lowerName)
+            let generation = self.generation
             Self.loaderQueue.async {
                 let found = candidates.first { FileManager.default.fileExists(atPath: $0) }
                 let cg = found.flatMap(Self.loadRasterizedAppIconCG)
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         let cache = ProcessIconCache.shared
+                        guard cache.generation == generation else { return }
                         cache.inFlightCompanions.remove(lowerName)
                         cache.companionCache[lowerName] = found ?? ""
                         if let found, let cg {
@@ -206,6 +210,7 @@ final class ProcessIconCache {
     private func flushAppIconBatch() {
         batchScheduled = false
         guard !pendingBundleQueue.isEmpty else { return }
+        let generation = self.generation
         let batch = pendingBundleQueue
         pendingBundleQueue.removeAll(keepingCapacity: true)
         Self.loaderQueue.async {
@@ -219,6 +224,7 @@ final class ProcessIconCache {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     let cache = ProcessIconCache.shared
+                    guard cache.generation == generation else { return }
                     for path in batch { cache.inFlightAppPaths.remove(path) }
                     guard !decoded.isEmpty else { return }
                     for (appBundle, cg) in decoded {
@@ -234,33 +240,249 @@ final class ProcessIconCache {
 struct ProcessIconView: View {
     let icon: ProcessIcon
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         switch icon {
         case .image(let image):
-            Image(nsImage: image)
+            return AnyView(Image(nsImage: image)
                 .resizable()
-                .frame(width: 18, height: 18)
+                .frame(width: 18, height: 18))
         case .symbol(let name, let tint):
-            Image(systemName: name)
+            return AnyView(Image(systemName: name)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 18, height: 18)
-                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)))
         case .badge(let label, let tint, let hexagon):
-            ZStack {
-                if hexagon {
-                    HexagonShape()
-                        .fill(tint.opacity(0.18))
-                        .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9))
-                } else {
-                    RoundedCardSurface(radius: 4.5, fill: tint.opacity(0.16), stroke: tint.opacity(0.45), lineWidth: 0.75)
-                }
+            let bg: AnyView = hexagon
+                ? AnyView(HexagonShape()
+                    .fill(tint.opacity(0.18))
+                    .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9)))
+                : AnyView(RoundedCardSurface(radius: 4.5, fill: tint.opacity(0.16), stroke: tint.opacity(0.45), lineWidth: 0.75))
+            return AnyView(ZStack {
+                bg
                 Text(label)
                     .font(.system(size: 8.5, weight: .bold, design: .rounded))
                     .foregroundStyle(tint)
             }
-            .frame(width: 18, height: 18)
+            .frame(width: 18, height: 18))
         }
+    }
+}
+
+@MainActor @inline(never)
+func activityCopyToPasteboard(
+    _ text: String,
+    resetTask: inout Task<Void, Never>?,
+    onReset: @escaping @MainActor () -> Void
+) {
+    let board = NSPasteboard.general
+    board.clearContents()
+    board.setString(text, forType: .string)
+    resetTask?.cancel()
+    resetTask = Task { @MainActor in
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        guard !Task.isCancelled else { return }
+        onReset()
+    }
+}
+
+@MainActor @inline(never)
+func activityRevealInFinder(_ path: String) {
+    guard !path.isEmpty else { return }
+    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+}
+
+@inline(never)
+func activitySortIndices(_ indices: inout [Int], count: Int, by isBefore: (Int, Int) -> Bool) {
+    indices.removeAll(keepingCapacity: true)
+    indices.reserveCapacity(count)
+    for i in 0..<count { indices.append(i) }
+    indices.sort(by: isBefore)
+}
+
+@inline(never)
+func activityMoveSelectionIndex(current: Int?, count: Int, delta: Int) -> Int? {
+    guard count > 0 else { return nil }
+    if let current { return min(count - 1, max(0, current + delta)) }
+    return delta >= 0 ? 0 : count - 1
+}
+
+@MainActor @inline(never)
+func activityHandleWindowEscape(
+    hasConfirmation: Bool,
+    hasQuery: Bool,
+    hasSelection: Bool,
+    searchFocused: Bool,
+    reduced: Bool,
+    cancelConfirmation: () -> Void,
+    clearQuery: () -> Void,
+    clearSelection: () -> Void,
+    blurSearch: () -> Void
+) -> Bool {
+    if hasConfirmation {
+        withAnimation(PanelMotion.quick(reduced: reduced), cancelConfirmation)
+        return true
+    }
+    if hasQuery {
+        withAnimation(PanelMotion.quick(reduced: reduced), clearQuery)
+        return true
+    }
+    if hasSelection {
+        withAnimation(PanelMotion.snappy(reduced: reduced), clearSelection)
+        return true
+    }
+    if searchFocused {
+        blurSearch()
+        return true
+    }
+    return false
+}
+
+struct ActivityActionState: Equatable {
+    typealias Target = ProcessActionState.Target
+
+    var confirmation: Target?
+    private(set) var waitingFor: Target?
+    private(set) var force = false
+    private(set) var treeChildCount = 0
+    var error: String?
+    private struct TreeTarget: Equatable {
+        let pid: Int32
+        let start: UInt64
+    }
+
+    private var deadline: TimeInterval = 0
+    private var treeTargets: [TreeTarget] = []
+
+    var isBusy: Bool { confirmation != nil || waitingFor != nil }
+
+    mutating func cancel() {
+        confirmation = nil
+        if waitingFor == nil {
+            treeChildCount = 0
+            treeTargets.removeAll(keepingCapacity: false)
+        }
+    }
+
+    @inline(never)
+    mutating func request(_ target: Target, config: Config.Ports, treeChildCount: Int = 0) -> Bool {
+        error = nil
+        self.treeChildCount = treeChildCount
+        if treeChildCount > 0 {
+            waitingFor = nil
+            treeTargets.removeAll(keepingCapacity: false)
+        }
+        force = !config.gracefulFirst
+        if force || config.confirmBeforeKill || treeChildCount > 0 {
+            confirmation = target
+            return false
+        }
+        return send(target, treeRows: nil)
+    }
+
+    @inline(never)
+    mutating func requestForce(remainingChildren: Int = 0) {
+        guard let target = waitingFor else { return }
+        waitingFor = nil
+        if !treeTargets.isEmpty {
+            treeTargets = treeTargets.filter { Killer.isAlive(pid: $0.pid, start: $0.start) }
+            let trackedDescendants = treeTargets.filter { $0.pid != target.pid }.count
+            treeChildCount = max(remainingChildren, trackedDescendants)
+        } else if treeChildCount > 0 {
+            treeChildCount = remainingChildren
+        }
+        force = true
+        confirmation = target
+    }
+
+    @inline(never)
+    mutating func confirm(treeRows: [ProcessRow]? = nil) -> Bool {
+        guard let target = confirmation else { return false }
+        return send(target, treeRows: treeRows)
+    }
+
+    @inline(never)
+    mutating func tick(childCount: ((Int32) -> Int)? = nil) -> Bool {
+        guard let target = waitingFor else { return false }
+        if !treeTargets.isEmpty {
+            treeTargets = treeTargets.filter { Killer.isAlive(pid: $0.pid, start: $0.start) }
+            if treeTargets.isEmpty {
+                waitingFor = nil
+                treeChildCount = 0
+                if confirmation == target { confirmation = nil }
+                return true
+            }
+            if confirmation == nil, ProcessInfo.processInfo.systemUptime >= deadline {
+                let trackedDescendants = treeTargets.filter { $0.pid != target.pid }.count
+                requestForce(remainingChildren: max(trackedDescendants, childCount?(target.pid) ?? 0))
+            }
+            return false
+        }
+        if !Killer.isAlive(pid: target.pid, start: target.start) {
+            waitingFor = nil
+            treeChildCount = 0
+            if confirmation == target { confirmation = nil }
+            return true
+        }
+        if confirmation == nil, ProcessInfo.processInfo.systemUptime >= deadline {
+            requestForce(remainingChildren: treeChildCount > 0 ? (childCount?(target.pid) ?? 0) : 0)
+        }
+        return false
+    }
+
+    @inline(never)
+    private mutating func send(_ target: Target, treeRows: [ProcessRow]?) -> Bool {
+        confirmation = nil
+        let isTree = treeChildCount > 0 || !treeTargets.isEmpty
+        let priorTargets = treeTargets
+        if force {
+            waitingFor = nil
+            treeChildCount = 0
+            treeTargets.removeAll(keepingCapacity: false)
+        }
+        let failureMessage: String?
+        var trackedAfterSend: [TreeTarget] = []
+        if isTree, let rows = treeRows {
+            let discovered = Killer.collectTreeTargets(rootPID: target.pid, rootStart: target.start, allRows: rows)
+            var merged: [(pid: Int32, start: UInt64)] = []
+            var seen = Set<ProcessRow.ID>()
+            // Preserve previously tracked descendants first so reparented survivors are still signaled on Force Quit.
+            for t in priorTargets where Killer.isAlive(pid: t.pid, start: t.start) {
+                let id = ProcessRow.ID(pid: t.pid, start: t.start)
+                if seen.insert(id).inserted { merged.append((t.pid, t.start)) }
+            }
+            for t in discovered {
+                let id = ProcessRow.ID(pid: t.pid, start: t.start)
+                if seen.insert(id).inserted { merged.append(t) }
+            }
+            if case .failure(let err) = Killer.terminateTargets(merged, rootPID: target.pid, rootStart: target.start, force: force) {
+                failureMessage = err.localizedDescription
+            } else {
+                failureMessage = nil
+                if !force {
+                    trackedAfterSend = merged.map { TreeTarget(pid: $0.pid, start: $0.start) }
+                }
+            }
+        } else {
+            do {
+                try Killer.signal(pid: target.pid, start: target.start, force: force)
+                failureMessage = nil
+            } catch {
+                failureMessage = error.localizedDescription
+            }
+        }
+        if let failureMessage {
+            waitingFor = nil
+            treeChildCount = 0
+            treeTargets.removeAll(keepingCapacity: false)
+            error = failureMessage
+        } else if !force {
+            deadline = ProcessInfo.processInfo.systemUptime + 3
+            waitingFor = target
+            treeTargets = trackedAfterSend
+        }
+        return true
     }
 }
 
@@ -304,7 +526,12 @@ func processDetailLine(title: String, value: String, copyKey: String?, copiedFie
 }
 
 @inline(never)
-func searchFieldBar(placeholder: String, text: Binding<String>, reduced: Bool) -> CardBox {
+func searchFieldBar(
+    placeholder: String,
+    text: Binding<String>,
+    reduced: Bool,
+    focusBinding: FocusState<Bool>.Binding? = nil
+) -> CardBox {
     CardBox(
         radius: 8.5,
         fill: Color(nsColor: .textBackgroundColor).opacity(0.85),
@@ -316,9 +543,16 @@ func searchFieldBar(placeholder: String, text: Binding<String>, reduced: Bool) -
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.secondary)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
+            if let focusBinding {
+                TextField(placeholder, text: text)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .focused(focusBinding)
+            } else {
+                TextField(placeholder, text: text)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+            }
             if !text.wrappedValue.isEmpty {
                 Button {
                     withAnimation(PanelMotion.quick(reduced: reduced)) { text.wrappedValue = "" }
@@ -346,8 +580,59 @@ struct ActivityToolbarTrailing: View {
     @State private var refreshHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        HStack(spacing: 6) {
+    @inline(never)
+    private var pauseButton: AnyView {
+        AnyView(Button {
+            withAnimation(PanelMotion.quick(reduced: reduced)) { isPaused.toggle() }
+        } label: {
+            Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(isPaused ? Color.orange : (pauseHovered ? .primary : .secondary))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 24, height: 22)
+                .background(
+                    isPaused
+                        ? Color.orange.opacity(pauseHovered ? 0.22 : 0.14)
+                        : (pauseHovered ? Color.primary.opacity(0.06) : Color.clear),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .animation(PanelMotion.quick(reduced: reduced), value: pauseHovered)
+                .animation(PanelMotion.quick(reduced: reduced), value: isPaused)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { pauseHovered = $0 }
+        .help(isPaused ? L("恢复自动刷新") : L("暂停自动刷新")))
+    }
+
+    @inline(never)
+    private var refreshButton: AnyView {
+        AnyView(Button {
+            if !reduced {
+                withAnimation(PanelMotion.spinCurve) { spin += 360 }
+            }
+            onRefresh()
+        } label: {
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(refreshHovered ? .primary : .secondary)
+                .rotationEffect(.degrees(reduced ? 0 : spin))
+                .frame(width: 24, height: 22)
+                .background(
+                    refreshHovered ? Color.primary.opacity(0.06) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .animation(PanelMotion.quick(reduced: reduced), value: refreshHovered)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { refreshHovered = $0 }
+        .help(L("刷新")))
+    }
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(HStack(spacing: 6) {
             if let countText {
                 Text(countText)
                     .font(.system(size: 10.5, weight: .medium))
@@ -357,58 +642,16 @@ struct ActivityToolbarTrailing: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
 
-            AnyView(HStack(spacing: 0) {
-                AnyView(Button {
-                    withAnimation(PanelMotion.quick(reduced: reduced)) { isPaused.toggle() }
-                } label: {
-                    Image(systemName: isPaused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(isPaused ? Color.orange : (pauseHovered ? .primary : .secondary))
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 24, height: 22)
-                        .background(
-                            isPaused
-                                ? Color.orange.opacity(pauseHovered ? 0.22 : 0.14)
-                                : (pauseHovered ? Color.primary.opacity(0.06) : Color.clear),
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                        .animation(PanelMotion.quick(reduced: reduced), value: pauseHovered)
-                        .animation(PanelMotion.quick(reduced: reduced), value: isPaused)
-                        .contentShape(Rectangle())
-                })
-                .buttonStyle(.plain)
-                .onHover { pauseHovered = $0 }
-                .help(isPaused ? L("恢复自动刷新") : L("暂停自动刷新"))
-
+            HStack(spacing: 0) {
+                pauseButton
                 Rectangle()
                     .fill(Color.primary.opacity(0.1))
                     .frame(width: 0.75, height: 11)
-
-                AnyView(Button {
-                    if !reduced {
-                        withAnimation(PanelMotion.spinCurve) { spin += 360 }
-                    }
-                    onRefresh()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(refreshHovered ? .primary : .secondary)
-                        .rotationEffect(.degrees(reduced ? 0 : spin))
-                        .frame(width: 24, height: 22)
-                        .background(
-                            refreshHovered ? Color.primary.opacity(0.06) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                        .animation(PanelMotion.quick(reduced: reduced), value: refreshHovered)
-                        .contentShape(Rectangle())
-                })
-                .buttonStyle(.plain)
-                .onHover { refreshHovered = $0 }
-                .help(L("刷新"))
-            })
+                refreshButton
+            }
             .padding(1.5)
             .background(SegmentSurface(radius: 7.5))
-        }
+        })
     }
 }
 
@@ -435,19 +678,99 @@ func userScopeFooter(text: String, paused: Bool = false, reduced: Bool, horizont
     .padding(.horizontal, horizontalPadding))
 }
 
+@inline(never)
+func activityPopoverShell(
+    placeholder: String,
+    query: Binding<String>,
+    toolbar: AnyView,
+    list: AnyView,
+    actionBanners: AnyView,
+    footerText: String,
+    paused: Bool,
+    reduced: Bool
+) -> AnyView {
+    AnyView(VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 8) {
+            searchFieldBar(placeholder: placeholder, text: query, reduced: reduced)
+            toolbar
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
+        list
+            .overlay(alignment: .bottom) { actionBanners }
+        userScopeFooter(text: footerText, paused: paused, reduced: reduced)
+    })
+}
+
+@inline(never)
+func activityWindowShell(
+    toolbar: AnyView,
+    table: AnyView,
+    inspector: AnyView,
+    actionBanners: AnyView,
+    footerText: String,
+    paused: Bool,
+    reduced: Bool,
+    onFocusSearch: @escaping () -> Void,
+    onRefresh: @escaping () -> Void,
+    onEscape: @escaping () -> Bool,
+    onMoveSelection: @escaping (Int) -> Bool
+) -> AnyView {
+    let split = AnyView(HStack(spacing: 0) {
+        table
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+        Divider().opacity(0.38)
+        inspector
+            .frame(width: 316)
+            .frame(maxHeight: .infinity)
+            .clipped()
+            .overlay(alignment: .bottom) { actionBanners }
+    }
+    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity))
+
+    let keyHandler = AnyView(WindowActivityKeyHandler(
+        onFocusSearch: onFocusSearch,
+        onRefresh: onRefresh,
+        onEscape: onEscape,
+        onMoveSelection: onMoveSelection
+    )
+    .frame(width: 0, height: 0)
+    .allowsHitTesting(false))
+
+    return AnyView(VStack(alignment: .leading, spacing: 0) {
+        toolbar
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+        Divider().opacity(0.38)
+        split
+        userScopeFooter(
+            text: footerText,
+            paused: paused,
+            reduced: reduced,
+            horizontalPadding: 18
+        )
+        .padding(.bottom, 8)
+    }
+    .background(keyHandler))
+}
+
 // MARK: - Window-Mode Inspector Helpers
 
 struct WindowRowBackground: View {
     let selected: Bool
     let hovered: Bool
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         if selected {
-            RoundedCardSurface(radius: 7.5, fill: Color.accentColor.opacity(0.13), stroke: Color.accentColor.opacity(0.35), lineWidth: 0.75)
-        } else if hovered {
-            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
+            return AnyView(RoundedCardSurface(radius: 7.5, fill: Color.accentColor.opacity(0.13), stroke: Color.accentColor.opacity(0.35), lineWidth: 0.75))
         }
+        if hovered {
+            return AnyView(RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                .fill(Color.primary.opacity(0.045)))
+        }
+        return AnyView(EmptyView())
     }
 }
 
@@ -467,25 +790,28 @@ struct WindowSortableColumnHeader: View {
     @State private var hovered = false
 
     @inline(never)
-    var body: some View {
-        let titleColor: Color = active ? .primary : (hovered ? .secondary : .secondary.opacity(0.68))
-        let chevron = Image(systemName: "chevron.up")
+    private var sortChevron: AnyView {
+        AnyView(Image(systemName: "chevron.up")
             .font(.system(size: 8, weight: .bold))
             .foregroundStyle(Color.accentColor)
             .rotationEffect(.degrees(ascending ? 0 : 180))
-            .animation(PanelMotion.tactile(reduced: reduced), value: ascending)
+            .animation(PanelMotion.tactile(reduced: reduced), value: ascending))
+    }
 
-        Button(action: action) {
+    @inline(never)
+    var body: AnyView {
+        let titleColor: Color = active ? .primary : (hovered ? .secondary : .secondary.opacity(0.68))
+        return AnyView(Button(action: action) {
             HStack(spacing: 3) {
                 if alignment == .trailing && active {
-                    chevron
+                    sortChevron
                 }
                 Text(title)
                     .font(.system(size: 10.5, weight: active ? .semibold : .medium))
                     .foregroundStyle(titleColor)
                     .lineLimit(1)
                 if alignment != .trailing && active {
-                    chevron
+                    sortChevron
                 }
             }
             .frame(maxWidth: .infinity, alignment: alignment)
@@ -495,7 +821,7 @@ struct WindowSortableColumnHeader: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(active ? L("点击切换正序或逆序") : L("按%@排序", title))
+        .help(active ? L("点击切换正序或逆序") : L("按%@排序", title)))
     }
 }
 
@@ -515,13 +841,13 @@ func activityInspectorClearSelection(reduced: Bool, action: @escaping () -> Void
 }
 
 @inline(never)
-func activityInspectorEndAction(isProtected: Bool, busy: Bool, action: @escaping () -> Void) -> AnyView {
+func activityInspectorEndAction(isProtected: Bool, busy: Bool, compact: Bool = false, action: @escaping () -> Void) -> AnyView {
     if isProtected {
         return AnyView(Label(L("系统保护进程"), systemImage: "lock.shield")
             .font(.caption)
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, compact ? 7 : 8)
+            .padding(.vertical, compact ? 3 : 4)
             .background(Color.primary.opacity(0.05), in: Capsule()))
     }
     return AnyView(ActionButton(title: L("结束进程…"), icon: "xmark.circle", destructive: true, action: action)
@@ -529,7 +855,6 @@ func activityInspectorEndAction(isProtected: Bool, busy: Bool, action: @escaping
         .disabled(busy))
 }
 
-@ViewBuilder
 @inline(never)
 func activityInspectorProcessDetails(
     commandLine: String,
@@ -538,17 +863,50 @@ func activityInspectorProcessDetails(
     copiedField: String?,
     reduced: Bool,
     onCopy: @escaping (String, String) -> Void
-) -> some View {
-    if !commandLine.isEmpty {
-        activityInspectorDetailBlock(title: L("启动命令"), value: commandLine, copyKey: "cmd",
-                                     copiedField: copiedField, reduced: reduced, onCopy: onCopy)
+) -> AnyView {
+    AnyView(VStack(alignment: .leading, spacing: 11) {
+        if !commandLine.isEmpty {
+            activityInspectorDetailBlock(title: L("启动命令"), value: commandLine, copyKey: "cmd",
+                                         copiedField: copiedField, reduced: reduced, onCopy: onCopy)
+        }
+        activityInspectorDetailBlock(title: L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory,
+                                     copyKey: directory.isEmpty ? nil : "cwd", copiedField: copiedField,
+                                     reduced: reduced, onCopy: onCopy)
+        activityInspectorDetailBlock(title: L("可执行文件"), value: path.isEmpty ? L("无法读取") : path,
+                                     copyKey: path.isEmpty ? nil : "path", copiedField: copiedField,
+                                     reduced: reduced, onCopy: onCopy)
+    })
+}
+
+@inline(never)
+private func inspectorCopyButton(
+    title: String,
+    value: String,
+    copyKey: String,
+    copied: Bool,
+    reduced: Bool,
+    onCopy: @escaping (String, String) -> Void
+) -> AnyView {
+    AnyView(Button {
+        withAnimation(PanelMotion.quick(reduced: reduced)) {
+            onCopy(value, copyKey)
+        }
+    } label: {
+        HStack(spacing: 3) {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 9.5, weight: .medium))
+                .contentTransition(.symbolEffect(.replace))
+            Text(copied ? L("已复制") : L("复制"))
+                .font(.system(size: 10, weight: .medium))
+        }
+        .foregroundStyle(copied ? .green : .secondary)
+        .padding(.horizontal, 5.5)
+        .padding(.vertical, 2)
+        .background(Color.primary.opacity(copied ? 0.06 : 0.04), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
     }
-    activityInspectorDetailBlock(title: L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory,
-                                 copyKey: directory.isEmpty ? nil : "cwd", copiedField: copiedField,
-                                 reduced: reduced, onCopy: onCopy)
-    activityInspectorDetailBlock(title: L("可执行文件"), value: path.isEmpty ? L("无法读取") : path,
-                                 copyKey: path.isEmpty ? nil : "path", copiedField: copiedField,
-                                 reduced: reduced, onCopy: onCopy)
+    .buttonStyle(.plain)
+    .animation(PanelMotion.quick(reduced: reduced), value: copied)
+    .help(copied ? L("已复制") : L("复制%@", title)))
 }
 
 @inline(never)
@@ -561,45 +919,28 @@ func activityInspectorDetailBlock(
     onCopy: @escaping (String, String) -> Void
 ) -> AnyView {
     let copied = copyKey != nil && copiedField == copyKey
-    return AnyView(VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 6) {
-            Text(title)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 4)
-            if let copyKey {
-                AnyView(Button {
-                    withAnimation(PanelMotion.quick(reduced: reduced)) {
-                        onCopy(value, copyKey)
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .contentTransition(.symbolEffect(.replace))
-                        Text(copied ? L("已复制") : L("复制"))
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                    .foregroundStyle(copied ? .green : .secondary)
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 2)
-                    .background(Color.primary.opacity(copied ? 0.06 : 0.04), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                })
-                .buttonStyle(.plain)
-                .animation(PanelMotion.quick(reduced: reduced), value: copied)
-                .help(copied ? L("已复制") : L("复制%@", title))
-            }
+    let header = AnyView(HStack(spacing: 6) {
+        Text(title)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(.secondary)
+        Spacer(minLength: 4)
+        if let copyKey {
+            inspectorCopyButton(title: title, value: value, copyKey: copyKey, copied: copied, reduced: reduced, onCopy: onCopy)
         }
-        AnyView(Text(value)
-            .font(.system(size: 11).monospaced())
-            .foregroundStyle(copyKey == nil && value == L("无法读取") ? .tertiary : .primary)
-            .textSelection(.enabled)
-            .lineLimit(6)
-            .fixedSize(horizontal: false, vertical: true))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(RoundedCardSurface(radius: 6.5, fill: Color.primary.opacity(0.038), stroke: Color.primary.opacity(0.06), lineWidth: 0.5))
+    })
+    let bodyText = AnyView(Text(value)
+        .font(.system(size: 11).monospaced())
+        .foregroundStyle(copyKey == nil && value == L("无法读取") ? .tertiary : .primary)
+        .textSelection(.enabled)
+        .lineLimit(6)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(RoundedCardSurface(radius: 6.5, fill: Color.primary.opacity(0.038), stroke: Color.primary.opacity(0.06), lineWidth: 0.5)))
+    return AnyView(VStack(alignment: .leading, spacing: 4) {
+        header
+        bodyText
     })
 }
 
@@ -624,6 +965,41 @@ func activityInspectorMetricTile(title: String, value: String, valueColor: Color
 }
 
 @inline(never)
+func activityInspectorMetricRow(
+    _ tiles: [(title: String, value: String, color: Color)],
+    spacing: CGFloat = 8
+) -> AnyView {
+    AnyView(HStack(spacing: spacing) {
+        ForEach(tiles.indices, id: \.self) { i in
+            activityInspectorMetricTile(
+                title: tiles[i].title,
+                value: tiles[i].value,
+                valueColor: tiles[i].color
+            )
+        }
+    })
+}
+
+@inline(never)
+private func activityInspectorEmptyMessage(icon: String, title: String, detail: String) -> AnyView {
+    AnyView(VStack(spacing: 8) {
+        Image(systemName: icon)
+            .font(.system(size: 24, weight: .light))
+            .foregroundStyle(.tertiary)
+        Text(title)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(.secondary)
+        Text(detail)
+            .font(.system(size: 11))
+            .foregroundStyle(.tertiary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.horizontal, 12))
+}
+
+@inline(never)
 func activityInspectorEmptyView(
     icon: String,
     title: String,
@@ -639,32 +1015,176 @@ func activityInspectorEmptyView(
             }
         }
         Spacer(minLength: 12)
-        VStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 24, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text(title)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Text(detail)
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 12)
+        activityInspectorEmptyMessage(icon: icon, title: title, detail: detail)
         Spacer(minLength: 24)
     }
     .padding(16)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
 }
 
+@inline(never)
+func processPortChipsRow(
+    ports: [PortRow],
+    reduced: Bool,
+    onInspect: ((PortRow) -> Void)?
+) -> AnyView {
+    let visible = Array(ports.prefix(3))
+    let overflow = max(0, ports.count - visible.count)
+    return AnyView(HStack(spacing: 4) {
+        ForEach(visible) { port in
+            ProcessPortChip(port: port, reduced: reduced, onInspect: onInspect)
+        }
+        if overflow > 0 {
+            Text("+\(overflow)")
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedCardSurface(
+                        radius: 5.5,
+                        fill: Color.primary.opacity(0.04),
+                        stroke: Color.primary.opacity(0.08),
+                        lineWidth: 0.5
+                    )
+                )
+                .help(ports.dropFirst(3).map { ":\($0.localPort) \($0.transport)" }.joined(separator: ", "))
+        }
+    })
+}
+
+struct ProcessPortChip: View {
+    let port: PortRow
+    let reduced: Bool
+    let onInspect: ((PortRow) -> Void)?
+
+    @State private var hovered = false
+
+    @inline(never)
+    private func chipLabel(interactive: Bool) -> AnyView {
+        let tint: Color = port.transport.hasPrefix("UDP") ? .purple : .green
+        return AnyView(HStack(spacing: 4) {
+            Circle().fill(tint).frame(width: 5, height: 5)
+            Text(":\(port.localPort)")
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.primary)
+            Text(port.transport)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.secondary)
+            if interactive {
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(hovered ? Color.accentColor : Color.secondary)
+            }
+        }
+        .padding(.horizontal, 6.5)
+        .padding(.vertical, 3)
+        .background(
+            RoundedCardSurface(
+                radius: 5.5,
+                fill: hovered && interactive ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.045),
+                stroke: hovered && interactive ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.09),
+                lineWidth: 0.5
+            )
+        )
+        .animation(PanelMotion.micro(reduced: reduced), value: hovered))
+    }
+
+    @inline(never)
+    var body: AnyView {
+        if let onInspect {
+            return AnyView(Button { onInspect(port) } label: { chipLabel(interactive: true) }
+                .buttonStyle(.plain)
+                .onHover { hovered = $0 }
+                .help(L("在端口页查看")))
+        }
+        return chipLabel(interactive: false)
+    }
+}
+
+struct WindowActivityKeyHandler: NSViewRepresentable {
+    let onFocusSearch: () -> Void
+    let onRefresh: () -> Void
+    let onEscape: () -> Bool
+    let onMoveSelection: (Int) -> Bool
+
+    func makeNSView(context: Context) -> KeyMonitorView {
+        let view = KeyMonitorView(frame: .zero)
+        view.handler = self
+        return view
+    }
+
+    func updateNSView(_ nsView: KeyMonitorView, context: Context) {
+        nsView.handler = self
+    }
+
+    static func dismantleNSView(_ nsView: KeyMonitorView, coordinator: ()) {
+        nsView.removeMonitor()
+    }
+
+    final class KeyMonitorView: NSView {
+        private var monitor: Any?
+        var handler: WindowActivityKeyHandler?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                guard monitor == nil else { return }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    self?.handle(event) ?? event
+                }
+            } else {
+                removeMonitor()
+            }
+        }
+
+        func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        private func handle(_ event: NSEvent) -> NSEvent? {
+            guard let hostWindow = window,
+                  event.window === hostWindow,
+                  hostWindow.isKeyWindow,
+                  hostWindow.attachedSheet == nil,
+                  let handler else {
+                return event
+            }
+            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if mods == .command, let key = event.charactersIgnoringModifiers?.lowercased() {
+                if key == "f" { handler.onFocusSearch(); return nil }
+                if key == "r" { handler.onRefresh(); return nil }
+            }
+            guard mods.isEmpty else { return event }
+            let editor = hostWindow.firstResponder as? NSTextView
+            if editor?.hasMarkedText() == true { return event }
+            switch event.keyCode {
+            case 53:
+                return handler.onEscape() ? nil : event
+            case 126, 125:
+                guard editor == nil else { return event }
+                return handler.onMoveSelection(event.keyCode == 126 ? -1 : 1) ? nil : event
+            default:
+                return event
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+    }
+}
+
 struct ProcessActionBannersView: View {
-    @Binding var state: ProcessActionState
+    @Binding var state: ActivityActionState
     let detail: String
     let reduced: Bool
     let onRescan: (() -> Void)?
+    var onConfirm: (() -> Void)? = nil
+    var onForce: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -685,76 +1205,112 @@ struct ProcessActionBannersView: View {
     }
 
     @inline(never)
-    var body: some View {
+    private func confirmationActions(color: Color, force: Bool) -> AnyView {
+        AnyView(HStack(spacing: 6) {
+            Spacer()
+            Button(L("取消")) { state.cancel() }
+                .buttonStyle(TickerButtonStyle())
+            Button(force ? L("强制结束") : L("确认结束"), role: .destructive) {
+                if let onConfirm {
+                    onConfirm()
+                } else if state.confirm() {
+                    onRescan?()
+                }
+            }
+            .buttonStyle(TickerButtonStyle(prominent: true, tint: color))
+        })
+    }
+
+    @inline(never)
+    private func confirmationBanner(row: ActivityActionState.Target, cur: ActivityActionState) -> AnyView {
+        let color: Color = cur.force ? .red : .orange
+        let isTree = cur.treeChildCount > 0
+        let titleText = isTree
+            ? (cur.force
+                ? L("强制结束进程树（含 %d 个子进程）", cur.treeChildCount)
+                : L("结束进程树（含 %d 个子进程）", cur.treeChildCount))
+            : "\(cur.force ? L("强制结束 (SIGKILL)") : L("请求退出 (SIGTERM)")) \(row.name)"
+        let subtitleText = isTree
+            ? "PID \(row.pid) · \(row.name) · \(L("该进程及其所有子进程将被终止。"))"
+            : "PID \(row.pid) · " + detail
+        return AnyView(VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: cur.force ? "bolt.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(color)
+                Text(titleText)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Text(subtitleText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            confirmationActions(color: color, force: cur.force)
+        }
+        .padding(10)
+        .background(bannerCardBackground(tint: color, strokeAlpha: 0.36)))
+    }
+
+    @inline(never)
+    private func waitingBanner(row: ActivityActionState.Target, isTree: Bool) -> AnyView {
+        AnyView(HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text(isTree
+                ? L("正在等待进程树 %@（PID %d）退出…", row.name, Int(row.pid))
+                : L("正在等待 %@（PID %d）退出…", row.name, Int(row.pid)))
+                .font(.caption)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer()
+            Button(L("立即强制")) {
+                if let onForce { onForce() } else { state.requestForce() }
+            }
+            .buttonStyle(TickerButtonStyle(destructive: true, mini: true))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(bannerCardBackground(tint: .accentColor, strokeAlpha: 0.30)))
+    }
+
+    @inline(never)
+    private func errorBanner(_ error: String) -> AnyView {
+        AnyView(HStack(spacing: 6) {
+            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+            Text(error).font(.caption).foregroundStyle(.red)
+            Spacer()
+            Button(action: { state.error = nil }) {
+                Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(bannerCardBackground(tint: .red, strokeAlpha: 0.34)))
+    }
+
+    @inline(never)
+    var body: AnyView {
         let cur = state
-        VStack(alignment: .leading, spacing: 6) {
+        return AnyView(VStack(alignment: .leading, spacing: 6) {
             if let row = cur.confirmation {
-                let color: Color = cur.force ? .red : .orange
-                AnyView(VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Image(systemName: cur.force ? "bolt.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(color)
-                        Text("\(cur.force ? L("强制结束 (SIGKILL)") : L("请求退出 (SIGTERM)")) \(row.name)")
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Text("PID \(row.pid) · " + detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 6) {
-                        Spacer()
-                        Button(L("取消")) { state.confirmation = nil }
-                            .buttonStyle(TickerButtonStyle())
-                        Button(cur.force ? L("强制结束") : L("确认结束"), role: .destructive) {
-                            if state.confirm() { onRescan?() }
-                        }
-                        .buttonStyle(TickerButtonStyle(prominent: true, tint: color))
-                    }
-                })
-                .padding(10)
-                .background(bannerCardBackground(tint: color, strokeAlpha: 0.36))
-                .id("confirm-\(row.pid)-\(cur.force)")
-                .transition(bannerTransition)
+                confirmationBanner(row: row, cur: cur)
+                    .id("confirm-\(row.pid)-\(cur.force)-\(cur.treeChildCount)")
+                    .transition(bannerTransition)
             }
-
             if let row = cur.waitingFor {
-                AnyView(HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(L("正在等待 %@（PID %d）退出…", row.name, Int(row.pid)))
-                        .font(.caption)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer()
-                    Button(L("立即强制")) { state.requestForce() }
-                        .buttonStyle(TickerButtonStyle(destructive: true, mini: true))
-                })
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(bannerCardBackground(tint: .accentColor, strokeAlpha: 0.30))
-                .id("wait-\(row.pid)")
-                .transition(bannerTransition)
+                let isTree = cur.treeChildCount > 0
+                waitingBanner(row: row, isTree: isTree)
+                    .id("wait-\(row.pid)-\(isTree)")
+                    .transition(bannerTransition)
             }
-
             if let error = cur.error {
-                AnyView(HStack(spacing: 6) {
-                    Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
-                    Text(error).font(.caption).foregroundStyle(.red)
-                    Spacer()
-                    Button(action: { state.error = nil }) {
-                        Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                })
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(bannerCardBackground(tint: .red, strokeAlpha: 0.34))
-                .id("err-\(error)")
-                .transition(bannerTransition)
+                errorBanner(error)
+                    .id("err-\(error)")
+                    .transition(bannerTransition)
             }
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
-        .animation(PanelMotion.tactile(reduced: reduced), value: cur)
+        .animation(PanelMotion.tactile(reduced: reduced), value: cur))
     }
 }

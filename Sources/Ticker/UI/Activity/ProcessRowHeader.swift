@@ -7,6 +7,7 @@ struct ProcessRowHeader: NSViewRepresentable {
     let model: ProcessesModel
     let expanded: Bool
     let sort: ProcessSort
+    var sortColumn: ProcessSortColumn? = nil
     let barPercent: Int
     let cpuTenths: Int
     let cpuBand: Int
@@ -14,6 +15,10 @@ struct ProcessRowHeader: NSViewRepresentable {
     let iconRevision: Int
     let reduced: Bool
     let onPress: () -> Void
+
+    var effectiveSortColumn: ProcessSortColumn {
+        sortColumn ?? ProcessSortColumn(sort)
+    }
 
     func makeNSView(context: Context) -> ProcessHeaderButton {
         ProcessHeaderButton(frame: .zero)
@@ -119,7 +124,9 @@ final class ProcessHeaderButton: NSButton {
         let cpuTenths: Int
         let cpuBand: Int
         let memoryKey: Int
-        let sort: ProcessSort
+        let diskIOKey: Int
+        let wakeupsKey: Int
+        let sortColumn: ProcessSortColumn
         let barPercent: Int
         let expanded: Bool
         let iconRevision: Int
@@ -143,6 +150,8 @@ final class ProcessHeaderButton: NSButton {
     private var meta = ""
     private var cpu = ""
     private var memory = ""
+    private var diskIO = ""
+    private var wakeups = ""
     private var primaryText = ""
     private var secondaryText = ""
     private var primaryWidth: CGFloat = 0
@@ -221,11 +230,19 @@ final class ProcessHeaderButton: NSButton {
                 chevronLayer.strokeColor = NSColor.labelColor.cgColor
             }
             if let header = presentation {
-                let color: NSColor = header.sort != .cpu
-                    ? NSColor.systemTeal.withAlphaComponent(0.32)
-                    : (header.cpuBand == 2 ? NSColor.systemRed.withAlphaComponent(0.55)
+                let color: NSColor
+                switch header.effectiveSortColumn {
+                case .cpu:
+                    color = header.cpuBand == 2 ? NSColor.systemRed.withAlphaComponent(0.55)
                         : header.cpuBand == 1 ? NSColor.systemOrange.withAlphaComponent(0.5)
-                        : NSColor.controlAccentColor.withAlphaComponent(0.28))
+                        : NSColor.controlAccentColor.withAlphaComponent(0.28)
+                case .diskIO:
+                    color = NSColor.systemBlue.withAlphaComponent(0.35)
+                case .wakeups:
+                    color = NSColor.systemPurple.withAlphaComponent(0.35)
+                default:
+                    color = NSColor.systemTeal.withAlphaComponent(0.32)
+                }
                 barLayer.backgroundColor = color.cgColor
             }
             CATransaction.commit()
@@ -267,6 +284,9 @@ final class ProcessHeaderButton: NSButton {
 
     func update(from header: ProcessRowHeader) {
         let item = header.item
+        let col = header.effectiveSortColumn
+        let diskIOKey = diskRateDisplayKey(item.diskIOPerSec)
+        let wakeupsKey = wakeupsDisplayKey(item.wakeupsPerSec)
         let signature = RenderSignature(
             primaryID: item.primary.id,
             name: item.name,
@@ -275,7 +295,9 @@ final class ProcessHeaderButton: NSButton {
             cpuTenths: header.cpuTenths,
             cpuBand: header.cpuBand,
             memoryKey: header.memoryKey,
-            sort: header.sort,
+            diskIOKey: diskIOKey,
+            wakeupsKey: wakeupsKey,
+            sortColumn: col,
             barPercent: header.barPercent,
             expanded: header.expanded,
             iconRevision: header.iconRevision
@@ -296,7 +318,12 @@ final class ProcessHeaderButton: NSButton {
             }
         }
 
-        let barStyleKey = header.sort == .cpu ? header.cpuBand : 3
+        let barStyleKey: Int = switch col {
+        case .cpu: header.cpuBand
+        case .diskIO: 4
+        case .wakeups: 5
+        default: 3
+        }
         if barStyleKey != lastBarStyleKey {
             lastBarStyleKey = barStyleKey
             updateColors(barOnly: true)
@@ -333,7 +360,10 @@ final class ProcessHeaderButton: NSButton {
         let metaChanged = identityChanged || prev?.membersCount != signature.membersCount || prev?.threads != signature.threads
         let cpuChanged = prev == nil || prev?.cpuTenths != signature.cpuTenths
         let memChanged = prev == nil || prev?.memoryKey != signature.memoryKey
-        let textChanged = identityChanged || metaChanged || cpuChanged || memChanged || prev?.sort != signature.sort || prev?.cpuBand != signature.cpuBand
+        let diskChanged = prev == nil || prev?.diskIOKey != signature.diskIOKey
+        let wakeChanged = prev == nil || prev?.wakeupsKey != signature.wakeupsKey
+        let sortChanged = prev?.sortColumn != signature.sortColumn
+        let textChanged = identityChanged || metaChanged || cpuChanged || memChanged || diskChanged || wakeChanged || sortChanged || prev?.cpuBand != signature.cpuBand
 
         if identityChanged || prev?.membersCount != signature.membersCount {
             name = item.name
@@ -354,10 +384,29 @@ final class ProcessHeaderButton: NSButton {
         if memChanged {
             memory = MetricFormat.display("mem.used", Double(item.memoryBytes))
         }
-        if cpuChanged || memChanged || prev?.sort != signature.sort {
-            let memoryFirst = header.sort == .memory
-            let primary = memoryFirst ? memory : cpu
-            let secondary = memoryFirst ? "\(cpu) CPU" : memory
+        if diskChanged {
+            diskIO = formatProcessDiskRate(item.diskIOPerSec)
+        }
+        if wakeChanged {
+            wakeups = formatProcessWakeups(item.wakeupsPerSec)
+        }
+        if cpuChanged || memChanged || diskChanged || wakeChanged || sortChanged {
+            let primary: String
+            let secondary: String
+            switch col {
+            case .memory:
+                primary = memory
+                secondary = "\(cpu) CPU"
+            case .diskIO:
+                primary = diskIO
+                secondary = "\(cpu) · \(memory)"
+            case .wakeups:
+                primary = wakeups
+                secondary = "\(cpu) · \(memory)"
+            default:
+                primary = cpu
+                secondary = memory
+            }
             if primaryText != primary {
                 primaryText = primary
                 primaryWidth = Self.measureCTWidth(primary, attrs: Self.primaryAttrs)
@@ -385,7 +434,6 @@ final class ProcessHeaderButton: NSButton {
         let trailing = bounds.width - 9
         let labelX = leading + 26
         let metricRight = trailing - 18
-        let memoryFirst = header.sort == .memory
         let metricColW = max(primaryWidth, secondaryWidth)
         let titleMaxWidth = max(0, metricRight - metricColW - 12 - labelX)
         let labelCG = NSColor.labelColor.cgColor
@@ -419,11 +467,26 @@ final class ProcessHeaderButton: NSButton {
         Self.drawCTText(meta, attrs: Self.metaAttrs, font: Self.metaFont, color: secondaryCG,
                         in: ctx, x: labelX, topY: 24.5, maxWidth: titleMaxWidth, ellipsis: Self.ellipsisMetaLine)
 
+        let col = header.effectiveSortColumn
         let cpuColor: NSColor = header.cpuBand == 2 ? .systemRed
             : header.cpuBand == 1 ? .systemOrange
-            : (memoryFirst ? .secondaryLabelColor : .labelColor)
-        let primaryColor: NSColor = memoryFirst ? .labelColor : cpuColor
-        let secondaryColor: NSColor = memoryFirst ? cpuColor : .secondaryLabelColor
+            : (col == .cpu || col == .name || col == .pid ? .labelColor : .secondaryLabelColor)
+        let primaryColor: NSColor
+        let secondaryColor: NSColor
+        switch col {
+        case .memory:
+            primaryColor = .labelColor
+            secondaryColor = cpuColor
+        case .diskIO:
+            primaryColor = diskIO == "—" ? .tertiaryLabelColor : .labelColor
+            secondaryColor = .secondaryLabelColor
+        case .wakeups:
+            primaryColor = wakeups == "—" ? .tertiaryLabelColor : .labelColor
+            secondaryColor = .secondaryLabelColor
+        default:
+            primaryColor = cpuColor
+            secondaryColor = .secondaryLabelColor
+        }
 
         Self.drawCTText(primaryText, attrs: Self.primaryAttrs, font: Self.primaryMetricFont,
                         color: primaryColor.cgColor, in: ctx, x: metricRight - primaryWidth, topY: 6.5)

@@ -5,40 +5,39 @@ struct ProcessesSubView: View {
     @Bindable var model: ProcessesModel
     var windowMode: Bool = false
     @Namespace private var sortNamespace
+    @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        if windowMode {
-            windowBody
-        } else {
-            popoverBody
-        }
+    @inline(never)
+    var body: AnyView {
+        AnyView((windowMode ? windowBody : popoverBody)
+            .onDisappear { model.clearCopiedFeedback() })
+    }
+
+    @inline(never)
+    private var actionBanners: AnyView {
+        AnyView(ProcessActionBannersView(
+            state: $model.processAction,
+            detail: L("该进程及其占用资源将被终止。"),
+            reduced: reduced,
+            onRescan: model.onRescan,
+            onConfirm: { model.confirmAction() },
+            onForce: { model.requestForceAction() }
+        ))
     }
 
     @inline(never)
     private var popoverBody: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                searchFieldBar(placeholder: L("搜索进程名或 PID"), text: $model.query, reduced: reduced)
-                toolbar
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 6)
-            ProcessList(model: model, reduced: reduced)
-                .overlay(alignment: .bottom) {
-                    ProcessActionBannersView(
-                        state: $model.processAction,
-                        detail: L("该进程及其占用资源将被终止。"),
-                        reduced: reduced,
-                        onRescan: model.onRescan
-                    )
-                }
-            userScopeFooter(
-                text: footerScopeText,
-                paused: model.isPaused,
-                reduced: reduced
-            )
-        })
+        activityPopoverShell(
+            placeholder: L("搜索进程名、路径或 PID"),
+            query: $model.query,
+            toolbar: toolbarControls(compact: true),
+            list: AnyView(ProcessList(model: model, reduced: reduced)),
+            actionBanners: actionBanners,
+            footerText: footerScopeText,
+            paused: model.isPaused,
+            reduced: reduced
+        )
     }
 
     private var footerScopeText: String {
@@ -47,66 +46,77 @@ struct ProcessesSubView: View {
             : L("仅显示当前用户 %@ 的前 %d 项进程", ProcessIconCache.currentUserName, model.displayLimit)
     }
 
+    private func handleWindowEscape() -> Bool {
+        activityHandleWindowEscape(
+            hasConfirmation: model.processAction.confirmation != nil,
+            hasQuery: !model.query.isEmpty,
+            hasSelection: model.selection != nil,
+            searchFocused: searchFocused,
+            reduced: reduced,
+            cancelConfirmation: { model.processAction.cancel() },
+            clearQuery: { model.query = "" },
+            clearSelection: { model.selection = nil },
+            blurSearch: { searchFocused = false }
+        )
+    }
+
+    private func moveWindowSelection(by delta: Int) -> Bool {
+        let items = model.items
+        let current = model.selection.flatMap { sel in items.firstIndex { $0.id == sel } }
+        guard let nextIdx = activityMoveSelectionIndex(current: current, count: items.count, delta: delta) else {
+            return false
+        }
+        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+            model.highlight(items[nextIdx])
+        }
+        return true
+    }
+
     @inline(never)
     private var windowBody: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 0) {
-            windowToolbar
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
-            Divider().opacity(0.38)
-
-            HStack(spacing: 0) {
-                WindowProcessTable(model: model, reduced: reduced)
-                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                Divider().opacity(0.38)
-                WindowProcessInspector(model: model, reduced: reduced)
-                    .frame(width: 316)
-                    .frame(maxHeight: .infinity)
-                    .clipped()
-                    .overlay(alignment: .bottom) {
-                        ProcessActionBannersView(
-                            state: $model.processAction,
-                            detail: L("该进程及其占用资源将被终止。"),
-                            reduced: reduced,
-                            onRescan: model.onRescan
-                        )
-                    }
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-
-            userScopeFooter(
-                text: footerScopeText,
-                paused: model.isPaused,
-                reduced: reduced,
-                horizontalPadding: 18
-            )
-            .padding(.bottom, 8)
-        })
+        activityWindowShell(
+            toolbar: windowToolbar,
+            table: AnyView(WindowProcessTable(model: model, reduced: reduced)),
+            inspector: AnyView(WindowProcessInspector(model: model, reduced: reduced)),
+            actionBanners: actionBanners,
+            footerText: footerScopeText,
+            paused: model.isPaused,
+            reduced: reduced,
+            onFocusSearch: { searchFocused = true },
+            onRefresh: { model.onRescan?() },
+            onEscape: { handleWindowEscape() },
+            onMoveSelection: { moveWindowSelection(by: $0) }
+        )
     }
 
     @inline(never)
     private var windowToolbar: AnyView {
         AnyView(HStack(spacing: 10) {
-            searchFieldBar(placeholder: L("搜索进程名或 PID"), text: $model.query, reduced: reduced)
-                .frame(minWidth: 180, maxWidth: 260)
+            searchFieldBar(
+                placeholder: L("搜索进程名、路径或 PID"),
+                text: $model.query,
+                reduced: reduced,
+                focusBinding: $searchFocused
+            )
+            .frame(minWidth: 180, maxWidth: 260)
 
             toolbarControls(compact: false)
         })
     }
 
     @inline(never)
-    private var sortPicker: AnyView {
+    private func sortPicker(compact: Bool) -> AnyView {
         AnyView(HStack(spacing: 2) {
-            ForEach(ProcessSort.allCases) { option in
-                let active = model.activeSortColumn == ProcessSortColumn(option)
+            ForEach(ProcessSortColumn.pickerCases) { option in
+                let active = model.activeSortColumn == option
                 Button {
-                    withAnimation(PanelMotion.tactile(reduced: reduced)) { model.sort = option }
+                    withAnimation(PanelMotion.tactile(reduced: reduced)) { model.selectSortColumn(option) }
                 } label: {
-                    Text(option.title)
-                        .font(.system(size: 11, weight: active ? .semibold : .medium))
+                    Text(compact ? option.compactTitle : option.title)
+                        .font(.system(size: compact ? 10.5 : 11, weight: active ? .semibold : .medium))
                         .foregroundStyle(active ? .primary : .secondary)
-                        .padding(.horizontal, 8)
+                        .lineLimit(1)
+                        .padding(.horizontal, compact ? 5.5 : 8)
                         .padding(.vertical, 3.5)
                         .background {
                             if active {
@@ -126,31 +136,25 @@ struct ProcessesSubView: View {
     }
 
     @inline(never)
-    private var toolbar: AnyView {
-        AnyView(HStack(spacing: 5) {
-            toolbarControls(compact: true)
+    private func toolbarControls(compact: Bool) -> AnyView {
+        AnyView(HStack(spacing: compact ? 5 : 10) {
+            sortPicker(compact: compact)
+
+            FilterChipButton(title: L("合并同名"), icon: "square.stack.3d.up", active: model.groupByName, compact: compact) {
+                withAnimation(PanelMotion.quick(reduced: reduced)) { model.groupByName.toggle() }
+            }
+
+            Spacer(minLength: compact ? 4 : 8)
+
+            ActivityToolbarTrailing(
+                countText: model.totalProcessCount.map { total in
+                    model.visibleProcessCount == total ? "\(total)" : "\(model.visibleProcessCount)/\(total)"
+                },
+                isPaused: $model.isPaused
+            ) {
+                model.onRescan?()
+            }
         })
-    }
-
-    @ViewBuilder
-    @inline(never)
-    private func toolbarControls(compact: Bool) -> some View {
-        sortPicker
-
-        FilterChipButton(title: L("合并同名"), icon: "square.stack.3d.up", active: model.groupByName, compact: compact) {
-            withAnimation(PanelMotion.quick(reduced: reduced)) { model.groupByName.toggle() }
-        }
-
-        Spacer(minLength: compact ? 4 : 8)
-
-        ActivityToolbarTrailing(
-            countText: model.totalProcessCount.map { total in
-                model.visibleProcessCount == total ? "\(total)" : "\(model.visibleProcessCount)/\(total)"
-            },
-            isPaused: $model.isPaused
-        ) {
-            model.onRescan?()
-        }
     }
 
 }
@@ -169,11 +173,30 @@ private func emptyProcessState(model: ProcessesModel, reduced: Bool) -> EmptySta
     )
 }
 
-private func processBarPercent(item: ProcessDisplayItem, sort: ProcessSort, maxMem: UInt64) -> Int {
-    switch sort {
-    case .cpu: return min(100, Int(item.cpuPercent.rounded()))
-    case .memory: return maxMem > 0 ? min(100, Int((Double(item.memoryBytes) / Double(maxMem) * 100).rounded())) : 0
-    case .name: return 0
+private struct ProcessBarScale {
+    let column: ProcessSortColumn
+    let maxMem: UInt64
+    let maxDiskIO: Double
+    let maxWakeups: Double
+
+    @MainActor
+    init(model: ProcessesModel) {
+        column = model.activeSortColumn
+        let extreme = model.sortAscending ? model.items.last : model.items.first
+        maxMem = column == .memory ? (extreme?.memoryBytes ?? 0) : 0
+        maxDiskIO = column == .diskIO ? (extreme?.diskIOPerSec ?? 0) : 0
+        maxWakeups = column == .wakeups ? (extreme?.wakeupsPerSec ?? 0) : 0
+    }
+
+    @inline(never)
+    func percent(for item: ProcessDisplayItem) -> Int {
+        switch column {
+        case .cpu: return min(100, Int(item.cpuPercent.rounded()))
+        case .memory: return maxMem > 0 ? min(100, Int((Double(item.memoryBytes) / Double(maxMem) * 100).rounded())) : 0
+        case .diskIO: return maxDiskIO >= 1 ? min(100, Int((item.diskIOPerSec / maxDiskIO * 100).rounded())) : 0
+        case .wakeups: return maxWakeups >= 0.5 ? min(100, Int((item.wakeupsPerSec / maxWakeups * 100).rounded())) : 0
+        case .name, .pid: return 0
+        }
     }
 }
 
@@ -183,8 +206,46 @@ private struct WindowProcessTable: View {
     @State private var hoverTracker = ScrollRowHoverTracker()
 
     @inline(never)
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func tableScrollView() -> AnyView {
+        let barScale = ProcessBarScale(model: model)
+        return AnyView(ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(model.items) { item in
+                        WindowProcessRow(
+                            item: item,
+                            model: model,
+                            selected: model.selection == item.id,
+                            sortColumn: barScale.column,
+                            barPercent: barScale.percent(for: item),
+                            hoverTracker: hoverTracker,
+                            onSelect: {
+                                withAnimation(PanelMotion.snappy(reduced: reduced)) { model.select(item) }
+                            }
+                        )
+                        .equatable()
+                        .id(item.id)
+                    }
+                }
+                .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
+                .animation(PanelMotion.reorder(reduced: reduced), value: model.query)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .trackScrollActivity(hoverTracker)
+            }
+            .onChange(of: model.selection) { _, next in
+                guard let next else { return }
+                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                    proxy.scrollTo(next)
+                }
+            }
+        })
+    }
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 0) {
             WindowProcessTableHeader(model: model, reduced: reduced)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 6.5)
@@ -197,44 +258,18 @@ private struct WindowProcessTable: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.opacity)
                 } else {
-                    let sort = model.activeSortColumn == .pid ? .name : model.sort
-                    let maxMem: UInt64 = sort == .memory
-                        ? (model.sortAscending ? (model.items.last?.memoryBytes ?? 0) : (model.items.first?.memoryBytes ?? 0))
-                        : 0
-                    AnyView(ScrollView {
-                        AnyView(LazyVStack(spacing: 2) {
-                            ForEach(model.items) { item in
-                                WindowProcessRow(
-                                    item: item,
-                                    model: model,
-                                    selected: model.selection == item.id,
-                                    sort: sort,
-                                    barPercent: processBarPercent(item: item, sort: sort, maxMem: maxMem),
-                                    hoverTracker: hoverTracker,
-                                    onSelect: {
-                                        withAnimation(PanelMotion.snappy(reduced: reduced)) { model.select(item) }
-                                    }
-                                )
-                                .equatable()
+                    tableScrollView()
+                        .onAppear {
+                            hoverTracker.onScrollingChanged = { [weak model] scrolling in
+                                model?.setScrolling(scrolling)
                             }
-                        })
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
-                        .trackScrollActivity(hoverTracker)
-                    })
-                    .onAppear {
-                        hoverTracker.onScrollingChanged = { [weak model] scrolling in
-                            model?.setScrolling(scrolling)
                         }
-                    }
-                    .transition(.opacity)
+                        .transition(.opacity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .animation(PanelMotion.quick(reduced: reduced), value: model.items.isEmpty)
-        }
+        })
     }
 }
 
@@ -242,17 +277,27 @@ private struct WindowProcessTableHeader: View {
     let model: ProcessesModel
     let reduced: Bool
 
-    var body: some View {
-        HStack(spacing: 10) {
+    private var trailingColumns: [(title: String, column: ProcessSortColumn, width: CGFloat)] {
+        [
+            (L("PID / 线程"), .pid, 86),
+            ("CPU", .cpu, 56),
+            (L("内存"), .memory, 66),
+            (L("磁盘 I/O"), .diskIO, 70),
+            (L("唤醒/秒"), .wakeups, 56)
+        ]
+    }
+
+    @inline(never)
+    var body: AnyView {
+        let cols = trailingColumns
+        return AnyView(HStack(spacing: 8) {
             sortableHeader(L("进程"), column: .name, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            sortableHeader(L("PID / 线程"), column: .pid, alignment: .trailing)
-                .frame(width: 104, alignment: .trailing)
-            sortableHeader("CPU", column: .cpu, alignment: .trailing)
-                .frame(width: 72, alignment: .trailing)
-            sortableHeader(L("内存"), column: .memory, alignment: .trailing)
-                .frame(width: 82, alignment: .trailing)
-        }
+                .frame(minWidth: 100, maxWidth: .infinity, alignment: .leading)
+            ForEach(cols.indices, id: \.self) { i in
+                sortableHeader(cols[i].title, column: cols[i].column, alignment: .trailing)
+                    .frame(width: cols[i].width, alignment: .trailing)
+            }
+        })
     }
 
     private func sortableHeader(_ title: String, column: ProcessSortColumn, alignment: Alignment) -> WindowSortableColumnHeader {
@@ -275,51 +320,159 @@ private struct ProcessList: View {
     let reduced: Bool
     @State private var scrollTracker = ScrollRowHoverTracker()
 
-    var body: some View {
-        ZStack(alignment: .top) {
+    @inline(never)
+    private func listScrollView() -> AnyView {
+        let barScale = ProcessBarScale(model: model)
+        let iconRev = model.iconRevision ^ ProcessIconCache.shared.revision
+        return AnyView(ScrollView {
+            LazyVStack(spacing: 5) {
+                ForEach(model.items) { item in
+                    let expanded = model.selection == item.id
+                    ProcessRowCard(item: item, model: model, expanded: expanded, sort: model.sort,
+                                   sortColumn: barScale.column,
+                                   barPercent: barScale.percent(for: item),
+                                   iconRevision: iconRev,
+                                   directory: expanded ? model.directory : "",
+                                   commandLine: expanded ? model.commandLine : "",
+                                   path: expanded ? model.selectedPath : "",
+                                   copiedField: expanded ? model.copiedField : nil,
+                                   busy: expanded && model.processAction.isBusy,
+                                   childCount: expanded && !item.isGroup ? model.childCount(for: item.primary.pid) : 0,
+                                   parentProcess: expanded && !item.isGroup ? model.parentProcess(for: item.primary) : nil,
+                                   associatedPorts: expanded && !item.isGroup ? model.associatedPorts : [])
+                        .equatable()
+                        .zIndex(expanded ? 2 : 0)
+                        .transition(.opacity)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
+            .animation(PanelMotion.snappy(reduced: reduced), value: model.selection)
+            .trackScrollActivity(scrollTracker)
+        })
+    }
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(ZStack(alignment: .top) {
             if model.items.isEmpty {
                 emptyProcessState(model: model, reduced: reduced)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .transition(.opacity)
             } else {
-                let maxMem = model.sort == .memory ? (model.items.first?.memoryBytes ?? 0) : 0
-                let iconRev = model.iconRevision ^ ProcessIconCache.shared.revision
-                ScrollView {
-                    LazyVStack(spacing: 5) {
-                        ForEach(model.items) { item in
-                            let expanded = model.selection == item.id
-                            ProcessRowCard(item: item, model: model, expanded: expanded, sort: model.sort,
-                                           barPercent: processBarPercent(item: item, sort: model.sort, maxMem: maxMem),
-                                           iconRevision: iconRev,
-                                           directory: expanded ? model.directory : "",
-                                           commandLine: expanded ? model.commandLine : "",
-                                           path: expanded ? model.selectedPath : "",
-                                           copiedField: expanded ? model.copiedField : nil,
-                                           busy: expanded && model.processAction.isBusy)
-                                .equatable()
-                                .zIndex(expanded ? 2 : 0)
-                                .transition(.opacity)
+                listScrollView()
+                    .onAppear {
+                        scrollTracker.onScrollingChanged = { [weak model] scrolling in
+                            model?.setScrolling(scrolling)
                         }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.top, 2)
-                    .padding(.bottom, 6)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
-                    .animation(PanelMotion.snappy(reduced: reduced), value: model.selection)
-                    .trackScrollActivity(scrollTracker)
-                }
-                .onAppear {
-                    scrollTracker.onScrollingChanged = { [weak model] scrolling in
-                        model?.setScrolling(scrolling)
-                    }
-                }
-                .transition(.opacity)
+                    .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(PanelMotion.quick(reduced: reduced), value: model.items.isEmpty)
+        .animation(PanelMotion.quick(reduced: reduced), value: model.items.isEmpty))
     }
+}
+
+@inline(never)
+private func processGroupMemberMetrics(
+    member: ProcessRow,
+    sortColumn: ProcessSortColumn?,
+    compact: Bool
+) -> AnyView {
+    let cpuColor: Color = member.cpuPercent >= 100 ? .red
+        : member.cpuPercent >= 50 ? .orange
+        : (compact ? (sortColumn == .cpu ? .primary : .secondary) : .primary)
+    let fontSize: CGFloat = compact ? 10.5 : 11
+    return AnyView(HStack(spacing: 6) {
+        Text(String(format: "%.1f%%", member.cpuPercent))
+            .font(.system(size: fontSize, weight: (!compact || sortColumn == .cpu || member.cpuPercent >= 20) ? .semibold : .regular).monospacedDigit())
+            .foregroundStyle(cpuColor)
+            .frame(width: compact ? 44 : 46, alignment: .trailing)
+        if compact {
+            Text("·")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.quaternary)
+        }
+        Text(MetricFormat.display("mem.used", Double(member.memoryBytes)))
+            .font(.system(size: fontSize, weight: compact && sortColumn == .memory ? .semibold : .regular).monospacedDigit())
+            .foregroundStyle(compact && sortColumn == .memory ? .primary : .secondary)
+            .lineLimit(1)
+            .frame(width: compact ? 58 : 60, alignment: .trailing)
+    })
+}
+
+@inline(never)
+private func processGroupMemberAction(
+    member: ProcessRow,
+    isProtected: Bool,
+    busy: Bool,
+    compact: Bool,
+    onEnd: @escaping (ProcessRow) -> Void
+) -> AnyView {
+    if isProtected {
+        return AnyView(Image(systemName: "lock.shield")
+            .font(.system(size: compact ? 10 : 10.5))
+            .foregroundStyle(.tertiary)
+            .frame(width: compact ? 14 : 16, alignment: .trailing))
+    }
+    return AnyView(Button(role: .destructive) { onEnd(member) } label: {
+        Image(systemName: "xmark.circle")
+            .font(.system(size: compact ? 11 : 11.5))
+            .foregroundStyle(.red.opacity(0.85))
+            .frame(width: compact ? 14 : 16, alignment: .trailing)
+    }
+    .buttonStyle(.plain)
+    .disabled(busy)
+    .help(L("结束进程…")))
+}
+
+@inline(never)
+private func processGroupMemberRow(
+    member: ProcessRow,
+    sortColumn: ProcessSortColumn?,
+    busy: Bool,
+    compact: Bool,
+    onEnd: @escaping (ProcessRow) -> Void
+) -> AnyView {
+    let isProtected = Killer.isProtected(pid: member.pid, start: member.start)
+    let fontSize: CGFloat = compact ? 10.5 : 11
+    return AnyView(HStack(spacing: 6) {
+        Text("PID \(member.pid)")
+            .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        Spacer(minLength: compact ? 8 : 4)
+        processGroupMemberMetrics(member: member, sortColumn: sortColumn, compact: compact)
+        processGroupMemberAction(member: member, isProtected: isProtected, busy: busy, compact: compact, onEnd: onEnd)
+    }
+    .padding(.horizontal, compact ? 0 : 8)
+    .padding(.vertical, compact ? 0 : 5.5)
+    .background(compact ? Color.clear : Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6, style: .continuous)))
+}
+
+@inline(never)
+private func processGroupMembersList(
+    members: [ProcessRow],
+    memberCount: Int,
+    sortColumn: ProcessSortColumn?,
+    busy: Bool,
+    compact: Bool,
+    onEnd: @escaping (ProcessRow) -> Void
+) -> AnyView {
+    AnyView(VStack(alignment: .leading, spacing: compact ? 5 : 4) {
+        ForEach(members) { member in
+            processGroupMemberRow(member: member, sortColumn: sortColumn, busy: busy, compact: compact, onEnd: onEnd)
+        }
+        if memberCount > 12 {
+            Text(L("另有 %d 个较低占用实例", memberCount - 12))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+    })
 }
 
 private struct ProcessRowCard: View, Equatable {
@@ -327,6 +480,7 @@ private struct ProcessRowCard: View, Equatable {
     let model: ProcessesModel
     let expanded: Bool
     let sort: ProcessSort
+    let sortColumn: ProcessSortColumn
     let barPercent: Int
     let iconRevision: Int
     let directory: String
@@ -334,39 +488,36 @@ private struct ProcessRowCard: View, Equatable {
     let path: String
     let copiedField: String?
     let busy: Bool
+    let childCount: Int
+    let parentProcess: ProcessRow?
+    let associatedPorts: [PortRow]
 
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.item.id == rhs.item.id && lhs.item.primary.id == rhs.item.primary.id
-            && lhs.item.name == rhs.item.name && lhs.item.memberCount == rhs.item.memberCount
-            && lhs.item.threads == rhs.item.threads
-            && memoryDisplayKey(lhs.item.memoryBytes) == memoryDisplayKey(rhs.item.memoryBytes)
-            && lhs.cpuTenths == rhs.cpuTenths && lhs.cpuBand == rhs.cpuBand
-            && lhs.expanded == rhs.expanded && lhs.sort == rhs.sort && lhs.barPercent == rhs.barPercent
-            && lhs.iconRevision == rhs.iconRevision
+        ProcessDisplayItem.visuallyMatches(lhs.item, rhs.item, includeDetail: lhs.expanded)
+            && lhs.expanded == rhs.expanded && lhs.sort == rhs.sort && lhs.sortColumn == rhs.sortColumn
+            && lhs.barPercent == rhs.barPercent && lhs.iconRevision == rhs.iconRevision
             && (!lhs.expanded || (lhs.directory == rhs.directory && lhs.commandLine == rhs.commandLine
                 && lhs.path == rhs.path && lhs.copiedField == rhs.copiedField && lhs.busy == rhs.busy
-                && lhs.item.previewMembers.elementsEqual(rhs.item.previewMembers)))
+                && lhs.childCount == rhs.childCount && lhs.parentProcess == rhs.parentProcess
+                && lhs.associatedPorts == rhs.associatedPorts))
     }
 
     private var cpuTenths: Int { processCPUTenths(item.cpuPercent) }
     private var cpuBand: Int { item.cpuPercent >= 100 ? 2 : item.cpuPercent >= 50 ? 1 : 0 }
     private var memoryKey: Int { memoryDisplayKey(item.memoryBytes) }
 
-    private func end(_ row: ProcessRow) {
-        model.requestEnd(row)
-    }
-
     @inline(never)
-    var body: some View {
-        CardBox(
+    var body: AnyView {
+        AnyView(CardBox(
             radius: 9,
             fill: Color(nsColor: .controlBackgroundColor).opacity(expanded ? 0.88 : 0.58),
             stroke: expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.08)
         ) {
             VStack(alignment: .leading, spacing: 0) {
                 ProcessRowHeader(item: item, model: model, expanded: expanded, sort: sort,
+                                 sortColumn: sortColumn,
                                  barPercent: expanded ? 0 : barPercent,
                                  cpuTenths: cpuTenths, cpuBand: cpuBand, memoryKey: memoryKey,
                                  iconRevision: iconRevision, reduced: reduced) {
@@ -377,99 +528,144 @@ private struct ProcessRowCard: View, Equatable {
                     expandedContent
                 }
             }
-        }
+        })
     }
 
+    @inline(never)
+    private func diskWakeupsLine(row: ProcessRow, labelW: CGFloat) -> AnyView {
+        let readText = formatProcessDiskRate(row.diskReadPerSec)
+        let writeText = formatProcessDiskRate(row.diskWritePerSec)
+        let wakeText = formatProcessWakeups(row.wakeupsPerSec)
+        return AnyView(HStack(alignment: .center, spacing: 6) {
+            Text(L("磁盘读 / 写"))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .frame(width: labelW, alignment: .leading)
+            Text("\(readText) / \(writeText)")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(readText == "—" && writeText == "—" ? .tertiary : .primary)
+            Spacer(minLength: 6)
+            Text(L("每秒唤醒"))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            Text(wakeText)
+                .font(.system(size: 11, weight: wakeText == "—" ? .regular : .medium).monospacedDigit())
+                .foregroundStyle(wakeText == "—" ? .tertiary : .primary)
+        })
+    }
+
+    @inline(never)
+    private func parentProcessValue(row: ProcessRow) -> AnyView {
+        if let parent = parentProcess {
+            return AnyView(Button {
+                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                    model.focusProcess(parent)
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(parent.name).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                    Text("PID \(parent.pid)").font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+                    Image(systemName: "arrow.up.right").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(Color.accentColor)
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help(L("跳转到父进程")))
+        }
+        return AnyView(Text(row.ppid == 1 ? "launchd (PID 1)" : "PID \(row.ppid)")
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(.secondary))
+    }
+
+    @inline(never)
+    private func parentProcessLine(row: ProcessRow, labelW: CGFloat) -> AnyView {
+        AnyView(HStack(alignment: .center, spacing: 6) {
+            Text(L("父进程"))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .frame(width: labelW, alignment: .leading)
+            parentProcessValue(row: row)
+            Spacer(minLength: 4)
+        })
+    }
+
+    @inline(never)
+    private func portsLine(labelW: CGFloat) -> AnyView {
+        AnyView(HStack(alignment: .center, spacing: 6) {
+            Text(L("监听端口"))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .frame(width: labelW, alignment: .leading)
+            processPortChipsRow(ports: associatedPorts, reduced: reduced, onInspect: model.onInspectPort)
+        })
+    }
+
+    @inline(never)
+    private func detailLines() -> AnyView {
+        let onCopy: (String, String) -> Void = { model.copy($0, field: $1) }
+        return AnyView(VStack(alignment: .leading, spacing: 6) {
+            if !commandLine.isEmpty {
+                processDetailLine(title: L("启动命令"), value: commandLine, copyKey: "cmd", copiedField: copiedField, reduced: reduced, onCopy: onCopy)
+            }
+            processDetailLine(title: L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory, copyKey: directory.isEmpty ? nil : "cwd", copiedField: copiedField, reduced: reduced, onCopy: onCopy)
+            processDetailLine(title: L("可执行文件"), value: path.isEmpty ? L("无法读取") : path, copyKey: path.isEmpty ? nil : "path", copiedField: copiedField, reduced: reduced, onCopy: onCopy)
+        })
+    }
+
+    @inline(never)
+    private func actionBar(row: ProcessRow, isProtected: Bool) -> AnyView {
+        AnyView(HStack(spacing: 6) {
+            if !path.isEmpty {
+                ActionButton(title: L("在访达中显示"), icon: "folder") { model.revealInFinder(path) }
+            }
+            Spacer()
+            if !isProtected && childCount > 0 {
+                ActionButton(title: L("结束进程树…"), icon: "xmark.octagon", destructive: true) {
+                    model.requestEndTree(row)
+                }
+                .tint(.red)
+                .disabled(busy)
+                .help(L("结束进程树（含 %d 个子进程）", childCount))
+            }
+            activityInspectorEndAction(isProtected: isProtected, busy: busy, compact: true) {
+                model.requestEnd(row)
+            }
+        }
+        .padding(.top, 2))
+    }
+
+    @inline(never)
     private var expandedContent: AnyView {
         if item.isGroup {
             return AnyView(VStack(alignment: .leading, spacing: 0) {
                 Divider().opacity(0.5).padding(.horizontal, 9)
-                AnyView(VStack(alignment: .leading, spacing: 5) {
-                    ForEach(item.previewMembers) { member in
-                        let isProtected = Killer.isProtected(pid: member.pid, start: member.start)
-                        let memberCPUColor: Color = member.cpuPercent >= 100 ? .red
-                            : member.cpuPercent >= 50 ? .orange
-                            : (sort == .cpu ? .primary : .secondary)
-                        HStack(spacing: 6) {
-                            Text("PID " + String(member.pid))
-                                .font(.system(size: 10.5, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer(minLength: 8)
-                            Text(String(format: "%.1f%%", member.cpuPercent))
-                                .font(.system(size: 10.5, weight: sort == .cpu || member.cpuPercent >= 20 ? .semibold : .regular))
-                                .monospacedDigit()
-                                .foregroundStyle(memberCPUColor)
-                                .frame(width: 44, alignment: .trailing)
-                            Text("·")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.quaternary)
-                            Text(MetricFormat.display("mem.used", Double(member.memoryBytes)))
-                                .font(.system(size: 10.5, weight: sort == .memory ? .semibold : .regular))
-                                .monospacedDigit()
-                                .foregroundStyle(sort == .memory ? .primary : .secondary)
-                                .lineLimit(1)
-                                .frame(width: 58, alignment: .trailing)
-                            if isProtected {
-                                Image(systemName: "lock.shield")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.tertiary)
-                                    .frame(width: 14, alignment: .trailing)
-                            } else {
-                                Button(role: .destructive) { end(member) } label: {
-                                    Image(systemName: "xmark.circle")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(.red.opacity(0.85))
-                                        .frame(width: 14, alignment: .trailing)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(busy)
-                                .help(L("结束进程…"))
-                            }
-                        }
-                    }
-                    if item.memberCount > 12 {
-                        Text(L("另有 %d 个较低占用实例", item.memberCount - 12))
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                })
+                processGroupMembersList(
+                    members: item.previewMembers,
+                    memberCount: item.memberCount,
+                    sortColumn: sortColumn,
+                    busy: busy,
+                    compact: true,
+                    onEnd: { model.requestEnd($0) }
+                )
                 .padding(9)
             })
         }
 
         let row = item.primary
         let isProtected = Killer.isProtected(pid: row.pid, start: row.start)
+        let labelW: CGFloat = L10n.resolved == .en ? 68 : 58
         return AnyView(VStack(alignment: .leading, spacing: 0) {
             Divider().opacity(0.5).padding(.horizontal, 9)
-            AnyView(VStack(alignment: .leading, spacing: 6) {
-                if !commandLine.isEmpty {
-                    processDetailLine(title: L("启动命令"), value: commandLine, copyKey: "cmd", copiedField: copiedField, reduced: reduced, onCopy: { model.copy($0, field: $1) })
-                }
-                processDetailLine(title: L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory, copyKey: directory.isEmpty ? nil : "cwd", copiedField: copiedField, reduced: reduced, onCopy: { model.copy($0, field: $1) })
-                processDetailLine(title: L("可执行文件"), value: path.isEmpty ? L("无法读取") : path, copyKey: path.isEmpty ? nil : "path", copiedField: copiedField, reduced: reduced, onCopy: { model.copy($0, field: $1) })
-
-                HStack(spacing: 6) {
-                    if !path.isEmpty {
-                        ActionButton(title: L("在访达中显示"), icon: "folder", action: { model.revealInFinder(path) })
-                    }
-                    Spacer()
-                    if isProtected {
-                        Label(L("系统保护进程"), systemImage: "lock.shield")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color.primary.opacity(0.05), in: Capsule())
-                    } else {
-                        ActionButton(title: L("结束进程…"), icon: "xmark.circle", destructive: true) { end(row) }
-                            .tint(.red)
-                            .disabled(busy)
-                    }
-                }
-                .padding(.top, 2)
-            })
+            VStack(alignment: .leading, spacing: 6) {
+                diskWakeupsLine(row: row, labelW: labelW)
+                if row.ppid > 0 { parentProcessLine(row: row, labelW: labelW) }
+                if !associatedPorts.isEmpty { portsLine(labelW: labelW) }
+                detailLines()
+                actionBar(row: row, isProtected: isProtected)
+            }
             .padding(9)
         })
     }
@@ -477,11 +673,28 @@ private struct ProcessRowCard: View, Equatable {
 
 // MARK: - Window-Mode Process Table Row & Inspector
 
+private struct ProcessMetricCell: View {
+    let text: String
+    let size: CGFloat
+    let weight: Font.Weight
+    let color: Color
+    let width: CGFloat
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(Text(text)
+            .font(.system(size: size, weight: weight).monospacedDigit())
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .frame(width: width, alignment: .trailing))
+    }
+}
+
 private struct WindowProcessRow: View, Equatable {
     let item: ProcessDisplayItem
     let model: ProcessesModel
     let selected: Bool
-    let sort: ProcessSort
+    let sortColumn: ProcessSortColumn
     let barPercent: Int
     let hoverTracker: ScrollRowHoverTracker
     let onSelect: () -> Void
@@ -493,12 +706,8 @@ private struct WindowProcessRow: View, Equatable {
     private var cpuBand: Int { item.cpuPercent >= 100 ? 2 : item.cpuPercent >= 50 ? 1 : 0 }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.item.id == rhs.item.id && lhs.item.primary.id == rhs.item.primary.id
-            && lhs.item.name == rhs.item.name && lhs.item.memberCount == rhs.item.memberCount
-            && lhs.item.threads == rhs.item.threads
-            && memoryDisplayKey(lhs.item.memoryBytes) == memoryDisplayKey(rhs.item.memoryBytes)
-            && lhs.cpuTenths == rhs.cpuTenths && lhs.cpuBand == rhs.cpuBand
-            && lhs.selected == rhs.selected && lhs.sort == rhs.sort && lhs.barPercent == rhs.barPercent
+        ProcessDisplayItem.visuallyMatches(lhs.item, rhs.item, includeDetail: false)
+            && lhs.selected == rhs.selected && lhs.sortColumn == rhs.sortColumn && lhs.barPercent == rhs.barPercent
     }
 
     private var cpuText: String {
@@ -509,82 +718,93 @@ private struct WindowProcessRow: View, Equatable {
     private var cpuColor: Color {
         if cpuBand == 2 { return .red }
         if cpuBand == 1 { return .orange }
-        return sort == .cpu ? .primary : .secondary
+        return sortColumn == .cpu ? .primary : .secondary
     }
 
     private var barColor: Color {
-        if sort != .cpu { return Color.teal.opacity(0.32) }
-        if cpuBand == 2 { return Color.red.opacity(0.55) }
-        if cpuBand == 1 { return Color.orange.opacity(0.48) }
-        return Color.accentColor.opacity(0.28)
+        switch sortColumn {
+        case .cpu:
+            if cpuBand == 2 { return Color.red.opacity(0.55) }
+            if cpuBand == 1 { return Color.orange.opacity(0.48) }
+            return Color.accentColor.opacity(0.28)
+        case .diskIO:
+            return Color.blue.opacity(0.35)
+        case .wakeups:
+            return Color.purple.opacity(0.35)
+        default:
+            return Color.teal.opacity(0.32)
+        }
     }
 
     @inline(never)
-    var body: some View {
+    private var nameColumn: AnyView {
+        AnyView(HStack(spacing: 7) {
+            WindowProcessIcon(model: model, row: item.primary)
+                .equatable()
+            Text(item.name)
+                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if item.isGroup {
+                Text("×\(item.memberCount)")
+                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minWidth: 100, maxWidth: .infinity, alignment: .leading))
+    }
+
+    @inline(never)
+    private func metricColumns(threads: String, cpu: String, memory: String, diskIO: String, wakeups: String) -> AnyView {
+        AnyView(HStack(spacing: 8) {
+            ProcessMetricCell(text: threads, size: 10.5, weight: .regular, color: .secondary, width: 86)
+            ProcessMetricCell(text: cpu, size: 11.5, weight: sortColumn == .cpu || cpuBand > 0 ? .semibold : .regular, color: cpuColor, width: 56)
+            ProcessMetricCell(text: memory, size: 11.5, weight: sortColumn == .memory ? .semibold : .regular, color: sortColumn == .memory ? .primary : .secondary, width: 66)
+            ProcessMetricCell(text: diskIO, size: 11, weight: sortColumn == .diskIO && diskIO != "—" ? .semibold : .regular, color: diskIO == "—" ? Color.secondary.opacity(0.5) : (sortColumn == .diskIO ? .primary : .secondary), width: 70)
+            ProcessMetricCell(text: wakeups, size: 11, weight: sortColumn == .wakeups && wakeups != "—" ? .semibold : .regular, color: wakeups == "—" ? Color.secondary.opacity(0.5) : (sortColumn == .wakeups ? .primary : .secondary), width: 56)
+        })
+    }
+
+    @inline(never)
+    private var progressBarOverlay: AnyView {
+        guard barPercent >= 3 else { return AnyView(EmptyView()) }
+        return AnyView(Capsule()
+            .fill(barColor)
+            .frame(height: 2)
+            .scaleEffect(x: max(0.02, CGFloat(barPercent) / 100.0), y: 1, anchor: .leading)
+            .padding(.horizontal, 6)
+            .allowsHitTesting(false))
+    }
+
+    @inline(never)
+    var body: AnyView {
         let threads = item.isGroup ? L("%d 线程", item.threads) : "\(item.primary.pid) · \(item.threads)T"
         let cpu = cpuText
         let memory = MetricFormat.display("mem.used", Double(item.memoryBytes))
+        let diskIO = formatProcessDiskRate(item.diskIOPerSec)
+        let wakeups = formatProcessWakeups(item.wakeupsPerSec)
         let name = item.isGroup ? "\(item.name), ×\(item.memberCount)" : item.name
-        Button(action: onSelect) {
-            HStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    WindowProcessIcon(model: model, row: item.primary)
-                        .equatable()
-                    Text(item.name)
-                        .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if item.isGroup {
-                        Text("×\(item.memberCount)")
-                            .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.accentColor.opacity(0.14), in: Capsule())
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Text(threads)
-                    .font(.system(size: 10.5).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(width: 104, alignment: .trailing)
-
-                Text(cpu)
-                    .font(.system(size: 12, weight: sort == .cpu || cpuBand > 0 ? .semibold : .regular).monospacedDigit())
-                    .foregroundStyle(cpuColor)
-                    .lineLimit(1)
-                    .frame(width: 72, alignment: .trailing)
-
-                Text(memory)
-                    .font(.system(size: 12, weight: sort == .memory ? .semibold : .regular).monospacedDigit())
-                    .foregroundStyle(sort == .memory ? .primary : .secondary)
-                    .lineLimit(1)
-                    .frame(width: 82, alignment: .trailing)
+        return AnyView(Button(action: onSelect) {
+            HStack(spacing: 8) {
+                nameColumn
+                metricColumns(threads: threads, cpu: cpu, memory: memory, diskIO: diskIO, wakeups: wakeups)
             }
             .padding(.horizontal, 8)
             .frame(height: 36)
             .background(windowRowBackground(selected: selected, hovered: hovered))
-            .overlay(alignment: .bottomLeading) {
-                if barPercent >= 3 {
-                    Capsule()
-                        .fill(barColor)
-                        .frame(height: 2)
-                        .scaleEffect(x: max(0.02, CGFloat(barPercent) / 100.0), y: 1, anchor: .leading)
-                        .padding(.horizontal, 6)
-                        .allowsHitTesting(false)
-                }
-            }
+            .overlay(alignment: .bottomLeading) { progressBarOverlay }
             .animation(PanelMotion.micro(reduced: reduced), value: hovered)
             .contentShape(Rectangle())
             .accessibilityHidden(true)
         }
-        .accessibilityLabel(Text(verbatim: "\(name), \(threads), \(cpu), \(memory)"))
+        .accessibilityLabel(Text(verbatim: "\(name), \(threads), \(cpu), \(memory), \(diskIO), \(wakeups)"))
         .buttonStyle(.plain)
-        .onScrollRowHover(hoverTracker, id: item.id, isHovered: $hovered)
+        .onScrollRowHover(hoverTracker, id: item.id, isHovered: $hovered))
     }
 }
 
@@ -634,148 +854,254 @@ private struct WindowProcessInspector: View {
     }
 
     @inline(never)
-    var body: some View {
+    var body: AnyView {
         if let item = selectedItem {
-            selectedInspector(for: item)
-        } else {
-            activityInspectorEmptyView(
-                icon: "cpu",
-                title: L("选择进程查看详情"),
-                detail: L("点击左侧任意进程可查看启动命令、工作目录、路径或结束进程"),
-                stats: emptyStats()
+            return selectedInspector(for: item)
+        }
+        return activityInspectorEmptyView(
+            icon: "cpu",
+            title: L("选择进程查看详情"),
+            detail: L("点击左侧任意进程可查看启动命令、工作目录、路径或结束进程"),
+            stats: emptyStats()
+        )
+    }
+
+    @inline(never)
+    private func inspectorTitleRow(for item: ProcessDisplayItem) -> AnyView {
+        let row = item.primary
+        return AnyView(HStack(alignment: .top, spacing: 10) {
+            processIconView(model.icon(for: row))
+                .scaleEffect(1.3)
+                .frame(width: 24, height: 24)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Text(item.isGroup
+                    ? L("%d 个实例 · %d 线程", item.memberCount, item.threads)
+                    : L("PID %d · %d 线程", Int(row.pid), item.threads))
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 4)
+
+            activityInspectorClearSelection(reduced: reduced) { model.selection = nil }
+        })
+    }
+
+    @inline(never)
+    private func inspectorHeader(for item: ProcessDisplayItem) -> AnyView {
+        let cpuColor: Color = item.cpuPercent >= 100 ? .red : (item.cpuPercent >= 50 ? .orange : .primary)
+        let readText = formatProcessDiskRate(item.diskReadPerSec)
+        let writeText = formatProcessDiskRate(item.diskWritePerSec)
+        let wakeText = formatProcessWakeups(item.wakeupsPerSec)
+        return AnyView(VStack(alignment: .leading, spacing: 10) {
+            inspectorTitleRow(for: item)
+            activityInspectorMetricRow([
+                ("CPU", String(format: "%.1f%%", item.cpuPercent), cpuColor),
+                (L("内存"), MetricFormat.display("mem.used", Double(item.memoryBytes)), .primary)
+            ], spacing: 8)
+            activityInspectorMetricRow([
+                (L("磁盘读取"), readText, readText == "—" ? .secondary : .primary),
+                (L("磁盘写入"), writeText, writeText == "—" ? .secondary : .primary),
+                (L("每秒唤醒"), wakeText, wakeText == "—" ? .secondary : .primary)
+            ], spacing: 6)
+        }
+        .padding(14))
+    }
+
+    @inline(never)
+    private func inspectorParentValue(row: ProcessRow, parent: ProcessRow?) -> AnyView {
+        if let parent {
+            return AnyView(WindowParentProcessButton(parent: parent, icon: model.icon(for: parent), reduced: reduced) {
+                withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                    model.focusProcess(parent)
+                }
+            })
+        }
+        return AnyView(Text(row.ppid == 1 ? "launchd (PID 1)" : "PID \(row.ppid)")
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(RoundedCardSurface(radius: 6.5, fill: Color.primary.opacity(0.038), stroke: Color.primary.opacity(0.06), lineWidth: 0.5)))
+    }
+
+    @inline(never)
+    private func inspectorParentSection(row: ProcessRow, parent: ProcessRow?) -> AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 4) {
+            Text(L("父进程"))
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            inspectorParentValue(row: row, parent: parent)
+        })
+    }
+
+    @inline(never)
+    private func inspectorPortsSection(ports: [PortRow]) -> AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 5) {
+            Text(ports.count > 1 ? L("监听端口 (%d)", ports.count) : L("监听端口"))
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            processPortChipsRow(ports: ports, reduced: reduced, onInspect: model.onInspectPort)
+        })
+    }
+
+    @inline(never)
+    private func inspectorScrollContent(for item: ProcessDisplayItem, busy: Bool) -> AnyView {
+        if item.isGroup {
+            return AnyView(VStack(alignment: .leading, spacing: 11) {
+                Text(L("组内实例 (%d)", item.memberCount))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                processGroupMembersList(
+                    members: item.previewMembers,
+                    memberCount: item.memberCount,
+                    sortColumn: nil,
+                    busy: busy,
+                    compact: false,
+                    onEnd: { model.requestEnd($0) }
+                )
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .stabilizeVerticalScroll())
+        }
+        let row = item.primary
+        return AnyView(VStack(alignment: .leading, spacing: 11) {
+            if row.ppid > 0 {
+                inspectorParentSection(row: row, parent: model.parentProcess(for: row))
+            }
+            if !model.associatedPorts.isEmpty {
+                inspectorPortsSection(ports: model.associatedPorts)
+            }
+            activityInspectorProcessDetails(
+                commandLine: model.commandLine,
+                directory: model.directory,
+                path: model.selectedPath,
+                copiedField: model.copiedField,
+                reduced: reduced,
+                onCopy: { model.copy($0, field: $1) }
             )
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .stabilizeVerticalScroll())
+    }
+
+    @inline(never)
+    private func inspectorFooterTopRow(for row: ProcessRow, isProtected: Bool, busy: Bool, childCount: Int, hasTree: Bool) -> AnyView {
+        let trailing: AnyView = hasTree
+            ? AnyView(Text(L("含 %d 个子进程", childCount))
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(.secondary))
+            : activityInspectorEndAction(isProtected: isProtected, busy: busy) { model.requestEnd(row) }
+        return AnyView(HStack(spacing: 6) {
+            if !model.selectedPath.isEmpty {
+                ActionButton(title: L("在访达中显示"), icon: "folder") { model.revealInFinder(model.selectedPath) }
+            }
+            Spacer(minLength: 4)
+            trailing
+        })
+    }
+
+    @inline(never)
+    private func inspectorFooterTreeRow(for row: ProcessRow, busy: Bool) -> AnyView {
+        AnyView(HStack(spacing: 6) {
+            Spacer(minLength: 0)
+            ActionButton(title: L("结束进程树…"), icon: "xmark.octagon", destructive: true) {
+                model.requestEndTree(row)
+            }
+            .tint(.red)
+            .disabled(busy)
+            activityInspectorEndAction(isProtected: false, busy: busy) { model.requestEnd(row) }
+        })
+    }
+
+    @inline(never)
+    private func inspectorFooter(for row: ProcessRow, isProtected: Bool, busy: Bool, childCount: Int) -> AnyView {
+        let hasTree = !isProtected && childCount > 0
+        return AnyView(VStack(alignment: .leading, spacing: 7) {
+            inspectorFooterTopRow(for: row, isProtected: isProtected, busy: busy, childCount: childCount, hasTree: hasTree)
+            if hasTree {
+                inspectorFooterTreeRow(for: row, busy: busy)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10))
     }
 
     @inline(never)
     private func selectedInspector(for item: ProcessDisplayItem) -> AnyView {
-        let cpuColor: Color = item.cpuPercent >= 100 ? .red : (item.cpuPercent >= 50 ? .orange : .primary)
         let row = item.primary
-        let isProtected = Killer.isProtected(pid: row.pid, start: row.start)
         let busy = model.processAction.isBusy
-
         return AnyView(VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 11) {
-                HStack(alignment: .top, spacing: 10) {
-                    processIconView(model.icon(for: row))
-                        .scaleEffect(1.3)
-                        .frame(width: 24, height: 24)
-                        .padding(.top, 1)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.name)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                        Text(item.isGroup
-                            ? L("%d 个实例 · %d 线程", item.memberCount, item.threads)
-                            : L("PID %d · %d 线程", Int(row.pid), item.threads))
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    activityInspectorClearSelection(reduced: reduced) { model.selection = nil }
-                }
-
-                HStack(spacing: 8) {
-                    activityInspectorMetricTile(
-                        title: "CPU",
-                        value: String(format: "%.1f%%", item.cpuPercent),
-                        valueColor: cpuColor
-                    )
-                    activityInspectorMetricTile(
-                        title: L("内存"),
-                        value: MetricFormat.display("mem.used", Double(item.memoryBytes))
-                    )
-                }
-            }
-            .padding(14)
-
+            inspectorHeader(for: item)
             Divider().opacity(0.35)
-
             ScrollView {
-                AnyView(VStack(alignment: .leading, spacing: 11) {
-                    if item.isGroup {
-                        Text(L("组内实例 (%d)", item.memberCount))
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-
-                        VStack(spacing: 4) {
-                            ForEach(item.previewMembers) { member in
-                                let mProtected = Killer.isProtected(pid: member.pid, start: member.start)
-                                let mCPUColor: Color = member.cpuPercent >= 100 ? .red
-                                    : member.cpuPercent >= 50 ? .orange : .primary
-                                HStack(spacing: 6) {
-                                    Text("PID \(member.pid)")
-                                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                    Spacer(minLength: 4)
-                                    Text(String(format: "%.1f%%", member.cpuPercent))
-                                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                        .foregroundStyle(mCPUColor)
-                                        .frame(width: 46, alignment: .trailing)
-                                    Text(MetricFormat.display("mem.used", Double(member.memoryBytes)))
-                                        .font(.system(size: 11).monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 60, alignment: .trailing)
-                                    if mProtected {
-                                        Image(systemName: "lock.shield")
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(.tertiary)
-                                            .frame(width: 16, alignment: .trailing)
-                                    } else {
-                                        Button(role: .destructive) { model.requestEnd(member) } label: {
-                                            Image(systemName: "xmark.circle")
-                                                .font(.system(size: 11.5))
-                                                .foregroundStyle(.red.opacity(0.85))
-                                                .frame(width: 16, alignment: .trailing)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .disabled(busy)
-                                        .help(L("结束进程…"))
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5.5)
-                                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            }
-                        }
-
-                        if item.memberCount > 12 {
-                            Text(L("另有 %d 个较低占用实例", item.memberCount - 12))
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                    } else {
-                        activityInspectorProcessDetails(
-                            commandLine: model.commandLine,
-                            directory: model.directory,
-                            path: model.selectedPath,
-                            copiedField: model.copiedField,
-                            reduced: reduced,
-                            onCopy: { model.copy($0, field: $1) }
-                        )
-                    }
-                })
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .stabilizeVerticalScroll()
+                inspectorScrollContent(for: item, busy: busy)
             }
-
             if !item.isGroup {
                 Divider().opacity(0.35)
-                HStack(spacing: 8) {
-                    if !model.selectedPath.isEmpty {
-                        ActionButton(title: L("在访达中显示"), icon: "folder", action: { model.revealInFinder(model.selectedPath) })
-                    }
-                    Spacer(minLength: 4)
-                    activityInspectorEndAction(isProtected: isProtected, busy: busy) { model.requestEnd(row) }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                inspectorFooter(
+                    for: row,
+                    isProtected: Killer.isProtected(pid: row.pid, start: row.start),
+                    busy: busy,
+                    childCount: model.childCount(for: row.pid)
+                )
             }
         })
+    }
+}
+
+private struct WindowParentProcessButton: View {
+    let parent: ProcessRow
+    let icon: ProcessIcon
+    let reduced: Bool
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(Button(action: action) {
+            HStack(spacing: 7) {
+                processIconView(icon)
+                    .scaleEffect(0.88)
+                    .frame(width: 16, height: 16)
+                Text(parent.name)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text("PID \(parent.pid)")
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(hovered ? Color.accentColor : Color.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedCardSurface(
+                    radius: 6.5,
+                    fill: hovered ? Color.accentColor.opacity(0.09) : Color.primary.opacity(0.038),
+                    stroke: hovered ? Color.accentColor.opacity(0.3) : Color.primary.opacity(0.06),
+                    lineWidth: 0.5
+                )
+            )
+            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(L("跳转到父进程")))
     }
 }
