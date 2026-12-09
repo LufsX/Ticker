@@ -322,8 +322,8 @@ struct FilterChipButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: compact ? 3 : 4) {
+        AnyView(Button(action: action) {
+            AnyView(HStack(spacing: compact ? 3 : 4) {
                 if let icon {
                     Image(systemName: icon)
                         .font(.system(size: compact ? 9.5 : 10, weight: .semibold))
@@ -331,7 +331,7 @@ struct FilterChipButton: View {
                 Text(title)
                     .font(.system(size: compact ? 11 : 11.5, weight: active ? .semibold : .medium))
                     .lineLimit(1)
-            }
+            })
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(active ? Color.accentColor : (hovered ? Color.primary : Color.secondary))
             .padding(.horizontal, compact ? 6.5 : 8)
@@ -341,7 +341,7 @@ struct FilterChipButton: View {
                 stroke: active ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.14 : 0.08)
             ))
             .animation(PanelMotion.micro(reduced: reduced), value: (active ? 2 : 0) | (hovered ? 1 : 0))
-        }
+        })
         .buttonStyle(TactilePressStyle(scale: 0.965))
         .onHover { hovered = $0 }
     }
@@ -488,7 +488,7 @@ struct SmoothSlider: View {
             let knob: CGFloat = 12
             let travel = max(1, geo.size.width - knob)
             let active = hovered || dragging
-            ZStack(alignment: .leading) {
+            AnyView(ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
                     .fill(Color.primary.opacity(0.11))
                     .frame(height: 4)
@@ -505,7 +505,7 @@ struct SmoothSlider: View {
                     .offset(x: fraction * travel)
                     .animation(PanelMotion.tactile(reduced: reduced), value: active)
                     .animation(dragging || reduced ? nil : PanelMotion.tactile(reduced: false), value: fraction)
-            }
+            })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .onHover { hovered = $0 }

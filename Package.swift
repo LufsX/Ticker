@@ -14,12 +14,10 @@ let package = Package(
             swiftSettings: [
                 .swiftLanguageMode(.v5),
                 .enableExperimentalFeature("Extern"),
-                // Direct metadata accessors take less space than SwiftUI's nested mangled type names here.
                 .unsafeFlags([
                     "-wmo", "-Osize",
                     // Reduce repeated SwiftUI code in the signed executable.
                     "-Xfrontend", "-sil-inline-caller-benefit-reduction-factor", "-Xfrontend", "4",
-                    "-Xfrontend", "-disable-concrete-type-metadata-mangled-name-accessors",
                     "-Xfrontend", "-disable-reflection-names",
                     "-Xfrontend", "-disable-preallocated-instantiation-caches",
                     "-Xfrontend", "-conditional-runtime-records"

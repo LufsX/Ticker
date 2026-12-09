@@ -149,15 +149,16 @@ struct DashboardView: View {
 
     // MARK: - Page Stage
 
-    private var stageContent: some View {
+    @inline(never)
+    private var stageContent: AnyView {
         let transition = PanelMotion.slide(direction: model.direction, distance: 12, reduced: reduced)
-        return ZStack(alignment: .topLeading) {
+        return AnyView(ZStack(alignment: .topLeading) {
             pageBody(for: model.page)
                 .id(model.page)
                 .transition(transition)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .animation(PanelMotion.stage(reduced: reduced, keyboard: model.keyboardTriggered), value: model.page)
+        .animation(PanelMotion.stage(reduced: reduced, keyboard: model.keyboardTriggered), value: model.page))
     }
 
     @inline(never)
@@ -284,6 +285,7 @@ private struct DashboardOverviewPage: View {
             .padding(.horizontal, 22)
             .padding(.top, 10)
             .padding(.bottom, model.showProcesses ? 20 : 12)
+            .containerRelativeFrame(.horizontal, alignment: .topLeading)
             .trackScrollActivity(scrollTracker)
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -337,11 +339,11 @@ private struct DashboardMiniSegmented: View {
                 Button {
                     onSelect(idx)
                 } label: {
-                    Text(titles[idx])
+                    AnyView(Text(titles[idx])
                         .font(.system(size: fontSize, weight: active ? .semibold : .medium).monospacedDigit())
                         .foregroundStyle(textColor)
                         .padding(.horizontal, padH)
-                        .padding(.vertical, padV)
+                        .padding(.vertical, padV))
                         .background {
                             if active {
                                 RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
@@ -385,7 +387,7 @@ private struct DashboardDeviceStrip: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            AnyView(HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(chip.brand)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.primary)
@@ -404,12 +406,12 @@ private struct DashboardDeviceStrip: View {
                     .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-            }
+            })
             .layoutPriority(1)
 
             Spacer(minLength: 12)
 
-            HStack(spacing: 6) {
+            AnyView(HStack(spacing: 6) {
                 DashboardMiniSegmented(
                     titles: ["60s", "5m"],
                     selectedIndex: curveWindow <= 60 ? 0 : 1,
@@ -443,7 +445,7 @@ private struct DashboardDeviceStrip: View {
                     isPinned: isPinned,
                     action: onTogglePin
                 )
-            }
+            })
         }
     }
 }
@@ -460,29 +462,29 @@ private struct DashboardActionPill: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4.5) {
+        AnyView(Button(action: action) {
+            AnyView(HStack(spacing: 4.5) {
                 Image(systemName: icon)
                     .font(.system(size: 9.5, weight: .semibold))
                     .contentTransition(.symbolEffect(.replace))
                 Text(label)
                     .font(.system(size: 11, weight: active ? .semibold : .medium))
                     .contentTransition(.numericText())
-            }
+            })
             .foregroundStyle(active ? tint : (hovered ? .primary : .secondary))
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                    .fill(active ? tint.opacity(hovered ? 0.19 : 0.14) : Color.primary.opacity(hovered ? 0.085 : 0.045))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                            .strokeBorder(active ? tint.opacity(0.32) : Color.primary.opacity(hovered ? 0.10 : 0.05), lineWidth: 0.5)
-                    )
+                RoundedCardSurface(
+                    radius: 6.5,
+                    fill: active ? tint.opacity(hovered ? 0.19 : 0.14) : Color.primary.opacity(hovered ? 0.085 : 0.045),
+                    stroke: active ? tint.opacity(0.32) : Color.primary.opacity(hovered ? 0.10 : 0.05),
+                    lineWidth: 0.5
+                )
             )
             .animation(PanelMotion.micro(reduced: reduced), value: (active ? 2 : 0) | (hovered ? 1 : 0))
             .contentShape(Rectangle())
-        }
+        })
         .buttonStyle(TactilePressStyle(scale: 0.95))
         .onHover { hovered = $0 }
         .help(help)
@@ -497,25 +499,25 @@ private struct DashboardPinToggleButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: isPinned ? "pin.fill" : "pin")
+        AnyView(Button(action: action) {
+            AnyView(Image(systemName: isPinned ? "pin.fill" : "pin")
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(isPinned ? Color.accentColor : (hovered ? .primary : .secondary))
                 .rotationEffect(.degrees(isPinned ? 0 : 28))
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 24, height: 22)
+                .frame(width: 24, height: 22))
                 .background(
-                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                        .fill(isPinned ? Color.accentColor.opacity(hovered ? 0.19 : 0.14) : Color.primary.opacity(hovered ? 0.085 : 0.045))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                .strokeBorder(isPinned ? Color.accentColor.opacity(0.32) : Color.primary.opacity(hovered ? 0.10 : 0.05), lineWidth: 0.5)
-                        )
+                    RoundedCardSurface(
+                        radius: 6.5,
+                        fill: isPinned ? Color.accentColor.opacity(hovered ? 0.19 : 0.14) : Color.primary.opacity(hovered ? 0.085 : 0.045),
+                        stroke: isPinned ? Color.accentColor.opacity(0.32) : Color.primary.opacity(hovered ? 0.10 : 0.05),
+                        lineWidth: 0.5
+                    )
                 )
                 .animation(PanelMotion.tactile(reduced: reduced), value: isPinned)
                 .animation(PanelMotion.micro(reduced: reduced), value: hovered)
                 .contentShape(Rectangle())
-        }
+        })
         .buttonStyle(TactilePressStyle(scale: 0.92))
         .onHover { hovered = $0 }
         .help(isPinned ? L("取消窗口置顶") : L("窗口置顶"))
@@ -534,8 +536,9 @@ private struct DashboardMainColumns: View {
 
     @Environment(\.colorScheme) private var scheme
 
-    private var processorModeToggle: some View {
-        DashboardMiniSegmented(
+    @inline(never)
+    private var processorModeToggle: AnyView {
+        AnyView(DashboardMiniSegmented(
             titles: ["%", "MHz"],
             selectedIndex: processorMode == .usage ? 0 : 1,
             fontSize: 10,
@@ -546,7 +549,7 @@ private struct DashboardMainColumns: View {
             thumbRadius: 4.5,
             onSelect: { onSelectProcessorMode($0 == 0 ? .usage : .frequency) }
         )
-        .help(L("切换占用率与频率视图"))
+        .help(L("切换占用率与频率视图")))
     }
 
     @inline(never)
@@ -575,7 +578,7 @@ private struct DashboardMainColumns: View {
 
         HStack(alignment: .top, spacing: 22) {
             // LEFT COLUMN: Processors (Borderless) + Unified Memory
-            VStack(alignment: .leading, spacing: 0) {
+            AnyView(VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center, spacing: 8) {
                     Text(L("处理器"))
                         .font(.system(size: 13, weight: .semibold))
@@ -685,13 +688,13 @@ private struct DashboardMainColumns: View {
                     onHoverChange: { hoverState.set(.memory, hovering: $0) },
                     onInspect: onInspectMetric
                 )
-            }
+            })
             .frame(maxWidth: .infinity, alignment: .topLeading)
 
             Divider().opacity(0.4)
 
             // RIGHT COLUMN: Power Curves (Borderless) + CPU / GPU / ANE Inline
-            VStack(alignment: .leading, spacing: 0) {
+            AnyView(VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(L("功耗"))
                         .font(.system(size: 13, weight: .semibold))
@@ -730,7 +733,7 @@ private struct DashboardMainColumns: View {
 
                 Divider().opacity(0.32)
 
-                VStack(spacing: 5) {
+                AnyView(VStack(spacing: 5) {
                     InlinePowerRow(
                         label: "CPU",
                         watts: cpuW,
@@ -769,9 +772,9 @@ private struct DashboardMainColumns: View {
                     .padding(.leading, 132)
                     .padding(.trailing, 40)
                     .padding(.top, 2)
-                }
+                })
                 .padding(.top, 8)
-            }
+            })
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .fixedSize(horizontal: false, vertical: true)

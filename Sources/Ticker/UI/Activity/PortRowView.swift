@@ -14,8 +14,9 @@ struct PortSubView: View {
         }
     }
 
-    private var popoverBody: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    @inline(never)
+    private var popoverBody: AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 searchFieldBar(placeholder: L("搜索进程、PID 或 port:3000"), text: $model.filters.query, reduced: reduced)
                 filterToolbar
@@ -32,7 +33,7 @@ struct PortSubView: View {
                     )
                 }
             userScopeFooter(text: L("仅显示当前用户 %@ 的端口", ProcessIconCache.currentUserName), paused: model.isPaused, reduced: reduced)
-        }
+        })
     }
 
     @inline(never)
@@ -72,8 +73,8 @@ struct PortSubView: View {
     }
 
     @inline(never)
-    private func filterChips(compact: Bool) -> some View {
-        HStack(spacing: compact ? 3 : 4) {
+    private func filterChips(compact: Bool) -> AnyView {
+        AnyView(HStack(spacing: compact ? 3 : 4) {
             FilterChipButton(title: L("监听"), icon: "antenna.radiowaves.left.and.right", active: model.filters.listening, compact: compact) {
                 withAnimation(PanelMotion.standard(reduced: reduced)) { model.filters.listening.toggle() }
             }
@@ -97,7 +98,7 @@ struct PortSubView: View {
                     model.filters.transport = model.filters.transport == .udp ? .all : .udp
                 }
             }
-        }
+        })
     }
 
     @inline(never)
@@ -116,14 +117,15 @@ struct PortSubView: View {
         })
     }
 
-    private var filterToolbar: some View {
-        HStack(spacing: 3) {
+    @inline(never)
+    private var filterToolbar: AnyView {
+        AnyView(HStack(spacing: 3) {
             filterChips(compact: true)
             Spacer(minLength: 2)
             ActivityToolbarTrailing(countText: "\(model.visibleCount)", isPaused: $model.isPaused) {
                 model.onRescan?()
             }
-        }
+        })
     }
 
 }
@@ -141,8 +143,8 @@ private struct PortList: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .transition(PanelMotion.card(reduced: reduced))
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 5) {
+                AnyView(ScrollView {
+                    AnyView(LazyVStack(alignment: .leading, spacing: 5) {
                         ForEach(model.visibleRows) { row in
                             let expanded = model.selection == row.id
                             PortRowCard(
@@ -169,13 +171,14 @@ private struct PortList: View {
                             .zIndex(expanded ? 2 : 0)
                             .transition(.opacity)
                         }
-                    }
+                    })
                     .padding(.horizontal, 10)
                     .padding(.top, 2)
                     .padding(.bottom, 6)
+                    .containerRelativeFrame(.horizontal, alignment: .topLeading)
                     .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
                     .trackScrollActivity(hoverTracker)
-                }
+                })
                 .onAppear {
                     hoverTracker.onScrollingChanged = { [weak model] scrolling in
                         model?.setScrolling(scrolling)
@@ -252,7 +255,7 @@ private struct PortRowCard: View, Equatable {
         ) {
             VStack(alignment: .leading, spacing: 0) {
                 Button(action: onToggle) {
-                    HStack(spacing: 8) {
+                    AnyView(HStack(spacing: 8) {
                         PortRowIcon(model: model, row: row)
                             .equatable()
 
@@ -290,7 +293,7 @@ private struct PortRowCard: View, Equatable {
                             .foregroundStyle(hovered ? .secondary : .tertiary)
                             .rotationEffect(.degrees(expanded ? 90 : 0))
                             .animation(PanelMotion.snappy(reduced: reduced), value: expanded)
-                    }
+                    })
                     .padding(.horizontal, 9)
                     .padding(.vertical, 7)
                     .contentShape(Rectangle())
@@ -392,7 +395,7 @@ private struct WindowPortRow: View, Equatable {
         let isListener = row.state == "LISTEN" || row.state == "BOUND"
         let scopeSuffix = isListener ? " · " + PortsModel.bindScope(for: row.localAddress) : ""
         Button(action: onSelect) {
-            HStack(spacing: 10) {
+            AnyView(HStack(spacing: 10) {
                 HStack(spacing: 8) {
                     PortRowIcon(model: model, row: row)
                         .equatable()
@@ -433,7 +436,7 @@ private struct WindowPortRow: View, Equatable {
                     .padding(.vertical, 2.5)
                     .background(Color.primary.opacity(selected ? 0.08 : 0.05), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                     .frame(width: 74, alignment: .trailing)
-            }
+            })
             .padding(.horizontal, 8)
             .frame(height: 38)
             .background(windowRowBackground(selected: selected, hovered: hovered))
@@ -489,8 +492,8 @@ private struct WindowPortTable: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(PanelMotion.card(reduced: reduced))
                 } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
+                    AnyView(ScrollView {
+                        AnyView(LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(model.visibleRows) { row in
                                 WindowPortRow(
                                     row: row,
@@ -505,13 +508,14 @@ private struct WindowPortTable: View {
                                 )
                                 .equatable()
                             }
-                        }
+                        })
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
+                        .containerRelativeFrame(.horizontal, alignment: .topLeading)
                         .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
                         .animation(PanelMotion.reorder(reduced: reduced), value: model.sortRevision)
                         .trackScrollActivity(hoverTracker)
-                    }
+                    })
                     .onAppear {
                         hoverTracker.onScrollingChanged = { [weak model] scrolling in
                             model?.setScrolling(scrolling)
@@ -526,7 +530,7 @@ private struct WindowPortTable: View {
         }
     }
 
-    private func sortableHeader(_ title: String, column: PortSortColumn, alignment: Alignment) -> some View {
+    private func sortableHeader(_ title: String, column: PortSortColumn, alignment: Alignment) -> WindowSortableColumnHeader {
         WindowSortableColumnHeader(
             title: title,
             active: model.sortColumn == column,
@@ -594,7 +598,7 @@ private struct WindowPortInspector: View {
         let busy = model.processAction.isBusy
 
         return AnyView(VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 11) {
+            AnyView(VStack(alignment: .leading, spacing: 11) {
                 HStack(alignment: .top, spacing: 10) {
                     processIconView(model.icon(for: row))
                         .scaleEffect(1.3)
@@ -632,13 +636,13 @@ private struct WindowPortInspector: View {
                         value: model.processRSS > 0 ? MetricFormat.display("mem.used", Double(model.processRSS)) : "—"
                     )
                 }
-            }
+            })
             .padding(14)
 
             Divider().opacity(0.35)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 11) {
+                AnyView(VStack(alignment: .leading, spacing: 11) {
                     activityInspectorDetailBlock(
                         title: L("本地端点"),
                         value: row.localEndpoint,
@@ -665,13 +669,15 @@ private struct WindowPortInspector: View {
                         reduced: reduced,
                         onCopy: { model.copy($0, field: $1) }
                     )
-                }
+                })
                 .padding(14)
+                .containerRelativeFrame(.horizontal, alignment: .topLeading)
+                .stabilizeVerticalScroll()
             }
 
             Divider().opacity(0.35)
 
-            VStack(alignment: .leading, spacing: 7) {
+            AnyView(VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
                     if row.state == "LISTEN" && row.transport.hasPrefix("TCP") && row.localPort > 0 {
                         ActionButton(title: L("打开网页"), icon: "safari") { model.openInBrowser(row.localPort) }
@@ -687,7 +693,7 @@ private struct WindowPortInspector: View {
                     Spacer(minLength: 0)
                     activityInspectorEndAction(isProtected: isProtected, busy: busy) { model.requestEnd(row) }
                 }
-            }
+            })
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
         })

@@ -334,7 +334,7 @@ struct MenuBarPreviewCard: View {
 
     @inline(never)
     private func previewHeaderBar(totalWidth: CGFloat, previewRunnerState: String?, hasThresholds: Bool) -> AnyView {
-        AnyView(HStack(spacing: 5) {
+        AnyView(AnyView(HStack(spacing: 5) {
             SectionIconBadge(icon: "eye.fill", tint: .accentColor)
                 .layoutPriority(2)
             Text(L("菜单栏预览"))
@@ -345,7 +345,7 @@ struct MenuBarPreviewCard: View {
             StatusPill(text: "\(Int(totalWidth.rounded())) pt", color: .secondary)
                 .layoutPriority(2)
             if let previewState = previewRunnerState, !previewState.isEmpty {
-                Button {
+                AnyView(Button {
                     withAnimation(PanelMotion.micro(reduced: reduced)) { draft.previewRunnerState = nil }
                 } label: {
                     HStack(spacing: 3) {
@@ -362,7 +362,7 @@ struct MenuBarPreviewCard: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2.5)
                     .background(CapsuleSurface(fill: Color.purple.opacity(0.14), stroke: Color.purple.opacity(0.35)))
-                }
+                })
                 .buttonStyle(.plain)
                 .layoutPriority(1)
                 .transition(PanelMotion.badge(reduced: reduced))
@@ -382,7 +382,7 @@ struct MenuBarPreviewCard: View {
             .padding(2)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .layoutPriority(2)
-        }
+        })
         .animation(PanelMotion.standard(reduced: reduced), value: previewRunnerState))
     }
 

@@ -15,8 +15,9 @@ struct ProcessesSubView: View {
         }
     }
 
-    private var popoverBody: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    @inline(never)
+    private var popoverBody: AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 searchFieldBar(placeholder: L("搜索进程名或 PID"), text: $model.query, reduced: reduced)
                 toolbar
@@ -37,7 +38,7 @@ struct ProcessesSubView: View {
                 paused: model.isPaused,
                 reduced: reduced
             )
-        }
+        })
     }
 
     private var footerScopeText: String {
@@ -92,8 +93,9 @@ struct ProcessesSubView: View {
         })
     }
 
-    private var sortPicker: some View {
-        HStack(spacing: 2) {
+    @inline(never)
+    private var sortPicker: AnyView {
+        AnyView(HStack(spacing: 2) {
             ForEach(ProcessSort.allCases) { option in
                 let active = model.activeSortColumn == ProcessSortColumn(option)
                 Button {
@@ -118,13 +120,14 @@ struct ProcessesSubView: View {
         }
         .padding(2)
         .background(SegmentSurface(radius: 8))
-        .animation(PanelMotion.tactile(reduced: reduced), value: model.activeSortColumn)
+        .animation(PanelMotion.tactile(reduced: reduced), value: model.activeSortColumn))
     }
 
-    private var toolbar: some View {
-        HStack(spacing: 5) {
+    @inline(never)
+    private var toolbar: AnyView {
+        AnyView(HStack(spacing: 5) {
             toolbarControls(compact: true)
-        }
+        })
     }
 
     @ViewBuilder
@@ -196,8 +199,8 @@ private struct WindowProcessTable: View {
                     let maxMem: UInt64 = sort == .memory
                         ? (model.sortAscending ? (model.items.last?.memoryBytes ?? 0) : (model.items.first?.memoryBytes ?? 0))
                         : 0
-                    ScrollView {
-                        LazyVStack(spacing: 2) {
+                    AnyView(ScrollView {
+                        AnyView(LazyVStack(spacing: 2) {
                             ForEach(model.items) { item in
                                 WindowProcessRow(
                                     item: item,
@@ -212,12 +215,13 @@ private struct WindowProcessTable: View {
                                 )
                                 .equatable()
                             }
-                        }
+                        })
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
+                        .containerRelativeFrame(.horizontal, alignment: .topLeading)
                         .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
                         .trackScrollActivity(hoverTracker)
-                    }
+                    })
                     .onAppear {
                         hoverTracker.onScrollingChanged = { [weak model] scrolling in
                             model?.setScrolling(scrolling)
@@ -249,7 +253,7 @@ private struct WindowProcessTableHeader: View {
         }
     }
 
-    private func sortableHeader(_ title: String, column: ProcessSortColumn, alignment: Alignment) -> some View {
+    private func sortableHeader(_ title: String, column: ProcessSortColumn, alignment: Alignment) -> WindowSortableColumnHeader {
         WindowSortableColumnHeader(
             title: title,
             active: model.activeSortColumn == column,
@@ -298,6 +302,7 @@ private struct ProcessList: View {
                     .padding(.horizontal, 10)
                     .padding(.top, 2)
                     .padding(.bottom, 6)
+                    .containerRelativeFrame(.horizontal, alignment: .topLeading)
                     .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
                     .animation(PanelMotion.snappy(reduced: reduced), value: model.selection)
                     .trackScrollActivity(scrollTracker)
@@ -377,7 +382,7 @@ private struct ProcessRowCard: View, Equatable {
         if item.isGroup {
             return AnyView(VStack(alignment: .leading, spacing: 0) {
                 Divider().opacity(0.5).padding(.horizontal, 9)
-                VStack(alignment: .leading, spacing: 5) {
+                AnyView(VStack(alignment: .leading, spacing: 5) {
                     ForEach(item.previewMembers) { member in
                         let isProtected = Killer.isProtected(pid: member.pid, start: member.start)
                         let memberCPUColor: Color = member.cpuPercent >= 100 ? .red
@@ -427,7 +432,7 @@ private struct ProcessRowCard: View, Equatable {
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
-                }
+                })
                 .padding(9)
             })
         }
@@ -436,7 +441,7 @@ private struct ProcessRowCard: View, Equatable {
         let isProtected = Killer.isProtected(pid: row.pid, start: row.start)
         return AnyView(VStack(alignment: .leading, spacing: 0) {
             Divider().opacity(0.5).padding(.horizontal, 9)
-            VStack(alignment: .leading, spacing: 6) {
+            AnyView(VStack(alignment: .leading, spacing: 6) {
                 if !commandLine.isEmpty {
                     processDetailLine(title: L("启动命令"), value: commandLine, copyKey: "cmd", copiedField: copiedField, reduced: reduced, onCopy: { model.copy($0, field: $1) })
                 }
@@ -462,7 +467,7 @@ private struct ProcessRowCard: View, Equatable {
                     }
                 }
                 .padding(.top, 2)
-            }
+            })
             .padding(9)
         })
     }
@@ -689,7 +694,7 @@ private struct WindowProcessInspector: View {
             Divider().opacity(0.35)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 11) {
+                AnyView(VStack(alignment: .leading, spacing: 11) {
                     if item.isGroup {
                         Text(L("组内实例 (%d)", item.memberCount))
                             .font(.system(size: 10.5, weight: .semibold))
@@ -751,8 +756,10 @@ private struct WindowProcessInspector: View {
                             onCopy: { model.copy($0, field: $1) }
                         )
                     }
-                }
+                })
                 .padding(14)
+                .containerRelativeFrame(.horizontal, alignment: .topLeading)
+                .stabilizeVerticalScroll()
             }
 
             if !item.isGroup {

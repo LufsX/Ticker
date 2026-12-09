@@ -522,7 +522,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     func updateLivePreview(values: [String: Double], trends: [String: [MetricPoint]], force: Bool = false) {
-        guard force || showing(.settings) else { return }
+        guard force || (showing(.settings) && previewSamplesModel?.isMenuTabActive == true) else { return }
         previewSamplesModel?.frame = (values, trends)
     }
 
@@ -794,7 +794,10 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         previewSamplesModel = nil
         ProcessIconCache.shared.clear()
         HistoryTextMetrics.clearCache()
+        FontFamilyPicker.releaseTransientCaches()
+        Killer.clearProtectedCache()
         MenuBarRunner.trimCache(clearThumbnails: true)
+        CATransaction.flush()
         memoryReliefWorkItem?.cancel()
         let relief = DispatchWorkItem {
             malloc_zone_pressure_relief(nil, 0)

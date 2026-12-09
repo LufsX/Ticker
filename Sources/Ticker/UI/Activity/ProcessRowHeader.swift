@@ -35,23 +35,72 @@ final class ProcessHeaderButton: NSButton {
     private static let secondaryMetricFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
     private static let badgeFont = NSFont.systemFont(ofSize: 8.5, weight: .bold)
     private static let countBadgeFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
-    private static let nameStyle: NSParagraphStyle = {
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingTail
-        return style
-    }()
-    private static let titleMeasureAttrs: [NSAttributedString.Key: Any] = [.font: titleFont]
-    private static let primaryMeasureAttrs: [NSAttributedString.Key: Any] = [.font: primaryMetricFont]
-    private static let secondaryMeasureAttrs: [NSAttributedString.Key: Any] = [.font: secondaryMetricFont]
-    private static let titleDrawAttrs: [NSAttributedString.Key: Any] = [
-        .font: titleFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: nameStyle
-    ]
-    private static let metaDrawAttrs: [NSAttributedString.Key: Any] = [
-        .font: metaFont, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: nameStyle
-    ]
-    private static let countBadgeAttrs: [NSAttributedString.Key: Any] = [
-        .font: countBadgeFont, .foregroundColor: NSColor.controlAccentColor
-    ]
+    private static let titleAttrs = makeCTAttrs(font: titleFont)
+    private static let metaAttrs = makeCTAttrs(font: metaFont)
+    private static let primaryAttrs = makeCTAttrs(font: primaryMetricFont)
+    private static let secondaryAttrs = makeCTAttrs(font: secondaryMetricFont)
+    private static let badgeAttrs = makeCTAttrs(font: badgeFont)
+    private static let countBadgeCTAttrs = makeCTAttrs(font: countBadgeFont)
+    private static let ellipsisTitleLine = makeCTLine("…", attrs: titleAttrs)
+    private static let ellipsisMetaLine = makeCTLine("…", attrs: metaAttrs)
+
+    private static func makeCTAttrs(font: NSFont) -> CFDictionary {
+        var keyPtrs: [UnsafeRawPointer?] = [
+            UnsafeRawPointer(Unmanaged.passUnretained(kCTFontAttributeName).toOpaque()),
+            UnsafeRawPointer(Unmanaged.passUnretained(kCTForegroundColorFromContextAttributeName).toOpaque())
+        ]
+        var valPtrs: [UnsafeRawPointer?] = [
+            UnsafeRawPointer(Unmanaged.passUnretained(font).toOpaque()),
+            UnsafeRawPointer(Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        ]
+        return keyPtrs.withUnsafeMutableBufferPointer { kb in
+            valPtrs.withUnsafeMutableBufferPointer { vb in
+                var kcb = kCFTypeDictionaryKeyCallBacks
+                var vcb = kCFTypeDictionaryValueCallBacks
+                return CFDictionaryCreate(kCFAllocatorDefault, kb.baseAddress, vb.baseAddress, 2, &kcb, &vcb)!
+            }
+        }
+    }
+
+    private static func makeCTLine(_ text: String, attrs: CFDictionary) -> CTLine {
+        let cfStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs)!
+        return CTLineCreateWithAttributedString(cfStr)
+    }
+
+    private static func measureCTWidth(_ text: String, attrs: CFDictionary) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        return CGFloat(CTLineGetTypographicBounds(makeCTLine(text, attrs: attrs), nil, nil, nil))
+    }
+
+    private static func drawCTText(
+        _ text: String,
+        attrs: CFDictionary,
+        font: NSFont,
+        color: CGColor,
+        in ctx: CGContext,
+        x: CGFloat,
+        topY: CGFloat,
+        maxWidth: CGFloat? = nil,
+        ellipsis: CTLine? = nil
+    ) {
+        guard !text.isEmpty else { return }
+        var line = makeCTLine(text, attrs: attrs)
+        if let maxWidth {
+            if maxWidth <= 0 { return }
+            let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            if width > maxWidth, let ellipsis,
+               let truncated = CTLineCreateTruncatedLine(line, Double(maxWidth), .end, ellipsis) {
+                line = truncated
+            }
+        }
+        let baselineY = topY + font.ascender
+        ctx.saveGState()
+        ctx.setFillColor(color)
+        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        ctx.textPosition = CGPoint(x: x, y: baselineY)
+        CTLineDraw(line, ctx)
+        ctx.restoreGState()
+    }
     private static let chevronPath: CGPath = {
         let p = CGMutablePath()
         p.move(to: CGPoint(x: -1.9, y: -3.5))
@@ -196,6 +245,7 @@ final class ProcessHeaderButton: NSButton {
     }
 
     override func mouseExited(with event: NSEvent) {
+        guard hoverLayer.opacity > 0 || chevronLayer.opacity > 0.6 else { return }
         let scrolling = presentation?.model.isScrolling == true
         let reduced = scrolling || (presentation?.reduced ?? false)
         CATransaction.begin()
@@ -205,6 +255,14 @@ final class ProcessHeaderButton: NSButton {
         hoverLayer.opacity = 0
         chevronLayer.opacity = 0.55
         CATransaction.commit()
+    }
+
+    override func accessibilityLabel() -> String? {
+        groupBadge.map { "\(name) \($0)" } ?? name
+    }
+
+    override func accessibilityValue() -> Any? {
+        "\(meta), CPU \(cpu), \(L("内存")) \(memory)"
     }
 
     func update(from header: ProcessRowHeader) {
@@ -281,10 +339,9 @@ final class ProcessHeaderButton: NSButton {
             name = item.name
             groupBadge = item.isGroup ? "×\(item.memberCount)" : nil
             if let groupBadge {
-                nameWidth = (name as NSString).size(withAttributes: Self.titleMeasureAttrs).width
-                badgeWidth = ceil((groupBadge as NSString).size(withAttributes: Self.countBadgeAttrs).width) + 10
+                nameWidth = Self.measureCTWidth(name, attrs: Self.titleAttrs)
+                badgeWidth = ceil(Self.measureCTWidth(groupBadge, attrs: Self.countBadgeCTAttrs)) + 10
             }
-            setAccessibilityLabel(groupBadge.map { "\(name) \($0)" } ?? name)
         }
         if metaChanged {
             meta = item.isGroup ? L("%d 个实例 · %d 线程", item.memberCount, item.threads)
@@ -303,15 +360,12 @@ final class ProcessHeaderButton: NSButton {
             let secondary = memoryFirst ? "\(cpu) CPU" : memory
             if primaryText != primary {
                 primaryText = primary
-                primaryWidth = (primary as NSString).size(withAttributes: Self.primaryMeasureAttrs).width
+                primaryWidth = Self.measureCTWidth(primary, attrs: Self.primaryAttrs)
             }
             if secondaryText != secondary {
                 secondaryText = secondary
-                secondaryWidth = (secondary as NSString).size(withAttributes: Self.secondaryMeasureAttrs).width
+                secondaryWidth = Self.measureCTWidth(secondary, attrs: Self.secondaryAttrs)
             }
-        }
-        if metaChanged || cpuChanged || memChanged {
-            setAccessibilityValue("\(meta), CPU \(cpu), \(L("内存")) \(memory)")
         }
         if textChanged { needsDisplay = true }
     }
@@ -326,7 +380,7 @@ final class ProcessHeaderButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let header = presentation else { return }
+        guard let header = presentation, let ctx = NSGraphicsContext.current?.cgContext else { return }
         let leading: CGFloat = 9
         let trailing = bounds.width - 9
         let labelX = leading + 26
@@ -334,29 +388,36 @@ final class ProcessHeaderButton: NSButton {
         let memoryFirst = header.sort == .memory
         let metricColW = max(primaryWidth, secondaryWidth)
         let titleMaxWidth = max(0, metricRight - metricColW - 12 - labelX)
+        let labelCG = NSColor.labelColor.cgColor
+        let secondaryCG = NSColor.secondaryLabelColor.cgColor
 
         if isHighlighted {
             NSColor.labelColor.withAlphaComponent(0.06).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
         }
 
-        if let icon { drawIcon(icon, in: NSRect(x: leading, y: 13, width: 18, height: 18)) }
+        if let icon { drawIcon(icon, in: NSRect(x: leading, y: 13, width: 18, height: 18), ctx: ctx) }
 
         if let badge = groupBadge {
             let nameSpace = max(0, titleMaxWidth - badgeWidth - 5)
             let drawnNameW = min(nameWidth, nameSpace)
-            (name as NSString).draw(in: NSRect(x: labelX, y: 6.5, width: nameSpace, height: 16), withAttributes: Self.titleDrawAttrs)
+            Self.drawCTText(name, attrs: Self.titleAttrs, font: Self.titleFont, color: labelCG,
+                            in: ctx, x: labelX, topY: 6.5, maxWidth: nameSpace, ellipsis: Self.ellipsisTitleLine)
             if nameSpace > 0 {
                 let pillRect = NSRect(x: labelX + drawnNameW + 5, y: 7.5, width: badgeWidth, height: 14)
                 NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
                 NSBezierPath(roundedRect: pillRect, xRadius: 7, yRadius: 7).fill()
-                (badge as NSString).draw(at: NSPoint(x: pillRect.minX + 5, y: pillRect.minY + 1), withAttributes: Self.countBadgeAttrs)
+                Self.drawCTText(badge, attrs: Self.countBadgeCTAttrs, font: Self.countBadgeFont,
+                                color: NSColor.controlAccentColor.cgColor, in: ctx,
+                                x: pillRect.minX + 5, topY: pillRect.minY + 1)
             }
         } else {
-            (name as NSString).draw(in: NSRect(x: labelX, y: 6.5, width: titleMaxWidth, height: 16), withAttributes: Self.titleDrawAttrs)
+            Self.drawCTText(name, attrs: Self.titleAttrs, font: Self.titleFont, color: labelCG,
+                            in: ctx, x: labelX, topY: 6.5, maxWidth: titleMaxWidth, ellipsis: Self.ellipsisTitleLine)
         }
 
-        (meta as NSString).draw(in: NSRect(x: labelX, y: 24.5, width: titleMaxWidth, height: 13), withAttributes: Self.metaDrawAttrs)
+        Self.drawCTText(meta, attrs: Self.metaAttrs, font: Self.metaFont, color: secondaryCG,
+                        in: ctx, x: labelX, topY: 24.5, maxWidth: titleMaxWidth, ellipsis: Self.ellipsisMetaLine)
 
         let cpuColor: NSColor = header.cpuBand == 2 ? .systemRed
             : header.cpuBand == 1 ? .systemOrange
@@ -364,35 +425,13 @@ final class ProcessHeaderButton: NSButton {
         let primaryColor: NSColor = memoryFirst ? .labelColor : cpuColor
         let secondaryColor: NSColor = memoryFirst ? cpuColor : .secondaryLabelColor
 
-        drawMetricText(primaryText, primary: true, color: primaryColor,
-                       at: NSPoint(x: metricRight - primaryWidth, y: 6.5))
-        drawMetricText(secondaryText, primary: false, color: secondaryColor,
-                       at: NSPoint(x: metricRight - secondaryWidth, y: 24.5))
+        Self.drawCTText(primaryText, attrs: Self.primaryAttrs, font: Self.primaryMetricFont,
+                        color: primaryColor.cgColor, in: ctx, x: metricRight - primaryWidth, topY: 6.5)
+        Self.drawCTText(secondaryText, attrs: Self.secondaryAttrs, font: Self.secondaryMetricFont,
+                        color: secondaryColor.cgColor, in: ctx, x: metricRight - secondaryWidth, topY: 24.5)
     }
 
-    private static let primaryLabelAttrs: [NSAttributedString.Key: Any] = [.font: primaryMetricFont, .foregroundColor: NSColor.labelColor]
-    private static let primaryOrangeAttrs: [NSAttributedString.Key: Any] = [.font: primaryMetricFont, .foregroundColor: NSColor.systemOrange]
-    private static let primaryRedAttrs: [NSAttributedString.Key: Any] = [.font: primaryMetricFont, .foregroundColor: NSColor.systemRed]
-    private static let secondaryMutedAttrs: [NSAttributedString.Key: Any] = [.font: secondaryMetricFont, .foregroundColor: NSColor.secondaryLabelColor]
-    private static let secondaryOrangeAttrs: [NSAttributedString.Key: Any] = [.font: secondaryMetricFont, .foregroundColor: NSColor.systemOrange]
-    private static let secondaryRedAttrs: [NSAttributedString.Key: Any] = [.font: secondaryMetricFont, .foregroundColor: NSColor.systemRed]
-    private static let badgeMeasureAttrs: [NSAttributedString.Key: Any] = [.font: badgeFont]
-
-    private func drawMetricText(_ text: String, primary: Bool, color: NSColor, at point: NSPoint) {
-        let attrs: [NSAttributedString.Key: Any]
-        if primary {
-            attrs = color === NSColor.systemRed ? Self.primaryRedAttrs
-                : color === NSColor.systemOrange ? Self.primaryOrangeAttrs
-                : Self.primaryLabelAttrs
-        } else {
-            attrs = color === NSColor.systemRed ? Self.secondaryRedAttrs
-                : color === NSColor.systemOrange ? Self.secondaryOrangeAttrs
-                : Self.secondaryMutedAttrs
-        }
-        (text as NSString).draw(at: point, withAttributes: attrs)
-    }
-
-    private func drawIcon(_ icon: ProcessIcon, in rect: NSRect) {
+    private func drawIcon(_ icon: ProcessIcon, in rect: NSRect, ctx: CGContext) {
         switch icon {
         case .image(let image):
             image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
@@ -403,9 +442,9 @@ final class ProcessHeaderButton: NSButton {
         case .badge(let text, let tint, _):
             let color = NSColor(tint)
             drawIconBackground(color, in: rect)
-            let width = (text as NSString).size(withAttributes: Self.badgeMeasureAttrs).width
-            (text as NSString).draw(at: NSPoint(x: rect.midX - width / 2, y: rect.minY + 3.5),
-                                    withAttributes: [.font: Self.badgeFont, .foregroundColor: color])
+            let width = Self.measureCTWidth(text, attrs: Self.badgeAttrs)
+            Self.drawCTText(text, attrs: Self.badgeAttrs, font: Self.badgeFont, color: color.cgColor,
+                            in: ctx, x: rect.midX - width / 2, topY: rect.minY + 3.5)
         }
     }
 

@@ -60,11 +60,10 @@ struct SettingsView: View {
 
     @State private var category: SettingsCategory = .menu
     @State private var categoryDirection: Int = 1
-    @State private var hoveredCategory: SettingsCategory?
+    @State private var mountPreview = true
     @State private var confirmReload = false
     @State var confirmImport = false
     @State private var scrollTracker = ScrollRowHoverTracker()
-    @Namespace private var categoryNamespace
     @Environment(\.accessibilityReduceMotion) var reduced
     @Environment(\.colorScheme) private var colorScheme
 
@@ -120,7 +119,7 @@ struct SettingsView: View {
     @inline(never)
     private var windowLayout: AnyView {
         AnyView(HStack(spacing: 0) {
-            windowSidebar
+            SettingsWindowSidebar(category: $category, categoryDirection: $categoryDirection)
                 .frame(width: 184)
                 .frame(maxHeight: .infinity, alignment: .top)
             Divider().opacity(0.38)
@@ -142,68 +141,12 @@ struct SettingsView: View {
         })
     }
 
-    @inline(never)
-    private var windowSidebar: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 3) {
-            ForEach(SettingsCategory.allCases) { item in
-                let selected = category == item
-                let isHovered = hoveredCategory == item && !selected
-                let titleColor: Color = selected ? .primary : (isHovered ? .primary.opacity(0.9) : .secondary)
-                Button {
-                    let all = SettingsCategory.allCases
-                    let oldIdx = all.firstIndex(of: category) ?? 0
-                    let newIdx = all.firstIndex(of: item) ?? 0
-                    categoryDirection = newIdx >= oldIdx ? 1 : -1
-                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
-                        category = item
-                    }
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
-                            .frame(width: 18, alignment: .center)
-                        Text(item.title)
-                            .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(titleColor)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7.5)
-                    .background {
-                        if selected {
-                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                .fill(Color.accentColor.opacity(0.14))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                        .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.6)
-                                )
-                                .matchedGeometryEffect(id: "settings-sidebar-pill", in: categoryNamespace)
-                        } else if isHovered {
-                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                .fill(Color.primary.opacity(0.05))
-                        }
-                    }
-                    .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { over in hoveredCategory = over ? item : (hoveredCategory == item ? nil : hoveredCategory) }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 12)
-        .animation(PanelMotion.tactile(reduced: reduced), value: category))
-    }
-
     private var mainStage: AnyView {
         if draft.repair {
             return AnyView(repairView.frame(maxWidth: .infinity, maxHeight: .infinity))
         }
         return AnyView(VStack(spacing: 0) {
-            categoryBar
+            SettingsCategoryBar(category: $category, categoryDirection: $categoryDirection)
                 .zIndex(2)
             Divider().opacity(0.5)
                 .zIndex(2)
@@ -222,22 +165,23 @@ struct SettingsView: View {
             ? PanelMotion.card(reduced: reduced)
             : PanelMotion.slide(direction: categoryDirection, distance: 14, reduced: reduced)
         let showPreview = category == .menu
-        return AnyView(ZStack(alignment: .top) {
+        return AnyView(AnyView(ZStack(alignment: .top) {
             // Keep ScrollView at constant full height so NSScrollView NEVER reflows/resizes during tab switches.
             ZStack(alignment: .topLeading) {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: verticalTransition ? 12 : 10) {
+                    AnyView(LazyVStack(alignment: .leading, spacing: verticalTransition ? 12 : 10) {
                         if category == .menu {
                             Color.clear.frame(height: max(0, previewSamples.headerHeight - 10))
                         }
                         ForEach(0..<cardCount(for: category), id: \.self) { index in
                             categoryCard(category, index: index)
                         }
-                    }
+                    })
                     .frame(maxWidth: constrainedWidth ?? .infinity, alignment: .leading)
                     .padding(.horizontal, horizontalPadding)
                     .padding(.vertical, verticalPadding)
                     .frame(maxWidth: .infinity, alignment: .center)
+                    .containerRelativeFrame(.horizontal, alignment: .top)
                     .trackScrollActivity(scrollTracker)
                 }
                 .id(category)
@@ -245,96 +189,61 @@ struct SettingsView: View {
             }
             .disabled(!draft.loaded)
 
-            // Floating preview header animates with pure GPU transform + opacity (zero ScrollView layout thrash)
-            // and keeps MenuBarPreviewCache warm while immediately pausing playback when inactive.
-            VStack(spacing: 0) {
-                MenuBarPreviewCard(
-                    draft: draft,
-                    samples: previewSamples,
-                    isActive: showPreview
+            // Floating preview header animates with pure GPU transform + opacity and unmounts
+            // after fade-out when viewing other tabs so its MenuBarRenderer/backing store are reclaimed.
+            if mountPreview {
+                AnyView(VStack(spacing: 0) {
+                    MenuBarPreviewCard(
+                        draft: draft,
+                        samples: previewSamples,
+                        isActive: showPreview
+                    )
+                    .frame(maxWidth: constrainedWidth ?? .infinity)
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    Divider().opacity(0.45)
+                })
+                .background(
+                    Color(nsColor: .windowBackgroundColor)
+                        .opacity(colorScheme == .light ? 0.88 : 0.78)
                 )
-                .frame(maxWidth: constrainedWidth ?? .infinity)
-                .padding(.horizontal, horizontalPadding)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .center)
-                Divider().opacity(0.45)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: PreviewHeightKey.self, value: geo.size.height)
+                    }
+                )
+                .opacity(showPreview ? 1 : 0)
+                .offset(y: showPreview || reduced ? 0 : -12)
+                .allowsHitTesting(showPreview)
+                .accessibilityHidden(!showPreview)
+                .animation(PanelMotion.stage(reduced: reduced), value: showPreview)
             }
-            .background(
-                Color(nsColor: .windowBackgroundColor)
-                    .opacity(colorScheme == .light ? 0.88 : 0.78)
-            )
-            .background(
-                GeometryReader { geo in
-                    Color.clear.preference(key: PreviewHeightKey.self, value: geo.size.height)
-                }
-            )
-            .opacity(showPreview ? 1 : 0)
-            .offset(y: showPreview || reduced ? 0 : -12)
-            .allowsHitTesting(showPreview)
-            .accessibilityHidden(!showPreview)
-            .animation(PanelMotion.stage(reduced: reduced), value: showPreview)
-        }
+        })
         .clipped()
+        .onAppear {
+            previewSamples.isMenuTabActive = showPreview
+            if showPreview { mountPreview = true }
+        }
         .onPreferenceChange(PreviewHeightKey.self) { next in
             if next > 20, abs(next - previewSamples.headerHeight) > 0.5 {
                 previewSamples.headerHeight = next
             }
         }
         .onChange(of: showPreview) { _, visible in
-            if !visible {
+            previewSamples.isMenuTabActive = visible
+            if visible {
+                mountPreview = true
+            } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
                     if category != .menu {
+                        mountPreview = false
+                        previewSamples.frame = ([:], [:])
                         MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true)
                     }
                 }
             }
         })
-    }
-
-    @inline(never)
-    private var categoryBar: AnyView {
-        AnyView(HStack(spacing: 3) {
-            ForEach(SettingsCategory.allCases) { item in
-                let selected = category == item
-                let isHovered = hoveredCategory == item && !selected
-                Button {
-                    let all = SettingsCategory.allCases
-                    let oldIdx = all.firstIndex(of: category) ?? 0
-                    let newIdx = all.firstIndex(of: item) ?? 0
-                    categoryDirection = newIdx >= oldIdx ? 1 : -1
-                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
-                        category = item
-                    }
-                } label: {
-                    HStack(spacing: 3.5) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                        Text(item.title)
-                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 5.5)
-                    .background {
-                        if selected {
-                            CapsuleSurface(fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.35))
-                                .matchedGeometryEffect(id: "settings-cat-pill", in: categoryNamespace)
-                        } else if isHovered {
-                            Capsule(style: .continuous).fill(Color.primary.opacity(0.055))
-                        }
-                    }
-                    .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { over in hoveredCategory = over ? item : (hoveredCategory == item ? nil : hoveredCategory) }
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7))
     }
 
     private func cardCount(for category: SettingsCategory) -> Int {
@@ -475,5 +384,116 @@ private func makeSettingsSectionCard(title: String, icon: String, subtitle: Stri
             }
             bodyContent
         }
+    }
+}
+
+private struct SettingsWindowSidebar: View {
+    @Binding var category: SettingsCategory
+    @Binding var categoryDirection: Int
+    @State private var hoveredCategory: SettingsCategory?
+    @Namespace private var categoryNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(SettingsCategory.allCases) { item in
+                let selected = category == item
+                let isHovered = hoveredCategory == item && !selected
+                let titleColor: Color = selected ? .primary : (isHovered ? .primary.opacity(0.9) : .secondary)
+                Button {
+                    let all = SettingsCategory.allCases
+                    let oldIdx = all.firstIndex(of: category) ?? 0
+                    let newIdx = all.firstIndex(of: item) ?? 0
+                    categoryDirection = newIdx >= oldIdx ? 1 : -1
+                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
+                        category = item
+                    }
+                } label: {
+                    AnyView(HStack(spacing: 9) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+                            .frame(width: 18, alignment: .center)
+                        Text(item.title)
+                            .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(titleColor)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    })
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7.5)
+                    .background {
+                        if selected {
+                            RoundedCardSurface(radius: 7.5, fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.28), lineWidth: 0.6)
+                                .matchedGeometryEffect(id: "settings-sidebar-pill", in: categoryNamespace)
+                        } else if isHovered {
+                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                .fill(Color.primary.opacity(0.05))
+                        }
+                    }
+                    .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { over in hoveredCategory = over ? item : (hoveredCategory == item ? nil : hoveredCategory) }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 12)
+        .animation(PanelMotion.tactile(reduced: reduced), value: category)
+    }
+}
+
+private struct SettingsCategoryBar: View {
+    @Binding var category: SettingsCategory
+    @Binding var categoryDirection: Int
+    @State private var hoveredCategory: SettingsCategory?
+    @Namespace private var categoryNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(SettingsCategory.allCases) { item in
+                let selected = category == item
+                let isHovered = hoveredCategory == item && !selected
+                Button {
+                    let all = SettingsCategory.allCases
+                    let oldIdx = all.firstIndex(of: category) ?? 0
+                    let newIdx = all.firstIndex(of: item) ?? 0
+                    categoryDirection = newIdx >= oldIdx ? 1 : -1
+                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
+                        category = item
+                    }
+                } label: {
+                    AnyView(HStack(spacing: 3.5) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                        Text(item.title)
+                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    })
+                    .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 5.5)
+                    .background {
+                        if selected {
+                            CapsuleSurface(fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.35))
+                                .matchedGeometryEffect(id: "settings-cat-pill", in: categoryNamespace)
+                        } else if isHovered {
+                            Capsule(style: .continuous).fill(Color.primary.opacity(0.055))
+                        }
+                    }
+                    .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { over in hoveredCategory = over ? item : (hoveredCategory == item ? nil : hoveredCategory) }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
     }
 }

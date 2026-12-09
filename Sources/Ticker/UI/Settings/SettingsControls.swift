@@ -193,6 +193,7 @@ struct TestNotificationControl: View {
 struct SavedMenuPresetsSection: View {
     let draft: SettingsDraft
     @State private var presetName = ""
+    @State private var showSaveField = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private func summary(for entry: [String: Any]) -> String {
@@ -220,16 +221,40 @@ struct SavedMenuPresetsSection: View {
                     .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 6) {
-                TextField(L("给当前方案起个名字，如 工作 / 专注"), text: $presetName)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11.5))
-                    .onSubmit(savePreset)
-                Button(action: savePreset) {
-                    Label(L("存为预设"), systemImage: "bookmark.fill")
+            if showSaveField {
+                HStack(spacing: 6) {
+                    TextField(L("给当前方案起个名字，如 工作 / 专注"), text: $presetName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5))
+                        .onSubmit {
+                            savePreset()
+                            if presetName.isEmpty { showSaveField = false }
+                        }
+                    Button {
+                        savePreset()
+                        if presetName.isEmpty { showSaveField = false }
+                    } label: {
+                        Label(L("保存"), systemImage: "bookmark.fill")
+                    }
+                    .buttonStyle(TickerButtonStyle(prominent: true))
+                    .disabled(trimmed.isEmpty)
+                    ActionButton(title: L("取消")) {
+                        presetName = ""
+                        showSaveField = false
+                    }
                 }
-                .buttonStyle(TickerButtonStyle(prominent: true))
-                .disabled(trimmed.isEmpty)
+            } else {
+                HStack {
+                    Button {
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            showSaveField = true
+                        }
+                    } label: {
+                        Label(L("存为预设"), systemImage: "bookmark.fill")
+                    }
+                    .buttonStyle(TickerButtonStyle())
+                    Spacer(minLength: 0)
+                }
             }
 
             if !list.isEmpty {
@@ -388,12 +413,12 @@ struct HotkeyRecorderControl: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        AnyView(VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Button {
                     if recording { stopRecording() } else { startRecording() }
                 } label: {
-                    HStack(spacing: 5) {
+                    AnyView(HStack(spacing: 5) {
                         if recording {
                             Circle().fill(Color.accentColor).frame(width: 7, height: 7)
                             Text(L("按下组合键（Esc 取消）"))
@@ -416,7 +441,7 @@ struct HotkeyRecorderControl: View {
                         Text(recording ? L("录制中") : L("更改"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                    }
+                    })
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .cardSurface(
@@ -452,7 +477,7 @@ struct HotkeyRecorderControl: View {
                 Text(L("当前快捷键「%@」格式不受支持，请重新录制。", spec)).font(.caption).foregroundStyle(.red)
                     .transition(.opacity)
             }
-        }
+        })
         .animation(PanelMotion.quick(reduced: reduced), value: recording)
         .animation(PanelMotion.quick(reduced: reduced), value: spec.isEmpty)
         .animation(PanelMotion.quick(reduced: reduced), value: hint)

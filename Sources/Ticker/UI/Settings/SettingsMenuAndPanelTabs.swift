@@ -107,7 +107,7 @@ extension SettingsView {
         case 1:
             return sectionCard(title: L("面板尺寸"), icon: "arrow.up.left.and.arrow.down.right") {
                 VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 6) {
+                    AnyView(VStack(alignment: .leading, spacing: 6) {
                         let widthVal = doubleBinding("panel.width", default: 420)
                         HStack(spacing: 8) {
                             Text(L("宽度"))
@@ -130,11 +130,11 @@ extension SettingsView {
                             ),
                             compact: true
                         )
-                    }
+                    })
 
                     Divider().opacity(0.45)
 
-                    VStack(alignment: .leading, spacing: 6) {
+                    AnyView(VStack(alignment: .leading, spacing: 6) {
                         let heightVal = doubleBinding("panel.height", default: 540)
                         HStack(spacing: 8) {
                             Text(L("高度"))
@@ -157,7 +157,7 @@ extension SettingsView {
                             ),
                             compact: true
                         )
-                    }
+                    })
                 }
             }
         case 2:

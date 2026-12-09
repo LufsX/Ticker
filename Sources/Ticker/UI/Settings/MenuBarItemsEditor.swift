@@ -156,7 +156,7 @@ struct MenuBarItemsEditor: View {
         let existingMetrics = Set(currentRows.compactMap { $0["metric"] as? String })
         let suggested = Self.quickMetrics.filter { !existingMetrics.contains($0) }.prefix(4)
 
-        VStack(alignment: .leading, spacing: 6) {
+        AnyView(VStack(alignment: .leading, spacing: 6) {
             if currentRows.isEmpty {
                 EmptyStateView(
                     icon: "menubar.rectangle",
@@ -214,7 +214,7 @@ struct MenuBarItemsEditor: View {
                 }
             }
             .padding(.top, 2)
-        }
+        })
         .onAppear { syncIDs(ids) }
         .onChange(of: currentRows.count) { _, _ in syncIDs(ids) }
     }
@@ -346,8 +346,8 @@ struct MenuBarItemsEditor: View {
                 : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(isHovered ? 0.15 : 0.085)),
             lineWidth: dropTargetID == rowID ? 1.5 : 0.75
         ) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 7) {
+            AnyView(VStack(alignment: .leading, spacing: 0) {
+                AnyView(HStack(spacing: 7) {
                     Image(systemName: "line.3.horizontal")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
@@ -357,7 +357,7 @@ struct MenuBarItemsEditor: View {
                         .fill(TickerMeta.metricColor(for: key))
                         .frame(width: 7, height: 7)
 
-                    Button {
+                    AnyView(Button {
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
                             expandedID = expanded ? nil : rowID
                         }
@@ -374,9 +374,9 @@ struct MenuBarItemsEditor: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain))
 
-                    HStack(spacing: 3) {
+                    AnyView(HStack(spacing: 3) {
                         EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveItem(from: i, to: i - 1) }
                         EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == total) { moveItem(from: i, to: i + 1) }
                         EditorIconButton(systemName: "doc.on.doc", help: L("复制项目")) { duplicateItem(at: i) }
@@ -394,8 +394,8 @@ struct MenuBarItemsEditor: View {
                         }
                         .buttonStyle(.plain)
                         .help(expanded ? L("收起样式设置") : L("展开样式与格式"))
-                    }
-                }
+                    })
+                })
                 .padding(.horizontal, 9)
                 .padding(.vertical, 7)
                 .onHover { over in
@@ -409,7 +409,7 @@ struct MenuBarItemsEditor: View {
                 expandableCardDrawer(isExpanded: expanded) {
                     itemInspector(i, row: row)
                 }
-            }
+            })
             .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
         }
     }

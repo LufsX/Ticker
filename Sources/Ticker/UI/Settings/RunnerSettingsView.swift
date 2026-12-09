@@ -234,7 +234,7 @@ struct RunnerSettingsSection: View {
     private var libraryTab: AnyView {
         @Bindable var ui = ui
         return AnyView(VStack(alignment: .leading, spacing: 9) {
-            VStack(spacing: 7) {
+            AnyView(VStack(spacing: 7) {
                 Image(systemName: ui.dropTargeted ? "arrow.down.doc.fill" : "square.and.arrow.down.on.square")
                     .font(.system(size: 18))
                     .foregroundStyle(ui.dropTargeted ? Color.accentColor : Color.secondary)
@@ -255,7 +255,7 @@ struct RunnerSettingsSection: View {
                     }
                 }
                 .padding(.top, 2)
-            }
+            })
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
             .padding(.horizontal, 10)
@@ -308,7 +308,7 @@ struct RunnerSettingsSection: View {
             hPad: 9,
             vPad: 7
         ) {
-            HStack(spacing: 9) {
+            AnyView(HStack(spacing: 9) {
                 AsyncRunnerIconBadge(
                     style: RunnerStyle.custom.rawValue,
                     path: item.storedPath,
@@ -386,7 +386,7 @@ struct RunnerSettingsSection: View {
                         ui.importError = error.localizedDescription
                     }
                 }
-            }
+            })
             .animation(PanelMotion.quick(reduced: reduced), value: usage.isDefault)
         }
     }

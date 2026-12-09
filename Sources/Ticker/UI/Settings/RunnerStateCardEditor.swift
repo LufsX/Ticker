@@ -26,8 +26,8 @@ extension RunnerSettingsSection {
                 : (expanded ? Color.accentColor.opacity(0.42) : Color.primary.opacity(isHovered ? 0.15 : 0.085)),
             lineWidth: ui.dropTargetID == rowID ? 1.5 : 0.75
         ) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
+            AnyView(VStack(alignment: .leading, spacing: 0) {
+                AnyView(HStack(spacing: 8) {
                     Image(systemName: "line.3.horizontal")
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
@@ -38,7 +38,7 @@ extension RunnerSettingsSection {
                               playing: (ui.previewAllAnimations && ui.tab == .states) || expanded || isPreviewing,
                               batchPreview: !expanded && !isPreviewing)
 
-                    Button {
+                    AnyView(Button {
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
                             ui.defaultExpanded = false
                             ui.expandedStateID = expanded ? nil : rowID
@@ -65,9 +65,9 @@ extension RunnerSettingsSection {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain))
 
-                    HStack(spacing: 5) {
+                    AnyView(HStack(spacing: 5) {
                         Button {
                             withAnimation(PanelMotion.quick(reduced: reduced)) {
                                 draft.previewRunnerState = isPreviewing ? nil : name
@@ -104,8 +104,8 @@ extension RunnerSettingsSection {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                    }
-                }
+                    })
+                })
                 .padding(.horizontal, 9)
                 .padding(.vertical, 7.5)
                 .onHover { over in
@@ -119,7 +119,7 @@ extension RunnerSettingsSection {
                 expandableCardDrawer(isExpanded: expanded) {
                     stateDrawer(index: i, row: row, total: total)
                 }
-            }
+            })
             .opacity(dimmed ? 0.65 : 1)
             .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
             .animation(PanelMotion.micro(reduced: reduced), value: isPreviewing)
@@ -164,7 +164,7 @@ extension RunnerSettingsSection {
                 ActionButton(title: L("下移"), icon: "chevron.down", mini: true) { moveState(from: i, to: i + 1) }
                     .disabled(i + 1 == total)
 
-                ActionButton(title: L("复制"), icon: "doc.on.doc", mini: true) { duplicateState(at: i) }
+                ActionButton(title: L("复制状态"), icon: "doc.on.doc", mini: true) { duplicateState(at: i) }
 
                 Spacer(minLength: 4)
 
@@ -215,7 +215,7 @@ extension RunnerSettingsSection {
             }
 
             if trigger == "metric" {
-                VStack(alignment: .leading, spacing: 7) {
+                AnyView(VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 5) {
                         CategorizedMetricPicker(label: L("指标"), selection: Binding(
                             get: { metric },
@@ -297,7 +297,7 @@ extension RunnerSettingsSection {
                         Text(L("秒（0 表示立即切换）")).font(.caption2).foregroundStyle(.tertiary)
                         Spacer(minLength: 0)
                     }
-                }
+                })
                 .transition(.opacity)
             } else {
                 Text(trigger == "idle" ? L("60 秒无键鼠操作时自动进入此状态")
@@ -397,7 +397,7 @@ extension RunnerSettingsSection {
                 .transition(.opacity)
             }
 
-            HStack(spacing: 6) {
+            AnyView(HStack(spacing: 6) {
                 if effStyle == RunnerStyle.custom.rawValue {
                     let tmpl = (row["template"] as? Bool).map { $0 ? "true" : "false" } ?? "auto"
                     ChoiceChipStrip(
@@ -444,7 +444,7 @@ extension RunnerSettingsSection {
                     .transition(.opacity)
                 }
                 Spacer(minLength: 0)
-            }
+            })
 
             if colorMode == "custom" {
                 ThresholdColorField(hex: rawColor ?? "", fallbackHex: "#FF9F0A") { picked in
@@ -522,7 +522,7 @@ extension RunnerSettingsSection {
                 let effMetric = hasMetric ? explicitMetric! : store.metric
                 let scale = MenuBarRunner.metricScale(for: effMetric)
 
-                VStack(alignment: .leading, spacing: 7) {
+                AnyView(VStack(alignment: .leading, spacing: 7) {
                     metricSpeedFields(
                         selection: Binding(
                             get: { effMetric },
@@ -560,7 +560,7 @@ extension RunnerSettingsSection {
                         )
                         Spacer(minLength: 0)
                     }
-                }
+                })
                 .transition(.opacity)
             }
         })

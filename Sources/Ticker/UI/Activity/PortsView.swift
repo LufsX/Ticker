@@ -439,11 +439,12 @@ struct PortsView: View {
         .padding(.vertical, 10)
     }
 
-    private var subPageSwitcher: some View {
+    @inline(never)
+    private var subPageSwitcher: AnyView {
         let items = ActivitySubPage.allCases
         let selectedIndex = items.firstIndex(of: subPage) ?? 0
         let spacing: CGFloat = 2
-        return ZStack(alignment: .leading) {
+        return AnyView(ZStack(alignment: .leading) {
             GeometryReader { geo in
                 let slotWidth = max(1, (geo.size.width - spacing * CGFloat(items.count - 1)) / CGFloat(items.count))
                 SegmentSurface(radius: 6.5, selected: true)
@@ -486,7 +487,7 @@ struct PortsView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(2)
-        .background(SegmentSurface(radius: 8.5))
+        .background(SegmentSurface(radius: 8.5)))
     }
 
 }

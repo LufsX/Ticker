@@ -113,9 +113,19 @@ struct HistoryView: View {
         }
     }
 
-    private var popoverBody: some View {
+    private var exportableSnapshot: HistorySnapshot? {
+        guard let snapshot = model.snapshot,
+              snapshot.metric == model.metric,
+              snapshot.window == model.window,
+              !snapshot.points.isEmpty else { return nil }
+        return snapshot
+    }
+
+    @inline(never)
+    private var popoverBody: AnyView {
         let barLayout = windowBarLayout
-        return VStack(alignment: .leading, spacing: 10) {
+        let exportable = exportableSnapshot
+        return AnyView(VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     if let onReturnToMetrics {
@@ -133,16 +143,16 @@ struct HistoryView: View {
                         .frame(maxWidth: barLayout == .inline ? (onReturnToMetrics != nil ? 142 : 172) : 210)
                     }
                     Spacer(minLength: 4)
-                    if let snapshot = model.snapshot, !snapshot.points.isEmpty {
-                        Button {
-                            exportCSV(snapshot)
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                        .buttonStyle(TickerButtonStyle())
-                        .help(L("导出当前历史数据为 CSV"))
+                    Button {
+                        if let exportable { exportCSV(exportable) }
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 11, weight: .medium))
                     }
+                    .buttonStyle(TickerButtonStyle())
+                    .disabled(exportable == nil)
+                    .fixedSize()
+                    .help(L("导出当前历史数据为 CSV"))
                     if barLayout == .inline {
                         windowBar(layout: .inline)
                     }
@@ -156,11 +166,12 @@ struct HistoryView: View {
             plotStage
         }
         .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
     }
 
-    private var windowBody: some View {
-        HStack(spacing: 0) {
+    @inline(never)
+    private var windowBody: AnyView {
+        AnyView(HStack(spacing: 0) {
             VStack(spacing: 0) {
                 searchFieldBar(placeholder: L("筛选指标…"), text: $sidebarQuery, reduced: reduced)
                     .padding(.horizontal, 10)
@@ -196,7 +207,7 @@ struct HistoryView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
     }
 
     private var windowModeBarLayout: WindowBarLayout {
@@ -206,11 +217,12 @@ struct HistoryView: View {
         return total <= 430 ? .inline : .scrollable
     }
 
-    private var windowTopBar: some View {
+    @inline(never)
+    private var windowTopBar: AnyView {
         let info = MetricFormat.label(model.metric)
         let tint = TickerMeta.metricColor(for: model.metric)
         let barLayout = windowModeBarLayout
-        return HStack(spacing: 10) {
+        return AnyView(HStack(spacing: 10) {
             if let onReturnToMetrics {
                 returnToOverviewButton(action: onReturnToMetrics)
             }
@@ -237,39 +249,40 @@ struct HistoryView: View {
 
             Spacer(minLength: 8)
 
+            let exportable = exportableSnapshot
             windowBar(layout: barLayout)
                 .frame(maxWidth: barLayout == .scrollable ? 420 : nil)
 
-            if let snapshot = model.snapshot, !snapshot.points.isEmpty {
-                ActionButton(title: "CSV", icon: "square.and.arrow.up") {
-                    exportCSV(snapshot)
-                }
-                .help(L("导出当前历史数据为 CSV"))
+            ActionButton(title: "CSV", icon: "square.and.arrow.up") {
+                if let exportable { exportCSV(exportable) }
             }
-        }
+            .disabled(exportable == nil)
+            .fixedSize()
+            .help(L("导出当前历史数据为 CSV"))
+        })
     }
 
-    @ViewBuilder
-    private var plotStage: some View {
+    @inline(never)
+    private var plotStage: AnyView {
         if let snapshot = model.snapshot, snapshot.metric == model.metric, snapshot.window == model.window {
-            HistoryPlot(
+            return AnyView(HistoryPlot(
                 snapshot: snapshot,
                 matchedFromOverview: originMetric == model.metric,
                 metricNamespace: metricNamespace,
                 showTitle: !windowMode
-            )
-        } else {
-            EmptyStateView(
-                icon: "chart.xyaxis.line",
-                title: L("正在加载历史采样…"),
-                detail: L("正在收集数据点，请稍候")
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ))
         }
+        return AnyView(EmptyStateView(
+            icon: "chart.xyaxis.line",
+            title: L("正在加载历史采样…"),
+            detail: L("正在收集数据点，请稍候")
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity))
     }
 
-    private func returnToOverviewButton(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    @inline(never)
+    private func returnToOverviewButton(action: @escaping () -> Void) -> AnyView {
+        AnyView(Button(action: action) {
             HStack(spacing: 3) {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 10, weight: .semibold))
@@ -284,26 +297,26 @@ struct HistoryView: View {
         .buttonStyle(.plain)
         .fixedSize()
         .help(L("返回概览 (⌘[)"))
-        .keyboardShortcut("[", modifiers: .command)
+        .keyboardShortcut("[", modifiers: .command))
     }
 
-    @ViewBuilder
-    private func windowBar(layout: WindowBarLayout) -> some View {
+    @inline(never)
+    private func windowBar(layout: WindowBarLayout) -> AnyView {
         switch layout {
         case .inline:
-            windowButtonsStrip(expand: false)
+            return AnyView(windowButtonsStrip(expand: false)
                 .padding(2)
                 .background(SegmentSurface(radius: 8))
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize(horizontal: true, vertical: false))
 
         case .fullWidth:
-            windowButtonsStrip(expand: true)
+            return AnyView(windowButtonsStrip(expand: true)
                 .padding(2)
                 .frame(maxWidth: .infinity)
-                .background(SegmentSurface(radius: 8))
+                .background(SegmentSurface(radius: 8)))
 
         case .scrollable:
-            ScrollViewReader { proxy in
+            return AnyView(ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     windowButtonsStrip(expand: false)
                         .padding(.horizontal, 6)
@@ -325,13 +338,13 @@ struct HistoryView: View {
                 }
             }
             .background(SegmentSurface(radius: 8))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)))
         }
     }
 
     @inline(never)
-    private func windowButtonsStrip(expand: Bool) -> some View {
-        HStack(spacing: 2) {
+    private func windowButtonsStrip(expand: Bool) -> AnyView {
+        AnyView(HStack(spacing: 2) {
             ForEach(model.windows, id: \.self) { seconds in
                 let active = model.window == seconds
                 Button {
@@ -362,7 +375,7 @@ struct HistoryView: View {
                 .id(seconds)
             }
         }
-        .animation(PanelMotion.tactile(reduced: reduced), value: model.window)
+        .animation(PanelMotion.tactile(reduced: reduced), value: model.window))
     }
 
     private func exportCSV(_ snapshot: HistorySnapshot) {
@@ -447,6 +460,7 @@ private struct HistoryMetricSidebar: View, Equatable {
             var primaries: [String] = []
             var cores: [String] = []
             for key in g.keys {
+                guard !MetricsStore.isStaticMetadataKey(key) else { continue }
                 let included = allowedKeys.isEmpty || allowedKeys.contains(key) || key == selectedMetric
                 guard included else { continue }
                 groupedKeys.insert(key)
@@ -463,10 +477,11 @@ private struct HistoryMetricSidebar: View, Equatable {
         }
 
         var extras: [String] = []
-        for key in allowedKeys.sorted() where !groupedKeys.contains(key) {
+        for key in allowedKeys.sorted() where !groupedKeys.contains(key) && !MetricsStore.isStaticMetadataKey(key) {
             if matches(key, trimmedQuery: trimmedQuery) { extras.append(key) }
         }
         if !selectedMetric.isEmpty && !groupedKeys.contains(selectedMetric) && !extras.contains(selectedMetric)
+            && !MetricsStore.isStaticMetadataKey(selectedMetric)
             && matches(selectedMetric, trimmedQuery: trimmedQuery) {
             extras.append(selectedMetric)
         }
@@ -530,8 +545,8 @@ private struct HistoryMetricSidebar: View, Equatable {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                AnyView(ScrollView {
+                    AnyView(LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(items) { item in
                             switch item {
                             case .header(_, let title, let icon, let first):
@@ -574,7 +589,7 @@ private struct HistoryMetricSidebar: View, Equatable {
                                         showCores.toggle()
                                     }
                                 } label: {
-                                    HStack(spacing: 6) {
+                                    AnyView(HStack(spacing: 6) {
                                         Image(systemName: "chevron.right")
                                             .font(.system(size: 8.5, weight: .semibold))
                                             .foregroundStyle(hasActiveCoreCollapsed ? Color.accentColor : Color.secondary.opacity(0.65))
@@ -584,7 +599,7 @@ private struct HistoryMetricSidebar: View, Equatable {
                                             .font(.system(size: 11.5, weight: hasActiveCoreCollapsed ? .semibold : .medium))
                                             .foregroundStyle(hasActiveCoreCollapsed ? Color.primary : Color.secondary)
                                         Spacer(minLength: 0)
-                                    }
+                                    })
                                     .padding(.leading, 14)
                                     .padding(.trailing, 8)
                                     .padding(.vertical, 5)
@@ -599,11 +614,12 @@ private struct HistoryMetricSidebar: View, Equatable {
                                 .buttonStyle(.plain)
                             }
                         }
-                    }
+                    })
                     .padding(.horizontal, 10)
                     .padding(.vertical, 12)
+                    .containerRelativeFrame(.horizontal, alignment: .topLeading)
                     .trackScrollActivity(hoverTracker)
-                }
+                })
                 .onAppear {
                     if selectedMetric.hasPrefix("cpu.core.") { showCores = true }
                     if scrollOnAppear {
@@ -642,7 +658,7 @@ private struct HistorySidebarRow: View, Equatable {
         Button {
             onSelect(key)
         } label: {
-            HStack(spacing: 6) {
+            AnyView(HStack(spacing: 6) {
                 Circle()
                     .fill(tint.opacity(active ? 1.0 : 0.72))
                     .frame(width: 5, height: 5)
@@ -653,7 +669,7 @@ private struct HistorySidebarRow: View, Equatable {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
-            }
+            })
             .padding(.leading, indented ? 26 : 14)
             .padding(.trailing, 8)
             .padding(.vertical, 5)

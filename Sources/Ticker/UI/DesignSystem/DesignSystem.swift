@@ -135,10 +135,11 @@ extension EnvironmentValues {
     }
 }
 
-/// Observes the enclosing `NSScrollView`'s live-scroll and momentum-scroll events once per scroll container,
-/// avoiding expensive per-row `onContinuousHover(coordinateSpace: .global)` tracking areas.
+/// Observes the enclosing vertical `NSScrollView`'s live-scroll and momentum-scroll events once
+/// per scroll container, and locks horizontal scrolling/scroller style so scrollbars never nudge
+/// content horizontally during scrolling or lazy layout updates.
 private struct ScrollActivityMonitor: NSViewRepresentable {
-    let tracker: ScrollRowHoverTracker
+    let tracker: ScrollRowHoverTracker?
 
     final class ProbeView: NSView {
         weak var tracker: ScrollRowHoverTracker?
@@ -146,6 +147,7 @@ private struct ScrollActivityMonitor: NSViewRepresentable {
         private var startObserver: NSObjectProtocol?
         private var endObserver: NSObjectProtocol?
         private var boundsObserver: NSObjectProtocol?
+        private var scrollerStyleObserver: NSObjectProtocol?
         private var lastOrigin: NSPoint = .zero
         private var hasOrigin = false
 
@@ -158,33 +160,62 @@ private struct ScrollActivityMonitor: NSViewRepresentable {
 
         override func viewDidMoveToSuperview() {
             super.viewDidMoveToSuperview()
-            if superview != nil, window != nil { attachIfNeeded() }
+            if superview != nil { attachIfNeeded() }
+        }
+
+        func enforceVerticalLock() {
+            guard let sv = scrollView else { return }
+            if sv.scrollerStyle != .overlay { sv.scrollerStyle = .overlay }
+            if sv.hasHorizontalScroller { sv.hasHorizontalScroller = false }
+            if sv.horizontalScrollElasticity != .none { sv.horizontalScrollElasticity = .none }
+            let clip = sv.contentView
+            let origin = clip.bounds.origin
+            if abs(origin.x) > 0.01 {
+                clip.scroll(to: NSPoint(x: 0, y: origin.y))
+                sv.reflectScrolledClipView(clip)
+            }
         }
 
         private func attachIfNeeded() {
-            guard scrollView == nil else { return }
+            guard scrollView == nil else {
+                enforceVerticalLock()
+                return
+            }
             var cursor = superview
             while let current = cursor {
                 if let sv = current as? NSScrollView {
                     scrollView = sv
+                    enforceVerticalLock()
                     let clip = sv.contentView
                     clip.postsBoundsChangedNotifications = true
                     lastOrigin = clip.bounds.origin
                     hasOrigin = true
                     let nc = NotificationCenter.default
-                    startObserver = nc.addObserver(
-                        forName: NSScrollView.willStartLiveScrollNotification,
-                        object: sv,
+                    scrollerStyleObserver = nc.addObserver(
+                        forName: NSScroller.preferredScrollerStyleDidChangeNotification,
+                        object: nil,
                         queue: .main
                     ) { [weak self] _ in
-                        MainActor.assumeIsolated { self?.tracker?.scrollWillStartLive() }
+                        MainActor.assumeIsolated { self?.enforceVerticalLock() }
                     }
-                    endObserver = nc.addObserver(
-                        forName: NSScrollView.didEndLiveScrollNotification,
-                        object: sv,
-                        queue: .main
-                    ) { [weak self] _ in
-                        MainActor.assumeIsolated { self?.tracker?.scrollDidEndLive() }
+                    if tracker != nil {
+                        startObserver = nc.addObserver(
+                            forName: NSScrollView.willStartLiveScrollNotification,
+                            object: sv,
+                            queue: .main
+                        ) { [weak self] _ in
+                            MainActor.assumeIsolated {
+                                self?.enforceVerticalLock()
+                                self?.tracker?.scrollWillStartLive()
+                            }
+                        }
+                        endObserver = nc.addObserver(
+                            forName: NSScrollView.didEndLiveScrollNotification,
+                            object: sv,
+                            queue: .main
+                        ) { [weak self] _ in
+                            MainActor.assumeIsolated { self?.tracker?.scrollDidEndLive() }
+                        }
                     }
                     boundsObserver = nc.addObserver(
                         forName: NSView.boundsDidChangeNotification,
@@ -201,13 +232,15 @@ private struct ScrollActivityMonitor: NSViewRepresentable {
 
         private func handleBoundsChanged() {
             guard let sv = scrollView else { return }
+            enforceVerticalLock()
+            guard let tracker else { return }
             let origin = sv.contentView.bounds.origin
-            if hasOrigin, abs(origin.y - lastOrigin.y) < 0.5, abs(origin.x - lastOrigin.x) < 0.5 {
+            if hasOrigin, abs(origin.y - lastOrigin.y) < 0.5 {
                 return
             }
             lastOrigin = origin
             hasOrigin = true
-            tracker?.scrollBoundsDidChange()
+            tracker.scrollBoundsDidChange()
         }
 
         func detach() {
@@ -215,6 +248,7 @@ private struct ScrollActivityMonitor: NSViewRepresentable {
             if let obs = startObserver { nc.removeObserver(obs); startObserver = nil }
             if let obs = endObserver { nc.removeObserver(obs); endObserver = nil }
             if let obs = boundsObserver { nc.removeObserver(obs); boundsObserver = nil }
+            if let obs = scrollerStyleObserver { nc.removeObserver(obs); scrollerStyleObserver = nil }
             scrollView = nil
             hasOrigin = false
         }
@@ -230,6 +264,7 @@ private struct ScrollActivityMonitor: NSViewRepresentable {
 
     func updateNSView(_ view: ProbeView, context: Context) {
         view.tracker = tracker
+        view.enforceVerticalLock()
     }
 
     static func dismantleNSView(_ view: ProbeView, coordinator: ()) {
@@ -258,6 +293,15 @@ private struct EnvironmentScrollHoverModifier: ViewModifier {
 }
 
 extension View {
+    @MainActor
+    func stabilizeVerticalScroll() -> some View {
+        background(
+            ScrollActivityMonitor(tracker: nil)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        )
+    }
+
     @MainActor
     func trackScrollActivity(_ tracker: ScrollRowHoverTracker) -> some View {
         background(
@@ -659,8 +703,8 @@ struct CardBox: View {
 
     @inline(never)
     var body: some View {
-        let base = expandWidth ? AnyView(content.frame(maxWidth: .infinity, alignment: .leading)) : content
-        base
+        content
+            .frame(maxWidth: expandWidth ? .infinity : nil, alignment: .leading)
             .padding(.horizontal, hPad)
             .padding(.vertical, vPad)
             .background(RoundedCardSurface(radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth))

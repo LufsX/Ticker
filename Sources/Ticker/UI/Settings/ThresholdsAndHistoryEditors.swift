@@ -103,7 +103,7 @@ struct CurveWindowsEditor: View {
         let remainingPresets = Self.presetSeconds.filter { !windows.contains($0) }
         let parsedCustom = parseSeconds(customInput)
         VStack(alignment: .leading, spacing: 8) {
-            FlowChipRow {
+            AnyView(FlowChipRow {
                 ForEach(windows, id: \.self) { sec in
                     HStack(spacing: 4) {
                         Text(label(for: sec))
@@ -121,19 +121,19 @@ struct CurveWindowsEditor: View {
                     .padding(.vertical, 4)
                     .background(CapsuleSurface(fill: Color.accentColor.opacity(0.13), stroke: Color.accentColor.opacity(0.32)))
                 }
-            }
+            })
 
             if !remainingPresets.isEmpty {
-                FlowChipRow(spacing: 5) {
+                AnyView(FlowChipRow(spacing: 5) {
                     Text(L("快速添加")).font(.caption).foregroundStyle(.secondary).padding(.vertical, 2)
                     ForEach(remainingPresets, id: \.self) { sec in
                         Button("+ \(label(for: sec))") { add(sec) }
                             .buttonStyle(TickerButtonStyle(mini: true))
                     }
-                }
+                })
             }
 
-            HStack(spacing: 6) {
+            AnyView(HStack(spacing: 6) {
                 TextField(L("自定义（如 12h、14d、30d）"), text: $customInput)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 195)
@@ -141,7 +141,7 @@ struct CurveWindowsEditor: View {
                 Button(L("添加"), action: commitCustom)
                     .buttonStyle(TickerButtonStyle())
                     .disabled(parsedCustom.map { windows.contains($0) } ?? true)
-            }
+            })
         }
     }
 

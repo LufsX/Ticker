@@ -75,6 +75,11 @@ struct FontFamilyPicker: View {
     @State private var anchorBox = PopoverAnchor.Box()
     private static var cachedFamilies: [String]?
 
+    @MainActor static func releaseTransientCaches() {
+        cachedFamilies = nil
+        DetachedPopover.shared.close()
+    }
+
     private static var curated: [String] {
         "SF Mono|Menlo|Monaco|Helvetica Neue|Avenir Next|PingFang SC|DIN Alternate".split(separator: "|").map(String.init)
     }
@@ -199,11 +204,11 @@ private struct FontBrowserPopover: View {
 
     var body: some View {
         let matches = search.isEmpty ? allFamilies : allFamilies.filter { $0.localizedCaseInsensitiveContains(search) }
-        VStack(alignment: .leading, spacing: 8) {
+        AnyView(VStack(alignment: .leading, spacing: 8) {
             TextField(L("搜索系统字体…"), text: $search)
                 .textFieldStyle(.roundedBorder)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
+                AnyView(LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(matches, id: \.self) { family in
                         let isHovered = hovered == family
                         let isSelected = initialSelection == family
@@ -233,10 +238,12 @@ private struct FontBrowserPopover: View {
                             if over { hovered = family } else if hovered == family { hovered = nil }
                         }
                     }
-                }
+                })
+                .containerRelativeFrame(.horizontal, alignment: .topLeading)
+                .stabilizeVerticalScroll()
             }
             .frame(width: 220, height: 220)
-        }
+        })
         .padding(10)
         .focusEffectDisabled()
         .onDisappear { hovered = nil }
@@ -254,7 +261,7 @@ private struct ColorPalettePopover: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        AnyView(VStack(alignment: .leading, spacing: 8) {
             Text(L("常用告警色")).font(.caption).foregroundStyle(.secondary)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(22), spacing: 6), count: 5), spacing: 6) {
                 ForEach(swatches, id: \.self) { code in
@@ -286,7 +293,7 @@ private struct ColorPalettePopover: View {
                 }
             ), supportsOpacity: false)
             .font(.caption)
-        }
+        })
         .padding(10)
         .frame(width: 164)
         .focusEffectDisabled()

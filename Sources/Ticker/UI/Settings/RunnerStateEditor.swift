@@ -9,7 +9,7 @@ extension RunnerSettingsSection {
         let ids = resolvedRowIDs(for: rows.count)
         let pack = store.basePetPack
 
-        return AnyView(VStack(alignment: .leading, spacing: 9) {
+        return AnyView(AnyView(VStack(alignment: .leading, spacing: 9) {
             pinnedStateBanner
 
             defaultFallbackCard
@@ -91,7 +91,7 @@ extension RunnerSettingsSection {
 
                 quickAddBar(pack: pack)
             }
-        }
+        })
         .onAppear {
             if ui.rowIDs.count != ids.count { ui.rowIDs = ids }
         }

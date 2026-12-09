@@ -141,8 +141,8 @@ struct ThresholdsEditor: View {
                 ? Color.accentColor.opacity(0.38)
                 : Color.primary.opacity(isHovered ? 0.15 : 0.08)
         ) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 7) {
+            AnyView(VStack(alignment: .leading, spacing: 0) {
+                AnyView(HStack(spacing: 7) {
                     Toggle("", isOn: Binding(
                         get: { parsed.enabled },
                         set: { on in editRule(metric) { $0.enabled = on } }
@@ -151,7 +151,7 @@ struct ThresholdsEditor: View {
                     .toggleStyle(.switch)
                     .controlSize(.mini)
 
-                    Button {
+                    AnyView(Button {
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
                             expandedMetric = expanded ? nil : metric
                         }
@@ -188,7 +188,7 @@ struct ThresholdsEditor: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain))
 
                     EditorIconButton(systemName: "trash", help: L("移除此阈值规则"), destructive: true) {
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
@@ -198,7 +198,7 @@ struct ThresholdsEditor: View {
                             if expandedMetric == metric { expandedMetric = nil }
                         }
                     }
-                }
+                })
                 .padding(.horizontal, 9)
                 .padding(.vertical, 8)
                 .onHover { over in
@@ -218,7 +218,7 @@ struct ThresholdsEditor: View {
                         unit: unit
                     )
                 }
-            }
+            })
             .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
         }
     }
@@ -277,7 +277,7 @@ struct ThresholdsEditor: View {
                 )
             }
 
-            HStack(alignment: .top, spacing: 8) {
+            AnyView(HStack(alignment: .top, spacing: 8) {
                 Text(L("快捷配色"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -291,12 +291,12 @@ struct ThresholdsEditor: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            })
 
             Divider().opacity(0.45)
 
             // Base color (before first stop)
-            HStack(spacing: 8) {
+            AnyView(HStack(spacing: 8) {
                 Text(L("默认底色"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -324,10 +324,10 @@ struct ThresholdsEditor: View {
                 .font(.system(size: 10.5))
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.accentColor)
-            }
+            })
 
             // Dynamic color stops (1..8)
-            VStack(alignment: .leading, spacing: 6) {
+            AnyView(VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(L("阈值色档 (%d/8)", parsed.stops.count))
                         .font(.system(size: 11, weight: .medium))
@@ -384,7 +384,7 @@ struct ThresholdsEditor: View {
                         }
                     }
                 }
-            }
+            })
         })
     }
 

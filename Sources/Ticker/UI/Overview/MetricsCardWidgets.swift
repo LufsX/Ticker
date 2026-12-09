@@ -59,7 +59,7 @@ struct CoreGridCanvas: View, Equatable {
 }
 
 @inline(never)
-func batteryStatusStrip(state: Int, minutes: Double?, adapterWatts: Double? = nil) -> some View {
+func batteryStatusStrip(state: Int, minutes: Double?, adapterWatts: Double? = nil) -> AnyView {
     let info: (text: String, color: Color) = {
         switch state {
         case 1: return (L("充电中"), .green)
@@ -67,7 +67,7 @@ func batteryStatusStrip(state: Int, minutes: Double?, adapterWatts: Double? = ni
         default: return (L("使用电池"), .orange)
         }
     }()
-    return HStack(spacing: 6) {
+    return AnyView(HStack(spacing: 6) {
         StatusPill(text: info.text, color: info.color)
         if let minutes, minutes > 0 {
             let dur = L10n.duration(Int(minutes.rounded()) * 60)
@@ -81,12 +81,12 @@ func batteryStatusStrip(state: Int, minutes: Double?, adapterWatts: Double? = ni
             StatusPill(text: "\(Int(w.rounded()))W", color: .blue)
         }
     }
-    .padding(.vertical, 1)
+    .padding(.vertical, 1))
 }
 
 @inline(never)
-private func legendDot(color: Color, text: String) -> some View {
-    HStack(spacing: 3.5) {
+private func legendDot(color: Color, text: String) -> AnyView {
+    AnyView(HStack(spacing: 3.5) {
         Circle()
             .fill(color)
             .frame(width: 5.5, height: 5.5)
@@ -95,12 +95,12 @@ private func legendDot(color: Color, text: String) -> some View {
             .foregroundStyle(.secondary)
             .monospacedDigit()
             .lineLimit(1)
-    }
+    })
 }
 
 @inline(never)
-func cpuSummaryStrip(system: Double, user: Double, uptimeSeconds: Int) -> some View {
-    HStack(spacing: 8) {
+func cpuSummaryStrip(system: Double, user: Double, uptimeSeconds: Int) -> AnyView {
+    AnyView(HStack(spacing: 8) {
         legendDot(color: .red, text: "\(L("系统")) \(Int(system.rounded()))%")
         legendDot(color: .blue, text: "\(L("用户")) \(Int(user.rounded()))%")
         Spacer(minLength: 4)
@@ -110,18 +110,18 @@ func cpuSummaryStrip(system: Double, user: Double, uptimeSeconds: Int) -> some V
             .monospacedDigit()
             .lineLimit(1)
     }
-    .padding(.top, 1.5)
+    .padding(.top, 1.5))
 }
 
 @inline(never)
-func memoryLegendStrip() -> some View {
-    HStack(spacing: 8) {
+func memoryLegendStrip() -> AnyView {
+    AnyView(HStack(spacing: 8) {
         legendDot(color: .teal, text: L("应用"))
         legendDot(color: .orange, text: L("固定"))
         legendDot(color: .purple, text: L("压缩"))
         Spacer(minLength: 0)
     }
-    .padding(.top, 1.5)
+    .padding(.top, 1.5))
 }
 
 struct SummaryMetricRow: View {
@@ -134,8 +134,8 @@ struct SummaryMetricRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 6) {
+        AnyView(Button(action: onTap) {
+            AnyView(HStack(spacing: 6) {
                 Text(title)
                     .foregroundStyle(.secondary)
                 if hovered {
@@ -154,7 +154,7 @@ struct SummaryMetricRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-            }
+            })
             .padding(.horizontal, 6)
             .padding(.vertical, 3.5)
             .background(
@@ -163,7 +163,7 @@ struct SummaryMetricRow: View {
             )
             .animation(PanelMotion.micro(reduced: reduced), value: hovered)
             .contentShape(Rectangle())
-        }
+        })
         .buttonStyle(.plain)
         .onEnvironmentScrollHover(id: "summary:\(title)", isHovered: $hovered)
         .help(helpText)
@@ -171,12 +171,12 @@ struct SummaryMetricRow: View {
 }
 
 @inline(never)
-func overviewDivider() -> some View {
-    Rectangle()
+func overviewDivider() -> AnyView {
+    AnyView(Rectangle()
         .fill(Color.primary.opacity(0.06))
         .frame(height: 0.5)
         .padding(.horizontal, 6)
-        .padding(.vertical, 2)
+        .padding(.vertical, 2))
 }
 
 struct CardFooterActionRow: View {
@@ -299,8 +299,8 @@ struct InteractiveMetricRow: View, Equatable {
 
     var body: some View {
         let matchActive = isMatched && !reduced
-        Button(action: onTap) {
-            HStack(spacing: 6) {
+        AnyView(Button(action: onTap) {
+            AnyView(HStack(spacing: 6) {
                 Text(label)
                     .foregroundStyle(subtle ? .secondary : .primary)
                     .lineLimit(1)
@@ -333,7 +333,7 @@ struct InteractiveMetricRow: View, Equatable {
                         .foregroundStyle(.tertiary)
                         .frame(width: 78, alignment: .trailing)
                 }
-            }
+            })
             .padding(.horizontal, 6)
             .padding(.vertical, 3.5)
             .background(
@@ -342,7 +342,7 @@ struct InteractiveMetricRow: View, Equatable {
             )
             .animation(PanelMotion.micro(reduced: reduced), value: hovered)
             .contentShape(Rectangle())
-        }
+        })
         .buttonStyle(.plain)
         .onEnvironmentScrollHover(id: "metric:\(metricKey)", isHovered: $hovered)
         .help(L("点击查看「%@」历史曲线", label))

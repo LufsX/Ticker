@@ -99,9 +99,9 @@ struct AboutAndUpdatesView: View {
         let labelWidth: CGFloat = L10n.resolved == .en ? 96 : 64
         let status = headerStatus
         VStack(alignment: .leading, spacing: 9) {
-            VStack(alignment: .leading, spacing: 0) {
+            AnyView(VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    AnyView(VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .center, spacing: 6) {
                             Button { copyVersion(ver.display) } label: {
                                 HStack(spacing: 4) {
@@ -146,7 +146,7 @@ struct AboutAndUpdatesView: View {
                         }
                         .frame(height: 15, alignment: .leading)
                         .animation(PanelMotion.quick(reduced: reduced), value: headerSubtitle)
-                    }
+                    })
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     primaryActionControl
@@ -160,7 +160,7 @@ struct AboutAndUpdatesView: View {
                             .padding(.top, 9)
                     }
                 }
-            }
+            })
 
             Divider().opacity(0.45)
 

@@ -168,7 +168,7 @@ struct AlertsEditor: View {
             vPad: 9
         ) {
             VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
+            AnyView(HStack(spacing: 6) {
                 Image(systemName: "bell.badge.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.orange)
@@ -183,9 +183,9 @@ struct AlertsEditor: View {
                 }
                 .buttonStyle(.plain)
                 .help(L("删除规则"))
-            }
+            })
 
-            HStack(spacing: 6) {
+            AnyView(HStack(spacing: 6) {
                 CategorizedMetricPicker(label: L("指标"), selection: Binding(
                     get: { metric },
                     set: { next in
@@ -234,9 +234,9 @@ struct AlertsEditor: View {
                     )
                 }
                 Spacer(minLength: 0)
-            }
+            })
 
-            HStack(spacing: 6) {
+            AnyView(HStack(spacing: 6) {
                 Text(L("持续时间"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -250,9 +250,9 @@ struct AlertsEditor: View {
                 Text(L("秒（0 表示立即触发）"))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
-            }
+            })
 
-            HStack(spacing: 10) {
+            AnyView(HStack(spacing: 10) {
                 HStack(spacing: 4) {
                     Text(L("冷却"))
                         .font(.system(size: 11))
@@ -286,7 +286,7 @@ struct AlertsEditor: View {
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
                 Spacer(minLength: 0)
-            }
+            })
         }
         }
     }

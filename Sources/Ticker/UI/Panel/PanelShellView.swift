@@ -55,6 +55,7 @@ final class PreviewSampleModel {
     // Reuse the last measurement when the settings view is recreated.
     var headerHeight: CGFloat = 104
     let runnerFrame = CurrentValueSubject<Int, Never>(0)
+    @ObservationIgnored var isMenuTabActive = true
     @ObservationIgnored var setRunnerPreview: ((RunnerPreviewPlayback?, ObjectIdentifier, Bool, @escaping (Int) -> Void) -> Void)?
 }
 
@@ -106,15 +107,18 @@ struct PanelShellView: View {
     let onSaved: () -> Void
 
     @Namespace private var tabNamespace
-    @State private var hoveredTab: PanelPage?
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let isLight = shell.colorScheme == .light
         VStack(spacing: 0) {
-            headerBar
+            PanelHeaderBar(
+                page: shell.page,
+                keyboardTriggered: shell.keyboardTriggered,
+                settingsDirty: settings.dirty,
+                onSelectPage: onSelectPage
+            )
             Divider().opacity(0.6)
             let activeIssue = (shell.page != .settings && !(shell.issue?.isEmpty ?? true)) ? shell.issue : nil
             StagedDisclosure(isExpanded: activeIssue != nil) {
@@ -138,85 +142,11 @@ struct PanelShellView: View {
         .focusEffectDisabled()
     }
 
-    private var headerBar: some View {
-        let pages = PanelPage.allCases
-        let selectedIndex = pages.firstIndex(of: shell.page) ?? 0
-        return ZStack(alignment: .leading) {
-            headerIndicator(count: pages.count, selectedIndex: selectedIndex)
-
-            HStack(spacing: 3) {
-                ForEach(pages) { item in
-                    headerTabButton(item)
-                }
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(3)
-        .background(SegmentSurface(radius: 9.5))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-    }
-
-    private func headerIndicator(count: Int, selectedIndex: Int) -> some View {
-        GeometryReader { geo in
-            let spacing: CGFloat = 3
-            let slotWidth = max(1, (geo.size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
-            SegmentSurface(radius: 7, selected: true)
-                .shadow(color: Color.black.opacity(0.09), radius: 2, y: 1)
-                .frame(width: slotWidth, height: geo.size.height)
-                .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
-                .animation(
-                    reduced ? nil : PanelMotion.tactile(reduced: false, keyboard: shell.keyboardTriggered),
-                    value: selectedIndex
-                )
-        }
-    }
-
-    private func headerTabButton(_ item: PanelPage) -> some View {
-        let selected = shell.page == item
-        let isHovered = hoveredTab == item && !selected
-        let dirty = item == .settings && settings.dirty
-        let iconColor: Color = selected ? .accentColor : (isHovered ? .primary : .secondary)
-        let titleColor: Color = selected ? .primary : (isHovered ? .primary.opacity(0.85) : .secondary)
-        return Button {
-            onSelectPage(item, false)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: item.icon)
-                    .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(iconColor)
-                Text(item.title)
-                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(titleColor)
-                    .lineLimit(1)
-                if dirty {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 5.5, height: 5.5)
-                        .transition(PanelMotion.badge(reduced: reduced))
-                }
-            }
-            .animation(PanelMotion.micro(reduced: reduced), value: dirty)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .padding(.horizontal, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isHovered ? Color.primary.opacity(0.045) : Color.clear)
-            )
-            .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { over in hoveredTab = over ? item : (hoveredTab == item ? nil : hoveredTab) }
-        .help("\(item.title) (⌘\(item.shortcut.character))")
-    }
-
-    @ViewBuilder
-    private var pageStage: some View {
+    @inline(never)
+    private var pageStage: AnyView {
         let transition = PanelMotion.slide(direction: shell.direction, distance: 14, reduced: reduced)
         let page = shell.page
-        ZStack(alignment: .topLeading) {
+        return AnyView(ZStack(alignment: .topLeading) {
             pageView(for: page)
                 .id(page)
                 .transition(transition)
@@ -225,7 +155,7 @@ struct PanelShellView: View {
                 }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .animation(PanelMotion.stage(reduced: reduced, keyboard: shell.keyboardTriggered), value: shell.page)
+        .animation(PanelMotion.stage(reduced: reduced, keyboard: shell.keyboardTriggered), value: shell.page))
     }
 
     private func pageView(for page: PanelPage) -> AnyView {
@@ -266,5 +196,81 @@ struct PanelShellView: View {
                 onSaved: onSaved
             ))
         }
+    }
+}
+
+private struct PanelHeaderBar: View {
+    let page: PanelPage
+    let keyboardTriggered: Bool
+    let settingsDirty: Bool
+    let onSelectPage: (PanelPage, Bool) -> Void
+
+    @State private var hoveredTab: PanelPage?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        let pages = PanelPage.allCases
+        let selectedIndex = pages.firstIndex(of: page) ?? 0
+        ZStack(alignment: .leading) {
+            GeometryReader { geo in
+                let spacing: CGFloat = 3
+                let slotWidth = max(1, (geo.size.width - spacing * CGFloat(pages.count - 1)) / CGFloat(pages.count))
+                SegmentSurface(radius: 7, selected: true)
+                    .shadow(color: Color.black.opacity(0.09), radius: 2, y: 1)
+                    .frame(width: slotWidth, height: geo.size.height)
+                    .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
+                    .animation(
+                        reduced ? nil : PanelMotion.tactile(reduced: false, keyboard: keyboardTriggered),
+                        value: selectedIndex
+                    )
+            }
+
+            HStack(spacing: 3) {
+                ForEach(pages) { item in
+                    let selected = page == item
+                    let isHovered = hoveredTab == item && !selected
+                    let dirty = item == .settings && settingsDirty
+                    let iconColor: Color = selected ? .accentColor : (isHovered ? .primary : .secondary)
+                    let titleColor: Color = selected ? .primary : (isHovered ? .primary.opacity(0.85) : .secondary)
+                    Button {
+                        onSelectPage(item, false)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(iconColor)
+                            Text(item.title)
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(titleColor)
+                                .lineLimit(1)
+                            if dirty {
+                                Circle()
+                                    .fill(Color.orange)
+                                    .frame(width: 5.5, height: 5.5)
+                                    .transition(PanelMotion.badge(reduced: reduced))
+                            }
+                        }
+                        .animation(PanelMotion.micro(reduced: reduced), value: dirty)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isHovered ? Color.primary.opacity(0.045) : Color.clear)
+                        )
+                        .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { over in hoveredTab = over ? item : (hoveredTab == item ? nil : hoveredTab) }
+                    .help("\(item.title) (⌘\(item.shortcut.character))")
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(3)
+        .background(SegmentSurface(radius: 9.5))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
     }
 }

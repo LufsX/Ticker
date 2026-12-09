@@ -260,7 +260,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     func updateLivePreview(values: [String: Double], trends: [String: [MetricPoint]], force: Bool = false) {
-        guard force || showing(.settings) else { return }
+        guard force || (showing(.settings) && previewSamples.isMenuTabActive) else { return }
         previewSamples.frame = (values, trends)
     }
 
@@ -517,6 +517,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
         settings.releaseSavedValues()
         metrics.scrollOffset = 0
         for p in PanelPage.allCases { releasePage(p) }
+        FontFamilyPicker.releaseTransientCaches()
+        Killer.clearProtectedCache()
         MenuBarRunner.trimCache(clearThumbnails: true)
         CATransaction.flush()
         memoryReliefWorkItem?.cancel()

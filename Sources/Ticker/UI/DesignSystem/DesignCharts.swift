@@ -413,56 +413,77 @@ enum ChartCurve {
         return (w0 + w1) / (w0 / left.slope + w1 / right.slope)
     }
 
+    @inline(never)
+    private static func traceSpline(
+        _ points: [CGPoint],
+        move: (CGPoint) -> Void,
+        line: (CGPoint) -> Void,
+        curve: (CGPoint, CGPoint, CGPoint) -> Void
+    ) {
+        let n = points.count
+        guard n >= 2, let first = points.first, let last = points.last else { return }
+        move(first)
+        if n == 2 {
+            line(last)
+            return
+        }
+        var left = edge(first, points[1])
+        var right = edge(points[1], points[2])
+        var startSlope = left.slope * right.slope <= 0 ? 0 : left.slope
+        for i in 0..<(n - 1) {
+            let a = points[i], b = points[i + 1]
+            let dx = left.width
+            let endSlope: CGFloat
+            if i < n - 2 {
+                endSlope = tangent(left: left, right: right)
+                let previousSlope = left.slope
+                left = right
+                if i + 3 < n { right = edge(points[i + 2], points[i + 3]) }
+                else if previousSlope * right.slope <= 0 { right.slope = 0 }
+            } else {
+                endSlope = right.slope
+            }
+            defer { startSlope = endSlope }
+            if dx < 0.5 {
+                line(b)
+                continue
+            }
+            let step = dx / 3
+            let loY = min(a.y, b.y)
+            let hiY = max(a.y, b.y)
+            let c1y = min(max(a.y + step * startSlope, loY), hiY)
+            let c2y = min(max(b.y - step * endSlope, loY), hiY)
+            curve(b, CGPoint(x: a.x + step, y: c1y), CGPoint(x: b.x - step, y: c2y))
+        }
+    }
+
+    /// Builds smooth monotone cubic Hermite curves directly into SwiftUI `Path`s,
+    /// avoiding CGMutablePath -> Path -> addPath double copies on every sparkline tick.
     static func append(_ points: [CGPoint], baseline: CGFloat, stroke: inout Path, area: inout Path) {
-        guard points.count >= 2 else { return }
-        let paths = makeCGPaths(points, baseline: baseline, filled: true)
-        stroke.addPath(Path(paths.stroke))
-        if let fill = paths.area { area.addPath(Path(fill)) }
+        guard points.count >= 2, let first = points.first, let last = points.last else { return }
+        traceSpline(
+            points,
+            move: { stroke.move(to: $0); area.move(to: $0) },
+            line: { stroke.addLine(to: $0); area.addLine(to: $0) },
+            curve: { to, c1, c2 in
+                stroke.addCurve(to: to, control1: c1, control2: c2)
+                area.addCurve(to: to, control1: c1, control2: c2)
+            }
+        )
+        area.addLine(to: CGPoint(x: last.x, y: baseline))
+        area.addLine(to: CGPoint(x: first.x, y: baseline))
+        area.closeSubpath()
     }
 
     static func makeCGPaths(_ points: [CGPoint], baseline: CGFloat, filled: Bool) -> (stroke: CGPath, area: CGPath?) {
-        let n = points.count
         let stroke = CGMutablePath()
-        guard n >= 2, let first = points.first, let last = points.last else { return (stroke, nil) }
-        stroke.move(to: first)
-
-        if n == 2 {
-            stroke.addLine(to: last)
-        } else {
-            var left = edge(first, points[1])
-            var right = edge(points[1], points[2])
-            var startSlope = left.slope * right.slope <= 0 ? 0 : left.slope
-            for i in 0..<(n - 1) {
-                let a = points[i], b = points[i + 1]
-                let dx = left.width
-                let endSlope: CGFloat
-                if i < n - 2 {
-                    endSlope = tangent(left: left, right: right)
-                    let previousSlope = left.slope
-                    left = right
-                    if i + 3 < n { right = edge(points[i + 2], points[i + 3]) }
-                    else if previousSlope * right.slope <= 0 { right.slope = 0 }
-                } else {
-                    endSlope = right.slope
-                }
-                defer { startSlope = endSlope }
-                if dx < 0.5 {
-                    stroke.addLine(to: b)
-                    continue
-                }
-                let step = dx / 3
-                let loY = min(a.y, b.y)
-                let hiY = max(a.y, b.y)
-                let c1y = min(max(a.y + step * startSlope, loY), hiY)
-                let c2y = min(max(b.y - step * endSlope, loY), hiY)
-                stroke.addCurve(
-                    to: b,
-                    control1: CGPoint(x: a.x + step, y: c1y),
-                    control2: CGPoint(x: b.x - step, y: c2y)
-                )
-            }
-        }
-
+        guard points.count >= 2, let first = points.first, let last = points.last else { return (stroke, nil) }
+        traceSpline(
+            points,
+            move: { stroke.move(to: $0) },
+            line: { stroke.addLine(to: $0) },
+            curve: { to, c1, c2 in stroke.addCurve(to: to, control1: c1, control2: c2) }
+        )
         guard filled else { return (stroke, nil) }
         let area = stroke.mutableCopy() ?? CGMutablePath()
         area.addLine(to: CGPoint(x: last.x, y: baseline))

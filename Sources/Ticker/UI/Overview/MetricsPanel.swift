@@ -111,7 +111,7 @@ struct MetricsPanel: View {
     @State private var bluetoothDevices: [BluetoothDeviceBattery] = []
     @State private var scrollTracker = ScrollRowHoverTracker()
     private var snapshot: PanelSnapshot? { model.snapshot }
-    private var extrasTick: Int { Int((snapshot?.timestamp ?? 0) / 5) }
+    private var extrasTick: Int { Int((snapshot?.timestamp ?? 0) / 20) }
 
     var body: some View {
         ScrollView {
@@ -120,6 +120,7 @@ struct MetricsPanel: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .containerRelativeFrame(.horizontal, alignment: .topLeading)
             .background(OverviewScrollKeeper(model: model))
             .trackScrollActivity(scrollTracker)
         }
@@ -484,14 +485,25 @@ struct MetricsPanel: View {
         .equatable())
     }
 
+    @MainActor private static var parsedDetailSpecs: [String: [(key: String, labelKey: String)]] = [:]
+
     @inline(never)
     private func detailRows(_ spec: String) -> AnyView {
-        let pairs: [(key: String, label: String)] = spec.split(separator: "|").compactMap { entry in
-            let kv = entry.split(separator: "=", maxSplits: 1)
-            guard kv.count == 2 else { return nil }
-            let key = String(kv[0])
-            guard show(key) else { return nil }
-            return (key, L10n.string(String(kv[1])))
+        let parsed: [(key: String, labelKey: String)]
+        if let cached = Self.parsedDetailSpecs[spec] {
+            parsed = cached
+        } else {
+            let built: [(key: String, labelKey: String)] = spec.split(separator: "|").compactMap { entry in
+                let kv = entry.split(separator: "=", maxSplits: 1)
+                guard kv.count == 2 else { return nil }
+                return (String(kv[0]), String(kv[1]))
+            }
+            Self.parsedDetailSpecs[spec] = built
+            parsed = built
+        }
+        let pairs: [(key: String, label: String)] = parsed.compactMap { entry in
+            guard show(entry.key) else { return nil }
+            return (entry.key, L10n.string(entry.labelKey))
         }
         return AnyView(ForEach(pairs, id: \.key) { metric in
             detailRow(metric.key, label: metric.label)
@@ -501,6 +513,20 @@ struct MetricsPanel: View {
     @inline(never)
     private func detailRow(_ key: String, label: String) -> AnyView {
         guard let value = snapshot?.values[key] else { return AnyView(EmptyView()) }
+        if MetricsStore.isStaticMetadataKey(key) {
+            return AnyView(HStack(spacing: 6) {
+                Text(label)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(MetricFormat.display(key, value))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3.5))
+        }
         return AnyView(InteractiveMetricRow(
             metricKey: key,
             label: label,
@@ -612,8 +638,8 @@ private struct OverviewScrollKeeper: NSViewRepresentable {
 
         private func applyScroll(_ y: CGFloat, in sv: NSScrollView) {
             let clip = sv.contentView
-            let origin = NSPoint(x: clip.bounds.origin.x, y: y)
-            if abs(clip.bounds.origin.y - y) > 0.5 {
+            let origin = NSPoint(x: 0, y: y)
+            if abs(clip.bounds.origin.y - y) > 0.5 || abs(clip.bounds.origin.x) > 0.01 {
                 clip.scroll(to: origin)
                 sv.reflectScrolledClipView(clip)
             }

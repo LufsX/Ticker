@@ -48,7 +48,7 @@ extension MenuBarItemsEditor {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 5) {
+            AnyView(VStack(alignment: .leading, spacing: 5) {
                 FormRow(L("显示格式"), width: labelWidth, spacing: 6) {
                     TextField(L("例如 {v}{u}"), text: Binding(
                         get: { currentTemplate },
@@ -76,7 +76,7 @@ extension MenuBarItemsEditor {
                         }
                     }
                 }
-            }
+            })
         })
     }
 

@@ -22,8 +22,8 @@ extension RunnerSettingsSection {
                 : Color.accentColor.opacity(ui.defaultHovered ? 0.36 : 0.22),
             lineWidth: 0.9
         ) {
-            VStack(alignment: .leading, spacing: 0) {
-                Button {
+            AnyView(VStack(alignment: .leading, spacing: 0) {
+                AnyView(Button {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) {
                         ui.expandedStateID = nil
                         ui.defaultExpanded.toggle()
@@ -59,7 +59,7 @@ extension RunnerSettingsSection {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 8)
                     .contentShape(Rectangle())
-                }
+                })
                 .buttonStyle(.plain)
                 .onHover { over in
                     guard scrollTracker?.isScrolling != true else {
@@ -72,7 +72,7 @@ extension RunnerSettingsSection {
                 expandableCardDrawer(isExpanded: ui.defaultExpanded) {
                     defaultDrawer
                 }
-            }
+            })
             .animation(PanelMotion.micro(reduced: reduced), value: ui.defaultHovered)
         }
     }
@@ -252,7 +252,7 @@ extension RunnerSettingsSection {
         let selectedIndex = matchedIndex ?? ui.lastBuiltinIndex
         let spacing: CGFloat = 5
 
-        return AnyView(ZStack(alignment: .leading) {
+        return AnyView(AnyView(ZStack(alignment: .leading) {
             GeometryReader { geo in
                 let slotWidth = max(1, (geo.size.width - spacing * CGFloat(items.count - 1)) / CGFloat(items.count))
                 RoundedCardSurface(
@@ -305,7 +305,7 @@ extension RunnerSettingsSection {
                     }
                 }
             }
-        }
+        })
         .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             if let idx = matchedIndex { ui.lastBuiltinIndex = idx }

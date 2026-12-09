@@ -255,7 +255,7 @@ struct ActiveNetworkRow: View {
                     VStack(alignment: .leading, spacing: 0) {
                         overviewDivider()
                             .padding(.top, 2)
-                        HStack(spacing: 6) {
+                        AnyView(HStack(spacing: 6) {
                             Text(info.interface)
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(.secondary)
@@ -267,7 +267,7 @@ struct ActiveNetworkRow: View {
                                     .transition(PanelMotion.badge(reduced: reduced))
                             }
                             Spacer(minLength: 4)
-                            Button {
+                            AnyView(Button {
                                 let pb = NSPasteboard.general
                                 pb.clearContents()
                                 pb.setString(info.ip, forType: .string)
@@ -290,7 +290,7 @@ struct ActiveNetworkRow: View {
                                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                                         .fill(ipHovered ? Color.primary.opacity(0.06) : Color.clear)
                                 )
-                            }
+                            })
                             .buttonStyle(.plain)
                             .padding(.trailing, -5)
                             .onHover { hovering in
@@ -299,7 +299,7 @@ struct ActiveNetworkRow: View {
                                 }
                             }
                             .help(copied ? L("已复制") : L("复制本机 IP"))
-                        }
+                        })
                         .padding(.horizontal, 6)
                         .padding(.top, 4)
                         .animation(PanelMotion.snappy(reduced: reduced), value: info.vpnActive)

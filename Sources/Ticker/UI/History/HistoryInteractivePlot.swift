@@ -52,7 +52,7 @@ extension HistoryPlot {
                     VStack(alignment: .leading, spacing: 6) {
                         plotHeader()
 
-                        GeometryReader { geo in
+                        AnyView(GeometryReader { geo in
                             let plotWidth = geom.plotWidth(for: geo.size.width)
                             let plotHeight = geom.plotHeight(for: geo.size.height)
                             let plotBottom = geom.padTop + plotHeight
@@ -143,7 +143,7 @@ extension HistoryPlot {
                                 }
                                 .onChange(of: key) { _, _ in hoverTimestamp = nil }
                                 .onChange(of: seconds) { _, _ in hoverTimestamp = nil }
-                        }
+                        })
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .frame(minHeight: 196)
                         .matchedGeometryEffect(
@@ -152,7 +152,7 @@ extension HistoryPlot {
                             isSource: matchedFromOverview && !reduced
                         )
 
-                        HStack(spacing: 8) {
+                        AnyView(HStack(spacing: 8) {
                             if key == "cpu.usage" && !snapshot.secondaryPoints.isEmpty {
                                 HStack(spacing: 7) {
                                     HStack(spacing: 3) {
@@ -185,7 +185,7 @@ extension HistoryPlot {
                             Text(hoverPoint == nil ? L("悬停图表查看各时段均值与峰谷") : TimeAxisFormat.hoverTime(pointTimestamp: activeSample.timestamp, snapshot: snapshot, effectiveSpan: effectiveSpan))
                                 .foregroundStyle(hoverPoint == nil ? .tertiary : .secondary)
                                 .lineLimit(1)
-                        }
+                        })
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
                         .padding(.leading, geom.plotLeft)
@@ -196,11 +196,12 @@ extension HistoryPlot {
             .monospacedDigit()
         }
 
-        private func hoverCallout(for point: MetricPoint, secondary: MetricPoint?) -> some View {
+        @inline(never)
+        private func hoverCallout(for point: MetricPoint, secondary: MetricPoint?) -> AnyView {
             let discrete = AxisScale.isDiscreteMetric(key)
             let showSpread = point.hasSpread && !discrete
             let timeText = TimeAxisFormat.hoverTime(pointTimestamp: point.timestamp, snapshot: snapshot, effectiveSpan: effectiveSpan)
-            return VStack(alignment: .leading, spacing: 2) {
+            return AnyView(VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(MetricFormat.display(key, point.value))
                         .font(.system(size: 11.5, weight: .semibold, design: .rounded))
@@ -243,13 +244,12 @@ extension HistoryPlot {
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color(nsColor: .windowBackgroundColor).opacity(0.94))
-                    .shadow(color: .black.opacity(0.14), radius: 4, y: 1.5)
+                    .fill(Color(nsColor: .windowBackgroundColor).opacity(0.96))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(tint.opacity(0.32), lineWidth: 0.75)
-            )
+                    .strokeBorder(tint.opacity(0.38), lineWidth: 0.9)
+            ))
         }
 
         private func calloutPosition(for pos: CGPoint, plotLeft: CGFloat, plotWidth: CGFloat,
@@ -304,8 +304,8 @@ extension HistoryPlot {
 
         @inline(never)
         private func statTile(title: String, value: String, accent: Color = .primary,
-                              highlighted: Bool = false, dotColor: Color? = nil) -> some View {
-            VStack(alignment: .leading, spacing: 2.5) {
+                              highlighted: Bool = false, dotColor: Color? = nil) -> AnyView {
+            AnyView(VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 4) {
                     if let dotColor {
                         Circle().fill(dotColor).frame(width: 5, height: 5)
@@ -329,12 +329,12 @@ extension HistoryPlot {
                 fill: highlighted ? accent.opacity(0.11) : Color(nsColor: .controlBackgroundColor).opacity(0.72),
                 stroke: highlighted ? accent.opacity(0.4) : Color.primary.opacity(0.09)
             )
-            .animation(PanelMotion.quick(reduced: reduced), value: highlighted)
+            .animation(PanelMotion.quick(reduced: reduced), value: highlighted))
         }
 
         @inline(never)
-        private func plotHeader() -> some View {
-            HStack(spacing: 6) {
+        private func plotHeader() -> AnyView {
+            AnyView(HStack(spacing: 6) {
                 if showTitle {
                     Circle()
                         .fill(tint)
@@ -386,7 +386,7 @@ extension HistoryPlot {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-            }
+            })
         }
     }
 }

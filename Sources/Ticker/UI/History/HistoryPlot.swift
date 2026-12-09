@@ -83,6 +83,7 @@ struct HistoryPlot: View {
                 title: L("当前窗口暂无采样数据"),
                 detail: L("可切换更短窗口或等待新数据写入")
             )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -176,7 +177,11 @@ struct HistoryPlot: View {
         private var tint: Color { TickerMeta.metricColor(for: key) }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.snapshot.timestamp == rhs.snapshot.timestamp
+            let tsStep = lhs.snapshot.bucketSeconds >= 300 ? max(1.0, lhs.snapshot.bucketSeconds / 20.0) : 0.0
+            let sameTime = tsStep > 0
+                ? Int(lhs.snapshot.timestamp / tsStep) == Int(rhs.snapshot.timestamp / tsStep)
+                : lhs.snapshot.timestamp == rhs.snapshot.timestamp
+            return sameTime
                 && lhs.snapshot.metric == rhs.snapshot.metric
                 && lhs.snapshot.window == rhs.snapshot.window
                 && lhs.snapshot.points.count == rhs.snapshot.points.count

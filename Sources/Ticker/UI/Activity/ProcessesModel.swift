@@ -483,30 +483,48 @@ final class ProcessesModel {
                     groups.append(ProcessDisplayItem(id: .name(head.name), primary: head, memberCount: 1,
                                                      cpuPercent: head.cpuPercent, memoryBytes: head.memoryBytes, threads: head.threads))
                 } else {
-                    // Rank members only against their own group. Keep the accumulation order
-                    // aligned with member rank so the displayed CPU total is identical.
-                    rankedScratch.removeAll(keepingCapacity: true)
-                    var index = bucket.head
-                    while index >= 0 {
-                        rankedScratch.append(filtered[index])
-                        index = previousGroupMember[index]
-                    }
-                    Self.sortProcessRows(&rankedScratch, column: memberColumn, ascending: false)
-                    var primary = rankedScratch[0]
-                    var cpu = 0.0
-                    var memory: UInt64 = 0
-                    var threads = 0
-                    for member in rankedScratch {
-                        if member.pid < primary.pid { primary = member }
-                        cpu += member.cpuPercent
-                        memory &+= member.memoryBytes
-                        threads += member.threads
-                    }
                     let id = ProcessDisplayItem.ID.name(head.name)
-                    let preview = activeGroupID == id ? Array(rankedScratch.prefix(12)) : []
-                    groups.append(ProcessDisplayItem(id: id, primary: primary, memberCount: rankedScratch.count,
-                                                     previewMembers: preview, cpuPercent: cpu,
-                                                     memoryBytes: memory, threads: threads))
+                    if activeGroupID == id {
+                        // Only sort members when this group is expanded to display its top-12 members.
+                        rankedScratch.removeAll(keepingCapacity: true)
+                        var index = bucket.head
+                        while index >= 0 {
+                            rankedScratch.append(filtered[index])
+                            index = previousGroupMember[index]
+                        }
+                        Self.sortProcessRows(&rankedScratch, column: memberColumn, ascending: false)
+                        var primary = rankedScratch[0]
+                        var cpu = 0.0
+                        var memory: UInt64 = 0
+                        var threads = 0
+                        for member in rankedScratch {
+                            if member.pid < primary.pid { primary = member }
+                            cpu += member.cpuPercent
+                            memory &+= member.memoryBytes
+                            threads += member.threads
+                        }
+                        let preview = Array(rankedScratch.prefix(12))
+                        groups.append(ProcessDisplayItem(id: id, primary: primary, memberCount: rankedScratch.count,
+                                                         previewMembers: preview, cpuPercent: cpu,
+                                                         memoryBytes: memory, threads: threads))
+                    } else {
+                        var primary = head
+                        var cpu = 0.0
+                        var memory: UInt64 = 0
+                        var threads = 0
+                        var index = bucket.head
+                        while index >= 0 {
+                            let member = filtered[index]
+                            if member.pid < primary.pid { primary = member }
+                            cpu += member.cpuPercent
+                            memory &+= member.memoryBytes
+                            threads += member.threads
+                            index = previousGroupMember[index]
+                        }
+                        groups.append(ProcessDisplayItem(id: id, primary: primary, memberCount: bucket.count,
+                                                         previewMembers: [], cpuPercent: cpu,
+                                                         memoryBytes: memory, threads: threads))
+                    }
                 }
             }
             groups.sort {
@@ -522,8 +540,40 @@ final class ProcessesModel {
                 top.append(pinned)
             }
         } else {
-            rankedScratch.append(contentsOf: filtered)
-            Self.sortProcessRows(&rankedScratch, column: column, ascending: ascending)
+            let isBefore: (ProcessRow, ProcessRow) -> Bool = { a, b in
+                Self.orderedBefore(
+                    column: column, ascending: ascending, byThreads: false,
+                    lhsName: a.name, lhsCPU: a.cpuPercent, lhsMemory: a.memoryBytes, lhsPID: a.pid, lhsThreads: a.threads,
+                    rhsName: b.name, rhsCPU: b.cpuPercent, rhsMemory: b.memoryBytes, rhsPID: b.pid, rhsThreads: b.threads
+                )
+            }
+            var pinnedRow: ProcessRow?
+            let targetSelID: ProcessRow.ID?
+            if case let .process(id)? = selection { targetSelID = id } else { targetSelID = nil }
+            if limit < filtered.count / 2 {
+                // Partial top-K selection avoids full O(N log N) sort over ~400 processes on 0.25s ticks.
+                rankedScratch.removeAll(keepingCapacity: true)
+                rankedScratch.reserveCapacity(limit + 1)
+                for row in filtered {
+                    if row.id == targetSelID { pinnedRow = row }
+                    if rankedScratch.count == limit && !isBefore(row, rankedScratch[limit - 1]) {
+                        continue
+                    }
+                    var lo = 0, hi = rankedScratch.count
+                    while lo < hi {
+                        let mid = (lo + hi) >> 1
+                        if isBefore(row, rankedScratch[mid]) { hi = mid } else { lo = mid + 1 }
+                    }
+                    rankedScratch.insert(row, at: lo)
+                    if rankedScratch.count > limit { rankedScratch.removeLast() }
+                }
+            } else {
+                rankedScratch.append(contentsOf: filtered)
+                Self.sortProcessRows(&rankedScratch, column: column, ascending: ascending)
+                if rankedScratch.count > limit, let targetSelID {
+                    pinnedRow = rankedScratch.first { $0.id == targetSelID }
+                }
+            }
             let slice = rankedScratch.prefix(limit)
             top = []
             top.reserveCapacity(slice.count + 1)
@@ -531,11 +581,9 @@ final class ProcessesModel {
                 top.append(ProcessDisplayItem(id: .process(row.id), primary: row, memberCount: 1,
                                               cpuPercent: row.cpuPercent, memoryBytes: row.memoryBytes, threads: row.threads))
             }
-            if rankedScratch.count > limit, case let .process(id)? = selection,
-               !top.contains(where: { $0.id == .process(id) }),
-               let pinned = rankedScratch.first(where: { $0.id == id }) {
-                top.append(ProcessDisplayItem(id: .process(id), primary: pinned, memberCount: 1,
-                    cpuPercent: pinned.cpuPercent, memoryBytes: pinned.memoryBytes, threads: pinned.threads))
+            if let pinned = pinnedRow, !top.contains(where: { $0.id == .process(pinned.id) }) {
+                top.append(ProcessDisplayItem(id: .process(pinned.id), primary: pinned, memberCount: 1,
+                                              cpuPercent: pinned.cpuPercent, memoryBytes: pinned.memoryBytes, threads: pinned.threads))
             }
         }
         if let selection {

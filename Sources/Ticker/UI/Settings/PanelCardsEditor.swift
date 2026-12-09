@@ -134,7 +134,7 @@ struct PanelCardsEditor: View {
             lineWidth: dropTargetID == id ? 1.5 : 0.75
         ) {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
+                AnyView(HStack(spacing: 8) {
                     Image(systemName: "line.3.horizontal")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
@@ -142,7 +142,7 @@ struct PanelCardsEditor: View {
 
                     SectionIconBadge(icon: meta.icon, tint: visible ? meta.tint : .secondary, size: 22)
 
-                    Button {
+                    AnyView(Button {
                         guard !params.isEmpty else { return }
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
                             expandedID = expanded ? nil : id
@@ -167,9 +167,9 @@ struct PanelCardsEditor: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain))
 
-                    HStack(spacing: 2) {
+                    AnyView(HStack(spacing: 2) {
                         EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveCard(from: i, to: i - 1) }
                         EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == total) { moveCard(from: i, to: i + 1) }
                         if !params.isEmpty {
@@ -187,13 +187,13 @@ struct PanelCardsEditor: View {
                             .buttonStyle(.plain)
                             .help(expanded ? L("收起参数设置") : L("展开自定义显示参数"))
                         }
-                    }
+                    })
 
                     Toggle("", isOn: Binding(get: { visible }, set: { setVisible(id, $0) }))
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.mini)
-                }
+                })
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
 

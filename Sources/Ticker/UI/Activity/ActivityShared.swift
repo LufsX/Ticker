@@ -357,8 +357,8 @@ struct ActivityToolbarTrailing: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
 
-            HStack(spacing: 0) {
-                Button {
+            AnyView(HStack(spacing: 0) {
+                AnyView(Button {
                     withAnimation(PanelMotion.quick(reduced: reduced)) { isPaused.toggle() }
                 } label: {
                     Image(systemName: isPaused ? "play.fill" : "pause.fill")
@@ -375,7 +375,7 @@ struct ActivityToolbarTrailing: View {
                         .animation(PanelMotion.quick(reduced: reduced), value: pauseHovered)
                         .animation(PanelMotion.quick(reduced: reduced), value: isPaused)
                         .contentShape(Rectangle())
-                }
+                })
                 .buttonStyle(.plain)
                 .onHover { pauseHovered = $0 }
                 .help(isPaused ? L("恢复自动刷新") : L("暂停自动刷新"))
@@ -384,7 +384,7 @@ struct ActivityToolbarTrailing: View {
                     .fill(Color.primary.opacity(0.1))
                     .frame(width: 0.75, height: 11)
 
-                Button {
+                AnyView(Button {
                     if !reduced {
                         withAnimation(PanelMotion.spinCurve) { spin += 360 }
                     }
@@ -401,11 +401,11 @@ struct ActivityToolbarTrailing: View {
                         )
                         .animation(PanelMotion.quick(reduced: reduced), value: refreshHovered)
                         .contentShape(Rectangle())
-                }
+                })
                 .buttonStyle(.plain)
                 .onHover { refreshHovered = $0 }
                 .help(L("刷新"))
-            }
+            })
             .padding(1.5)
             .background(SegmentSurface(radius: 7.5))
         }
@@ -500,8 +500,8 @@ struct WindowSortableColumnHeader: View {
 }
 
 @inline(never)
-func activityInspectorClearSelection(reduced: Bool, action: @escaping () -> Void) -> some View {
-    Button {
+func activityInspectorClearSelection(reduced: Bool, action: @escaping () -> Void) -> AnyView {
+    AnyView(Button {
         withAnimation(PanelMotion.snappy(reduced: reduced), action)
     } label: {
         Image(systemName: "xmark")
@@ -511,24 +511,22 @@ func activityInspectorClearSelection(reduced: Bool, action: @escaping () -> Void
             .background(Color.primary.opacity(0.05), in: Circle())
     }
     .buttonStyle(.plain)
-    .help(L("取消选择"))
+    .help(L("取消选择")))
 }
 
-@ViewBuilder
 @inline(never)
-func activityInspectorEndAction(isProtected: Bool, busy: Bool, action: @escaping () -> Void) -> some View {
+func activityInspectorEndAction(isProtected: Bool, busy: Bool, action: @escaping () -> Void) -> AnyView {
     if isProtected {
-        Label(L("系统保护进程"), systemImage: "lock.shield")
+        return AnyView(Label(L("系统保护进程"), systemImage: "lock.shield")
             .font(.caption)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(Color.primary.opacity(0.05), in: Capsule())
-    } else {
-        ActionButton(title: L("结束进程…"), icon: "xmark.circle", destructive: true, action: action)
-            .tint(.red)
-            .disabled(busy)
+            .background(Color.primary.opacity(0.05), in: Capsule()))
     }
+    return AnyView(ActionButton(title: L("结束进程…"), icon: "xmark.circle", destructive: true, action: action)
+        .tint(.red)
+        .disabled(busy))
 }
 
 @ViewBuilder
@@ -570,7 +568,7 @@ func activityInspectorDetailBlock(
                 .foregroundStyle(.secondary)
             Spacer(minLength: 4)
             if let copyKey {
-                Button {
+                AnyView(Button {
                     withAnimation(PanelMotion.quick(reduced: reduced)) {
                         onCopy(value, copyKey)
                     }
@@ -586,29 +584,22 @@ func activityInspectorDetailBlock(
                     .padding(.horizontal, 5.5)
                     .padding(.vertical, 2)
                     .background(Color.primary.opacity(copied ? 0.06 : 0.04), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                }
+                })
                 .buttonStyle(.plain)
                 .animation(PanelMotion.quick(reduced: reduced), value: copied)
                 .help(copied ? L("已复制") : L("复制%@", title))
             }
         }
-        Text(value)
+        AnyView(Text(value)
             .font(.system(size: 11).monospaced())
             .foregroundStyle(copyKey == nil && value == L("无法读取") ? .tertiary : .primary)
             .textSelection(.enabled)
             .lineLimit(6)
-            .fixedSize(horizontal: false, vertical: true)
+            .fixedSize(horizontal: false, vertical: true))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                    .fill(Color.primary.opacity(0.038))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
-                    )
-            )
+            .background(RoundedCardSurface(radius: 6.5, fill: Color.primary.opacity(0.038), stroke: Color.primary.opacity(0.06), lineWidth: 0.5))
     })
 }
 
@@ -699,7 +690,7 @@ struct ProcessActionBannersView: View {
         VStack(alignment: .leading, spacing: 6) {
             if let row = cur.confirmation {
                 let color: Color = cur.force ? .red : .orange
-                VStack(alignment: .leading, spacing: 8) {
+                AnyView(VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: cur.force ? "bolt.circle.fill" : "exclamationmark.triangle.fill")
                             .foregroundStyle(color)
@@ -720,7 +711,7 @@ struct ProcessActionBannersView: View {
                         }
                         .buttonStyle(TickerButtonStyle(prominent: true, tint: color))
                     }
-                }
+                })
                 .padding(10)
                 .background(bannerCardBackground(tint: color, strokeAlpha: 0.36))
                 .id("confirm-\(row.pid)-\(cur.force)")
@@ -728,7 +719,7 @@ struct ProcessActionBannersView: View {
             }
 
             if let row = cur.waitingFor {
-                HStack(spacing: 8) {
+                AnyView(HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(L("正在等待 %@（PID %d）退出…", row.name, Int(row.pid)))
                         .font(.caption)
@@ -737,7 +728,7 @@ struct ProcessActionBannersView: View {
                     Spacer()
                     Button(L("立即强制")) { state.requestForce() }
                         .buttonStyle(TickerButtonStyle(destructive: true, mini: true))
-                }
+                })
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .background(bannerCardBackground(tint: .accentColor, strokeAlpha: 0.30))
@@ -746,7 +737,7 @@ struct ProcessActionBannersView: View {
             }
 
             if let error = cur.error {
-                HStack(spacing: 6) {
+                AnyView(HStack(spacing: 6) {
                     Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
                     Text(error).font(.caption).foregroundStyle(.red)
                     Spacer()
@@ -754,7 +745,7 @@ struct ProcessActionBannersView: View {
                         Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                }
+                })
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .background(bannerCardBackground(tint: .red, strokeAlpha: 0.34))
