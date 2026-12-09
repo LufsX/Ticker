@@ -59,6 +59,13 @@ struct ChipProfile {
     let gpuCores: Int
     let memoryGB: Int
 
+    var shortBrand: String {
+        if brand.hasPrefix("Apple ") {
+            return String(brand.dropFirst("Apple ".count))
+        }
+        return brand
+    }
+
     var specLine: String {
         var parts: [String] = []
         if totalCores > 0 { parts.append("\(totalCores) CPU") }
@@ -110,9 +117,11 @@ final class DashboardStatusModel: ObservableObject {
 @MainActor
 final class DashboardTelemetry: ObservableObject {
     let status = DashboardStatusModel()
+    var isCompactHUD = false
 
     @Published var snapshot: PanelSnapshot? {
         didSet {
+            guard !isCompactHUD else { return }
             if coreKeys.isEmpty, let keys = snapshot?.values.keys {
                 let ids = keys.compactMap { key in
                     key.hasPrefix("cpu.core.") ? Int(key.dropFirst("cpu.core.".count)) : nil
@@ -244,12 +253,18 @@ final class DashboardModel: ObservableObject {
             if isPinned != oldValue { onPinnedChange?(isPinned) }
         }
     }
+    @Published var isCompactHUD = false {
+        didSet {
+            if isCompactHUD != oldValue { onCompactHUDChange?(isCompactHUD) }
+        }
+    }
     @Published var colorScheme: ColorScheme = StatusItem.isDarkTheme("system") ? .dark : .light
     @Published var issue: String?
     let chip = ChipProfile.current
 
     var onDemandChange: (() -> Void)?
     var onPinnedChange: ((Bool) -> Void)?
+    var onCompactHUDChange: ((Bool) -> Void)?
 
     init() {
         let defaults = UserDefaults.standard
@@ -270,6 +285,47 @@ final class DashboardWindow: NSWindow {
 
     var suppressKeyFocus = false
     private var trafficLightObserver: NSObjectProtocol?
+
+    private(set) var clampedMinSize = NSSize(width: 840, height: 560)
+    private(set) var clampedMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+
+    func setSizeBounds(min nextMin: NSSize, max nextMax: NSSize) {
+        clampedMinSize = nextMin
+        clampedMaxSize = nextMax
+        // Widen max before raising min so AppKit never observes an inverted min > max intermediate state.
+        let transitionalMax = NSSize(
+            width: Swift.max(super.maxSize.width, nextMax.width, nextMin.width),
+            height: Swift.max(super.maxSize.height, nextMax.height, nextMin.height)
+        )
+        super.contentMaxSize = transitionalMax
+        super.maxSize = transitionalMax
+        super.contentMinSize = nextMin
+        super.minSize = nextMin
+        super.contentMaxSize = nextMax
+        super.maxSize = nextMax
+    }
+
+    // NSHostingController resets window min/max size to (0, 0)..(inf, inf) during layout passes
+    // even with sizingOptions = []; keep the active Dashboard/HUD bounds authoritative.
+    override var minSize: NSSize {
+        get { clampedMinSize }
+        set { super.minSize = clampedMinSize }
+    }
+
+    override var maxSize: NSSize {
+        get { clampedMaxSize }
+        set { super.maxSize = clampedMaxSize }
+    }
+
+    override var contentMinSize: NSSize {
+        get { clampedMinSize }
+        set { super.contentMinSize = clampedMinSize }
+    }
+
+    override var contentMaxSize: NSSize {
+        get { clampedMaxSize }
+        set { super.contentMaxSize = clampedMaxSize }
+    }
 
     override var canBecomeKey: Bool { !suppressKeyFocus && super.canBecomeKey }
     override var canBecomeMain: Bool { !suppressKeyFocus && super.canBecomeMain }
@@ -298,6 +354,7 @@ final class DashboardWindow: NSWindow {
 
     func alignTrafficLights() {
         guard !styleMask.contains(.fullScreen) else { return }
+        if standardWindowButton(.closeButton)?.isHidden == true { return }
         let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
         let centerFromTop = Self.topBarHeight * 0.5
         for (idx, kind) in kinds.enumerated() {
@@ -324,6 +381,11 @@ final class DashboardWindow: NSWindow {
 @MainActor
 final class DashboardWindowController: NSObject, NSWindowDelegate {
     private static let frameAutosaveName = NSWindow.FrameAutosaveName("TickerDashboardWindow")
+    private static let fullMinSize = NSSize(width: 840, height: 560)
+    private static let fullMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    private static let hudMinSize = NSSize(width: 344, height: 138)
+    private static let hudMaxSize = NSSize(width: 440, height: 156)
+    private static let hudDefaultSize = NSSize(width: 364, height: 138)
 
     let model = DashboardModel()
     let telemetry = DashboardTelemetry()
@@ -354,13 +416,15 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     private var pageReleaseWorkItem: DispatchWorkItem?
     private var memoryReliefWorkItem: DispatchWorkItem?
     private var publishedDemand = Sampler.DashboardDemand()
+    private var savedFullFrame: NSRect?
+    private var savedFullPinned: Bool?
 
     init(onClearHistoryCache: @escaping () async throws -> Void) {
         self.onClearHistoryCache = onClearHistoryCache
         super.init()
         model.onDemandChange = { [weak self] in
             guard let self else { return }
-            if self.model.showProcesses { _ = self.ensureProcesses() }
+            if !self.model.isCompactHUD && self.model.showProcesses { _ = self.ensureProcesses() }
             self.publishDemand()
         }
         model.onPinnedChange = { [weak self] pinned in
@@ -368,17 +432,26 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             win.level = pinned ? .floating : .normal
             self.applyCollectionBehavior(to: win, pinned: pinned)
         }
+        model.onCompactHUDChange = { [weak self] compact in
+            self?.applyCompactHUD(compact)
+        }
     }
 
     var isVisible: Bool { window?.isVisible == true }
     var isKeyWindow: Bool { window?.isKeyWindow == true }
     var isOnActiveSpace: Bool { window?.isOnActiveSpace ?? false }
     var hasDirtySettings: Bool { settingsDraft?.dirty == true }
+    var currentHistoryOverlayMetric: String? { historyModel?.overlayMetric }
+    var currentHistoryPaused: Bool { historyModel?.isPaused == true }
     private var isPresenting: Bool {
         guard let window else { return false }
         return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
     }
-    func showing(_ page: DashboardPage) -> Bool { model.page == page && isPresenting }
+    func showing(_ page: DashboardPage) -> Bool {
+        guard isPresenting else { return false }
+        if model.isCompactHUD { return page == .dashboard }
+        return model.page == page
+    }
 
     /// Prevents AppKit from promoting an off-space Dashboard window to key while the status bar
     /// popover is open or closing on another Desktop/Space (which would trigger a Mission Control jump).
@@ -412,6 +485,8 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         let m = HistoryModel()
         m.configure(HistoryWindows.bounded(lastConfig.panel.curveWindow))
         m.onSelection = { [weak self] _, _ in self?.publishDemand() }
+        m.onOverlaySelection = { [weak self] _, _ in self?.publishDemand() }
+        m.onPauseChange = { [weak self] _ in self?.publishDemand() }
         historyModel = m
         return m
     }
@@ -432,6 +507,11 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         m.configure(lastConfig.ports)
         m.onRescan = { [weak self] in self?.onRescanProcesses?() }
         m.onPausedChange = { [weak self] _ in self?.publishDemand() }
+        m.onInspectPort = { [weak self] row in
+            guard let self else { return }
+            self.ensurePorts().focusPort(row)
+            self.navigate(.ports, viaKeyboard: false)
+        }
         processesModel = m
         return m
     }
@@ -456,33 +536,105 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         return (draft, preview)
     }
 
+    private func applyCompactHUD(_ compact: Bool) {
+        guard let win = window else { return }
+        telemetry.setScrolling(false)
+        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if compact {
+            if win.styleMask.contains(.fullScreen) {
+                model.isCompactHUD = false
+                return
+            }
+            telemetry.isCompactHUD = true
+            if !model.isPaused, let snapshot = telemetry.snapshot, !snapshot.recent.isEmpty {
+                telemetry.snapshot = PanelSnapshot(timestamp: snapshot.timestamp, values: snapshot.values, recent: [:])
+            }
+            savedFullFrame = win.frame
+            savedFullPinned = model.isPinned
+            win.setFrameAutosaveName("")
+            for kind: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+                win.standardWindowButton(kind)?.isHidden = true
+            }
+            if !model.isPinned {
+                model.isPinned = true
+            } else {
+                win.level = .floating
+                applyCollectionBehavior(to: win, pinned: true)
+            }
+            win.setSizeBounds(min: Self.hudMinSize, max: Self.hudMaxSize)
+            let current = win.frame
+            let size = Self.hudDefaultSize
+            let target = NSRect(origin: NSPoint(x: current.maxX - size.width, y: current.maxY - size.height), size: size)
+            win.setFrame(Self.clampedFrame(target, min: Self.hudMinSize, max: Self.hudMaxSize, visible: (win.screen ?? NSScreen.main)?.visibleFrame, inset: 12), display: true, animate: animate)
+            scheduleInactivePageRelease()
+            publishDemand()
+        } else {
+            telemetry.isCompactHUD = false
+            for kind: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+                win.standardWindowButton(kind)?.isHidden = false
+            }
+            win.setSizeBounds(min: Self.fullMinSize, max: Self.fullMaxSize)
+            let restorePinned = savedFullPinned ?? false
+            savedFullPinned = nil
+            if model.isPinned != restorePinned {
+                model.isPinned = restorePinned
+            } else {
+                win.level = restorePinned ? .floating : .normal
+                applyCollectionBehavior(to: win, pinned: restorePinned)
+            }
+            if let fullFrame = savedFullFrame {
+                savedFullFrame = nil
+                let restored = Self.clampedFrame(fullFrame, min: Self.fullMinSize, max: Self.fullMaxSize, visible: (win.screen ?? NSScreen.main)?.visibleFrame)
+                win.setFrame(restored, display: true, animate: animate)
+            }
+            win.setFrameAutosaveName(Self.frameAutosaveName)
+            win.alignTrafficLights()
+            DispatchQueue.main.async { [weak win] in
+                win?.alignTrafficLights()
+            }
+            if model.page == .dashboard && model.showProcesses {
+                _ = ensureProcesses()
+            }
+            publishDemand()
+        }
+    }
+
     private func publishDemand() {
         var next = Sampler.DashboardDemand()
-        next.settings = window != nil && model.page == .settings
+        next.settings = window != nil && !model.isCompactHUD && model.page == .settings
         if isPresenting {
-            switch model.page {
-            case .dashboard:
+            if model.isCompactHUD {
                 if !model.isPaused {
                     next.overview = true
-                    next.trendKeys = model.activeTrendKeys
-                    next.curveWindow = model.curveWindow
-                    next.processes = model.showProcesses
-                    next.processesPaused = false
+                    next.compactHUD = true
                 }
-            case .history:
-                next.history = true
-                if let historyModel {
-                    next.historyMetric = historyModel.metric
-                    next.historyWindow = historyModel.window
+            } else {
+                switch model.page {
+                case .dashboard:
+                    if !model.isPaused {
+                        next.overview = true
+                        next.trendKeys = model.activeTrendKeys
+                        next.curveWindow = model.curveWindow
+                        next.processes = model.showProcesses
+                        next.processesPaused = false
+                    }
+                case .history:
+                    next.history = true
+                    if let historyModel {
+                        next.historyMetric = historyModel.metric
+                        next.historyWindow = historyModel.window
+                        next.historyOverlayMetric = currentHistoryOverlayMetric
+                        next.historyPaused = currentHistoryPaused
+                    }
+                case .ports:
+                    next.ports = true
+                    next.portsPaused = portsModel?.isPaused == true
+                case .processes:
+                    next.processes = true
+                    next.processesPaused = processesModel?.isPaused == true
+                case .settings:
+                    next.settingsVisible = true
                 }
-            case .ports:
-                next.ports = true
-                next.portsPaused = portsModel?.isPaused == true
-            case .processes:
-                next.processes = true
-                next.processesPaused = processesModel?.isPaused == true
-            case .settings:
-                next.settingsVisible = true
             }
         }
         guard next != publishedDemand else { return }
@@ -535,6 +687,9 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         suppressFocusWorkItem = nil
         win.suppressKeyFocus = false
         if let target {
+            if model.isCompactHUD && target != .dashboard {
+                model.isCompactHUD = false
+            }
             if target == .history, let historyMetric {
                 model.historyOriginMetric = historyMetric
                 ensureHistory().metric = historyMetric
@@ -573,6 +728,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     func selectPage(_ page: DashboardPage, viaKeyboard: Bool = false) {
+        if model.isCompactHUD { model.isCompactHUD = false }
         if page != .history { model.historyOriginMetric = nil }
         navigate(page, viaKeyboard: viaKeyboard)
     }
@@ -615,12 +771,13 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     private func releaseInactivePages(miniaturized: Bool = false) {
         pageReleaseWorkItem?.cancel()
         pageReleaseWorkItem = nil
-        let active = model.page
+        let active: DashboardPage = model.isCompactHUD ? .dashboard : model.page
         if active != .dashboard || (miniaturized && !model.isPaused) {
+            telemetry.setScrolling(false)
             telemetry.snapshot = nil
         }
         if active != .history || miniaturized {
-            historyModel?.snapshot = nil
+            if historyModel?.isPaused == false { historyModel?.snapshot = nil }
             HistoryTextMetrics.clearCache()
         }
         // The hosted page survives minimization and keeps observing these models.
@@ -628,7 +785,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             portsModel?.close()
             if active != .ports { portsModel = nil }
         }
-        let needsProcesses = active == .processes || (active == .dashboard && model.showProcesses)
+        let needsProcesses = !model.isCompactHUD && (active == .processes || (active == .dashboard && model.showProcesses))
         let keepsPausedProcesses = processesModel?.isPaused == true || (active == .dashboard && model.isPaused)
         if !needsProcesses || (miniaturized && !keepsPausedProcesses) {
             processesModel?.close()
@@ -713,7 +870,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         win.isOpaque = false
         win.backgroundColor = .clear
         win.isMovableByWindowBackground = false
-        win.minSize = NSSize(width: 840, height: 560)
+        win.setSizeBounds(min: Self.fullMinSize, max: Self.fullMaxSize)
         win.isReleasedWhenClosed = false
         win.tabbingMode = .disallowed
         win.contentViewController = controller
@@ -722,12 +879,39 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         applyCollectionBehavior(to: win, pinned: model.isPinned)
         if !win.setFrameUsingName(Self.frameAutosaveName) {
             win.center()
+        } else {
+            let clamped = Self.clampedFrame(win.frame, min: Self.fullMinSize, max: Self.fullMaxSize, visible: (win.screen ?? NSScreen.main)?.visibleFrame)
+            if clamped != win.frame {
+                win.setFrame(clamped, display: false)
+            }
         }
         win.setFrameAutosaveName(Self.frameAutosaveName)
         win.level = model.isPinned ? .floating : .normal
         win.installTrafficLightAlignment()
         window = win
         return win
+    }
+
+    private static func clampedFrame(_ frame: NSRect, min minSize: NSSize, max maxSize: NSSize, visible: NSRect?, inset: CGFloat = 0) -> NSRect {
+        var r = frame
+        let maxW = visible.map { Swift.min(maxSize.width, $0.width) } ?? maxSize.width
+        let maxH = visible.map { Swift.min(maxSize.height, $0.height) } ?? maxSize.height
+        r.size.width = Swift.max(minSize.width, Swift.min(r.size.width, Swift.max(minSize.width, maxW)))
+        r.size.height = Swift.max(minSize.height, Swift.min(r.size.height, Swift.max(minSize.height, maxH)))
+        if let visible {
+            r.origin.x = Swift.min(Swift.max(r.origin.x, visible.minX + inset), visible.maxX - r.size.width - inset)
+            r.origin.y = Swift.min(Swift.max(r.origin.y, visible.minY + inset), visible.maxY - r.size.height - inset)
+        }
+        return r
+    }
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        let minS = model.isCompactHUD ? Self.hudMinSize : Self.fullMinSize
+        let maxS = model.isCompactHUD ? Self.hudMaxSize : Self.fullMaxSize
+        return NSSize(
+            width: min(max(frameSize.width, minS.width), maxS.width),
+            height: min(max(frameSize.height, minS.height), maxS.height)
+        )
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -781,12 +965,18 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             isRecordingHotkey = false
             onRecordingHotkey?(false)
         }
+        window?.makeFirstResponder(nil)
         window?.removeTrafficLightObserver()
         window?.delegate = nil
         window?.contentViewController = nil
         host = nil
         window = nil
+        savedFullFrame = nil
+        savedFullPinned = nil
+        if model.isCompactHUD { model.isCompactHUD = false }
         publishDemand()
+        telemetry.isCompactHUD = false
+        telemetry.setScrolling(false)
         telemetry.snapshot = nil
         historyModel?.snapshot = nil
         historyModel = nil
