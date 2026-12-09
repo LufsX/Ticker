@@ -84,6 +84,7 @@ struct Config: Sendable {
         var processes = Sampling.defaultProcessInterval
         var recordWhileLockedOnAC = false
         var recordWhileLockedOnBattery = false
+        var throttleBackgroundMetrics = true
     }
     struct Menu: Equatable, Sendable {
         struct Font: Equatable, Sendable {
@@ -599,7 +600,7 @@ struct Config: Sendable {
 extension Config {
     private static let defaultDocumentJSON: StaticString = """
     {"version":1,"hotkey":"ctrl+opt+t","theme":"system","language":"system",\
-    "sampling":{"active":1.0,"onBattery":2.0,"panelOpen":1.0,"idle":5.0,"processes":3.0,"recordWhileLockedOnAC":false,"recordWhileLockedOnBattery":false},\
+    "sampling":{"active":1.0,"onBattery":2.0,"panelOpen":1.0,"idle":5.0,"processes":3.0,"recordWhileLockedOnAC":false,"recordWhileLockedOnBattery":false,"throttleBackgroundMetrics":true},\
     "menubar":{"layout":"stacked","font":{"name":"System-Regular","size":11.0},"separator":" | ","hideWhenIdle":false,"leftPadding":1,"rightPadding":1,"itemSpacing":1,\
     "items":[{"metric":"cpu.usage"},{"metric":"mem.pct"},{"metric":"temp.cpu"},{"metric":"net.up"},{"metric":"net.down"}],\
     "thresholds":{"cpu.usage":{"warn":60.0,"crit":85.0,"colors":[null,"#FF9F0A","#FF453A"]}},\
@@ -826,7 +827,8 @@ extension Config {
             idle: try sd.reqDouble("idle"),
             processes: try sd.reqDouble("processes"),
             recordWhileLockedOnAC: try sd.reqBool("recordWhileLockedOnAC"),
-            recordWhileLockedOnBattery: try sd.reqBool("recordWhileLockedOnBattery")
+            recordWhileLockedOnBattery: try sd.reqBool("recordWhileLockedOnBattery"),
+            throttleBackgroundMetrics: try sd.reqBool("throttleBackgroundMetrics")
         )
 
         let md = try root.reqChild("menubar")

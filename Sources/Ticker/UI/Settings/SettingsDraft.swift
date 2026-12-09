@@ -27,6 +27,7 @@ final class SettingsDraft {
     n:sampling.processes:进程列表
     b:sampling.recordWhileLockedOnAC
     b:sampling.recordWhileLockedOnBattery
+    b:sampling.throttleBackgroundMetrics
     t:menubar.font.name
     t:menubar.font.weight
     n:menubar.font.size:默认字号

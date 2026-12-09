@@ -33,6 +33,12 @@ extension SettingsView {
                     samplingRow(L("面板展开"), detail: L("弹窗可见时"), key: "sampling.panelOpen", fallback: 1)
                     Divider().opacity(0.45)
                     samplingRow(L("空闲降频"), detail: L("60 秒无操作后"), key: "sampling.idle", fallback: 5)
+                    Divider().opacity(0.45)
+                    toggleRow(
+                        L("后台指标降频"),
+                        detail: L("面板收起时降低未显示指标的采样频率以省电，关闭可保留更细历史"),
+                        key: "sampling.throttleBackgroundMetrics"
+                    )
                 }
             }
         case 2:

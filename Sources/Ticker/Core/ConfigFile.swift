@@ -299,7 +299,7 @@ final class ConfigFile {
     }
 
     static func isKnownMetric(_ metric: String) -> Bool {
-        MetricFormat.labels[metric] != nil || (metric.hasPrefix("cpu.core.") && (Int(metric.dropFirst(9)) ?? -1) >= 0)
+        MetricFormat.hasCatalogKey(metric) || (metric.hasPrefix("cpu.core.") && (Int(metric.dropFirst(9)) ?? -1) >= 0)
     }
 
     static let metrics = MetricFormat.labels.keys
@@ -312,7 +312,7 @@ final class ConfigFile {
         }
         check(object, "", "version sampling menubar panel ports updates alerts hotkey theme language")
         check(object["updates"], "updates.", "autoCheck autoInstall channel mirror")
-        check(object["sampling"], "sampling.", "active onBattery panelOpen idle processes recordWhileLockedOnAC recordWhileLockedOnBattery")
+        check(object["sampling"], "sampling.", "active onBattery panelOpen idle processes recordWhileLockedOnAC recordWhileLockedOnBattery throttleBackgroundMetrics")
         check(object["panel"], "panel.", "width height cards hiddenCards hiddenMetrics curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
         check(object["ports"], "ports.", "defaultSubPage processSort groupProcesses processLimit refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
         let menu = object["menubar"] as? [String: Any]

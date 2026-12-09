@@ -759,7 +759,7 @@ final class Sampler {
                 return
             }
         }
-        let fastAll = panelOpen || dashboard.overview
+        let fastAll = panelOpen || dashboard.overview || !file.config.sampling.throttleBackgroundMetrics
         let fastPower = fastAll
             || (historyOpen && historyMetric.hasPrefix("battery."))
             || (dashboard.history && dashboard.historyMetric.hasPrefix("battery."))
