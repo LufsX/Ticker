@@ -19,8 +19,7 @@ let package = Package(
                     // Reduce repeated SwiftUI code in the signed executable.
                     "-Xfrontend", "-sil-inline-caller-benefit-reduction-factor", "-Xfrontend", "4",
                     "-Xfrontend", "-disable-reflection-names",
-                    "-Xfrontend", "-disable-preallocated-instantiation-caches",
-                    "-Xfrontend", "-conditional-runtime-records"
+                    "-Xfrontend", "-disable-preallocated-instantiation-caches"
                 ], .when(configuration: .release))
             ],
             linkerSettings: [

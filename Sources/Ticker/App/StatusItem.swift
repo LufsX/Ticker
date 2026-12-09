@@ -13,6 +13,7 @@ private final class StatusDrawingView: NSView {
     var scale: CGFloat = 2
     var isDark = false
     var onPrimaryClick: (() -> Void)?
+    var onOptionClick: (() -> Void)?
     var onContextClick: (() -> Void)?
     var onAppearanceChange: (() -> Void)?
 
@@ -53,6 +54,8 @@ private final class StatusDrawingView: NSView {
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control) {
             onContextClick?()
+        } else if event.modifierFlags.contains(.option) {
+            onOptionClick?()
         } else {
             onPrimaryClick?()
         }
@@ -81,6 +84,8 @@ private final class StatusDrawingView: NSView {
 final class StatusItem: NSObject {
     var onOpen: ((NSStatusBarButton, Bool) -> Void)?
     var onOpenDashboard: (() -> Void)?
+    var onToggleDashboard: (() -> Void)?
+    var onMuteAlerts: ((TimeInterval?) -> Void)?
     var onPorts: (() -> Void)?
     var onProcesses: (() -> Void)?
     var onHistory: (() -> Void)?
@@ -94,6 +99,7 @@ final class StatusItem: NSObject {
 
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
+    private var muteMenuItem: NSMenuItem?
     private let drawing = StatusDrawingView()
     private let menuAnchor = NSView(frame: .zero)
     private var dsl: MenuDSL?
@@ -133,7 +139,14 @@ final class StatusItem: NSObject {
             button.setAccessibilityLabel("Ticker")
             drawing.frame = button.bounds
             drawing.autoresizingMask = [.width, .height]
-            drawing.onPrimaryClick = { [weak self] in self?.openPanel() }
+            drawing.onPrimaryClick = { [weak self] in
+                if NSApp.currentEvent?.modifierFlags.contains(.option) == true {
+                    self?.onToggleDashboard?()
+                } else {
+                    self?.openPanel()
+                }
+            }
+            drawing.onOptionClick = { [weak self] in self?.onToggleDashboard?() }
             drawing.onContextClick = { [weak self] in self?.showContextMenu() }
             drawing.onAppearanceChange = { [weak self] in self?.refresh() }
             menuAnchor.frame = button.bounds
@@ -162,6 +175,7 @@ final class StatusItem: NSObject {
         ) { [weak self, weak window] _ in
             guard let self, let window else { return }
             let occluded = NSScreen.screens.count <= 1 && !window.occlusionState.contains(.visible)
+            if occluded { self.drawing.renderer?.trimTransientCaches() }
             self.onOcclusionChange?(occluded)
         }
     }
@@ -262,6 +276,7 @@ final class StatusItem: NSObject {
             let entry = presetSub.addItem(withTitle: preset.title, action: #selector(selectPreset(_:)), keyEquivalent: "")
             entry.target = self
             entry.representedObject = preset.rawValue
+            entry.state = matchesBuiltinPreset(preset) ? .on : .off
         }
         presetParent.submenu = presetSub
         menu.addItem(presetParent)
@@ -276,6 +291,11 @@ final class StatusItem: NSObject {
         }
         themeParent.submenu = themeSub
         menu.addItem(themeParent)
+
+        let muteParent = NSMenuItem(title: L("静音告警"), action: nil, keyEquivalent: "")
+        menu.addItem(muteParent)
+        muteMenuItem = muteParent
+        updateMuteMenuItem()
 
         menu.addItem(.separator())
         add(L("打开配置文件…"), #selector(openConfigFile))
@@ -298,6 +318,34 @@ final class StatusItem: NSObject {
         if let h = preset.hideWhenIdle, currentMenuConfig.hideWhenIdle != h { return false }
         if let r = preset.runner, currentMenuConfig.runner != r { return false }
         return true
+    }
+
+    private func matchesBuiltinPreset(_ preset: MenuBarPreset) -> Bool {
+        preset.matches(currentMenuConfig)
+    }
+
+    private func updateMuteMenuItem() {
+        guard let muteParent = muteMenuItem else { return }
+        let (isMuted, remaining) = MainActor.assumeIsolated {
+            (AlertCenter.shared.isMuted, AlertCenter.shared.remainingMuteSeconds)
+        }
+        let sub = NSMenu()
+        if isMuted {
+            let label = L("取消静音（剩余 %@）", L10n.duration(max(1, remaining)))
+            let entry = sub.addItem(withTitle: label, action: #selector(selectMuteAlerts(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = nil
+            muteParent.state = .on
+        } else {
+            let m30 = sub.addItem(withTitle: L("静音 30 分钟"), action: #selector(selectMuteAlerts(_:)), keyEquivalent: "")
+            m30.target = self
+            m30.representedObject = NSNumber(value: 1800.0)
+            let m60 = sub.addItem(withTitle: L("静音 1 小时"), action: #selector(selectMuteAlerts(_:)), keyEquivalent: "")
+            m60.target = self
+            m60.representedObject = NSNumber(value: 3600.0)
+            muteParent.state = .off
+        }
+        muteParent.submenu = sub
     }
 
     static func isDarkTheme(_ theme: String) -> Bool {
@@ -390,13 +438,16 @@ final class StatusItem: NSObject {
         let assetChanged = !hidden && activeRunner?.style == RunnerStyle.custom.rawValue
             && renderer.activeRunnerAsset == nil && renderer.refreshCustomAsset()
         let widthChanged = oldWidth != renderer.width
-        let geometryChanged = widthChanged || environment != env || wasHidden != hidden
+        let envChanged = environment != env
+        let geometryChanged = widthChanged || envChanged || wasHidden != hidden
         let spriteChanged = stateChanged || assetChanged || runnerColorChanged || geometryChanged
         guard spriteChanged || changed else { return }
         let needsTextRedraw = changed || geometryChanged
-        environment = env
-        drawing.scale = scale
-        drawing.isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if envChanged {
+            environment = env
+            drawing.scale = scale
+            drawing.isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
         drawing.runnerRGB = nextRunnerRGB
         drawing.placeholder = hidden ? "·" : renderer.width * scale > 16384 ? "—" : nil
         if spriteChanged { drawing.syncRunnerSprites(appearance: appearance) }
@@ -442,6 +493,7 @@ final class StatusItem: NSObject {
     private func showContextMenu() {
         if let button = item.button {
             ensureMenuBuilt()
+            updateMuteMenuItem()
             button.highlight(false)
             menuAnchor.frame = button.bounds
             menuAnchor.appearance = Self.resolvedThemeAppearance(for: activeTheme)
@@ -454,6 +506,8 @@ final class StatusItem: NSObject {
         item.button?.highlight(false)
         if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
             showContextMenu()
+        } else if event?.modifierFlags.contains(.option) == true {
+            onToggleDashboard?()
         } else { openPanel() }
     }
 
@@ -480,6 +534,10 @@ final class StatusItem: NSObject {
         if let name = sender.representedObject as? String, !name.isEmpty {
             onSelectSavedPreset?(name)
         }
+    }
+    @objc private func selectMuteAlerts(_ sender: NSMenuItem) {
+        let duration = (sender.representedObject as? NSNumber)?.doubleValue
+        onMuteAlerts?(duration)
     }
     @objc private func openConfigFile() {
         guard let url = try? ConfigFile.ensureExists() else { return }

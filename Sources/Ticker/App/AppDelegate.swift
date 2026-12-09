@@ -37,8 +37,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.sampler.setDashboardDemand(demand)
                 if demand.overview {
                     self.sampler.requestSnapshot(trendKeys: demand.trendKeys, window: demand.curveWindow) { [weak dash] snap in
-                        guard let dash, dash.showing(.dashboard) else { return }
-                        dash.telemetry.snapshot = snap
+                        guard let dash, dash.showing(.dashboard), !dash.model.isPaused,
+                              dash.model.isCompactHUD == demand.compactHUD else { return }
+                        dash.telemetry.deliver(snap)
                     }
                 }
                 if demand.settingsVisible {
@@ -81,6 +82,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dashboard?.show(page: page, historyMetric: historyMetric, processSort: processSort)
     }
 
+    @MainActor private func toggleDashboard() {
+        if let dash = dashboard, dash.isVisible, dash.isKeyWindow {
+            dash.close()
+        } else {
+            panel?.close()
+            openDashboard()
+        }
+    }
+
     @MainActor private func open(_ page: PanelPage, byKeyboard: Bool = false) {
         if let button = statusItem?.button { showPanel(button, page: page, byKeyboard: byKeyboard) }
     }
@@ -102,7 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 switch page {
                 case .metrics:
                     let keys = panel.metrics.activeTrendKeys(for: panel.shell.cards, hiddenMetrics: panel.shell.hiddenMetrics)
-                    panel.metrics.snapshot = self.sampler.store.snapshot(trendKeys: keys)
+                    panel.metrics.setRequiredTrendKeys(keys)
+                    panel.metrics.deliver(self.sampler.store.snapshot(trendKeys: keys))
                 case .history:
                     self.refreshHistory(in: panel)
                 case .settings:
@@ -112,8 +123,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 default: break
                 }
             }
-            controller.onOverviewTrendKeys = { [weak self] keys in
-                self?.sampler.setOverviewTrendKeys(keys)
+            controller.onOverviewTrendKeys = { [weak self, weak controller] keys in
+                guard let self else { return }
+                controller?.metrics.setRequiredTrendKeys(keys)
+                self.sampler.setOverviewTrendKeys(keys)
+                if let controller, controller.showing(.metrics) {
+                    controller.metrics.deliver(self.sampler.store.snapshot(trendKeys: keys))
+                }
             }
             controller.onActivitySubPage = { [weak self] subPage in
                 self?.sampler.setPage(.ports, activity: subPage)
@@ -121,6 +137,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.history.onSelection = { [weak self] _, _ in
                 guard let self, let panel = self.panel, panel.showing(.history) else { return }
                 self.refreshHistory(in: panel)
+            }
+            controller.history.onOverlaySelection = { [weak self] _, _ in
+                guard let self, let panel = self.panel, panel.showing(.history) else { return }
+                self.refreshHistoryOverlay(in: panel)
+            }
+            controller.history.onPauseChange = { [weak self] paused in
+                guard let self, let panel = self.panel, panel.showing(.history) else { return }
+                self.sampler.setHistoryPaused(paused)
+                if !paused {
+                    self.refreshHistory(in: panel)
+                    self.refreshHistoryOverlay(in: panel)
+                }
             }
             controller.ports.onRescan = { [weak self] in self?.sampler.rescanPorts() }
             controller.ports.onPausedChange = { [weak self] in self?.sampler.setPortsPaused($0) }
@@ -172,9 +200,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @MainActor private func refreshHistory(in panel: PanelController) {
         let metric = panel.history.metric, window = panel.history.window
+        sampler.setHistoryPaused(panel.history.isPaused)
         sampler.selectHistory(metric: metric, window: window) { [weak panel] snapshot in
             guard let panel, panel.showing(.history) else { return }
             panel.history.update(snapshot)
+        }
+        refreshHistoryOverlay(in: panel)
+    }
+
+    @MainActor private func refreshHistoryOverlay(in panel: PanelController) {
+        let overlay = panel.history.overlayMetric, window = panel.history.window
+        sampler.selectHistoryOverlay(metric: overlay, window: window) { [weak panel] snapshot in
+            guard let panel, panel.showing(.history) else { return }
+            panel.history.updateOverlay(snapshot)
         }
     }
 
@@ -202,6 +240,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let item = StatusItem()
         statusItem = item
         item.onOpenDashboard = { [weak self] in self?.openDashboard() }
+        item.onToggleDashboard = { [weak self] in
+            MainActor.assumeIsolated {
+                self?.toggleDashboard()
+            }
+        }
+        item.onMuteAlerts = { duration in
+            MainActor.assumeIsolated {
+                if let duration, duration > 0 {
+                    AlertCenter.shared.mute(for: duration)
+                } else {
+                    AlertCenter.shared.unmute()
+                }
+            }
+        }
         item.onPorts = { [weak self] in self?.openActivity(.ports) }
         item.onProcesses = { [weak self] in self?.openActivity(.processes) }
         item.onHistory = { [weak self] in self?.open(.history) }
@@ -274,7 +326,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sampler.onRunnerFrame = { frame in
             item.updateRunnerFrame(frame)
         }
-        sampler.onAlert = { AlertNotifications.post($0) }
+        sampler.onAlert = { event in
+            MainActor.assumeIsolated {
+                AlertCenter.shared.record(event)
+            }
+            AlertNotifications.post(event)
+        }
+        sampler.onHistoryOverlay = { [weak self] overlay in
+            guard let panel = self?.panel, panel.showing(.history) else { return }
+            panel.history.updateOverlay(overlay)
+        }
         sampler.onSample = { [weak self] values, trends, idle, resolvedRunner, menuDue, snapshot, history in
             if menuDue {
                 item.update(values: values, trends: trends, idle: idle, resolvedRunner: resolvedRunner)
@@ -285,11 +346,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if panel.shell.activitySubPage == .ports { panel.ports.tick() }
                 else { panel.processes.tick() }
             }
-            if self?.panel?.showing(.settings) == true { self?.panel?.updateLivePreview(values: values, trends: trends) }
+            let panelSettingsVisible = self?.panel?.showing(.settings) == true
+            let dashboardSettingsVisible = self?.dashboard?.showing(.settings) == true
+            if panelSettingsVisible || dashboardSettingsVisible {
+                MainActor.assumeIsolated { AlertCenter.shared.refreshMuteDisplay() }
+            }
+            if panelSettingsVisible { self?.panel?.updateLivePreview(values: values, trends: trends) }
             if let dash = self?.dashboard {
                 if dash.showing(.ports) { dash.portsModel?.tick() }
                 else if dash.showing(.processes) { dash.processesModel?.tick() }
-                if dash.showing(.settings) { dash.updateLivePreview(values: values, trends: trends) }
+                if dashboardSettingsVisible { dash.updateLivePreview(values: values, trends: trends) }
             }
             self?.panel?.checkIdleAutoClose()
             if let self, self.config.updates.autoCheck {
@@ -308,6 +374,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 dash.historyModel?.update(history)
             }
         }
+        sampler.onDashboardHistoryOverlay = { [weak self] overlay in
+            guard let dash = self?.dashboard, dash.showing(.history) else { return }
+            dash.historyModel?.updateOverlay(overlay)
+        }
+        let defaultCenter = NotificationCenter.default
+        observations.append((defaultCenter, defaultCenter.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.sampler.setThermalState(ProcessInfo.processInfo.thermalState)
+        }))
+        observations.append((defaultCenter, defaultCenter.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.sampler.setLowPowerMode(ProcessInfo.processInfo.isLowPowerModeEnabled)
+        }))
         let workspace = NSWorkspace.shared.notificationCenter
         observe(workspace, NSWorkspace.willSleepNotification, "sleep", true)
         observe(workspace, NSWorkspace.didWakeNotification, "sleep", false)
@@ -371,8 +456,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if CommandLine.arguments.contains("--settings") { open(.settings) }
         if CommandLine.arguments.contains("--history") { open(.history) }
-        if CommandLine.arguments.contains("--ports") { openActivity(.ports) }
-        if CommandLine.arguments.contains("--processes") { openActivity(.processes) }
+        if CommandLine.arguments.contains("--open-ports") { openActivity(.ports) }
+        if CommandLine.arguments.contains("--open-processes") { openActivity(.processes) }
         if CommandLine.arguments.contains("--open-panel") {
             DispatchQueue.main.async { item.openPanel() }
         }
@@ -428,6 +513,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: L("剪切"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: L("拷贝"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        let copyBrief = editMenu.addItem(withTitle: L("拷贝系统简报"), action: #selector(menuCopySystemBrief), keyEquivalent: "c")
+        copyBrief.keyEquivalentModifierMask = [.command, .shift]
+        copyBrief.target = self
         editMenu.addItem(withTitle: L("粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: L("全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
@@ -503,6 +591,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @MainActor @objc private func menuOpenSettings() {
         if dashboard?.isKeyWindow == true { dashboard?.selectPage(.settings, viaKeyboard: true) }
         else { open(.settings, byKeyboard: true) }
+    }
+    @MainActor @objc private func menuCopySystemBrief() {
+        let topProcesses: [ProcessDisplayItem] = {
+            if let procs = dashboard?.processesModel {
+                if !procs.topCPUItems.isEmpty { return procs.topCPUItems }
+                if !procs.items.isEmpty { return procs.items }
+            }
+            if let procs = panel?.processes {
+                if !procs.topCPUItems.isEmpty { return procs.topCPUItems }
+                if !procs.items.isEmpty { return procs.items }
+            }
+            return []
+        }()
+        let devPorts: [PortRow] = {
+            let rows = (dashboard?.portsModel?.visibleRows.isEmpty == false)
+                ? (dashboard?.portsModel?.visibleRows ?? [])
+                : (panel?.ports.visibleRows ?? [])
+            return rows.filter { $0.state == "LISTEN" || $0.state == "BOUND" }
+        }()
+        sampler.requestSnapshot(trendKeys: nil) { snap in
+            MainActor.assumeIsolated {
+                SystemBrief.copyToPasteboard(values: snap.values, topProcesses: topProcesses, devPorts: devPorts)
+                NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+                if NSWorkspace.shared.isVoiceOverEnabled {
+                    NSAccessibility.post(
+                        element: NSApp as Any,
+                        notification: .announcementRequested,
+                        userInfo: [
+                            .announcement: L("已拷贝系统简报"),
+                            .priority: NSAccessibilityPriorityLevel.medium.rawValue
+                        ]
+                    )
+                }
+            }
+        }
     }
     @MainActor @objc private func menuClosePanel() {
         if dashboard?.isKeyWindow == true { dashboard?.close() }

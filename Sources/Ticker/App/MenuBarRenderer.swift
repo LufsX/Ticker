@@ -58,27 +58,31 @@ final class MenuBarRenderer {
     private var fontAttrs: [ObjectIdentifier: CFDictionary] = [:]
 
     private static func makeTextAttributes(for font: NSFont) -> CFDictionary {
-        var keyPtrs: [UnsafeRawPointer?] = [
+        var keys: (UnsafeRawPointer?, UnsafeRawPointer?) = (
             UnsafeRawPointer(Unmanaged.passUnretained(kCTFontAttributeName).toOpaque()),
             UnsafeRawPointer(Unmanaged.passUnretained(kCTForegroundColorFromContextAttributeName).toOpaque())
-        ]
-        var valPtrs: [UnsafeRawPointer?] = [
+        )
+        var vals: (UnsafeRawPointer?, UnsafeRawPointer?) = (
             UnsafeRawPointer(Unmanaged.passUnretained(font).toOpaque()),
             UnsafeRawPointer(Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
-        ]
-        return keyPtrs.withUnsafeMutableBufferPointer { kb in
-            valPtrs.withUnsafeMutableBufferPointer { vb in
-                var kcb = kCFTypeDictionaryKeyCallBacks
-                var vcb = kCFTypeDictionaryValueCallBacks
-                return CFDictionaryCreate(kCFAllocatorDefault, kb.baseAddress, vb.baseAddress, 2, &kcb, &vcb)!
+        )
+        var kcb = kCFTypeDictionaryKeyCallBacks
+        var vcb = kCFTypeDictionaryValueCallBacks
+        return withUnsafeMutablePointer(to: &keys) { kp in
+            kp.withMemoryRebound(to: UnsafeRawPointer?.self, capacity: 2) { kb in
+                withUnsafeMutablePointer(to: &vals) { vp in
+                    vp.withMemoryRebound(to: UnsafeRawPointer?.self, capacity: 2) { vb in
+                        CFDictionaryCreate(kCFAllocatorDefault, kb, vb, 2, &kcb, &vcb)!
+                    }
+                }
             }
         }
     }
 
     /// Measure text width via CoreText so NSStringDrawing never allocates NSFont's 128 KB glyph advancement cache.
-    private static func measureWidth(_ text: String, font: NSFont) -> CGFloat {
+    private static func measureWidth(_ text: String, font: NSFont, attrs: CFDictionary? = nil) -> CGFloat {
         guard !text.isEmpty else { return 0 }
-        let string = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, makeTextAttributes(for: font))!
+        let string = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs ?? makeTextAttributes(for: font))!
         let line = CTLineCreateWithAttributedString(string)
         return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
     }
@@ -89,6 +93,12 @@ final class MenuBarRenderer {
         let dict = Self.makeTextAttributes(for: font)
         fontAttrs[key] = dict
         return dict
+    }
+
+    func trimTransientCaches() {
+        runs.removeAll()
+        paletteGradCache.removeAll()
+        washGradCache.removeAll()
     }
 
     private func glyphs(_ text: String, font: NSFont, isStatic: Bool = false) -> GlyphRun {
@@ -105,7 +115,7 @@ final class MenuBarRenderer {
         let string = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, textAttributes(for: font))!
         let line = CTLineCreateWithAttributedString(string)
         let run = GlyphRun(line: line, width: CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
-        if runs.count >= 192 { runs.removeAll(keepingCapacity: true) }
+        if runs.count >= 96 { runs.removeAll(keepingCapacity: true) }
         runs[key] = run
         return run
     }

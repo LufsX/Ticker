@@ -22,7 +22,11 @@ enum CLI {
       --theme [system|light|dark]   Show or switch appearance theme
       --open [page]                 Open popover or dashboard in running Ticker
                                     (overview|dashboard|ports|processes|history|settings)
-      --sample [count] [ms]         Stream hardware metrics as JSON lines (default: 5 samples, 1000 ms)
+      --ports [options]             List active network ports (--dev, --listening, --all, --json)
+      --processes [options]         List top processes (--top N, --sort cpu|mem|io|wakeups,
+                                    --interval <ms>, --json)
+      --sample [count] [ms] ...     Stream hardware metrics as JSON lines (default: 5 samples, 1000 ms;
+                                    options: --once, --metrics k1,k2,...)
     """
 
     @inline(never)
@@ -72,10 +76,16 @@ enum CLI {
         case "--open", "open":
             runOpen(Array(args.dropFirst()))
             return true
+        case "--ports", "ports":
+            runPorts(Array(args.dropFirst()))
+            return true
+        case "--processes", "processes":
+            runProcesses(Array(args.dropFirst()))
+            return true
         case "--sample", "sample":
             runSample(Array(args.dropFirst()))
             return true
-        case "--open-panel", "--dashboard", "--settings", "--history", "--ports", "--processes", "--allow-multiple":
+        case "--open-panel", "--dashboard", "--settings", "--history", "--open-ports", "--open-processes", "--allow-multiple":
             return false
         default:
             if first.hasPrefix("-psn_") || first.hasPrefix("-NS") || first.hasPrefix("-Apple") {
@@ -129,8 +139,8 @@ enum CLI {
         let page: String
         if args.contains("--settings") { page = "settings" }
         else if args.contains("--history") { page = "history" }
-        else if args.contains("--ports") { page = "ports" }
-        else if args.contains("--processes") { page = "processes" }
+        else if args.contains("--open-ports") { page = "ports" }
+        else if args.contains("--open-processes") { page = "processes" }
         else if args.contains("--open-panel") { page = "overview" }
         else { page = "dashboard" }
         DistributedNotificationCenter.default().postNotificationName(
@@ -339,8 +349,8 @@ enum CLI {
         let launchFlag: String
         switch page {
         case "dashboard": launchFlag = "--dashboard"
-        case "ports": launchFlag = "--ports"
-        case "processes": launchFlag = "--processes"
+        case "ports": launchFlag = "--open-ports"
+        case "processes": launchFlag = "--open-processes"
         case "history": launchFlag = "--history"
         case "settings": launchFlag = "--settings"
         default: launchFlag = "--open-panel"
@@ -356,17 +366,235 @@ enum CLI {
         }
     }
 
+    // MARK: - Formatting & Argument Helpers
+
+    @inline(never)
+    private static func nextArg(_ tail: [String], _ idx: inout Int, flag: String, usage: String) -> String {
+        guard idx + 1 < tail.count else {
+            die("error: missing value for \(flag)\n\(usage)", code: 2)
+        }
+        idx += 1
+        return tail[idx]
+    }
+
+    @inline(never)
+    private static func parseIntArg(_ tail: [String], _ idx: inout Int, flag: String, min: Int, usage: String) -> Int {
+        let raw = nextArg(tail, &idx, flag: flag, usage: usage)
+        guard let v = Int(raw), v >= min else {
+            die("error: invalid value '\(raw)' for \(flag) (expected integer >= \(min))\n\(usage)", code: 2)
+        }
+        return v
+    }
+
+    @inline(never)
+    private static func printTable(
+        _ rows: [[String]],
+        rightAlign: Set<Int> = [],
+        minWidths: [Int] = [],
+        maxWidths: [Int] = []
+    ) {
+        guard let first = rows.first, !first.isEmpty else { return }
+        let cols = first.count
+        var widths = (0..<cols).map { $0 < minWidths.count ? minWidths[$0] : 0 }
+        for row in rows {
+            for i in 0..<min(cols, row.count) {
+                let w = max(widths[i], row[i].count)
+                widths[i] = i < maxWidths.count && maxWidths[i] > 0 ? min(maxWidths[i], w) : w
+            }
+        }
+        for row in rows {
+            var line = ""
+            for i in 0..<min(cols, row.count) {
+                if i > 0 { line += "  " }
+                let cell = row[i]
+                if i == cols - 1 {
+                    line += cell
+                } else {
+                    let pad = max(0, widths[i] - cell.count)
+                    let spaces = pad > 0 ? String(repeating: " ", count: pad) : ""
+                    line += rightAlign.contains(i) ? (spaces + cell) : (cell + spaces)
+                }
+            }
+            writeLine(line)
+        }
+    }
+
+    // MARK: - --ports
+
+    @inline(never)
+    private static func runPorts(_ tail: [String]) {
+        let usage = "Usage: Ticker --ports [--dev] [--listening] [--all] [--json]"
+        var devOnly = false, listeningOnly = false, showAll = false, asJSON = false
+
+        for arg in tail {
+            switch arg {
+            case "-h", "--help": writeLine(usage); return
+            case "--dev": devOnly = true
+            case "--listening": listeningOnly = true
+            case "--all": showAll = true
+            case "--json": asJSON = true
+            default: die("error: unknown option '\(arg)'\n\(usage)", code: 2)
+            }
+        }
+
+        let scanned = PortScanner().scan()
+        let rows: [PortRow]
+        if showAll && !devOnly && !listeningOnly {
+            rows = scanned
+        } else {
+            let model = PortsModel()
+            model.filters.listening = true
+            model.filters.established = showAll
+            model.filters.devOnly = devOnly
+            model.update(scanned)
+            rows = model.visibleRows
+        }
+
+        if asJSON {
+            printJSON(rows.map { r -> [String: Any] in
+                [
+                    "pid": Int(r.pid), "uid": Int(r.uid), "name": r.name, "path": r.path,
+                    "transport": r.transport, "state": r.state,
+                    "localAddress": r.localAddress, "localPort": r.localPort, "local": r.localEndpoint,
+                    "remoteAddress": r.remoteAddress, "remotePort": r.remotePort, "remote": r.remoteEndpoint,
+                ]
+            })
+            return
+        }
+
+        guard !rows.isEmpty else { writeLine("(no matching ports)"); return }
+        var table = [["PROTO", "LOCAL", "REMOTE", "STATE", "PID", "PROCESS"]]
+        table.reserveCapacity(rows.count + 1)
+        for r in rows {
+            table.append([r.transport, r.localEndpoint, r.remoteEndpoint, r.state, String(r.pid), r.name])
+        }
+        printTable(table, rightAlign: [4], minWidths: [5, 16, 8, 5, 7], maxWidths: [5, 32, 32, 0, 7])
+    }
+
+    // MARK: - --processes
+
+    @inline(never)
+    private static func processSortKey(_ r: ProcessRow, sort: Int) -> Double {
+        switch sort {
+        case 1: return Double(r.memoryBytes)
+        case 2: return r.diskReadPerSec + r.diskWritePerSec
+        case 3: return r.wakeupsPerSec
+        default: return r.cpuPercent
+        }
+    }
+
+    @inline(never)
+    private static func roundScale(_ v: Double, _ s: Double) -> Double { (v * s).rounded() / s }
+
+    @inline(never)
+    private static func runProcesses(_ tail: [String]) {
+        let usage = "Usage: Ticker --processes [--top N] [--sort cpu|mem|io|wakeups] [--interval <ms>] [--json]"
+        var top = 20, sort = 0, intervalMs = 300, asJSON = false, idx = 0
+
+        while idx < tail.count {
+            let arg = tail[idx]
+            switch arg {
+            case "-h", "--help": writeLine(usage); return
+            case "--top", "-n": top = parseIntArg(tail, &idx, flag: arg, min: 1, usage: usage)
+            case "--sort", "-s":
+                let raw = nextArg(tail, &idx, flag: arg, usage: usage).lowercased()
+                switch raw {
+                case "cpu": sort = 0
+                case "mem", "memory": sort = 1
+                case "io", "disk": sort = 2
+                case "wakeups", "wake": sort = 3
+                default: die("error: unknown sort '\(raw)' (expected cpu|mem|io|wakeups)\n\(usage)", code: 2)
+                }
+            case "--interval", "-i": intervalMs = parseIntArg(tail, &idx, flag: arg, min: 50, usage: usage)
+            case "--json": asJSON = true
+            default: die("error: unknown option '\(arg)'\n\(usage)", code: 2)
+            }
+            idx += 1
+        }
+
+        let scanner = ProcessScanner()
+        _ = scanner.scan(now: ProcessInfo.processInfo.systemUptime)
+        Thread.sleep(forTimeInterval: Double(intervalMs) / 1000.0)
+        guard var rows = scanner.scan(now: ProcessInfo.processInfo.systemUptime) else {
+            die("error: failed to scan processes")
+        }
+
+        rows.sort { l, r in
+            let a = processSortKey(l, sort: sort), b = processSortKey(r, sort: sort)
+            if a != b { return a > b }
+            let t1 = sort == 0 ? Double(l.memoryBytes) : l.cpuPercent
+            let t2 = sort == 0 ? Double(r.memoryBytes) : r.cpuPercent
+            return t1 != t2 ? t1 > t2 : l.pid < r.pid
+        }
+
+        let topRows = rows.prefix(top)
+        if asJSON {
+            printJSON(topRows.map { r -> [String: Any] in
+                let io = r.diskReadPerSec + r.diskWritePerSec
+                return [
+                    "pid": Int(r.pid), "ppid": Int(r.ppid), "name": r.name,
+                    "cpuPercent": roundScale(r.cpuPercent, 100), "memoryBytes": r.memoryBytes, "threads": r.threads,
+                    "diskReadPerSec": roundScale(r.diskReadPerSec, 10), "diskWritePerSec": roundScale(r.diskWritePerSec, 10),
+                    "diskIOPerSec": roundScale(io, 10), "wakeupsPerSec": roundScale(r.wakeupsPerSec, 10),
+                ]
+            })
+            return
+        }
+
+        var table = [["PID", "CPU%", "MEM", "DISK I/O", "WAKE/S", "THR", "NAME"]]
+        table.reserveCapacity(topRows.count + 1)
+        for r in topRows {
+            let tenths = Int((r.cpuPercent * 10).rounded())
+            table.append([
+                String(r.pid),
+                "\(tenths / 10).\(abs(tenths % 10))%",
+                MetricFormat.display("mem.used", Double(r.memoryBytes)),
+                formatProcessDiskRate(r.diskReadPerSec + r.diskWritePerSec),
+                formatProcessWakeups(r.wakeupsPerSec),
+                String(r.threads),
+                r.name,
+            ])
+        }
+        printTable(table, rightAlign: [0, 1, 2, 3, 4, 5], minWidths: [7, 7, 9, 11, 8, 4])
+    }
+
     // MARK: - --sample
 
     @inline(never)
     private static func runSample(_ tail: [String]) {
-        let count = tail.count >= 1 ? max(1, Int(tail[0]) ?? 5) : 5
-        let milliseconds = tail.count >= 2 ? max(50, Int(tail[1]) ?? 1000) : 1000
+        let usage = "Usage: Ticker --sample [count] [ms] [--once] [--metrics k1,k2,...] [--interval <ms>]"
+        var once = false, explicitCount: Int?, explicitMs: Int?, metricFilter: Set<String>?, positionals: [String] = [], idx = 0
+
+        while idx < tail.count {
+            let arg = tail[idx]
+            switch arg {
+            case "-h", "--help": writeLine(usage); return
+            case "--once", "-1": once = true
+            case "--metrics", "-m":
+                let keys = nextArg(tail, &idx, flag: arg, usage: usage).split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                guard !keys.isEmpty else { die("error: --metrics requires at least one metric key\n\(usage)", code: 2) }
+                metricFilter = (metricFilter ?? []).union(keys)
+            case "--count", "-n": explicitCount = parseIntArg(tail, &idx, flag: arg, min: 1, usage: usage)
+            case "--interval", "-i": explicitMs = parseIntArg(tail, &idx, flag: arg, min: 50, usage: usage)
+            default:
+                if arg.hasPrefix("-") { die("error: unknown option '\(arg)'\n\(usage)", code: 2) }
+                positionals.append(arg)
+            }
+            idx += 1
+        }
+
+        let count = once ? 1 : (explicitCount ?? max(1, positionals.first.flatMap(Int.init) ?? 5))
+        let posMs = (positionals.count >= 2 ? Int(positionals[1]) : (once ? positionals.first.flatMap(Int.init) : nil))
+        let milliseconds = max(50, explicitMs ?? posMs ?? 1000)
+
         let providers = MetricProviders()
         _ = providers.sample(at: ProcessInfo.processInfo.systemUptime)
         for _ in 0..<count {
             Thread.sleep(forTimeInterval: Double(milliseconds) / 1000)
-            let values = providers.sample(at: ProcessInfo.processInfo.systemUptime)
+            var values = providers.sample(at: ProcessInfo.processInfo.systemUptime)
+            values["thermal.state"] = Double(ProcessInfo.processInfo.thermalState.rawValue)
+            if let metricFilter { values = values.filter { metricFilter.contains($0.key) } }
             if let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) {
                 writeLine(String(decoding: data, as: UTF8.self), flush: true)
             }
@@ -386,35 +614,22 @@ enum CLI {
         var positionals: [String] = []
         var idx = 0
 
-        func nextValue(for flag: String) -> String {
-            guard idx + 1 < tail.count else {
-                die("error: missing value for \(flag)\n\(usage)", code: 2)
-            }
-            idx += 1
-            return tail[idx]
-        }
-
         while idx < tail.count {
             let arg = tail[idx]
             if parsingFlags {
                 switch arg {
-                case "-h", "--help":
-                    writeLine(usage)
-                    return
-                case "--":
-                    parsingFlags = false
-                case "-t", "--title": title = nextValue(for: arg)
-                case "-b", "--body": body = nextValue(for: arg)
-                case "-s", "--subtitle": subtitle = nextValue(for: arg)
-                case "-a", "--action", "--state": action = nextValue(for: arg)
-                case "-i", "--icon": icon = nextValue(for: arg)
+                case "-h", "--help": writeLine(usage); return
+                case "--": parsingFlags = false
+                case "-t", "--title": title = nextArg(tail, &idx, flag: arg, usage: usage)
+                case "-b", "--body": body = nextArg(tail, &idx, flag: arg, usage: usage)
+                case "-s", "--subtitle": subtitle = nextArg(tail, &idx, flag: arg, usage: usage)
+                case "-a", "--action", "--state": action = nextArg(tail, &idx, flag: arg, usage: usage)
+                case "-i", "--icon": icon = nextArg(tail, &idx, flag: arg, usage: usage)
                 case "--no-icon": attachIcon = false
                 case "--silent", "--no-sound": sound = false
                 case "--sound": sound = true
                 default:
-                    if arg.hasPrefix("-") {
-                        die("error: unknown option \(arg)\n\(usage)", code: 2)
-                    }
+                    if arg.hasPrefix("-") { die("error: unknown option \(arg)\n\(usage)", code: 2) }
                     positionals.append(arg)
                 }
             } else {

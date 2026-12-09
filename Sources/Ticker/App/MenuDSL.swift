@@ -108,7 +108,7 @@ struct MenuDSL {
         var text = ""
         var sparkScratch: [Int] = []
 
-        mutating func segment(_ value: Double, values: [String: Double], points: [MetricPoint], wholeDegrees: Bool) -> MenuBarSegment {
+        mutating func updateSegment(_ target: inout MenuBarSegment, value: Double, values: [String: Double], points: [MetricPoint], wholeDegrees: Bool) -> Bool {
             var low = value, high = value
             if needsRange {
                 for p in points where p.value.isFinite {
@@ -139,23 +139,55 @@ struct MenuDSL {
                 }
                 previous = keyValues
             }
-            var segment = MenuBarSegment(text: text)
-            if let t = threshold {
-                segment.rgb = t.rgb(for: value)
+            var changed = false
+            if target.text != text {
+                target.text = text
+                changed = true
             }
-            segment.gradient = gradient
-            if gradient { segment.palette = palette }
+            let nextRGB = threshold?.rgb(for: value)
+            if target.rgb != nextRGB {
+                target.rgb = nextRGB
+                changed = true
+            }
+            if target.gradient != gradient {
+                target.gradient = gradient
+                changed = true
+            }
+            if gradient {
+                if target.palette != palette {
+                    target.palette = palette
+                    changed = true
+                }
+            } else if !target.palette.isEmpty {
+                target.palette.removeAll(keepingCapacity: true)
+                changed = true
+            }
             switch graph {
-            case .none: break
+            case .none:
+                if !target.heights.isEmpty { target.heights.removeAll(keepingCapacity: true); changed = true }
+                if target.level != 0 { target.level = 0; changed = true }
             case .sparkline:
+                if target.level != 0 { target.level = 0; changed = true }
                 if width > 0 {
                     MenuDSL.fillSpark(into: &sparkScratch, key: key, current: value, values: values, points: points, width: width)
-                    segment.heights = sparkScratch
+                    if target.heights != sparkScratch {
+                        target.heights.removeAll(keepingCapacity: true)
+                        target.heights.append(contentsOf: sparkScratch)
+                        changed = true
+                    }
+                } else if !target.heights.isEmpty {
+                    target.heights.removeAll(keepingCapacity: true)
+                    changed = true
                 }
             case .bar, .ring:
-                segment.level = MenuDSL.normalizedLevel(key: key, value: value, values: values)
+                if !target.heights.isEmpty { target.heights.removeAll(keepingCapacity: true); changed = true }
+                let nextLevel = MenuDSL.normalizedLevel(key: key, value: value, values: values)
+                if target.level != nextLevel {
+                    target.level = nextLevel
+                    changed = true
+                }
             }
-            return segment
+            return changed
         }
     }
 
@@ -164,7 +196,8 @@ struct MenuDSL {
     private static func isPercentageMetric(_ key: String) -> Bool {
         key == "cpu.usage" || key == "cpu.usage.s" || key == "cpu.usage.p" || key == "cpu.usage.e"
             || key == "cpu.user" || key == "cpu.system"
-            || key == "gpu.usage" || key == "mem.pct" || key == "battery.pct"
+            || key == "gpu.usage" || key == "gpu.renderer" || key == "gpu.tiler"
+            || key == "mem.pct" || key == "battery.pct"
             || key == "battery.health" || key.hasPrefix("cpu.core.")
     }
 
@@ -363,14 +396,19 @@ struct MenuDSL {
         }
         for i in items.indices {
             let key = items[i].key
-            let segment: MenuBarSegment
+            let itemChanged: Bool
             if let value = values[key], value.isFinite {
-                segment = items[i].segment(value, values: values, points: trends[key] ?? [], wholeDegrees: items[i].stacked)
+                itemChanged = items[i].updateSegment(&result[i], value: value, values: values, points: trends[key] ?? [], wholeDegrees: items[i].stacked)
             } else {
-                segment = MenuBarSegment(text: "—")
+                let fallback = MenuBarSegment(text: "—")
+                if result[i] != fallback {
+                    result[i] = fallback
+                    itemChanged = true
+                } else {
+                    itemChanged = false
+                }
             }
-            if result[i] != segment {
-                result[i] = segment
+            if itemChanged {
                 if i < 64 { mask |= (1 << UInt64(i)) }
                 else { mask = UInt64.max }
             }
