@@ -84,7 +84,7 @@ extension AppUpdater {
         return true
     }
 
-    private nonisolated static func parseManifest(_ data: Data, channel: UpdateChannel) -> ReleaseInfo? {
+    private nonisolated static func parseManifest(_ data: Data, channel: UpdateChannel, trustedOrigin: Bool) -> ReleaseInfo? {
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let version = (obj["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !version.isEmpty,
@@ -121,7 +121,8 @@ extension AppUpdater {
             assetURL: assetURL,
             sha256: sha,
             checksumsURL: checksumsURL,
-            isNightly: isNightly
+            isNightly: isNightly,
+            trustedOrigin: trustedOrigin
         )
     }
 
@@ -157,7 +158,7 @@ extension AppUpdater {
                         continue
                     }
                 }
-                if let release = parseManifest(data, channel: channel) {
+                if let release = parseManifest(data, channel: channel, trustedOrigin: candidate == .direct) {
                     return release
                 }
                 lastError = UpdateError.invalidRelease
@@ -294,11 +295,8 @@ extension AppUpdater {
         return nil
     }
 
-    nonisolated static func resolveSHA256(for release: ReleaseInfo, token: OperationToken) -> String? {
-        if let sha = release.sha256 { return sha }
-        guard let sumsURL = release.checksumsURL else { return nil }
-        // Prefer direct GitHub for SHA256SUMS.txt so nightly never hits a stale mirror cache.
-        var req = URLRequest(url: sumsURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+    private nonisolated static func fetchChecksumFromURL(_ url: URL, assetName: String, token: OperationToken) -> String? {
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         req.setValue("Ticker/\(AppVersion.current.display)", forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? fetchData(for: req, token: token),
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
@@ -310,7 +308,32 @@ extension AppUpdater {
             guard parts.count >= 2 else { continue }
             let hash = String(parts[0]).lowercased()
             let file = String(parts[1]).trimmingCharacters(in: CharacterSet(charactersIn: "*"))
-            if file == release.assetName, isHexSHA256(hash) { return hash }
+            if file == assetName, isHexSHA256(hash) { return hash }
+        }
+        return nil
+    }
+
+    nonisolated static func resolveSHA256(for release: ReleaseInfo, mirror: UpdateMirror, token: OperationToken) throws -> String? {
+        if release.trustedOrigin, let sha = release.sha256 { return sha }
+        if let sumsURL = release.checksumsURL {
+            // Prefer direct GitHub for SHA256SUMS.txt so mirror manifests cannot forge both payload and digest.
+            if let directHash = fetchChecksumFromURL(sumsURL, assetName: release.assetName, token: token) {
+                if let claimed = release.sha256, claimed != directHash {
+                    throw UpdateError.checksumMismatch
+                }
+                return directHash
+            }
+            // When direct GitHub is unreachable, cross-verify mirror-claimed SHA-256 against an independent mirror.
+            if let claimed = release.sha256 {
+                let primaries = Set(mirror == .auto ? [] : [mirror])
+                for peer in [UpdateMirror.ghproxy, .ghfast, .etc] where !primaries.contains(peer) {
+                    if token.isCancelled { throw CancellationError() }
+                    if let peerHash = fetchChecksumFromURL(peer.rewrite(sumsURL), assetName: release.assetName, token: token) {
+                        guard peerHash == claimed else { throw UpdateError.checksumMismatch }
+                        return claimed
+                    }
+                }
+            }
         }
         return nil
     }
@@ -518,7 +541,7 @@ extension AppUpdater {
         onState: @escaping @Sendable (State) -> Void
     ) throws -> URL {
         try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
-        let expectedHash = resolveSHA256(for: release, token: token)
+        let expectedHash = try resolveSHA256(for: release, mirror: mirror, token: token)
         let zipURL = stagingRoot.appendingPathComponent("update.zip")
 
         var downloaded = false
@@ -556,24 +579,22 @@ extension AppUpdater {
         let base = stagingBaseDirectory
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: base.path, isDirectory: &isDir), isDir.boolValue else { return }
-        DispatchQueue.global(qos: .utility).async {
-            let fm = FileManager.default
-            guard let entries = try? fm.contentsOfDirectory(
-                at: base, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
-            ) else { return }
-            let cutoff = Date().addingTimeInterval(-3600)
-            var remaining = 0
-            for url in entries {
-                let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                if mtime < cutoff {
-                    try? fm.removeItem(at: url)
-                } else {
-                    remaining += 1
-                }
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: base, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-3600)
+        var remaining = 0
+        for url in entries {
+            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if mtime < cutoff {
+                try? fm.removeItem(at: url)
+            } else {
+                remaining += 1
             }
-            if remaining == 0 {
-                try? fm.removeItem(at: base)
-            }
+        }
+        if remaining == 0 {
+            try? fm.removeItem(at: base)
         }
     }
 }

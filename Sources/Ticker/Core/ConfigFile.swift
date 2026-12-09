@@ -290,8 +290,13 @@ final class ConfigFile {
             }
         }
         for rule in c.alerts {
-            if case .text(let value) = rule.value, !(rule.metric == "mem.pressure" && inWordSet(value.lowercased(), "normal warning critical")) {
-                throw Problem(message: L("告警 %@ 需要数值。mem.pressure 也可使用 normal、warning 或 critical。", rule.metric))
+            if case .text(let value) = rule.value {
+                let low = value.lowercased()
+                let ok = (rule.metric == "mem.pressure" && inWordSet(low, "normal warning critical"))
+                    || (rule.metric == "battery.state" && inWordSet(low, "battery charging ac"))
+                if !ok {
+                    throw Problem(message: L("告警 %@ 需要数值。mem.pressure 也可使用 normal、warning 或 critical。", rule.metric))
+                }
             }
             try check(!rule.metric.isEmpty && inWordSet(rule.op, "> < >= <= == !=") && rule.action == "notify" && (rule.duration ?? 0) >= 0 && (rule.cooldown.map { (0...86400).contains($0) } ?? true), "告警需要指标、比较符、非负持续时间及 notify 动作。")
         }
@@ -477,7 +482,7 @@ final class ConfigFile {
         do {
             let data = try Data(contentsOf: Self.url)
             do { config = try Self.decode(data) }
-            catch { try Self.backup(data); throw error }
+            catch { try? Self.backup(data); throw error }
         } catch {
             issue = L("配置读取失败，已恢复默认显示。 %@", error.localizedDescription)
             NSLog("Ticker: %@", issue!)

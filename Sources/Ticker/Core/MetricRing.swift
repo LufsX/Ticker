@@ -87,8 +87,9 @@ struct MetricRing {
         return Int32(clamping: Int64(scaled.rounded()))
     }
 
-    mutating func append(_ point: MetricPoint, averagingSince cutoff: Double = -.infinity, precomputedBucket: Double? = nil) {
+    mutating func append(_ point: MetricPoint, averagingSince cutoff: Double = -.infinity, precomputedBucket: Double? = nil, weight: Int = 1) {
         guard capacity > 0 else { return }
+        let w = max(1, weight)
         let last = next > 0 ? next - 1 : slots.count - 1
         let bucket = precomputedBucket ?? floor(point.timestamp / seconds)
         let sameBucket = bucket == lastBucket && last >= 0
@@ -118,8 +119,8 @@ struct MetricRing {
                 activeBucketMin = min(activeBucketMin, point.value)
                 activeBucketMax = max(activeBucketMax, point.value)
                 if aggregation == .mean {
-                    activeBucketSum += point.value
-                    activeBucketCount += 1
+                    activeBucketSum += point.value * Double(w)
+                    activeBucketCount += w
                     // Avoid 1-ULP IEEE-754 division drift on constant metrics so bounds stay unallocated.
                     storedValue = activeBucketMin == activeBucketMax
                         ? activeBucketMin
@@ -128,10 +129,10 @@ struct MetricRing {
                     storedValue = max(prevVal, point.value)
                 }
             } else {
-                activeBucketSum = point.value
+                activeBucketSum = point.value * Double(w)
                 activeBucketMin = point.value
                 activeBucketMax = point.value
-                activeBucketCount = 1
+                activeBucketCount = w
                 activeBucketSegment = effectiveSegment
             }
             lo = min(lo, storedValue)

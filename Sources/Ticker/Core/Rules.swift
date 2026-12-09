@@ -6,6 +6,7 @@ struct AlertEvent {
     let action: String?
     let icon: String?
     let attachIcon: Bool
+    let metric: String?
 
     init(
         title: String,
@@ -14,7 +15,8 @@ struct AlertEvent {
         sound: Bool,
         action: String? = nil,
         icon: String? = nil,
-        attachIcon: Bool = true
+        attachIcon: Bool = true,
+        metric: String? = nil
     ) {
         self.title = title
         self.body = body
@@ -23,6 +25,7 @@ struct AlertEvent {
         self.action = action
         self.icon = icon
         self.attachIcon = attachIcon
+        self.metric = metric
     }
 }
 
@@ -147,7 +150,8 @@ struct Rules {
                         title: L("告警恢复 · %@", name),
                         body: L("%@已恢复正常（当前 %@）", name, current),
                         sound: false,
-                        action: "happy"
+                        action: "happy",
+                        metric: rule.metric
                     ))
                 }
                 states[index] = .idle
@@ -182,6 +186,10 @@ struct Rules {
         if metric == "mem.pressure" {
             return TickerMeta.pressureInfo(value).label
         }
+        if metric == "battery.state" {
+            let state = Int(value.rounded())
+            return state == 1 ? L("充电中") : (state == 2 ? L("电源供电") : L("使用电池"))
+        }
         return MetricFormat.display(metric, value)
     }
 
@@ -194,6 +202,9 @@ struct Rules {
             case "normal": return L("正常")
             case "warning": return L("警告")
             case "critical": return L("严重")
+            case "battery": return L("使用电池")
+            case "charging": return L("充电中")
+            case "ac": return L("电源供电")
             default: return text
             }
         }
@@ -213,7 +224,8 @@ struct Rules {
             title: "Ticker · " + name,
             body: body,
             sound: rule.sound ?? false,
-            action: "error"
+            action: "error",
+            metric: rule.metric
         )
     }
 

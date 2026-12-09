@@ -73,9 +73,10 @@ final class AppUpdater: ObservableObject {
         let sha256: String?
         let checksumsURL: URL?
         let isNightly: Bool
+        let trustedOrigin: Bool
 
         init(version: String, htmlURL: URL, assetName: String, assetURL: URL,
-             sha256: String?, checksumsURL: URL?, isNightly: Bool) {
+             sha256: String?, checksumsURL: URL?, isNightly: Bool, trustedOrigin: Bool = true) {
             self.version = version
             self.htmlURL = htmlURL
             self.assetName = assetName
@@ -83,6 +84,7 @@ final class AppUpdater: ObservableObject {
             self.sha256 = sha256
             self.checksumsURL = checksumsURL
             self.isNightly = isNightly
+            self.trustedOrigin = trustedOrigin
         }
     }
 

@@ -249,7 +249,7 @@ enum MetricFormat {
         case .bytes, .byteRate:
             let rate = kind == .byteRate
             var i = 0
-            while abs(number) >= 1000, i < 4 { number /= 1000; i += 1 }
+            while abs(number) >= (i == 0 ? 1000 : 999.95), i < 4 { number /= 1000; i += 1 }
             switch (i, rate) {
             case (0, false): unit = "B"
             case (1, false): unit = "KB"

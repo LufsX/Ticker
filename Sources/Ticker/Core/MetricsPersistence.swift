@@ -69,7 +69,17 @@ extension MetricsStore {
             if extendedCapacity > 0 {
                 if !extended.isEmpty {
                     coarse.extended.reserveExact(extended.count + liveExt.count)
-                    for p in extended where p.timestamp < extCut { coarse.extended.append(p) }
+                    for (idx, p) in extended.enumerated() where p.timestamp < extCut {
+                        let isLast = idx == extended.count - 1
+                        let w: Int
+                        if isLast {
+                            let bucketStart = floor(p.timestamp / 3600) * 3600
+                            w = max(1, Int(((p.timestamp - bucketStart) / 300).rounded(.up)))
+                        } else {
+                            w = 1
+                        }
+                        coarse.extended.append(p, weight: w)
+                    }
                 } else {
                     let fallback = long.isEmpty ? medium : long
                     coarse.extended.reserveExact(min(extendedCapacity, max(8, fallback.count / 12 + 1)) + liveExt.count)
@@ -79,31 +89,39 @@ extension MetricsStore {
         }
 
         let diskMaxSeg = max(recent.last?.segment ?? 0, medium.last?.segment ?? 0, long.last?.segment ?? 0, extended.last?.segment ?? 0)
-        let segOffset = diskMaxSeg + 1
+        let diskLastTime = max(recent.last?.timestamp ?? -.infinity, medium.last?.timestamp ?? -.infinity)
+        let liveFirstTime = min(liveRecent.first?.timestamp ?? .infinity, liveMedium.first?.timestamp ?? .infinity)
+        let liveBaseSeg = liveRecent.first?.segment ?? liveMedium.first?.segment ?? live?.lineSegment ?? 0
+        let continuousWithDisk = diskLastTime.isFinite && liveFirstTime.isFinite
+            && (liveFirstTime - diskLastTime) >= -15.0 && (liveFirstTime - diskLastTime) <= 65.0
+        let segOffset = continuousWithDisk ? (diskMaxSeg - liveBaseSeg) : (diskMaxSeg + 1)
         if let live {
             for p in liveRecent {
-                samples.recent.append(MetricPoint(timestamp: p.timestamp, value: p.value, min: p.min, max: p.max, segment: p.segment + segOffset))
+                samples.recent.append(MetricPoint(timestamp: p.timestamp, value: p.value, min: p.min, max: p.max, segment: max(0, p.segment + segOffset)))
             }
             for p in liveMedium {
-                samples.history.append(MetricPoint(timestamp: p.timestamp, value: p.value, min: p.min, max: p.max, segment: p.segment + segOffset), averagingSince: clearedAt)
+                samples.history.append(MetricPoint(timestamp: p.timestamp, value: p.value, min: p.min, max: p.max, segment: max(0, p.segment + segOffset)), averagingSince: clearedAt)
             }
             if let coarse = samples.coarse {
                 if longTermCapacity > 0 {
                     for p in liveLong {
-                        coarse.longTerm.append(MetricPoint(timestamp: p.timestamp, value: p.value, min: p.min, max: p.max, segment: p.segment + segOffset), averagingSince: clearedAt)
+                        coarse.longTerm.append(MetricPoint(timestamp: p.timestamp, value: p.value, min: p.min, max: p.max, segment: max(0, p.segment + segOffset)), averagingSince: clearedAt)
                     }
                 }
                 if extendedCapacity > 0 {
                     for p in liveExt {
-                        coarse.extended.append(MetricPoint(timestamp: p.timestamp, value: p.value, min: p.min, max: p.max, segment: p.segment + segOffset), averagingSince: clearedAt)
+                        let bucketStart = floor(p.timestamp / 3600) * 3600
+                        let liveSpanStart = max(bucketStart, liveFirstTime.isFinite ? liveFirstTime : bucketStart)
+                        let w = max(1, Int(((p.timestamp - liveSpanStart) / 300).rounded(.up)))
+                        coarse.extended.append(MetricPoint(timestamp: p.timestamp, value: p.value, min: p.min, max: p.max, segment: max(0, p.segment + segOffset)), averagingSince: clearedAt, weight: w)
                     }
                 }
             }
             samples.lastFrame = live.lastFrame
             samples.lastSamplerSegment = live.lastSamplerSegment
-            samples.lineSegment = live.lineSegment + segOffset
+            samples.lineSegment = max(0, live.lineSegment + segOffset)
         } else {
-            samples.lineSegment = segOffset
+            samples.lineSegment = diskMaxSeg + 1
         }
         return samples
     }
