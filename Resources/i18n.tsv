@@ -445,7 +445,6 @@ PID %d · %d 线程	PID %d · %d 執行緒	PID %d · %d threads
 另有 %d 个较低占用实例	另有 %d 個較低佔用執行個體	+%d lower-usage instances
 合并同名	合併同名	Group
 尝试更换进程名或 PID 关键词	嘗試更換行程名或 PID 關鍵字	Try another process name or PID
-搜索进程名或 PID	搜尋行程名或 PID	Search process name or PID
 正在扫描进程…	正在掃描行程…	Scanning processes…
 没有符合筛选条件的进程	沒有符合篩選條件的行程	No matching processes
 该进程及其占用资源将被终止。	此行程與其佔用資源將會被終止。	This process will be terminated.
@@ -957,3 +956,67 @@ PID / 线程	PID / 執行緒	PID / Threads
 按%@排序	依%@排序	Sort by %@
 后台指标降频	背景指標降頻	Throttle Background Metrics
 面板收起时降低未显示指标的采样频率以省电，关闭可保留更细历史	面板收合時降低未顯示指標的取樣頻率以省電，關閉可保留更細歷史	Slow down undisplayed metrics when panel is closed to save power; disable for finer history
+GPU 显存	GPU 顯存	GPU Memory
+GPU 分配显存	GPU 分配顯存	GPU Allocated Memory
+GPU 渲染占用	GPU 渲染佔用	GPU Renderer
+GPU 分块占用	GPU 分塊佔用	GPU Tiler
+内存功耗	記憶體功耗	DRAM Power
+DRAM 功耗		DRAM Power
+热节流状态	熱節流狀態	Thermal State
+热状态	熱狀態	Thermal
+热节流 · %@	熱節流 · %@	Thermal · %@
+温控	溫控	Thermal
+轻度	輕度	Fair
+临界	臨界	Critical
+渲染		Renderer
+分块	分塊	Tiler
+整机	整機	System
+计算	運算	Compute
+可用		Available
+开发端口	開發連接埠	Dev Ports
+迷你悬浮窗	迷你懸浮視窗	Mini Floating HUD
+退出迷你悬浮窗	結束迷你懸浮視窗	Exit Mini HUD
+对比	對比	Compare
+叠加对比其他指标	疊加對比其他指標	Overlay another metric for comparison
+推荐搭配	推薦搭配	Suggested Pairs
+关闭叠加	關閉疊加	Clear Overlay
+暂无数据	暫無資料	No Data
+关闭	關閉	Dismiss
+导出 CSV 失败：%@	匯出 CSV 失敗：%@	Failed to export CSV: %@
+当前宽度约 %d pt，在刘海屏右侧可用空间（约 %d pt）中可能被刘海遮挡，建议精简项目或改用双行布局	目前寬度約 %d pt，在瀏海螢幕右側可用空間（約 %d pt）中可能被瀏海遮擋，建議精簡項目或改用雙行版面	Current width is ~%d pt, which may be obscured by the notch in the available right menu bar space (~%d pt). Consider removing items or using stacked layout.
+确认将全部设置恢复为默认？	確認將全部設定恢復為預設？	Reset all settings to defaults?
+确认重置	確認重設	Confirm Reset
+已重置为默认配置，点击「保存」生效	已重設為預設設定，點擊「儲存」生效	Defaults loaded into draft. Click Save to apply.
+当前已是默认配置	目前已是預設設定	Already using default settings
+恢复默认配置	恢復預設設定	Reset to Defaults
+将全部设置恢复为出厂默认值，点击「保存」后生效	將全部設定恢復為出廠預設值，點擊「儲存」後生效	Reset all settings to factory defaults (click Save to apply)
+临时静音	暫時靜音	Temporary Mute
+临时静音中 · 剩余 %@	暫時靜音中 · 剩餘 %@	Muted · %@ left
+取消静音	取消靜音	Unmute
+最近告警记录	最近警示記錄	Recent Alerts
+清空		Clear
+暂无告警记录	暫無警示記錄	No recent alerts
+拷贝系统简报	拷貝系統簡報	Copy System Brief
+已拷贝系统简报	已拷貝系統簡報	System Brief Copied
+静音告警	靜音警示	Mute Alerts
+静音 30 分钟	靜音 30 分鐘	Mute for 30 min
+静音 1 小时	靜音 1 小時	Mute for 1 hr
+取消静音（剩余 %@）	取消靜音（剩餘 %@）	Unmute (%@ left)
+磁盘 I/O	磁碟 I/O	Disk I/O
+唤醒/秒	喚醒/秒	Wake/s
+搜索进程名、路径或 PID	搜尋行程名、路徑或 PID	Search name, path, or PID
+磁盘读取	磁碟讀取	Disk Read
+磁盘写入	磁碟寫入	Disk Write
+磁盘读 / 写	磁碟讀 / 寫	Disk R/W
+每秒唤醒	每秒喚醒	Wakeups/s
+父进程	父行程	Parent Process
+跳转到父进程	跳轉至父行程	Inspect Parent Process
+监听端口	監聽連接埠	Listening Ports
+监听端口 (%d)	監聽連接埠 (%d)	Listening Ports (%d)
+在端口页查看	在連接埠頁檢視	Inspect in Ports
+含 %d 个子进程	含 %d 個子行程	Includes %d child processes
+结束进程树…	結束行程樹…	End Tree…
+结束进程树（含 %d 个子进程）	結束行程樹（含 %d 個子行程）	End Process Tree (%d children)
+强制结束进程树（含 %d 个子进程）	強制結束行程樹（含 %d 個子行程）	Force Kill Tree (%d children)
+该进程及其所有子进程将被终止。	該行程及其所有子行程將被終止。	This process and all of its child processes will be terminated.
+正在等待进程树 %@（PID %d）退出…	正在等待行程樹 %@（PID %d）結束…	Waiting for process tree %@ (PID %d) to exit…

@@ -94,82 +94,17 @@ struct AboutAndUpdatesView: View {
     }
 
     @inline(never)
-    var body: some View {
+    var body: AnyView {
         let ver = AppVersion.current
         let labelWidth: CGFloat = L10n.resolved == .en ? 96 : 64
         let status = headerStatus
-        VStack(alignment: .leading, spacing: 9) {
-            AnyView(VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .center, spacing: 10) {
-                    AnyView(VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .center, spacing: 6) {
-                            Button { copyVersion(ver.display) } label: {
-                                HStack(spacing: 4) {
-                                    Text(ver.display)
-                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Image(systemName: ui.copiedVersion ? "checkmark" : "doc.on.doc")
-                                        .font(.system(size: 9.5, weight: .medium))
-                                        .foregroundStyle(ui.copiedVersion ? Color.green : Color.secondary.opacity(0.75))
-                                        .contentTransition(.symbolEffect(.replace))
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help(L("复制版本号"))
-
-                            if let status {
-                                StatusPill(text: status.text, color: status.color)
-                                    .layoutPriority(1)
-                                    .transition(PanelMotion.badge(reduced: reduced))
-                            }
-                        }
-                        .frame(height: 20, alignment: .leading)
-                        .animation(PanelMotion.quick(reduced: reduced), value: status?.text)
-
-                        HStack(spacing: 5) {
-                            if isChecking {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .scaleEffect(0.72)
-                                    .frame(width: 11, height: 11)
-                                    .transition(PanelMotion.badge(reduced: reduced))
-                            }
-                            Text(headerSubtitle)
-                                .font(.caption2)
-                                .foregroundStyle(subtitleColor)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .contentTransition(.opacity)
-                        }
-                        .frame(height: 15, alignment: .leading)
-                        .animation(PanelMotion.quick(reduced: reduced), value: headerSubtitle)
-                    })
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    primaryActionControl
-                        .frame(minHeight: 26, alignment: .trailing)
-                        .animation(PanelMotion.quick(reduced: reduced), value: actionStateKey)
-                }
-
-                StagedDisclosure(isExpanded: hasBanner) {
-                    if let bannerState = Self.isBannerState(updater.state) ? updater.state : ui.lastBannerState {
-                        updateBanner(for: bannerState)
-                            .padding(.top, 9)
-                    }
-                }
-            })
-
-            Divider().opacity(0.45)
-
+        return AnyView(AnyView(VStack(alignment: .leading, spacing: 9) {
+            headerSection(displayVersion: ver.display, status: status)
+            SettingsDivider()
             updateSourceControls(labelWidth: labelWidth)
-
-            Divider().opacity(0.45)
-
+            SettingsDivider()
             autoUpdateControls
-        }
+        })
         .onReceive(updater.$state) { next in
             if Self.isBannerState(next) {
                 ui.lastBannerState = next
@@ -184,7 +119,82 @@ struct AboutAndUpdatesView: View {
         .onDisappear {
             ui.copyResetTask?.cancel()
             ui.copyResetTask = nil
+        })
+    }
+
+    @inline(never)
+    private func headerSection(displayVersion: String, status: (text: String, color: Color)?) -> AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    versionTitleRow(displayVersion: displayVersion, status: status)
+                    headerSubtitleRow
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                primaryActionControl
+                    .frame(minHeight: 26, alignment: .trailing)
+                    .animation(PanelMotion.quick(reduced: reduced), value: actionStateKey)
+            }
+
+            StagedDisclosure(isExpanded: hasBanner) {
+                if let bannerState = Self.isBannerState(updater.state) ? updater.state : ui.lastBannerState {
+                    updateBanner(for: bannerState)
+                        .padding(.top, 9)
+                }
+            }
+        })
+    }
+
+    @inline(never)
+    private func versionTitleRow(displayVersion: String, status: (text: String, color: Color)?) -> AnyView {
+        AnyView(HStack(alignment: .center, spacing: 6) {
+            Button { copyVersion(displayVersion) } label: {
+                HStack(spacing: 4) {
+                    Text(displayVersion)
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: ui.copiedVersion ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(ui.copiedVersion ? Color.green : Color.secondary.opacity(0.75))
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(L("复制版本号"))
+
+            if let status {
+                StatusPill(text: status.text, color: status.color)
+                    .layoutPriority(1)
+                    .transition(PanelMotion.badge(reduced: reduced))
+            }
         }
+        .frame(height: 20, alignment: .leading)
+        .animation(PanelMotion.quick(reduced: reduced), value: status?.text))
+    }
+
+    @inline(never)
+    private var headerSubtitleRow: AnyView {
+        AnyView(HStack(spacing: 5) {
+            if isChecking {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.72)
+                    .frame(width: 11, height: 11)
+                    .transition(PanelMotion.badge(reduced: reduced))
+            }
+            Text(headerSubtitle)
+                .font(.caption2)
+                .foregroundStyle(subtitleColor)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .contentTransition(.opacity)
+        }
+        .frame(height: 15, alignment: .leading)
+        .animation(PanelMotion.quick(reduced: reduced), value: headerSubtitle))
     }
 
     @inline(never)
@@ -369,36 +379,53 @@ struct AboutAndUpdatesView: View {
                     .frame(minWidth: 32, alignment: .trailing)
             })
         case .readyToRelaunch(let version):
-            return AnyView(HStack(spacing: 6) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.green)
-                Text(L("关闭面板后将自动重启更新至 %@", version))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 0)
-            })
+            return statusBannerRow(
+                icon: "checkmark.circle.fill",
+                iconColor: .green,
+                text: L("关闭面板后将自动重启更新至 %@", version),
+                textColor: .secondary,
+                lineLimit: 1,
+                releaseURL: nil
+            )
         case .failed(let message, let releaseURL):
-            return AnyView(HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.orange)
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .lineLimit(2)
-                Spacer(minLength: 4)
-                if let releaseURL {
-                    ActionButton(title: L("前往下载"), icon: "arrow.up.right.square", mini: true) {
-                        NSWorkspace.shared.open(releaseURL)
-                    }
-                }
-            })
+            return statusBannerRow(
+                icon: "exclamationmark.triangle.fill",
+                iconColor: .orange,
+                text: message,
+                textColor: .orange,
+                lineLimit: 2,
+                releaseURL: releaseURL
+            )
         default:
             return AnyView(EmptyView())
         }
+    }
+
+    @inline(never)
+    private func statusBannerRow(
+        icon: String,
+        iconColor: Color,
+        text: String,
+        textColor: Color,
+        lineLimit: Int,
+        releaseURL: URL?
+    ) -> AnyView {
+        AnyView(HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5))
+                .foregroundStyle(iconColor)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(textColor)
+                .lineLimit(lineLimit)
+                .truncationMode(lineLimit == 1 ? .middle : .tail)
+            Spacer(minLength: lineLimit == 1 ? 0 : 4)
+            if let releaseURL {
+                ActionButton(title: L("前往下载"), icon: "arrow.up.right.square", mini: true) {
+                    NSWorkspace.shared.open(releaseURL)
+                }
+            }
+        })
     }
 
     private func copyVersion(_ value: String) {

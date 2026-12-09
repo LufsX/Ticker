@@ -172,7 +172,6 @@ final class SettingsDraft {
 
     private func commitChanges(for changedKeys: [String]) {
         var touchedMenuPreview = false
-        var touchedRunnerPaths = false
         var bumpGeneral = false, bumpPanel = false, bumpSampling = false, bumpPorts = false, bumpAlerts = false
         var bumpPresets = false, bumpRunner = false, bumpLayout = false, bumpItems = false, bumpThresholds = false
 
@@ -186,9 +185,6 @@ final class SettingsDraft {
             if key.hasPrefix("menubar.runner.") {
                 bumpRunner = true
                 touchedMenuPreview = true
-                if key == "menubar.runner.customPath" || key == "menubar.runner.states" {
-                    touchedRunnerPaths = true
-                }
             } else if key == "menubar.thresholds" {
                 bumpThresholds = true
                 touchedMenuPreview = true
@@ -216,7 +212,6 @@ final class SettingsDraft {
         }
 
         if touchedMenuPreview { cachedPreviewMenu = nil }
-        _ = touchedRunnerPaths
 
         let nextDirty = !dirtyKeys.isEmpty
         if dirty != nextDirty { dirty = nextDirty }
@@ -338,15 +333,29 @@ final class SettingsDraft {
         ])
     }
 
-    private func referencedRunnerPaths(in map: [String: Any]) -> Set<String> {
-        var used = Set<String>()
-        if let base = map["menubar.runner.customPath"] as? String, !base.isEmpty { used.insert(base) }
-        if let states = map["menubar.runner.states"] as? [[String: Any]] {
-            for row in states {
-                if let p = row["customPath"] as? String, !p.isEmpty { used.insert(p) }
-            }
+    private static func encodeField(_ kind: FieldKind, value: Any?) -> Any? {
+        switch kind {
+        case .collection: return value
+        case .toggle: return (value as? Bool) == true ? "true" : "false"
+        case .optionalToggle: return (value as? Bool).map { $0 ? "true" : "false" }
+        case .number, .optionalNumber: return (value as? NSNumber)?.stringValue
+        case .text, .optionalText: return value as? String
         }
-        return used
+    }
+
+    @inline(never)
+    @discardableResult
+    func resetToDefaults() -> String {
+        let doc = Config.defaultDocument()
+        let lookup = doc as NSDictionary
+        var updates = [String: Any?]()
+        updates.reserveCapacity(Self.allFields.count)
+        for field in Self.allFields {
+            updates.updateValue(Self.encodeField(field.kind, value: lookup.value(forKeyPath: field.id)), forKey: field.id)
+        }
+        previewRunnerState = nil
+        setValues(updates)
+        return doc["theme"] as? String ?? "system"
     }
 
     func releaseSavedValues() {
@@ -405,15 +414,7 @@ final class SettingsDraft {
             let object = try ConfigFile.document(data)
             let lookup = object as NSDictionary
             for field in Self.allFields {
-                let value = lookup.value(forKeyPath: field.id)
-                switch field.kind {
-                case .collection: fields[field.id] = value
-                case .toggle: fields[field.id] = (value as? Bool) == true ? "true" : "false"
-                case .optionalToggle:
-                    if let b = value as? Bool { fields[field.id] = b ? "true" : "false" }
-                case .number, .optionalNumber: fields[field.id] = (value as? NSNumber)?.stringValue
-                case .text, .optionalText: fields[field.id] = value as? String
-                }
+                fields[field.id] = Self.encodeField(field.kind, value: lookup.value(forKeyPath: field.id))
             }
             document = object
             repair = false

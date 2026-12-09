@@ -13,12 +13,18 @@ private final class DetachedPopover: NSObject, NSPopoverDelegate {
 
     func close() {
         if let active = popover {
+            active.contentViewController?.view.window?.makeFirstResponder(nil)
             active.performClose(nil)
-            active.contentViewController = nil
-            active.delegate = nil
+            if popover === active {
+                active.contentViewController = nil
+                active.delegate = nil
+                popover = nil
+                anchor = nil
+            }
+        } else {
+            popover = nil
+            anchor = nil
         }
-        popover = nil
-        anchor = nil
     }
 
     func toggle<Content: View>(from view: NSView?, @ViewBuilder content: () -> Content) {
@@ -41,12 +47,18 @@ private final class DetachedPopover: NSObject, NSPopoverDelegate {
         next.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
     }
 
+    func popoverWillClose(_ notification: Notification) {
+        (notification.object as? NSPopover)?.contentViewController?.view.window?.makeFirstResponder(nil)
+    }
+
     func popoverDidClose(_ notification: Notification) {
-        if let closed = notification.object as? NSPopover, closed === popover {
+        if let closed = notification.object as? NSPopover {
             closed.contentViewController = nil
             closed.delegate = nil
-            popover = nil
-            anchor = nil
+            if closed === popover {
+                popover = nil
+                anchor = nil
+            }
         }
     }
 }

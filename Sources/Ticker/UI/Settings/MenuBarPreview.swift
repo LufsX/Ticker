@@ -280,11 +280,19 @@ struct MenuBarPreviewCard: View {
     @State private var alertLevel: PreviewAlertLevel = .none
     @State private var measuredRunnerWidth: (key: RunnerSlotSignature, width: CGFloat)?
     @State private var loadedRunnerAsset: (request: PreviewRunnerAsset, asset: MenuBarRunner.CustomAsset?)?
+    @State private var screenRevision = 0
     @Namespace private var backdropNamespace
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
+    private var notchAvailableWidth: CGFloat? {
+        _ = screenRevision
+        guard let width = NSScreen.main?.auxiliaryTopRightArea?.width, width > 0 else { return nil }
+        return width
+    }
+
+    @inline(never)
+    var body: AnyView {
         let config = draft.previewMenuConfig()
         let previewRunnerState = draft.previewRunnerState
         let widthKey = isActive && config.runner.enabled ? RunnerSlotSignature(config.runner) : nil
@@ -302,78 +310,144 @@ struct MenuBarPreviewCard: View {
             : cache.cachedOutput()
         let width = preview.renderer.width
         let totalWidth = width + CGFloat(config.leftPadding + config.rightPadding)
-        SurfaceCard(padding: 10, cornerRadius: 10, highlighted: true) {
+        let notchAvailable = notchAvailableWidth
+        let exceedsNotchSafeWidth = notchAvailable.map { available in
+            totalWidth > max(0, min(available - 180, available * 0.55))
+        } ?? false
+        return AnyView(AnyView(SurfaceCard(padding: 10, cornerRadius: 10, highlighted: true) {
             VStack(alignment: .leading, spacing: 8) {
-                previewHeaderBar(totalWidth: totalWidth, previewRunnerState: previewRunnerState, hasThresholds: !config.thresholds.isEmpty)
+                previewHeaderBar(
+                    totalWidth: totalWidth,
+                    previewRunnerState: previewRunnerState,
+                    hasThresholds: !config.thresholds.isEmpty,
+                    notchAvailable: notchAvailable,
+                    exceedsNotchSafeWidth: exceedsNotchSafeWidth
+                )
                 previewBarStrip(config: config, preview: preview, width: width)
             }
+        })
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            screenRevision &+= 1
         }
         .task(id: widthKey, priority: .utility) {
-            guard let widthKey, widthKey != measuredRunnerWidth?.key else { return }
-            let runnerConfig = draft.previewMenuConfig().runner
-            let measured = await MenuBarRunner.previewSlotWidth(for: runnerConfig)
-            guard !Task.isCancelled else { return }
-            measuredRunnerWidth = (widthKey, measured)
+            await measureRunnerWidth(for: widthKey)
         }
         .task(id: preview.assetRequest, priority: .utility) {
-            guard let request = preview.assetRequest else {
-                loadedRunnerAsset = nil
-                return
-            }
-            if let hit = MenuBarRunner.cachedCustom(path: request.path, animation: request.animation) {
-                loadedRunnerAsset = (request, hit)
-                return
-            }
-            let asset = await MenuBarRunner.loadForBadge(
-                path: request.path, animation: request.animation, thumbnailOnly: false, maximumSpriteWidth: nil
-            )
-            guard !Task.isCancelled else { return }
-            loadedRunnerAsset = (request, asset)
+            await loadRunnerAsset(for: preview.assetRequest)
+        })
+    }
+
+    @MainActor
+    @inline(never)
+    private func measureRunnerWidth(for widthKey: RunnerSlotSignature?) async {
+        guard let widthKey, widthKey != measuredRunnerWidth?.key else { return }
+        let runnerConfig = draft.previewMenuConfig().runner
+        let measured = await MenuBarRunner.previewSlotWidth(for: runnerConfig)
+        guard !Task.isCancelled else { return }
+        measuredRunnerWidth = (widthKey, measured)
+    }
+
+    @MainActor
+    @inline(never)
+    private func loadRunnerAsset(for request: PreviewRunnerAsset?) async {
+        guard let request else {
+            loadedRunnerAsset = nil
+            return
         }
+        if let hit = MenuBarRunner.cachedCustom(path: request.path, animation: request.animation) {
+            loadedRunnerAsset = (request, hit)
+            return
+        }
+        let asset = await MenuBarRunner.loadForBadge(
+            path: request.path, animation: request.animation, thumbnailOnly: false, maximumSpriteWidth: nil
+        )
+        guard !Task.isCancelled else { return }
+        loadedRunnerAsset = (request, asset)
     }
 
     @inline(never)
-    private func previewHeaderBar(totalWidth: CGFloat, previewRunnerState: String?, hasThresholds: Bool) -> AnyView {
+    private func previewHeaderBar(
+        totalWidth: CGFloat,
+        previewRunnerState: String?,
+        hasThresholds: Bool,
+        notchAvailable: CGFloat?,
+        exceedsNotchSafeWidth: Bool
+    ) -> AnyView {
         AnyView(AnyView(HStack(spacing: 5) {
-            SectionIconBadge(icon: "eye.fill", tint: .accentColor)
+            previewHeaderTitle(totalWidth: totalWidth, exceedsNotchSafeWidth: exceedsNotchSafeWidth)
                 .layoutPriority(2)
+            if exceedsNotchSafeWidth, let available = notchAvailable {
+                notchWarningIcon(totalWidth: totalWidth, available: available)
+                    .layoutPriority(2)
+                    .transition(PanelMotion.badge(reduced: reduced))
+            }
+            if let previewState = previewRunnerState, !previewState.isEmpty {
+                previewStateBadge(previewState)
+                    .layoutPriority(1)
+                    .transition(PanelMotion.badge(reduced: reduced))
+            }
+            Spacer(minLength: 2)
+            previewHeaderControls(hasThresholds: hasThresholds)
+                .layoutPriority(2)
+        })
+        .animation(PanelMotion.standard(reduced: reduced), value: previewRunnerState)
+        .animation(PanelMotion.micro(reduced: reduced), value: exceedsNotchSafeWidth))
+    }
+
+    @inline(never)
+    private func previewHeaderTitle(totalWidth: CGFloat, exceedsNotchSafeWidth: Bool) -> AnyView {
+        AnyView(HStack(spacing: 5) {
+            SectionIconBadge(icon: "eye.fill", tint: .accentColor)
             Text(L("菜单栏预览"))
                 .font(.system(size: 12.5, weight: .semibold))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(2)
-            StatusPill(text: "\(Int(totalWidth.rounded())) pt", color: .secondary)
-                .layoutPriority(2)
-            if let previewState = previewRunnerState, !previewState.isEmpty {
-                AnyView(Button {
-                    withAnimation(PanelMotion.micro(reduced: reduced)) { draft.previewRunnerState = nil }
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "eye.fill")
-                            .font(.system(size: 8.5, weight: .semibold))
-                        Text(previewState)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Image(systemName: "xmark")
-                            .font(.system(size: 8, weight: .bold))
-                    }
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Color.purple)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2.5)
-                    .background(CapsuleSurface(fill: Color.purple.opacity(0.14), stroke: Color.purple.opacity(0.35)))
-                })
-                .buttonStyle(.plain)
-                .layoutPriority(1)
-                .transition(PanelMotion.badge(reduced: reduced))
-                .help(L("正在预览「%@」，点击退出", previewState))
+            StatusPill(text: "\(Int(totalWidth.rounded())) pt", color: exceedsNotchSafeWidth ? .orange : .secondary)
+        })
+    }
+
+    @inline(never)
+    private func notchWarningIcon(totalWidth: CGFloat, available: CGFloat) -> AnyView {
+        AnyView(Image(systemName: "exclamationmark.triangle.fill")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(.orange)
+            .help(L(
+                "当前宽度约 %d pt，在刘海屏右侧可用空间（约 %d pt）中可能被刘海遮挡，建议精简项目或改用双行布局",
+                Int(totalWidth.rounded()),
+                Int(available.rounded())
+            )))
+    }
+
+    @inline(never)
+    private func previewStateBadge(_ previewState: String) -> AnyView {
+        AnyView(Button {
+            withAnimation(PanelMotion.micro(reduced: reduced)) { draft.previewRunnerState = nil }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "eye.fill")
+                    .font(.system(size: 8.5, weight: .semibold))
+                Text(previewState)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "xmark")
+                    .font(.system(size: 8, weight: .bold))
             }
-            Spacer(minLength: 2)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(Color.purple)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+            .background(CapsuleSurface(fill: Color.purple.opacity(0.14), stroke: Color.purple.opacity(0.35)))
+        }
+        .buttonStyle(.plain)
+        .help(L("正在预览「%@」，点击退出", previewState)))
+    }
+
+    @inline(never)
+    private func previewHeaderControls(hasThresholds: Bool) -> AnyView {
+        AnyView(HStack(spacing: 5) {
             if hasThresholds {
                 alertChip(title: L("警告"), icon: "exclamationmark.triangle.fill", tint: .orange, level: .warn, help: L("预览警告色"))
-                    .layoutPriority(2)
                 alertChip(title: L("严重"), icon: "flame.fill", tint: .red, level: .crit, help: L("预览严重色"))
-                    .layoutPriority(2)
             }
             HStack(spacing: 2) {
                 backdropButton(isDark: true, icon: "moon.fill", helpText: L("深色背景"))
@@ -381,9 +455,7 @@ struct MenuBarPreviewCard: View {
             }
             .padding(2)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .layoutPriority(2)
         })
-        .animation(PanelMotion.standard(reduced: reduced), value: previewRunnerState))
     }
 
     @inline(never)
@@ -393,55 +465,68 @@ struct MenuBarPreviewCard: View {
                 HStack(spacing: 10) {
                     Spacer(minLength: 10)
                     if width * displayScale <= 16384 {
-                        MenuBarPreviewDrawing(
-                            renderer: preview.renderer,
-                            segments: preview.segments,
-                            samples: samples,
-                            playback: preview.playback.map {
-                                var playback = $0
-                                playback.playsBadges = samples.previewAllAnimations
-                                return playback
-                            },
-                            runnerRGB: preview.runnerRGB,
-                            dark: darkBackdrop
-                        )
-                        .frame(width: width, height: MenuBarRenderer.barHeight)
-                        .padding(.leading, CGFloat(config.leftPadding))
-                        .padding(.trailing, CGFloat(config.rightPadding))
-                        .frame(height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(darkBackdrop ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-                        )
+                        previewDrawingBadge(config: config, preview: preview, width: width)
                     }
-                    HStack(spacing: 8) {
-                        Image(systemName: "wifi")
-                        Image(systemName: "battery.75percent")
-                        Text("12:30").monospacedDigit()
-                    }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(darkBackdrop ? Color.white.opacity(0.85) : Color.black.opacity(0.82))
-                    .padding(.trailing, 10)
+                    previewSystemTray
                 }
                 .frame(minWidth: geo.size.width, minHeight: 28, alignment: .trailing)
             }
             .defaultScrollAnchor(.trailing)
         }
         .frame(height: 28)
-        .background {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(LinearGradient(colors: [Color(red: 0.89, green: 0.91, blue: 0.95), Color(red: 0.94, green: 0.95, blue: 0.97)], startPoint: .leading, endPoint: .trailing))
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(LinearGradient(colors: [Color(red: 0.13, green: 0.15, blue: 0.20), Color(red: 0.17, green: 0.19, blue: 0.24)], startPoint: .leading, endPoint: .trailing))
-                    .opacity(darkBackdrop ? 1 : 0)
-            }
-        }
+        .background { previewStripBackdrop }
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
         )
         .animation(PanelMotion.standard(reduced: reduced), value: darkBackdrop))
+    }
+
+    @inline(never)
+    private func previewDrawingBadge(config: Config.Menu, preview: MenuBarPreviewCache.Output, width: CGFloat) -> AnyView {
+        AnyView(MenuBarPreviewDrawing(
+            renderer: preview.renderer,
+            segments: preview.segments,
+            samples: samples,
+            playback: preview.playback.map {
+                var playback = $0
+                playback.playsBadges = samples.previewAllAnimations
+                return playback
+            },
+            runnerRGB: preview.runnerRGB,
+            dark: darkBackdrop
+        )
+        .frame(width: width, height: MenuBarRenderer.barHeight)
+        .padding(.leading, CGFloat(config.leftPadding))
+        .padding(.trailing, CGFloat(config.rightPadding))
+        .frame(height: 24)
+        .background(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(darkBackdrop ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+        ))
+    }
+
+    @inline(never)
+    private var previewSystemTray: AnyView {
+        AnyView(HStack(spacing: 8) {
+            Image(systemName: "wifi")
+            Image(systemName: "battery.75percent")
+            Text("12:30").monospacedDigit()
+        }
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(darkBackdrop ? Color.white.opacity(0.85) : Color.black.opacity(0.82))
+        .padding(.trailing, 10))
+    }
+
+    @inline(never)
+    private var previewStripBackdrop: AnyView {
+        AnyView(ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(LinearGradient(colors: [Color(red: 0.89, green: 0.91, blue: 0.95), Color(red: 0.94, green: 0.95, blue: 0.97)], startPoint: .leading, endPoint: .trailing))
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(LinearGradient(colors: [Color(red: 0.13, green: 0.15, blue: 0.20), Color(red: 0.17, green: 0.19, blue: 0.24)], startPoint: .leading, endPoint: .trailing))
+                .opacity(darkBackdrop ? 1 : 0)
+        })
     }
 
     @inline(never)

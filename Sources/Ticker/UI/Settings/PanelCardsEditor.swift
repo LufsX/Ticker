@@ -89,10 +89,22 @@ struct PanelCardsEditor: View {
         }
     }
 
-    var body: some View {
+    @inline(never)
+    private func handleDrop(_ payloads: [String], onto id: String) -> Bool {
+        dropTargetID = nil
+        let current = orderedCards
+        guard let sourceID = payloads.first,
+              let source = current.firstIndex(of: sourceID),
+              let dest = current.firstIndex(of: id) else { return false }
+        moveCard(from: source, to: dest)
+        return true
+    }
+
+    @inline(never)
+    var body: AnyView {
         let list = orderedCards
         let hiddenMetrics = hiddenMetricsSet
-        VStack(alignment: .leading, spacing: 5) {
+        return AnyView(VStack(alignment: .leading, spacing: 5) {
             ForEach(list, id: \.self) { id in
                 let i = list.firstIndex(of: id) ?? 0
                 let meta = TickerMeta.card(id)
@@ -103,17 +115,12 @@ struct PanelCardsEditor: View {
                         settingsDragPill(meta.title, icon: meta.icon)
                     }
                     .dropDestination(for: String.self) { payloads, _ in
-                        dropTargetID = nil
-                        guard let sourceID = payloads.first,
-                              let source = orderedCards.firstIndex(of: sourceID),
-                              let dest = orderedCards.firstIndex(of: id) else { return false }
-                        moveCard(from: source, to: dest)
-                        return true
+                        handleDrop(payloads, onto: id)
                     } isTargeted: { targeted in
                         dropTargetID = targeted ? id : (dropTargetID == id ? nil : dropTargetID)
                     }
             }
-        }
+        })
     }
 
     @inline(never)
@@ -124,78 +131,25 @@ struct PanelCardsEditor: View {
         let expanded = expandedID == id && !params.isEmpty
 
         return CardBox(
-            radius: 8,
+            erasedRadius: 8,
             fill: expanded
                 ? Color(nsColor: .controlBackgroundColor).opacity(0.92)
                 : Color(nsColor: .controlBackgroundColor).opacity(visible ? 0.65 : 0.30),
             stroke: dropTargetID == id
                 ? Color.accentColor
                 : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(visible ? 0.08 : 0.04)),
-            lineWidth: dropTargetID == id ? 1.5 : 0.75
-        ) {
-            VStack(alignment: .leading, spacing: 0) {
-                AnyView(HStack(spacing: 8) {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                        .help(L("拖拽调整顺序"))
-
-                    SectionIconBadge(icon: meta.icon, tint: visible ? meta.tint : .secondary, size: 22)
-
-                    AnyView(Button {
-                        guard !params.isEmpty else { return }
-                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                            expandedID = expanded ? nil : id
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 1.5) {
-                            HStack(spacing: 5) {
-                                Text(meta.title)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(visible ? .primary : .secondary)
-                                if hiddenCount > 0 {
-                                    StatusPill(text: L("已隐藏 %d 项", hiddenCount), color: .orange)
-                                }
-                            }
-                            if !meta.subtitle.isEmpty {
-                                Text(meta.subtitle)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain))
-
-                    AnyView(HStack(spacing: 2) {
-                        EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveCard(from: i, to: i - 1) }
-                        EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == total) { moveCard(from: i, to: i + 1) }
-                        if !params.isEmpty {
-                            Button {
-                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                    expandedID = expanded ? nil : id
-                                }
-                            } label: {
-                                Image(systemName: "slider.horizontal.3")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(expanded ? Color.accentColor : Color.secondary)
-                                    .frame(width: 22, height: 22)
-                                    .background(expanded ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-                            }
-                            .buttonStyle(.plain)
-                            .help(expanded ? L("收起参数设置") : L("展开自定义显示参数"))
-                        }
-                    })
-
-                    Toggle("", isOn: Binding(get: { visible }, set: { setVisible(id, $0) }))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                })
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
+            lineWidth: dropTargetID == id ? 1.5 : 0.75,
+            content: AnyView(VStack(alignment: .leading, spacing: 0) {
+                panelCardHeader(
+                    id: id,
+                    index: i,
+                    total: total,
+                    meta: meta,
+                    visible: visible,
+                    hasParams: !params.isEmpty,
+                    hiddenCount: hiddenCount,
+                    expanded: expanded
+                )
 
                 if !params.isEmpty {
                     expandableCardDrawer(isExpanded: expanded, radius: 8, padding: 9) {
@@ -208,8 +162,85 @@ struct PanelCardsEditor: View {
                         )
                     }
                 }
-            }
+            })
+        )
+    }
+
+    @inline(never)
+    private func panelCardHeader(
+        id: String,
+        index i: Int,
+        total: Int,
+        meta: CardMeta,
+        visible: Bool,
+        hasParams: Bool,
+        hiddenCount: Int,
+        expanded: Bool
+    ) -> AnyView {
+        AnyView(HStack(spacing: 8) {
+            SettingsDragHandle(help: L("拖拽调整顺序"))
+            SectionIconBadge(icon: meta.icon, tint: visible ? meta.tint : .secondary, size: 22)
+            panelCardTitleButton(id: id, meta: meta, visible: visible, hasParams: hasParams, hiddenCount: hiddenCount, expanded: expanded)
+            panelCardActions(id: id, index: i, total: total, hasParams: hasParams, expanded: expanded)
+            SettingsSwitch(isOn: Binding(get: { visible }, set: { setVisible(id, $0) }))
         }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6))
+    }
+
+    @inline(never)
+    private func panelCardTitleButton(
+        id: String,
+        meta: CardMeta,
+        visible: Bool,
+        hasParams: Bool,
+        hiddenCount: Int,
+        expanded: Bool
+    ) -> AnyView {
+        AnyView(Button {
+            guard hasParams else { return }
+            withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                expandedID = expanded ? nil : id
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 1.5) {
+                HStack(spacing: 5) {
+                    Text(meta.title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(visible ? .primary : .secondary)
+                    if hiddenCount > 0 {
+                        StatusPill(text: L("已隐藏 %d 项", hiddenCount), color: .orange)
+                    }
+                }
+                if !meta.subtitle.isEmpty {
+                    Text(meta.subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain))
+    }
+
+    @inline(never)
+    private func panelCardActions(id: String, index i: Int, total: Int, hasParams: Bool, expanded: Bool) -> AnyView {
+        AnyView(HStack(spacing: 2) {
+            EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveCard(from: i, to: i - 1) }
+            EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == total) { moveCard(from: i, to: i + 1) }
+            if hasParams {
+                SettingsInspectorButton(
+                    expanded: expanded,
+                    help: expanded ? L("收起参数设置") : L("展开自定义显示参数")
+                ) {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                        expandedID = expanded ? nil : id
+                    }
+                }
+            }
+        })
     }
 
     @inline(never)
@@ -255,8 +286,9 @@ private struct PanelParamToggleTile: View {
     let action: () -> Void
     @State private var hovered = false
 
-    var body: some View {
-        Button(action: action) {
+    @inline(never)
+    var body: AnyView {
+        AnyView(Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: shown ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 11))
@@ -283,6 +315,6 @@ private struct PanelParamToggleTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onEnvironmentScrollHover(id: "param:\(title)", isHovered: $hovered)
+        .onEnvironmentScrollHover(id: "param:\(title)", isHovered: $hovered))
     }
 }

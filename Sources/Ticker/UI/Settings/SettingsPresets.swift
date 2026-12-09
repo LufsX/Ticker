@@ -74,6 +74,19 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
         }
         return menu
     }
+
+    func matches(_ menu: Config.Menu) -> Bool {
+        let target = makeMenu()
+        return menu.layout == target.layout
+            && menu.font.name == target.font.name
+            && menu.font.resolvedWeight == target.font.resolvedWeight
+            && menu.font.size == target.font.size
+            && menu.separator == target.separator
+            && menu.leftPadding == target.leftPadding
+            && menu.rightPadding == target.rightPadding
+            && menu.itemSpacing == target.itemSpacing
+            && menu.items == target.items
+    }
 }
 
 enum SamplingPreset: String, CaseIterable, Identifiable {

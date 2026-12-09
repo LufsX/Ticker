@@ -13,185 +13,195 @@ extension RunnerSettingsSection {
         let subtitle = "\(iconDesc) · \(speedDesc)"
 
         return CardBox(
-            radius: 9,
+            erasedRadius: 9,
             fill: ui.defaultExpanded
                 ? Color(nsColor: .controlBackgroundColor).opacity(0.95)
                 : Color.accentColor.opacity(ui.defaultHovered ? 0.085 : 0.045),
             stroke: ui.defaultExpanded
                 ? Color.accentColor.opacity(0.48)
                 : Color.accentColor.opacity(ui.defaultHovered ? 0.36 : 0.22),
-            lineWidth: 0.9
-        ) {
-            AnyView(VStack(alignment: .leading, spacing: 0) {
-                AnyView(Button {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        ui.expandedStateID = nil
-                        ui.defaultExpanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        iconBadge(
-                            style: store.style,
-                            path: store.customPath,
-                            animation: store.defaultAnimation.isEmpty ? nil : store.defaultAnimation,
-                            template: store.templateOverride,
-                            playing: (ui.previewAllAnimations && ui.tab == .states) || ui.defaultExpanded
-                        )
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 5) {
-                                Text(L("主图标"))
-                                    .font(.system(size: 12, weight: .semibold))
-                                StatusPill(text: L("平时"), color: .accentColor)
-                            }
-                            Text(subtitle)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(ui.defaultExpanded ? Color.accentColor : Color.secondary)
-                            .rotationEffect(.degrees(ui.defaultExpanded ? 90 : 0))
-                            .frame(width: 18, height: 22)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
-                })
-                .buttonStyle(.plain)
-                .onHover { over in
-                    guard scrollTracker?.isScrolling != true else {
-                        if ui.defaultHovered { ui.defaultHovered = false }
-                        return
-                    }
-                    ui.defaultHovered = over
-                }
-
+            lineWidth: 0.9,
+            content: AnyView(AnyView(VStack(alignment: .leading, spacing: 0) {
+                defaultFallbackHeader(subtitle: subtitle)
                 expandableCardDrawer(isExpanded: ui.defaultExpanded) {
                     defaultDrawer
                 }
             })
-            .animation(PanelMotion.micro(reduced: reduced), value: ui.defaultHovered)
+            .animation(PanelMotion.micro(reduced: reduced), value: ui.defaultHovered))
+        )
+    }
+
+    @inline(never)
+    private func defaultFallbackHeader(subtitle: String) -> AnyView {
+        AnyView(Button {
+            withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                ui.expandedStateID = nil
+                ui.defaultExpanded.toggle()
+            }
+        } label: {
+            HStack(spacing: 8) {
+                iconBadge(
+                    style: store.style,
+                    path: store.customPath,
+                    animation: store.defaultAnimation.isEmpty ? nil : store.defaultAnimation,
+                    template: store.templateOverride,
+                    playing: (ui.previewAllAnimations && ui.tab == .states) || ui.defaultExpanded
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(L("主图标"))
+                            .font(.system(size: 12, weight: .semibold))
+                        StatusPill(text: L("平时"), color: .accentColor)
+                    }
+                    Text(subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                SettingsChevron(expanded: ui.defaultExpanded, size: 10, width: 18, height: 22)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .onHover { over in
+            guard scrollTracker?.isScrolling != true else {
+                if ui.defaultHovered { ui.defaultHovered = false }
+                return
+            }
+            ui.defaultHovered = over
+        })
     }
 
     @inline(never)
     private var defaultDrawer: AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 10) {
+            makeEditorGroup(title: L("图标与素材"), icon: "face.smiling", body: defaultIconGroup)
+            makeEditorGroup(title: L("播放速度"), icon: "speedometer", body: defaultSpeedGroup)
+        })
+    }
+
+    @inline(never)
+    private var defaultIconGroup: AnyView {
         let isCustom = store.style == RunnerStyle.custom.rawValue
         let pack = store.basePetPack
-        let scale = MenuBarRunner.metricScale(for: store.metric)
-        let isFixedSpeed = store.isBaseFixedSpeed
         let currentAsset = store.customPath.flatMap { p in ui.library.first(where: { $0.storedPath == p }) }
         let monochromeFallback = currentAsset?.isMonochrome
             ?? MenuBarRunner.cachedCustom(path: store.customPath, animation: store.defaultAnimation, thumbnailOnly: true)?.isMonochrome
 
-        return AnyView(VStack(alignment: .leading, spacing: 10) {
-            editorGroup(title: L("图标与素材"), icon: "face.smiling") {
-                VStack(alignment: .leading, spacing: 8) {
-                    ChoiceChipStrip(
-                        choices: [("builtin", L("内置图标")), ("asset", L("素材 / 宠物包"))],
-                        selection: Binding(
-                            get: { isCustom ? "asset" : "builtin" },
-                            set: { picked in
-                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                    if picked == "builtin" {
-                                        if store.style == RunnerStyle.custom.rawValue { store.setBaseStyle(RunnerStyle.cat.rawValue) }
-                                    } else {
-                                        store.setBaseStyle(RunnerStyle.custom.rawValue)
-                                        if store.customPath == nil, let first = ui.library.first {
-                                            store.setBaseAsset(first.storedPath, template: first.isMonochrome)
-                                        }
-                                    }
+        return AnyView(VStack(alignment: .leading, spacing: 8) {
+            ChoiceChipStrip(
+                choices: [("builtin", L("内置图标")), ("asset", L("素材 / 宠物包"))],
+                selection: Binding(
+                    get: { isCustom ? "asset" : "builtin" },
+                    set: { picked in
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            if picked == "builtin" {
+                                if store.style == RunnerStyle.custom.rawValue { store.setBaseStyle(RunnerStyle.cat.rawValue) }
+                            } else {
+                                store.setBaseStyle(RunnerStyle.custom.rawValue)
+                                if store.customPath == nil, let first = ui.library.first {
+                                    store.setBaseAsset(first.storedPath, template: first.isMonochrome)
                                 }
                             }
-                        ),
-                        compact: true,
-                        animate: true
-                    )
-
-                    if !isCustom {
-                        builtinStyleTiles(selected: store.style) { store.setBaseStyle($0) }
-                            .transition(.opacity)
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            visualAssetPicker(
-                                selectedPath: store.customPath,
-                                onSelect: { store.setBaseAsset($0.storedPath, template: $0.isMonochrome) },
-                                onImport: { openImportPanel(forStateIndex: nil) }
-                            )
-                            if let pack {
-                                petActionSelector(
-                                    pack: pack,
-                                    selected: store.defaultAnimation,
-                                    onSelect: { store.setBaseAnimation($0) }
-                                )
-                                .transition(.opacity)
-                            }
-                            if pack == nil || store.templateOverride != nil || monochromeFallback == true,
-                               let mono = monochromeFallback {
-                                SwitchRow(
-                                    title: L("自适应单色模板"),
-                                    detail: L("单色剪影随深浅色与告警色自动着色"),
-                                    isOn: Binding(
-                                        get: { store.templateOverride ?? mono },
-                                        set: { store.setBaseTemplate($0) }
-                                    ),
-                                    mini: true
-                                )
-                                .transition(.opacity)
-                            }
                         }
-                        .transition(.opacity)
                     }
-                }
+                ),
+                compact: true,
+                animate: true
+            )
+
+            if !isCustom {
+                builtinStyleTiles(selected: store.style) { store.setBaseStyle($0) }
+                    .transition(.opacity)
+            } else {
+                defaultCustomAssetSection(pack: pack, monochromeFallback: monochromeFallback)
+                    .transition(.opacity)
             }
+        })
+    }
 
-            editorGroup(title: L("播放速度"), icon: "speedometer") {
-                VStack(alignment: .leading, spacing: 8) {
-                    ChoiceChipStrip(
-                        choices: [("metric", L("随指标变速")), ("fixed", L("固定速度"))],
-                        selection: Binding(
-                            get: { isFixedSpeed ? "fixed" : "metric" },
-                            set: { mode in
-                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                    if mode == "fixed" {
-                                        store.setBaseFixedSpeed(store.baseFixedFps)
-                                    } else {
-                                        store.setBaseVariableSpeed()
-                                    }
-                                }
-                            }
-                        ),
-                        compact: true,
-                        animate: true
-                    )
+    @inline(never)
+    private func defaultCustomAssetSection(pack: PetPackManifest?, monochromeFallback: Bool?) -> AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 8) {
+            visualAssetPicker(
+                selectedPath: store.customPath,
+                onSelect: { store.setBaseAsset($0.storedPath, template: $0.isMonochrome) },
+                onImport: { openImportPanel(forStateIndex: nil) }
+            )
+            if let pack {
+                petActionSelector(
+                    pack: pack,
+                    selected: store.defaultAnimation,
+                    onSelect: { store.setBaseAnimation($0) }
+                )
+                .transition(.opacity)
+            }
+            if pack == nil || store.templateOverride != nil || monochromeFallback == true,
+               let mono = monochromeFallback {
+                SwitchRow(
+                    title: L("自适应单色模板"),
+                    detail: L("单色剪影随深浅色与告警色自动着色"),
+                    isOn: Binding(
+                        get: { store.templateOverride ?? mono },
+                        set: { store.setBaseTemplate($0) }
+                    ),
+                    mini: true
+                )
+                .transition(.opacity)
+            }
+        })
+    }
 
-                    if isFixedSpeed {
-                        let fpsBinding = Binding<Double>(
-                            get: { store.baseFixedFps },
-                            set: { store.setBaseFixedSpeed($0) }
-                        )
-                        fixedFpsSliderRow(binding: fpsBinding, subtitle: L("恒定速度循环播放，不随系统负载变化"))
-                            .transition(.opacity)
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            metricSpeedFields(
-                                selection: Binding(get: { store.metric }, set: { store.setBaseMetric($0) }), scale: scale
-                            ) { key, uiScale in
-                                baseNumBinding("menubar.runner.\(key)", uiScale: uiScale)
+    @inline(never)
+    private var defaultSpeedGroup: AnyView {
+        let scale = MenuBarRunner.metricScale(for: store.metric)
+        let isFixedSpeed = store.isBaseFixedSpeed
+
+        return AnyView(VStack(alignment: .leading, spacing: 8) {
+            ChoiceChipStrip(
+                choices: [("metric", L("随指标变速")), ("fixed", L("固定速度"))],
+                selection: Binding(
+                    get: { isFixedSpeed ? "fixed" : "metric" },
+                    set: { mode in
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            if mode == "fixed" {
+                                store.setBaseFixedSpeed(store.baseFixedFps)
+                            } else {
+                                store.setBaseVariableSpeed()
                             }
-                            SwitchRow(
-                                title: L("低于起步时暂停"),
-                                detail: L("低于起步阈值时静止待命，减少空闲唤醒"),
-                                isOn: Binding(get: { store.pauseBelowMin }, set: { store.setBasePauseBelowMin($0) }),
-                                mini: true
-                            )
                         }
-                        .transition(.opacity)
                     }
+                ),
+                compact: true,
+                animate: true
+            )
+
+            if isFixedSpeed {
+                let fpsBinding = Binding<Double>(
+                    get: { store.baseFixedFps },
+                    set: { store.setBaseFixedSpeed($0) }
+                )
+                fixedFpsSliderRow(binding: fpsBinding, subtitle: L("恒定速度循环播放，不随系统负载变化"))
+                    .transition(.opacity)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    metricSpeedFields(
+                        selection: Binding(get: { store.metric }, set: { store.setBaseMetric($0) }), scale: scale
+                    ) { key, uiScale in
+                        baseNumBinding("menubar.runner.\(key)", uiScale: uiScale)
+                    }
+                    SwitchRow(
+                        title: L("低于起步时暂停"),
+                        detail: L("低于起步阈值时静止待命，减少空闲唤醒"),
+                        isOn: Binding(get: { store.pauseBelowMin }, set: { store.setBasePauseBelowMin($0) }),
+                        mini: true
+                    )
                 }
+                .transition(.opacity)
             }
         })
     }
@@ -222,16 +232,15 @@ extension RunnerSettingsSection {
     }
 
     @inline(never)
-    private func makeEditorGroup(title: String, icon: String, body: AnyView) -> CardBox {
+    func makeEditorGroup(title: String, icon: String, body: AnyView) -> CardBox {
         CardBox(
-            radius: 7.5,
+            erasedRadius: 7.5,
             fill: Color(nsColor: .controlBackgroundColor).opacity(0.64),
             stroke: Color.primary.opacity(0.08),
             hPad: 8,
             vPad: 8,
-            expandWidth: true
-        ) {
-            VStack(alignment: .leading, spacing: 6) {
+            expandWidth: true,
+            content: AnyView(VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 4) {
                     Image(systemName: icon)
                         .font(.system(size: 10, weight: .semibold))
@@ -241,8 +250,8 @@ extension RunnerSettingsSection {
                         .foregroundStyle(.secondary)
                 }
                 body
-            }
-        }
+            })
+        )
     }
 
     @inline(never)
@@ -268,41 +277,7 @@ extension RunnerSettingsSection {
 
             HStack(spacing: spacing) {
                 ForEach(items) { item in
-                    let active = selected == item.rawValue
-                    let isHovered = ui.hoveredBuiltin == item.rawValue && !active
-                    Button {
-                        withAnimation(PanelMotion.snappy(reduced: reduced)) { onSelect(item.rawValue) }
-                    } label: {
-                        CardBox(
-                            radius: 8,
-                            fill: active ? .clear : (isHovered ? Color.primary.opacity(0.075) : Color.primary.opacity(0.04)),
-                            stroke: active ? .clear : (isHovered ? Color.primary.opacity(0.18) : Color.primary.opacity(0.08)),
-                            lineWidth: 0.75,
-                            vPad: 6
-                        ) {
-                            VStack(spacing: 3) {
-                                if ui.previewAllAnimations {
-                                    RunnerAssetThumb(builtinStyle: item, frameUpdates: previewSamples.runnerFrame)
-                                        .frame(width: 20, height: 15)
-                                } else {
-                                    Image(systemName: item.symbol)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(active ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
-                                }
-                                Text(item.title)
-                                    .font(.system(size: 10.5, weight: active ? .semibold : .regular))
-                                    .foregroundStyle(active ? .primary : (isHovered ? Color.primary.opacity(0.85) : .secondary))
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .animation(PanelMotion.quick(reduced: reduced), value: active)
-                        .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { over in
-                        ui.hoveredBuiltin = over ? item.rawValue : (ui.hoveredBuiltin == item.rawValue ? nil : ui.hoveredBuiltin)
-                    }
+                    builtinStyleTile(item, selected: selected, onSelect: onSelect)
                 }
             }
         })
@@ -318,6 +293,44 @@ extension RunnerSettingsSection {
     }
 
     @inline(never)
+    private func builtinStyleTile(_ item: RunnerStyle, selected: String, onSelect: @escaping (String) -> Void) -> AnyView {
+        let active = selected == item.rawValue
+        let isHovered = ui.hoveredBuiltin == item.rawValue && !active
+        return AnyView(Button {
+            withAnimation(PanelMotion.snappy(reduced: reduced)) { onSelect(item.rawValue) }
+        } label: {
+            CardBox(
+                erasedRadius: 8,
+                fill: active ? .clear : (isHovered ? Color.primary.opacity(0.075) : Color.primary.opacity(0.04)),
+                stroke: active ? .clear : (isHovered ? Color.primary.opacity(0.18) : Color.primary.opacity(0.08)),
+                lineWidth: 0.75,
+                vPad: 6,
+                content: AnyView(VStack(spacing: 3) {
+                    if ui.previewAllAnimations {
+                        RunnerAssetThumb(builtinStyle: item, frameUpdates: previewSamples.runnerFrame)
+                            .frame(width: 20, height: 15)
+                    } else {
+                        Image(systemName: item.symbol)
+                            .font(.system(size: 13))
+                            .foregroundStyle(active ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+                    }
+                    Text(item.title)
+                        .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? .primary : (isHovered ? Color.primary.opacity(0.85) : .secondary))
+                }
+                .frame(maxWidth: .infinity))
+            )
+            .animation(PanelMotion.quick(reduced: reduced), value: active)
+            .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { over in
+            ui.hoveredBuiltin = over ? item.rawValue : (ui.hoveredBuiltin == item.rawValue ? nil : ui.hoveredBuiltin)
+        })
+    }
+
+    @inline(never)
     func visualAssetPicker(
         selectedPath: String?,
         onSelect: @escaping (MenuBarRunner.LibraryEntry) -> Void,
@@ -326,83 +339,94 @@ extension RunnerSettingsSection {
         AnyView(ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 6) {
                 ForEach(ui.library) { item in
-                    let active = selectedPath == item.storedPath
-                    let isHovered = ui.hoveredAssetPath == item.storedPath && !active
-                    Button {
-                        withAnimation(PanelMotion.snappy(reduced: reduced)) { onSelect(item) }
-                    } label: {
-                        CardBox(
-                            radius: 7,
-                            fill: active ? Color.accentColor.opacity(0.14) : (isHovered ? Color.primary.opacity(0.08) : Color.primary.opacity(0.045)),
-                            stroke: active ? Color.accentColor.opacity(0.55) : (isHovered ? Color.primary.opacity(0.20) : Color.primary.opacity(0.08)),
-                            lineWidth: active ? 1.1 : 0.6,
-                            hPad: 7,
-                            vPad: 5
-                        ) {
-                            HStack(spacing: 5) {
-                                if ui.previewAllAnimations && ui.tab == .states {
-                                    AsyncRunnerIconBadge(
-                                        style: RunnerStyle.custom.rawValue,
-                                        path: item.storedPath,
-                                        animation: nil,
-                                        template: item.isMonochrome,
-                                        playing: true,
-                                        frameUpdates: previewSamples.runnerFrame,
-                                        fallbackImage: item.thumb,
-                                        badgeWidth: 20,
-                                        badgeHeight: 18,
-                                        showBackground: false,
-                                        batchPreview: true
-                                    )
-                                } else {
-                                    RunnerAssetThumb(image: item.thumb, template: item.isMonochrome)
-                                        .frame(width: 20, height: 18)
-                                }
-                                VStack(alignment: .leading, spacing: 0.5) {
-                                    Text(item.displayName)
-                                        .font(.system(size: 10.5, weight: active ? .semibold : .medium))
-                                        .foregroundStyle(active || isHovered ? .primary : .secondary)
-                                        .lineLimit(1)
-                                    if item.isPetPack {
-                                        Text(L("宠物包"))
-                                            .font(.system(size: 9))
-                                            .foregroundStyle(active ? Color.purple : .secondary)
-                                    }
-                                }
-                            }
-                        }
-                        .animation(PanelMotion.quick(reduced: reduced), value: active)
-                        .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { over in
-                        ui.hoveredAssetPath = over ? item.storedPath : (ui.hoveredAssetPath == item.storedPath ? nil : ui.hoveredAssetPath)
-                    }
+                    assetPickerTile(item, selectedPath: selectedPath, onSelect: onSelect)
                 }
-
-                Button(action: onImport) {
-                    CardBox(
-                        radius: 7,
-                        fill: Color.accentColor.opacity(0.08),
-                        stroke: Color.accentColor.opacity(0.32),
-                        lineWidth: 0.8,
-                        hPad: 8,
-                        vPad: 6
-                    ) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(L("导入…"))
-                                .font(.system(size: 10.5, weight: .medium))
-                        }
-                        .foregroundStyle(Color.accentColor)
-                    }
-                }
-                .buttonStyle(.plain)
+                assetImportTile(onImport: onImport)
             }
             .frame(minHeight: 34)
         })
+    }
+
+    @inline(never)
+    private func assetPickerTile(
+        _ item: MenuBarRunner.LibraryEntry,
+        selectedPath: String?,
+        onSelect: @escaping (MenuBarRunner.LibraryEntry) -> Void
+    ) -> AnyView {
+        let active = selectedPath == item.storedPath
+        let isHovered = ui.hoveredAssetPath == item.storedPath && !active
+        return AnyView(Button {
+            withAnimation(PanelMotion.snappy(reduced: reduced)) { onSelect(item) }
+        } label: {
+            CardBox(
+                erasedRadius: 7,
+                fill: active ? Color.accentColor.opacity(0.14) : (isHovered ? Color.primary.opacity(0.08) : Color.primary.opacity(0.045)),
+                stroke: active ? Color.accentColor.opacity(0.55) : (isHovered ? Color.primary.opacity(0.20) : Color.primary.opacity(0.08)),
+                lineWidth: active ? 1.1 : 0.6,
+                hPad: 7,
+                vPad: 5,
+                content: AnyView(HStack(spacing: 5) {
+                    if ui.previewAllAnimations && ui.tab == .states {
+                        AsyncRunnerIconBadge(
+                            style: RunnerStyle.custom.rawValue,
+                            path: item.storedPath,
+                            animation: nil,
+                            template: item.isMonochrome,
+                            playing: true,
+                            frameUpdates: previewSamples.runnerFrame,
+                            fallbackImage: item.thumb,
+                            badgeWidth: 20,
+                            badgeHeight: 18,
+                            showBackground: false,
+                            batchPreview: true
+                        )
+                    } else {
+                        RunnerAssetThumb(image: item.thumb, template: item.isMonochrome)
+                            .frame(width: 20, height: 18)
+                    }
+                    VStack(alignment: .leading, spacing: 0.5) {
+                        Text(item.displayName)
+                            .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active || isHovered ? .primary : .secondary)
+                            .lineLimit(1)
+                        if item.isPetPack {
+                            Text(L("宠物包"))
+                                .font(.system(size: 9))
+                                .foregroundStyle(active ? Color.purple : .secondary)
+                        }
+                    }
+                })
+            )
+            .animation(PanelMotion.quick(reduced: reduced), value: active)
+            .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { over in
+            ui.hoveredAssetPath = over ? item.storedPath : (ui.hoveredAssetPath == item.storedPath ? nil : ui.hoveredAssetPath)
+        })
+    }
+
+    @inline(never)
+    private func assetImportTile(onImport: @escaping () -> Void) -> AnyView {
+        AnyView(Button(action: onImport) {
+            CardBox(
+                erasedRadius: 7,
+                fill: Color.accentColor.opacity(0.08),
+                stroke: Color.accentColor.opacity(0.32),
+                lineWidth: 0.8,
+                hPad: 8,
+                vPad: 6,
+                content: AnyView(HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(L("导入…"))
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                .foregroundStyle(Color.accentColor))
+            )
+        }
+        .buttonStyle(.plain))
     }
 
     @inline(never)
@@ -473,7 +497,7 @@ extension RunnerSettingsSection {
     ) -> AnyView {
         AnyView(VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Text(L("指标")).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
+                SettingsFieldLabel(title: L("指标"), width: 44)
                 CategorizedMetricPicker(label: L("绑定指标"), selection: selection, includeCores: true)
                     .labelsHidden()
                 Spacer(minLength: 0)
@@ -504,18 +528,12 @@ extension RunnerSettingsSection {
         lowPlaceholder: String, highPlaceholder: String, unit: String
     ) -> AnyView {
         AnyView(HStack(spacing: 5) {
-            Text(title).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
+            SettingsFieldLabel(title: title, width: 44)
             Text(lowLabel).font(.system(size: 10.5)).foregroundStyle(.tertiary)
-            TextField(lowPlaceholder, text: lowText)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 48)
-                .monospacedDigit()
+            SettingsNumberField(placeholder: lowPlaceholder, text: lowText, width: 48)
             Text("–").foregroundStyle(.tertiary)
             Text(highLabel).font(.system(size: 10.5)).foregroundStyle(.tertiary)
-            TextField(highPlaceholder, text: highText)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 48)
-                .monospacedDigit()
+            SettingsNumberField(placeholder: highPlaceholder, text: highText, width: 48)
             if !unit.isEmpty {
                 Text(unit).font(.caption2).foregroundStyle(.secondary)
             }

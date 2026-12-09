@@ -33,29 +33,35 @@ extension SettingsView {
             }
         case 4:
             return sectionCard(title: L("配置文件"), icon: "doc.text", subtitle: ConfigFile.url.path) {
-                HStack(spacing: 5) {
-                    ActionButton(title: L("打开 JSON"), icon: "square.and.pencil") {
-                        withConfigFileURL { url in
-                            if !NSWorkspace.shared.open(url) {
-                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 5) {
+                        ActionButton(title: L("打开 JSON"), icon: "square.and.pencil") {
+                            withConfigFileURL { url in
+                                if !NSWorkspace.shared.open(url) {
+                                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                                }
                             }
+                        }
+
+                        ActionButton(title: L("在访达中显示"), icon: "folder") {
+                            withConfigFileURL { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+                        }
+
+                        Spacer(minLength: 4)
+
+                        ActionButton(title: L("导出…"), icon: "square.and.arrow.up", action: exportConfigFile)
+                        ActionButton(title: L("导入…"), icon: "square.and.arrow.down") {
+                            if draft.dirty { confirmImport = true } else { importConfigFile() }
+                        }
+                        .alert(L("放弃未保存的更改并导入配置？"), isPresented: $confirmImport) {
+                            Button(L("取消"), role: .cancel) {}
+                            Button(L("导入…"), role: .destructive, action: importConfigFile)
                         }
                     }
 
-                    ActionButton(title: L("在访达中显示"), icon: "folder") {
-                        withConfigFileURL { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
-                    }
+                    Divider().opacity(0.45)
 
-                    Spacer(minLength: 4)
-
-                    ActionButton(title: L("导出…"), icon: "square.and.arrow.up", action: exportConfigFile)
-                    ActionButton(title: L("导入…"), icon: "square.and.arrow.down") {
-                        if draft.dirty { confirmImport = true } else { importConfigFile() }
-                    }
-                    .alert(L("放弃未保存的更改并导入配置？"), isPresented: $confirmImport) {
-                        Button(L("取消"), role: .cancel) {}
-                        Button(L("导入…"), role: .destructive, action: importConfigFile)
-                    }
+                    ResetDefaultsRow(draft: draft, onReset: resetDraftToDefaults)
                 }
             }
         default:
@@ -122,6 +128,13 @@ extension SettingsView {
         }
     }
 
+    private func resetDraftToDefaults() {
+        let theme = withAnimation(PanelMotion.standard(reduced: reduced)) {
+            draft.resetToDefaults()
+        }
+        onPreviewTheme(theme)
+    }
+
     @inline(never)
     private func themeOption(_ tag: String, title: String, icon: String) -> AnyView {
         let current = draft.value(forKey: "theme") as? String ?? "system"
@@ -153,5 +166,69 @@ extension SettingsView {
         }
         .buttonStyle(TactilePressStyle(scale: 0.975)))
     }
+}
 
+private struct ResetDefaultsRow: View {
+    let draft: SettingsDraft
+    let onReset: () -> Void
+
+    @State private var confirming = false
+    @State private var feedback: String?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(Group {
+            if confirming {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                    Text(L("确认将全部设置恢复为默认？"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    ActionButton(title: L("取消")) {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) { confirming = false }
+                    }
+                    ActionButton(title: L("确认重置"), destructive: true) {
+                        withAnimation(PanelMotion.standard(reduced: reduced)) {
+                            confirming = false
+                            onReset()
+                            feedback = draft.dirty ? L("已重置为默认配置，点击「保存」生效") : L("当前已是默认配置")
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .cardSurface(radius: 8, fill: Color.orange.opacity(0.08), stroke: Color.orange.opacity(0.28))
+                .transition(PanelMotion.card(reduced: reduced))
+            } else {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text(L("恢复默认配置"))
+                            .font(.system(size: 12, weight: .medium))
+                        Text(feedback ?? L("将全部设置恢复为出厂默认值，点击「保存」后生效"))
+                            .font(.caption)
+                            .foregroundStyle(feedback != nil ? Color.accentColor : Color.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 6)
+                    ActionButton(title: L("恢复默认配置"), icon: "arrow.counterclockwise", destructive: true) {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            feedback = nil
+                            confirming = true
+                        }
+                    }
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(PanelMotion.snappy(reduced: reduced), value: confirming)
+        .onChange(of: draft.dirty) { _, isDirty in
+            if !isDirty && feedback == L("已重置为默认配置，点击「保存」生效") {
+                feedback = nil
+            }
+        })
+    }
 }

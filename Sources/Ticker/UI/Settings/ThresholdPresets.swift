@@ -8,13 +8,13 @@ struct ThresholdUnit {
     let label: String
 
     static func forMetric(_ key: String) -> ThresholdUnit {
-        if tickerInDelimitedSet(key, "mem.used mem.app mem.physicalUsed mem.wired mem.compressed mem.total swap.used swap.total disk.free disk.physicalFree disk.purgeable disk.total net.sessionUp net.sessionDown") {
+        if tickerInDelimitedSet(key, "mem.used mem.app mem.physicalUsed mem.wired mem.compressed mem.total swap.used swap.total disk.free disk.physicalFree disk.purgeable disk.total net.sessionUp net.sessionDown gpu.mem.inUse gpu.mem.alloc") {
             return ThresholdUnit(scale: 1e9, label: "GB")
         }
         if tickerInDelimitedSet(key, "net.up net.down disk.io disk.read disk.write") {
             return ThresholdUnit(scale: 1e6, label: "MB/s")
         }
-        if tickerInDelimitedSet(key, "cpu.power gpu.power ane.power") {
+        if tickerInDelimitedSet(key, "cpu.power gpu.power ane.power dram.power") {
             return ThresholdUnit(scale: 1000, label: "W")
         }
         let unit = MetricFormat.parts(key, 0).1
