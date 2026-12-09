@@ -2,13 +2,60 @@ import CoreGraphics
 import Darwin
 import Foundation
 
-struct AxisScale {
+struct AxisScale: Equatable {
     let min: Double
     let max: Double
     let ticks: [(value: Double, label: String)]
 
+    static func == (lhs: AxisScale, rhs: AxisScale) -> Bool {
+        guard lhs.min == rhs.min,
+              lhs.max == rhs.max,
+              lhs.ticks.count == rhs.ticks.count else { return false }
+        for i in lhs.ticks.indices {
+            if lhs.ticks[i].value != rhs.ticks[i].value
+                || lhs.ticks[i].label != rhs.ticks[i].label {
+                return false
+            }
+        }
+        return true
+    }
+
     static func isDiscreteMetric(_ key: String) -> Bool {
-        key == "mem.pressure" || key == "battery.state"
+        key == "mem.pressure" || key == "battery.state" || key == "thermal.state"
+    }
+
+    enum UnitDimension: Equatable {
+        case percent
+        case temperature
+        case powerMW
+        case powerW
+        case frequency
+        case fan
+        case netRate
+        case diskRate
+        case load
+        case other(String)
+    }
+
+    static func unitDimension(for key: String) -> UnitDimension {
+        if key == "cpu.usage" || key.hasPrefix("cpu.usage.") || key == "cpu.user" || key == "cpu.system"
+            || key == "gpu.usage" || key == "gpu.renderer" || key == "gpu.tiler"
+            || key == "mem.pct" || key == "battery.pct" || key.hasPrefix("cpu.core.") {
+            return .percent
+        }
+        if key.hasPrefix("temp.") || key == "battery.temp" { return .temperature }
+        if key == "cpu.power" || key == "gpu.power" || key == "ane.power" || key == "dram.power" { return .powerMW }
+        if key == "power.total" || key == "battery.inputPower" || key == "battery.systemLoad" || key == "battery.adapter" { return .powerW }
+        if key.hasPrefix("cpu.freq") || key == "gpu.freq" { return .frequency }
+        if key.hasPrefix("fan.") { return .fan }
+        if key == "net.up" || key == "net.down" { return .netRate }
+        if key == "disk.io" || key == "disk.read" || key == "disk.write" { return .diskRate }
+        if key == "cpu.load1" || key == "cpu.load5" || key == "cpu.load15" { return .load }
+        return .other(key)
+    }
+
+    static func sharesAxis(primary: String, overlay: String) -> Bool {
+        unitDimension(for: primary) == unitDimension(for: overlay)
     }
 
     static func make(key: String, low: Double, high: Double) -> AxisScale {
@@ -17,6 +64,15 @@ struct AxisScale {
         }
         if key == "battery.state" {
             return AxisScale(min: 0, max: 2, ticks: L10n.batteryStateAxisTicks())
+        }
+        if key == "thermal.state" {
+            let ticks: [(Double, String)]
+            switch L10n.resolved {
+            case .en: ticks = [(0, "Norm"), (1, "Fair"), (2, "Serious"), (3, "Crit")]
+            case .zhHant: ticks = [(0, "正常"), (1, "輕度"), (2, "嚴重"), (3, "臨界")]
+            case .zhHans: ticks = [(0, "正常"), (1, "轻度"), (2, "严重"), (3, "临界")]
+            }
+            return AxisScale(min: 0, max: 3, ticks: ticks)
         }
 
         // Load average (dimensionless)
@@ -41,7 +97,9 @@ struct AxisScale {
         }
 
         // Percentage metrics (0% .. 100%)
-        if key == "cpu.usage" || key.hasPrefix("cpu.usage.") || key == "cpu.user" || key == "cpu.system" || key == "gpu.usage" || key == "mem.pct" || key == "battery.pct" || key == "battery.health" || key.hasPrefix("cpu.core.") {
+        if key == "cpu.usage" || key.hasPrefix("cpu.usage.") || key == "cpu.user" || key == "cpu.system"
+            || key == "gpu.usage" || key == "gpu.renderer" || key == "gpu.tiler"
+            || key == "mem.pct" || key == "battery.pct" || key == "battery.health" || key.hasPrefix("cpu.core.") {
             if key == "battery.health" {
                 return banded(low: low, high: high, unitScale: 1, unit: "%", minSpan: 4, hardMin: 0, hardMax: 105)
             }
@@ -81,7 +139,7 @@ struct AxisScale {
         if key == "power.total" {
             return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "W", minTop: 0.2, hardMax: nil)
         }
-        if key == "cpu.power" || key == "gpu.power" || key == "ane.power" {
+        if key == "cpu.power" || key == "gpu.power" || key == "ane.power" || key == "dram.power" {
             return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "mW", minTop: 100, hardMax: nil)
         }
 
@@ -115,10 +173,10 @@ struct AxisScale {
             return banded(low: low, high: high, unitScale: 1, unit: "MHz", minSpan: 200, hardMin: 0, hardMax: nil)
         }
 
-        // Byte capacities (memory, swap, disk.free, disk.physicalFree, disk.purgeable, disk.total)
+        // Byte capacities (memory, swap, gpu.mem.inUse, gpu.mem.alloc, disk.free, disk.physicalFree, disk.purgeable, disk.total)
         let peak = Swift.max(abs(low), abs(high))
         let (scale, unit) = byteUnit(for: Swift.max(peak, 1000), suffix: "")
-        if (key == "swap.used" || key == "disk.purgeable") && low <= high * 0.2 {
+        if (key == "swap.used" || key == "disk.purgeable" || key == "gpu.mem.inUse" || key == "gpu.mem.alloc") && low <= high * 0.2 {
             return zeroAnchored(low: 0, high: high, unitScale: scale, unit: unit, minTop: 1, hardMax: nil)
         }
         let minSpan = Swift.max(0.4, (peak / scale) * 0.002)

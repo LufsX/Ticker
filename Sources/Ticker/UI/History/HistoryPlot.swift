@@ -7,9 +7,49 @@ struct HistoryPlot: View {
     let matchedFromOverview: Bool
     let metricNamespace: Namespace.ID
     var showTitle: Bool = true
+    var isPaused: Bool = false
+    var overlayMetric: String? = nil
+    var overlaySnapshot: HistorySnapshot? = nil
+    var switchKind: HistoryChartTransition = .overlay
 
-    @State private var fitToData = false
+    private struct FitScope: Equatable {
+        let metric: String
+        let window: Int
+    }
+
+    @State private var fitScope: FitScope?
+    @State private var fitGeneration = 0
+    @Environment(\.accessibilityReduceMotion) private var reduced
     private var tint: Color { TickerMeta.metricColor(for: key) }
+
+    private enum ColorBucket {
+        case warm, blue, purple, teal, indigo, green, neutral
+    }
+
+    private static func colorBucket(for key: String) -> ColorBucket {
+        if key == "cpu.system" || key.hasPrefix("temp.") || key == "power.total" { return .warm }
+        if key.hasPrefix("cpu.") || key == "net.up" { return .blue }
+        if key.hasPrefix("gpu.") || key.hasPrefix("ane.") { return .purple }
+        if key.hasPrefix("mem.") || key == "net.down" { return .teal }
+        if key.hasPrefix("swap.") { return .indigo }
+        if key.hasPrefix("battery.") || key.hasPrefix("fan.") { return .green }
+        if key.hasPrefix("disk.") { return .neutral }
+        return .blue
+    }
+
+    static func overlayColor(primaryKey: String, overlayKey: String) -> Color {
+        let primaryBucket = colorBucket(for: primaryKey)
+        let overlayBucket = colorBucket(for: overlayKey)
+        if primaryBucket != overlayBucket {
+            return TickerMeta.metricColor(for: overlayKey)
+        }
+        switch primaryBucket {
+        case .warm: return .cyan
+        case .purple: return .teal
+        case .green: return .orange
+        default: return .orange
+        }
+    }
 
     struct ChartGeometry {
         let padTop: CGFloat = 10
@@ -17,9 +57,11 @@ struct HistoryPlot: View {
         let padRight: CGFloat = 8
         let axisGap: CGFloat = 8
         let axisWidth: CGFloat
+        var rightAxisWidth: CGFloat = 0
 
         var plotLeft: CGFloat { axisWidth + axisGap }
-        func plotWidth(for totalWidth: CGFloat) -> CGFloat { max(1, totalWidth - plotLeft - padRight) }
+        var rightReserve: CGFloat { rightAxisWidth > 0 ? rightAxisWidth + axisGap : padRight }
+        func plotWidth(for totalWidth: CGFloat) -> CGFloat { max(1, totalWidth - plotLeft - rightReserve) }
         func plotHeight(for totalHeight: CGFloat) -> CGFloat { max(1, totalHeight - padTop - padBottom) }
 
         func x(_ timestamp: Double, width: CGFloat, end: Double, span: Double) -> CGFloat {
@@ -39,61 +81,122 @@ struct HistoryPlot: View {
         }
     }
 
-    var body: some View {
-        let samples = snapshot.points
-        if let first = samples.first, let last = samples.last {
-            let stats = computeStats(samples)
-            let axis = AxisScale.make(key: key, low: stats.low, high: stats.high)
-            let maxLabelWidth = axis.ticks.reduce(CGFloat(28)) { acc, tick in
-                max(acc, HistoryTextMetrics.axisLabelWidth(tick.label))
-            }
-            let geom = ChartGeometry(axisWidth: min(max(maxLabelWidth, 30), 76))
-
-            let spanSeconds = max(0, Int((last.timestamp - first.timestamp).rounded()))
-            let isSparse = seconds > 60 && samples.count >= 2 && Double(spanSeconds) < Double(seconds) * 0.6
-            let activeFit = isSparse && fitToData
-            let effectiveSpan = activeFit
-                ? max(10, (snapshot.timestamp - first.timestamp) * 1.05)
-                : Double(max(1, seconds))
-
-            InteractivePlot(
-                snapshot: snapshot,
-                hasAnySpread: stats.hasSpread,
-                last: last,
-                geom: geom,
-                axis: axis,
-                averageValue: stats.average,
-                average: MetricFormat.display(key, stats.average),
-                minimum: MetricFormat.display(key, stats.low),
-                maximum: MetricFormat.display(key, stats.high),
-                spanSeconds: spanSeconds,
-                effectiveSpan: effectiveSpan,
-                isSparse: isSparse,
-                showRecordingStart: !activeFit,
-                fitToData: $fitToData,
-                matchedFromOverview: matchedFromOverview,
-                metricNamespace: metricNamespace,
-                showTitle: showTitle
-            )
-            .onChange(of: seconds) { _, _ in fitToData = false }
-            .onChange(of: key) { _, _ in fitToData = false }
-        } else {
-            EmptyStateView(
-                icon: "clock.arrow.circlepath",
-                title: L("当前窗口暂无采样数据"),
-                detail: L("可切换更短窗口或等待新数据写入")
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+    @MainActor
+    private static func measuredAxisWidth(_ axis: AxisScale) -> CGFloat {
+        let maxW = axis.ticks.reduce(CGFloat(28)) { max($0, HistoryTextMetrics.axisLabelWidth($1.label)) }
+        return min(max(maxW, 30), 76)
     }
 
-    private func computeStats(_ samples: [MetricPoint]) -> (low: Double, high: Double, average: Double, hasSpread: Bool) {
+    @inline(never)
+    var body: AnyView {
+        let samples = snapshot.points
+        let isEmpty = samples.isEmpty
+        return AnyView(ZStack {
+            if let first = samples.first, let last = samples.last {
+                makeInteractivePlot(samples: samples, first: first, last: last)
+                    .transition(.opacity)
+            } else {
+                EmptyStateView(
+                    icon: "clock.arrow.circlepath",
+                    title: L("当前窗口暂无采样数据"),
+                    detail: L("可切换更短窗口或等待新数据写入")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(PanelMotion.standard(reduced: reduced), value: isEmpty))
+    }
+
+    @inline(never)
+    private func makeInteractivePlot(samples: [MetricPoint], first: MetricPoint, last: MetricPoint) -> InteractivePlot {
+        let stats = computeStats(samples, bucketSeconds: snapshot.bucketSeconds)
+        let validOverlay = overlaySnapshot.flatMap { ov in
+            (ov.metric != key && ov.window == seconds && !ov.points.isEmpty) ? ov : nil
+        }
+        let activeOverlayKey = validOverlay?.metric ?? (overlayMetric != key ? overlayMetric : nil)
+        let resolvedOverlayColor = activeOverlayKey.map { Self.overlayColor(primaryKey: key, overlayKey: $0) } ?? .orange
+
+        let axis: AxisScale
+        let overlayAxis: AxisScale?
+        let rightAxis: AxisScale?
+        if let ov = validOverlay {
+            let ovStats = computeStats(ov.points, bucketSeconds: ov.bucketSeconds)
+            if AxisScale.sharesAxis(primary: key, overlay: ov.metric) {
+                axis = AxisScale.make(key: key, low: min(stats.low, ovStats.low), high: max(stats.high, ovStats.high))
+                overlayAxis = axis
+                rightAxis = nil
+            } else {
+                axis = AxisScale.make(key: key, low: stats.low, high: stats.high)
+                let secondary = AxisScale.make(key: ov.metric, low: ovStats.low, high: ovStats.high)
+                overlayAxis = secondary
+                rightAxis = secondary
+            }
+        } else {
+            axis = AxisScale.make(key: key, low: stats.low, high: stats.high)
+            overlayAxis = nil
+            rightAxis = nil
+        }
+
+        let geom = ChartGeometry(
+            axisWidth: Self.measuredAxisWidth(axis),
+            rightAxisWidth: rightAxis.map(Self.measuredAxisWidth) ?? 0
+        )
+
+        let spanSeconds = max(0, Int((last.timestamp - first.timestamp).rounded()))
+        let isSparse = seconds > 60 && samples.count >= 2 && Double(spanSeconds) < Double(seconds) * 0.6
+        let currentScope = FitScope(metric: key, window: seconds)
+        let scopedFit = fitScope == currentScope
+        let activeFit = isSparse && scopedFit
+        let effectiveSpan = activeFit
+            ? max(10, (snapshot.timestamp - first.timestamp) * 1.05)
+            : Double(max(1, seconds))
+        let fitBinding = Binding<Bool>(
+            get: { fitScope == currentScope },
+            set: { next in
+                fitScope = next ? currentScope : nil
+                fitGeneration &+= 1
+            }
+        )
+
+        return InteractivePlot(
+            snapshot: snapshot,
+            hasAnySpread: stats.hasSpread,
+            last: last,
+            geom: geom,
+            axis: axis,
+            averageValue: stats.average,
+            average: MetricFormat.display(key, stats.average),
+            minimum: MetricFormat.display(key, stats.low),
+            maximum: MetricFormat.display(key, stats.high),
+            spanSeconds: spanSeconds,
+            effectiveSpan: effectiveSpan,
+            isSparse: isSparse,
+            showRecordingStart: !activeFit,
+            fitGeneration: fitGeneration,
+            fitToData: fitBinding,
+            matchedFromOverview: matchedFromOverview,
+            metricNamespace: metricNamespace,
+            showTitle: showTitle,
+            isPaused: isPaused,
+            overlayMetric: activeOverlayKey,
+            overlaySnapshot: validOverlay,
+            overlayAxis: overlayAxis,
+            rightAxis: rightAxis,
+            overlayColor: resolvedOverlayColor,
+            switchKind: switchKind
+        )
+    }
+
+    @inline(never)
+    private func computeStats(_ samples: [MetricPoint], bucketSeconds: Double) -> (low: Double, high: Double, average: Double, hasSpread: Bool) {
         var hasSpread = false
         var lo = samples[0].min
         var hi = samples[0].max
         var weightedSum = 0.0
         var totalWeight = 0.0
-        let maxGapWeight = max(snapshot.bucketSeconds, 10)
+        let maxGapWeight = max(bucketSeconds, 10)
         for i in samples.indices {
             let p = samples[i]
             if p.hasSpread { hasSpread = true }
@@ -104,7 +207,7 @@ struct HistoryPlot: View {
                 let dt = p.timestamp - samples[i - 1].timestamp
                 weight = dt > 0 ? min(dt, maxGapWeight * 2) : 1
             } else {
-                weight = min(snapshot.bucketSeconds, maxGapWeight)
+                weight = min(bucketSeconds, maxGapWeight)
             }
             weightedSum += p.value * weight
             totalWeight += weight
@@ -117,27 +220,24 @@ struct HistoryPlot: View {
     /// horizontal gridline and Y-label rasterization whenever the Y-axis scale is unchanged.
     struct YAxisGridCanvas: View, Equatable {
         let axis: AxisScale
+        var rightAxis: AxisScale? = nil
+        var rightTint: Color = .secondary
         let geom: ChartGeometry
         let size: CGSize
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            guard lhs.size == rhs.size,
-                  lhs.geom.axisWidth == rhs.geom.axisWidth,
-                  lhs.axis.min == rhs.axis.min,
-                  lhs.axis.max == rhs.axis.max,
-                  lhs.axis.ticks.count == rhs.axis.ticks.count else { return false }
-            for i in lhs.axis.ticks.indices {
-                if lhs.axis.ticks[i].value != rhs.axis.ticks[i].value
-                    || lhs.axis.ticks[i].label != rhs.axis.ticks[i].label {
-                    return false
-                }
-            }
-            return true
+            lhs.size == rhs.size
+                && lhs.geom.axisWidth == rhs.geom.axisWidth
+                && lhs.geom.rightAxisWidth == rhs.geom.rightAxisWidth
+                && lhs.axis == rhs.axis
+                && lhs.rightAxis == rhs.rightAxis
+                && (lhs.rightAxis == nil || lhs.rightTint == rhs.rightTint)
         }
 
         var body: some View {
             let plotLeft = geom.plotLeft
             let plotRight = plotLeft + geom.plotWidth(for: size.width)
+            let plotBottom = geom.padTop + geom.plotHeight(for: size.height)
             Canvas { context, _ in
                 for (index, tick) in axis.ticks.enumerated() {
                     let y = geom.y(tick.value, height: size.height, axis: axis)
@@ -158,6 +258,30 @@ struct HistoryPlot: View {
                         .foregroundStyle(.secondary.opacity(0.85))
                     context.draw(text, at: CGPoint(x: geom.axisWidth, y: y), anchor: .trailing)
                 }
+
+                if let rightAxis {
+                    var spine = Path()
+                    spine.move(to: CGPoint(x: plotRight, y: geom.padTop))
+                    spine.addLine(to: CGPoint(x: plotRight, y: plotBottom))
+                    context.stroke(spine, with: .color(rightTint.opacity(0.24)), lineWidth: 0.75)
+
+                    var lastDrawnY: CGFloat = .infinity
+                    for tick in rightAxis.ticks {
+                        let y = geom.y(tick.value, height: size.height, axis: rightAxis)
+                        guard abs(y - lastDrawnY) >= 13 else { continue }
+                        lastDrawnY = y
+
+                        var mark = Path()
+                        mark.move(to: CGPoint(x: plotRight, y: y))
+                        mark.addLine(to: CGPoint(x: plotRight + 3, y: y))
+                        context.stroke(mark, with: .color(rightTint.opacity(0.45)), lineWidth: 0.75)
+
+                        let text = Text(tick.label)
+                            .font(.system(size: 9.5).monospacedDigit())
+                            .foregroundStyle(rightTint.opacity(0.88))
+                        context.draw(text, at: CGPoint(x: plotRight + geom.axisGap, y: y), anchor: .leading)
+                    }
+                }
             }
         }
     }
@@ -172,26 +296,99 @@ struct HistoryPlot: View {
         let effectiveSpan: Double
         let averageValue: Double
         let showRecordingStart: Bool
+        var overlaySnapshot: HistorySnapshot? = nil
+        var overlayAxis: AxisScale? = nil
+        var overlayColor: Color = .orange
 
         private var key: String { snapshot.metric }
         private var tint: Color { TickerMeta.metricColor(for: key) }
 
-        static func == (lhs: Self, rhs: Self) -> Bool {
-            let tsStep = lhs.snapshot.bucketSeconds >= 300 ? max(1.0, lhs.snapshot.bucketSeconds / 20.0) : 0.0
-            let sameTime = tsStep > 0
-                ? Int(lhs.snapshot.timestamp / tsStep) == Int(rhs.snapshot.timestamp / tsStep)
-                : lhs.snapshot.timestamp == rhs.snapshot.timestamp
+        private static func sameSnapshot(_ lhs: HistorySnapshot, _ rhs: HistorySnapshot, checkSecondary: Bool) -> Bool {
+            let step = lhs.bucketSeconds >= 300 ? max(1.0, lhs.bucketSeconds / 20.0) : 0.0
+            let sameTime = step > 0
+                ? Int(lhs.timestamp / step) == Int(rhs.timestamp / step)
+                : lhs.timestamp == rhs.timestamp
             return sameTime
-                && lhs.snapshot.metric == rhs.snapshot.metric
-                && lhs.snapshot.window == rhs.snapshot.window
-                && lhs.snapshot.points.count == rhs.snapshot.points.count
-                && lhs.snapshot.secondaryPoints.count == rhs.snapshot.secondaryPoints.count
-                && lhs.snapshot.points.last == rhs.snapshot.points.last
+                && lhs.metric == rhs.metric
+                && lhs.window == rhs.window
+                && lhs.points.count == rhs.points.count
+                && (!checkSecondary || lhs.secondaryPoints.count == rhs.secondaryPoints.count)
+                && lhs.points.last == rhs.points.last
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            guard sameSnapshot(lhs.snapshot, rhs.snapshot, checkSecondary: true)
+                && lhs.axis == rhs.axis
                 && lhs.effectiveSpan == rhs.effectiveSpan
                 && lhs.averageValue == rhs.averageValue
                 && lhs.showRecordingStart == rhs.showRecordingStart
                 && lhs.size == rhs.size
                 && lhs.geom.axisWidth == rhs.geom.axisWidth
+                && lhs.geom.rightAxisWidth == rhs.geom.rightAxisWidth else { return false }
+
+            switch (lhs.overlaySnapshot, rhs.overlaySnapshot) {
+            case (nil, nil): return true
+            case let (lOv?, rOv?):
+                return sameSnapshot(lOv, rOv, checkSecondary: false)
+                    && lhs.overlayAxis == rhs.overlayAxis
+                    && lhs.overlayColor == rhs.overlayColor
+            default: return false
+            }
+        }
+
+        private static func drawTailDot(_ ctx: GraphicsContext, at pt: CGPoint, outer: CGFloat, inner: CGFloat, color: Color, alpha: Double = 0.20) {
+            ctx.fill(Path(ellipseIn: CGRect(x: pt.x - outer, y: pt.y - outer, width: outer * 2, height: outer * 2)), with: .color(color.opacity(alpha)))
+            ctx.fill(Path(ellipseIn: CGRect(x: pt.x - inner, y: pt.y - inner, width: inner * 2, height: inner * 2)), with: .color(color))
+        }
+
+        private static func appendStepped(_ pts: [CGPoint], to stroke: inout Path, area: inout Path?, baseline: CGFloat) {
+            guard let first = pts.first, let last = pts.last else { return }
+            stroke.move(to: first)
+            area?.move(to: CGPoint(x: first.x, y: baseline))
+            area?.addLine(to: first)
+            for i in 1..<pts.count {
+                let corner = CGPoint(x: pts[i].x, y: pts[i - 1].y)
+                stroke.addLine(to: corner)
+                stroke.addLine(to: pts[i])
+                area?.addLine(to: corner)
+                area?.addLine(to: pts[i])
+            }
+            area?.addLine(to: CGPoint(x: last.x, y: baseline))
+            area?.closeSubpath()
+        }
+
+        @inline(never)
+        private static func traceSegmented(
+            _ points: [MetricPoint],
+            discrete: Bool,
+            baseline: CGFloat?,
+            project: (MetricPoint) -> CGPoint
+        ) -> (stroke: Path, area: Path, dots: Path) {
+            var stroke = Path(), area = Path(), dots = Path()
+            var run: [CGPoint] = []
+            var seg: Int?
+            func flush() {
+                guard let first = run.first else { return }
+                if run.count == 1 {
+                    dots.addEllipse(in: CGRect(x: first.x - 2, y: first.y - 2, width: 4, height: 4))
+                } else if discrete {
+                    var optArea: Path? = baseline != nil ? area : nil
+                    appendStepped(run, to: &stroke, area: &optArea, baseline: baseline ?? 0)
+                    if let updated = optArea { area = updated }
+                } else if let baseline {
+                    ChartCurve.append(run, baseline: baseline, stroke: &stroke, area: &area)
+                } else {
+                    ChartCurve.appendStroke(run, to: &stroke)
+                }
+                run.removeAll(keepingCapacity: true)
+            }
+            for rp in points {
+                if seg != nil && seg != rp.segment { flush() }
+                run.append(project(rp))
+                seg = rp.segment
+            }
+            flush()
+            return (stroke, area, dots)
         }
 
         var body: some View {
@@ -203,7 +400,13 @@ struct HistoryPlot: View {
             let plotBottom = geom.padTop + plotHeight
             let areaBaselineY = axis.min < 0 ? geom.y(0, height: size.height, axis: axis) : plotBottom
             let renderSamples = Self.prepareRenderSeries(samples: samples, bucketSeconds: snapshot.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
-            let renderSecondary = snapshot.secondaryPoints.isEmpty ? [] : Self.prepareRenderSeries(samples: snapshot.secondaryPoints, bucketSeconds: snapshot.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
+            let activeOverlay = (overlaySnapshot?.points.isEmpty == false) ? overlaySnapshot : nil
+            let renderSecondary = (activeOverlay == nil && !snapshot.secondaryPoints.isEmpty)
+                ? Self.prepareRenderSeries(samples: snapshot.secondaryPoints, bucketSeconds: snapshot.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
+                : []
+            let renderOverlay: [MetricPoint] = activeOverlay.map { ov in
+                Self.prepareRenderSeries(samples: ov.points, bucketSeconds: ov.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
+            } ?? []
             let xTicks = TimeAxisFormat.ticks(end: snapshot.timestamp, wallEnd: snapshot.wallTimestamp,
                                               span: effectiveSpan, plotWidth: plotWidth)
             let isDiscrete = AxisScale.isDiscreteMetric(key)
@@ -272,7 +475,7 @@ struct HistoryPlot: View {
             var currentSegment: Int?
 
             func flushSegment() {
-                guard let first = segMean.first, let last = segMean.last else { return }
+                guard let first = segMean.first else { return }
                 if segMean.count == 1 {
                     if segHasSpread, let hiPt = segHigh.first, let loPt = segLow.first {
                         isolatedBars.move(to: hiPt)
@@ -293,20 +496,9 @@ struct HistoryPlot: View {
                     }
 
                     if isDiscrete {
-                        strokePath.move(to: first)
-                        areaPath.move(to: CGPoint(x: first.x, y: areaBaselineY))
-                        areaPath.addLine(to: first)
-                        for i in 1..<segMean.count {
-                            let prev = segMean[i - 1]
-                            let curr = segMean[i]
-                            let corner = CGPoint(x: curr.x, y: prev.y)
-                            strokePath.addLine(to: corner)
-                            strokePath.addLine(to: curr)
-                            areaPath.addLine(to: corner)
-                            areaPath.addLine(to: curr)
-                        }
-                        areaPath.addLine(to: CGPoint(x: last.x, y: areaBaselineY))
-                        areaPath.closeSubpath()
+                        var optArea: Path? = areaPath
+                        Self.appendStepped(segMean, to: &strokePath, area: &optArea, baseline: areaBaselineY)
+                        if let updated = optArea { areaPath = updated }
                     } else {
                         ChartCurve.append(segMean, baseline: areaBaselineY, stroke: &strokePath, area: &areaPath)
                     }
@@ -334,11 +526,12 @@ struct HistoryPlot: View {
             flushSegment()
 
             let hasSecondary = !renderSecondary.isEmpty
-            let gradient = Gradient(colors: [tint.opacity(hasSecondary ? 0.16 : 0.20), tint.opacity(0.01)])
+            let hasOverlay = !renderOverlay.isEmpty
+            let gradient = Gradient(colors: [tint.opacity((hasSecondary || hasOverlay) ? 0.14 : 0.20), tint.opacity(0.01)])
             context.fill(areaPath, with: .linearGradient(gradient, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
             if !envelopeFill.isEmpty {
-                context.fill(envelopeFill, with: .color(tint.opacity(hasSecondary ? 0.09 : 0.15)))
-                context.stroke(envelopeEdges, with: .color(tint.opacity(hasSecondary ? 0.17 : 0.24)), lineWidth: 0.5)
+                context.fill(envelopeFill, with: .color(tint.opacity((hasSecondary || hasOverlay) ? 0.08 : 0.15)))
+                context.stroke(envelopeEdges, with: .color(tint.opacity((hasSecondary || hasOverlay) ? 0.16 : 0.24)), lineWidth: 0.5)
             }
             if !isolatedBars.isEmpty {
                 context.stroke(isolatedBars, with: .color(tint.opacity(0.45)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
@@ -364,54 +557,40 @@ struct HistoryPlot: View {
 
             // 5b. Combined secondary series (e.g. cpu.system overlaid on cpu.usage)
             if hasSecondary {
-                var secStroke = Path()
-                var secArea = Path()
-                var secDots = Path()
-                var secRun: [CGPoint] = []
-                var secSeg: Int?
-                func flushSecondary() {
-                    guard let first = secRun.first else { return }
-                    if secRun.count == 1 {
-                        secDots.addEllipse(in: CGRect(x: first.x - 2, y: first.y - 2, width: 4, height: 4))
-                    } else {
-                        ChartCurve.append(secRun, baseline: areaBaselineY, stroke: &secStroke, area: &secArea)
-                    }
-                    secRun.removeAll(keepingCapacity: true)
+                let sec = Self.traceSegmented(renderSecondary, discrete: false, baseline: areaBaselineY) {
+                    geom.position($0, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan)
                 }
-                for rp in renderSecondary {
-                    let pt = CGPoint(
-                        x: geom.x(rp.timestamp, width: size.width, end: snapshot.timestamp, span: effectiveSpan),
-                        y: geom.y(rp.value, height: size.height, axis: axis)
-                    )
-                    if secSeg != nil && secSeg != rp.segment { flushSecondary() }
-                    secRun.append(pt)
-                    secSeg = rp.segment
-                }
-                flushSecondary()
-
                 let secColor = Color.red
                 let secGrad = Gradient(colors: [secColor.opacity(0.20), secColor.opacity(0.02)])
-                context.fill(secArea, with: .linearGradient(secGrad, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
-                context.stroke(secStroke, with: .color(secColor), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
-                if !secDots.isEmpty { context.fill(secDots, with: .color(secColor)) }
+                context.fill(sec.area, with: .linearGradient(secGrad, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
+                context.stroke(sec.stroke, with: .color(secColor), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                if !sec.dots.isEmpty { context.fill(sec.dots, with: .color(secColor)) }
                 if let tail = renderSecondary.last {
-                    let endPt = CGPoint(
-                        x: geom.x(tail.timestamp, width: size.width, end: snapshot.timestamp, span: effectiveSpan),
-                        y: geom.y(tail.value, height: size.height, axis: axis)
-                    )
-                    context.fill(Path(ellipseIn: CGRect(x: endPt.x - 3.5, y: endPt.y - 3.5, width: 7, height: 7)), with: .color(secColor.opacity(0.20)))
-                    context.fill(Path(ellipseIn: CGRect(x: endPt.x - 2, y: endPt.y - 2, width: 4, height: 4)), with: .color(secColor))
+                    Self.drawTailDot(context, at: geom.position(tail, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan), outer: 3.5, inner: 2, color: secColor)
+                }
+            }
+
+            // 5c. Comparison overlay curve (independent or shared axis)
+            if hasOverlay, let ovSnap = activeOverlay {
+                let ovAxis = overlayAxis ?? axis
+                let windowStart = snapshot.timestamp - effectiveSpan
+                let visibleOv = renderOverlay.filter { $0.timestamp >= windowStart - ovSnap.bucketSeconds }
+                let ov = Self.traceSegmented(visibleOv, discrete: AxisScale.isDiscreteMetric(ovSnap.metric), baseline: nil) { rp in
+                    let rawFraction = effectiveSpan > 0 ? 1 - (snapshot.timestamp - rp.timestamp) / effectiveSpan : 1
+                    return CGPoint(x: plotLeft + CGFloat(rawFraction) * plotWidth, y: geom.y(rp.value, height: size.height, axis: ovAxis))
+                }
+                var clipped = context
+                clipped.clip(to: Path(CGRect(x: plotLeft - 2, y: geom.padTop - 4, width: plotWidth + 4, height: plotHeight + 8)))
+                clipped.stroke(ov.stroke, with: .color(overlayColor), style: StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round, dash: [5, 3]))
+                if !ov.dots.isEmpty { clipped.fill(ov.dots, with: .color(overlayColor)) }
+                if let tail = renderOverlay.last, tail.timestamp >= windowStart {
+                    Self.drawTailDot(clipped, at: geom.position(tail, size: size, axis: ovAxis, end: snapshot.timestamp, span: effectiveSpan), outer: 4, inner: 2.2, color: overlayColor, alpha: 0.22)
                 }
             }
 
             // 6. Crisp latest-point indicator
             if let tail = renderSamples.last {
-                let endPt = CGPoint(
-                    x: geom.x(tail.timestamp, width: size.width, end: snapshot.timestamp, span: effectiveSpan),
-                    y: geom.y(tail.value, height: size.height, axis: axis)
-                )
-                context.fill(Path(ellipseIn: CGRect(x: endPt.x - 4.5, y: endPt.y - 4.5, width: 9, height: 9)), with: .color(tint.opacity(0.20)))
-                context.fill(Path(ellipseIn: CGRect(x: endPt.x - 2.4, y: endPt.y - 2.4, width: 4.8, height: 4.8)), with: .color(tint))
+                Self.drawTailDot(context, at: geom.position(tail, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan), outer: 4.5, inner: 2.4, color: tint)
             }
 
             // 7. Frosted pill tag for the average reference line (anchored left, clear of the live tail)
@@ -448,6 +627,7 @@ struct HistoryPlot: View {
 
     /// Aggregates series into fixed time-aligned visual buckets (~3 pt each), emitting the
     /// bucket mean for the primary trend curve alongside exact min–max envelope bounds.
+    @inline(never)
     private static func prepareRenderSeries(samples: [MetricPoint], bucketSeconds: Double, plotWidth: CGFloat, span: Double) -> [MetricPoint] {
         guard samples.count >= 2 else { return samples }
         let targetBuckets = max(48, Int((plotWidth / 3.0).rounded()))
