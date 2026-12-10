@@ -112,7 +112,7 @@ struct PanelShellView: View {
 
     var body: some View {
         let isLight = shell.colorScheme == .light
-        VStack(spacing: 0) {
+        erasedVStack(spacing: 0) {
             PanelHeaderBar(
                 page: shell.page,
                 keyboardTriggered: shell.keyboardTriggered,
@@ -225,7 +225,7 @@ private struct PanelHeaderBar: View {
                     )
             }
 
-            HStack(spacing: 3) {
+            erasedHStack(spacing: 3) {
                 ForEach(pages) { item in
                     let selected = page == item
                     let isHovered = hoveredTab == item && !selected
@@ -235,7 +235,7 @@ private struct PanelHeaderBar: View {
                     Button {
                         onSelectPage(item, false)
                     } label: {
-                        HStack(spacing: 5) {
+                        erasedHStack(spacing: 5) {
                             Image(systemName: item.icon)
                                 .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
                                 .foregroundStyle(iconColor)
@@ -252,8 +252,7 @@ private struct PanelHeaderBar: View {
                         }
                         .animation(PanelMotion.micro(reduced: reduced), value: dirty)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 6)
+                        .padding(horizontal: 6, vertical: 6)
                         .background(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(isHovered ? Color.primary.opacity(0.045) : Color.clear)
@@ -271,7 +270,6 @@ private struct PanelHeaderBar: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding(3)
         .background(SegmentSurface(radius: 9.5))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(horizontal: 10, vertical: 8)
     }
 }

@@ -180,8 +180,7 @@ struct DashboardView: View {
                 }
             }
             .animation(PanelMotion.micro(reduced: reduced), value: dirty)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
+            .padding(horizontal: 12, vertical: 4)
             .background {
                 if selected {
                     RoundedRectangle(cornerRadius: 6.5, style: .continuous)
@@ -417,8 +416,7 @@ private struct DashboardMiniSegmented: View {
             Text(titles[idx])
                 .font(.system(size: fontSize, weight: active ? .semibold : .medium).monospacedDigit())
                 .foregroundStyle(textColor)
-                .padding(.horizontal, padH)
-                .padding(.vertical, padV)
+                .padding(horizontal: padH, vertical: padV)
                 .background {
                     if active {
                         RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
@@ -567,8 +565,7 @@ private struct DashboardActionPill: View {
                     .contentTransition(.numericText())
             }
             .foregroundStyle(active ? tint : (hovered ? .primary : .secondary))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(horizontal: 8, vertical: 4)
             .background(
                 RoundedCardSurface(
                     radius: 6.5,

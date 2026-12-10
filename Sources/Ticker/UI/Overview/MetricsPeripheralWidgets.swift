@@ -102,16 +102,14 @@ struct AllSensorsDisclosure: View {
                             .font(.system(size: 9.5, weight: .medium))
                             .monospacedDigit()
                             .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
+                            .padding(horizontal: 4.5, vertical: 1)
                             .background(Color.primary.opacity(0.06), in: Capsule())
                             .transition(PanelMotion.badge(reduced: reduced))
                     }
                     Spacer(minLength: 4)
                 }
                 .animation(PanelMotion.micro(reduced: reduced), value: sensors.count)
-                .padding(.vertical, 4)
-                .padding(.horizontal, 6)
+                .padding(horizontal: 6, vertical: 4)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
@@ -241,8 +239,7 @@ struct ActiveNetworkRow: View {
                             Text(info.interface)
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
+                                .padding(horizontal: 5, vertical: 1.5)
                                 .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             if info.vpnActive {
                                 StatusPill(text: "VPN", color: .indigo)
@@ -266,8 +263,7 @@ struct ActiveNetworkRow: View {
                                         .foregroundStyle(copied ? Color.green : (ipHovered ? Color.primary : Color.secondary))
                                         .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                                 }
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
+                                .padding(horizontal: 5, vertical: 2)
                                 .background(
                                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                                         .fill(ipHovered ? Color.primary.opacity(0.06) : Color.clear)

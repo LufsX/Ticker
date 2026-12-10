@@ -495,7 +495,8 @@ enum ChartCurve {
             curve: { to, c1, c2 in stroke.addCurve(to: to, control1: c1, control2: c2) }
         )
         guard filled else { return (stroke, nil) }
-        let area = stroke.mutableCopy() ?? CGMutablePath()
+        let area = CGMutablePath()
+        area.addPath(stroke)
         area.addLine(to: CGPoint(x: last.x, y: baseline))
         area.addLine(to: CGPoint(x: first.x, y: baseline))
         area.closeSubpath()

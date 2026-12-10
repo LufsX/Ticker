@@ -301,11 +301,10 @@ struct StatusPill: View {
         AnyView(Text(text)
             .font(.system(size: 10, weight: .medium))
             .monospacedDigit()
+            .foregroundStyle(filled ? .white : color)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(filled ? .white : color)
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 2)
+            .padding(horizontal: 6.5, vertical: 2)
             .background(CapsuleSurface(
                 fill: filled ? color : color.opacity(0.13),
                 stroke: color.opacity(filled ? 0 : 0.24),
@@ -349,8 +348,7 @@ struct FilterChipButton: View {
             })
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(active ? Color.accentColor : (hovered ? Color.primary : Color.secondary))
-            .padding(.horizontal, compact ? 6.5 : 8)
-            .padding(.vertical, compact ? 3.5 : 4)
+            .padding(horizontal: compact ? 6.5 : 8, vertical: compact ? 3.5 : 4)
             .background(CapsuleSurface(
                 fill: active ? Color.accentColor.opacity(hovered ? 0.19 : 0.14) : Color.primary.opacity(hovered ? 0.085 : 0.045),
                 stroke: active ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.14 : 0.08)
@@ -399,8 +397,7 @@ struct EmptyStateView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
-        .padding(.horizontal, 16))
+        .padding(horizontal: 16, vertical: 28))
     }
 }
 
@@ -566,8 +563,7 @@ struct IssueBanner: View {
                     .buttonStyle(TickerButtonStyle(mini: true))
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(horizontal: 10, vertical: 7)
         .cardSurface(radius: 8, fill: Color.orange.opacity(0.11), stroke: Color.orange.opacity(0.28)))
     }
 }

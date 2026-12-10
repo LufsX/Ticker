@@ -293,6 +293,10 @@ private struct EnvironmentScrollHoverModifier: ViewModifier {
 }
 
 extension View {
+    func padding(horizontal: CGFloat, vertical: CGFloat) -> some View {
+        padding(EdgeInsets(top: vertical, leading: horizontal, bottom: vertical, trailing: horizontal))
+    }
+
     @MainActor
     func stabilizeVerticalScroll() -> some View {
         background(
@@ -706,8 +710,7 @@ struct CardBox: View {
     var body: some View {
         content
             .frame(maxWidth: expandWidth ? .infinity : nil, alignment: .leading)
-            .padding(.horizontal, hPad)
-            .padding(.vertical, vPad)
+            .padding(horizontal: hPad, vertical: vPad)
             .background(RoundedCardSurface(radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth))
     }
 }

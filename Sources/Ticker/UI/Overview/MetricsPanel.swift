@@ -544,8 +544,7 @@ struct MetricsPanel: View {
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3.5)
+                .padding(horizontal: 6, vertical: 3.5)
             }
         })
     }
@@ -611,8 +610,7 @@ struct MetricsPanel: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3.5))
+            .padding(horizontal: 6, vertical: 3.5))
         }
         return AnyView(InteractiveMetricRow(
             metricKey: key,

@@ -837,8 +837,7 @@ private func dashboardHoverButton(
 ) -> AnyView {
     AnyView(Button(action: onTap) {
         content
-            .padding(.vertical, vPad)
-            .padding(.horizontal, hPad)
+            .padding(horizontal: hPad, vertical: vPad)
             .background(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(hoverAlpha) : Color.clear)
@@ -1271,8 +1270,7 @@ struct DashboardBottomModules: View {
                 DashboardThermalCell(label: "ANE", value: vals["temp.ane"]) { onInspect("temp.ane") }
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 5)
+        .padding(horizontal: 6, vertical: 5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -1417,8 +1415,7 @@ private struct DashboardThermalCell: View {
                     .font(.system(size: 19, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.primary)
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
+            .padding(horizontal: 4, vertical: 2)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
@@ -1464,8 +1461,7 @@ private struct DashboardCompactModule: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 5)
+            .padding(horizontal: 6, vertical: 5)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.036) : Color.clear)
@@ -1522,8 +1518,7 @@ private struct ActiveInspectorPillBody: View {
             .foregroundStyle(.primary.opacity(0.92))
             .lineLimit(1)
             .truncationMode(.tail)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
+            .padding(horizontal: 12, vertical: 5)
             .background(
                 CapsuleSurface(
                     fill: scheme == .dark
@@ -1739,8 +1734,7 @@ struct DashboardOptionalProcessesStrip: View {
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(horizontal: 8, vertical: 5)
             .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -1901,8 +1895,7 @@ struct DashboardCompactHUDView: View {
                 Divider().opacity(0.28)
                 valueMetricsRow(vals: vals)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(horizontal: 12, vertical: 6)
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .background(DashboardPalette.canvasTint(scheme))
         }

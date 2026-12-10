@@ -155,8 +155,7 @@ struct SummaryMetricRow: View {
                         .lineLimit(1)
                 }
             })
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3.5)
+            .padding(horizontal: 6, vertical: 3.5)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
@@ -175,8 +174,7 @@ func overviewDivider() -> AnyView {
     AnyView(Rectangle()
         .fill(Color.primary.opacity(0.06))
         .frame(height: 0.5)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2))
+        .padding(horizontal: 6, vertical: 2))
 }
 
 struct CardFooterActionRow: View {
@@ -201,8 +199,7 @@ struct CardFooterActionRow: View {
                     .foregroundStyle(hovered ? Color.accentColor.opacity(0.9) : Color.secondary.opacity(0.55))
                     .offset(x: hovered && !reduced ? 1.5 : 0)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
+            .padding(horizontal: 6, vertical: 4)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(hovered ? Color.accentColor.opacity(0.09) : Color.clear)
@@ -267,8 +264,7 @@ struct MetricCardHeader: View {
                     .rotationEffect(.degrees(collapsed ? -90 : 0))
             }
             .animation(PanelMotion.micro(reduced: reduced), value: badge)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
+            .padding(horizontal: 6, vertical: 4)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
@@ -367,8 +363,7 @@ struct InteractiveMetricRow: View, Equatable {
                         .frame(width: 78, alignment: .trailing)
                 }
             })
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3.5)
+            .padding(horizontal: 6, vertical: 3.5)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
