@@ -1112,7 +1112,8 @@ final class Sampler {
             lastMenuRunner = activeRunner
         }
         let previewVisible = settingsOpen || dashboard.settingsVisible
-        let trends = ((menuDue && menuVisible) || previewVisible) ? store.menuTrends(keys: trendKeys) : [:]
+        let trends = ((menuDue && menuVisible) || previewVisible)
+            ? store.menuTrends(keys: trendKeys, reusing: snapshot?.recent ?? [:]) : [:]
         let needsSample = menuDue || panelOpen || historyOpen || portsOpen || settingsOpen || dashboard.isOpen
         if needsSample {
             delivery.sample = (values, trends, isIdle, activeRunner, menuDue, snapshot, history)

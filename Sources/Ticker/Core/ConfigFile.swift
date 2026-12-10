@@ -22,10 +22,24 @@ final class ConfigFile {
     }
 
     static func defaults() throws -> Data {
+        try encodeDocument(Config.defaultDocument())
+    }
+
+    @inline(never)
+    static func encodeDocument(_ document: [String: Any]) throws -> Data {
         try JSONSerialization.data(
-            withJSONObject: Config.defaultDocument(),
+            withJSONObject: document,
             options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         )
+    }
+
+    @inline(never)
+    static func jsonFields(_ fields: (String, Any?)...) -> [String: Any] {
+        var result = [String: Any](minimumCapacity: fields.count)
+        for (key, value) in fields {
+            if let value { result[key] = value }
+        }
+        return result
     }
 
     static func rawDocument(_ data: Data) throws -> [String: Any] {
@@ -56,11 +70,7 @@ final class ConfigFile {
             applySavedMenuPreset(saved, in: &document)
             outcome = saved.name
         }
-        let data = try JSONSerialization.data(
-            withJSONObject: document,
-            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        )
-        try save(data, replacing: baseline)
+        try save(encodeDocument(document), replacing: baseline)
         return outcome
     }
 
@@ -115,6 +125,17 @@ final class ConfigFile {
         !word.utf8.contains(32) && tickerInDelimitedSet(word, spaceSeparated)
     }
 
+    @inline(never)
+    private static func isValidRuleText(_ text: String, for metric: String) -> Bool {
+        let value = text.lowercased()
+        switch metric {
+        case "mem.pressure": return inWordSet(value, "normal warning critical")
+        case "battery.state": return inWordSet(value, "battery charging ac")
+        case "thermal.state": return inWordSet(value, "nominal fair serious critical")
+        default: return false
+        }
+    }
+
     static func decode(_ data: Data, migratingLegacyValues: Bool = true) throws -> Config {
         var object = try document(data, migratingLegacyValues: migratingLegacyValues)
         logUnknownFields(object)
@@ -127,6 +148,7 @@ final class ConfigFile {
             guard let metric = (value as? [String: Any])?["metric"] as? String else { return true }
             return supported(metric)
         }
+        @inline(never)
         func sanitizeRunner(_ r: inout [String: Any]) {
             if let metric = r["metric"] as? String, !supported(metric) {
                 r["metric"] = Config.Menu.Runner().metric
@@ -147,8 +169,12 @@ final class ConfigFile {
                 }
             }
         }
-        if var menu = object["menubar"] as? [String: Any] {
+        @inline(never)
+        func sanitizeItems(_ menu: inout [String: Any]) {
             if let items = menu["items"] as? [Any] { menu["items"] = items.filter(supportedEntry) }
+        }
+        if var menu = object["menubar"] as? [String: Any] {
+            sanitizeItems(&menu)
             if let rules = menu["thresholds"] as? [String: Any] { menu["thresholds"] = rules.filter { supported($0.key) } }
             if var runner = menu["runner"] as? [String: Any] {
                 sanitizeRunner(&runner)
@@ -157,7 +183,7 @@ final class ConfigFile {
             if let presets = menu["presets"] as? [Any] {
                 menu["presets"] = presets.map { entry -> Any in
                     guard var p = entry as? [String: Any] else { return entry }
-                    if let items = p["items"] as? [Any] { p["items"] = items.filter(supportedEntry) }
+                    sanitizeItems(&p)
                     if var r = p["runner"] as? [String: Any] {
                         sanitizeRunner(&r)
                         p["runner"] = r
@@ -195,12 +221,14 @@ final class ConfigFile {
         try check(c.ports.excludePorts.allSatisfy { (0...65535).contains($0) }, "排除端口须在 0 到 65535 之间。")
         try check(inWordSet(c.updates.channel.lowercased(), "stable nightly"), "更新通道须为 stable 或 nightly。")
         try check(inWordSet(c.updates.mirror.lowercased(), "auto etc ghproxy ghfast direct"), "下载线路设置无效。")
+        @inline(never)
         func checkMenuBasics(_ layout: String, _ font: Config.Menu.Font, _ lp: Int, _ rp: Int, _ sp: Int) throws {
             try check(inWordSet(layout, "stacked single"), "请选择双行或单行布局。")
             try check(!font.name.isEmpty && (6...16).contains(font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
             try check(font.weight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "字重须为 light、regular、medium、semibold、bold 或 heavy。")
             try check((0...24).contains(lp) && (0...24).contains(rp) && (0...24).contains(sp), "菜单栏间距须为 0 至 24 之间的整数点。")
         }
+        @inline(never)
         func checkRunnerSpeedAndColor(_ minSpd: Double?, _ maxSpd: Double?, _ col: String?) throws {
             try check((minSpd.map { (0.2...20).contains($0) } ?? true) && (maxSpd.map { (0.2...20).contains($0) } ?? true), "动态图标速度须在 0.2 至 20 fps 之间。")
             if let col {
@@ -227,14 +255,8 @@ final class ConfigFile {
                 let op = state.op ?? ""
                 try check(!metric.isEmpty && isKnownMetric(metric) && inWordSet(op, "> < >= <= == !=") && state.value != nil && (state.duration ?? 0) >= 0,
                           "动态图标状态指标条件需要有效指标、比较符、目标值和非负持续时间。")
-                if case .text(let value) = state.value {
-                    let low = value.lowercased()
-                    let ok = (metric == "mem.pressure" && inWordSet(low, "normal warning critical"))
-                        || (metric == "battery.state" && inWordSet(low, "battery charging ac"))
-                        || (metric == "thermal.state" && inWordSet(low, "nominal fair serious critical"))
-                    if !ok {
-                        throw Problem(message: L("状态 %@ 的条件值无效。", trimmedName))
-                    }
+                if case .text(let value) = state.value, !isValidRuleText(value, for: metric) {
+                    throw Problem(message: L("状态 %@ 的条件值无效。", trimmedName))
                 }
             }
             if let st = state.style {
@@ -291,14 +313,8 @@ final class ConfigFile {
             }
         }
         for rule in c.alerts {
-            if case .text(let value) = rule.value {
-                let low = value.lowercased()
-                let ok = (rule.metric == "mem.pressure" && inWordSet(low, "normal warning critical"))
-                    || (rule.metric == "battery.state" && inWordSet(low, "battery charging ac"))
-                    || (rule.metric == "thermal.state" && inWordSet(low, "nominal fair serious critical"))
-                if !ok {
-                    throw Problem(message: L("告警 %@ 需要数值。mem.pressure 也可使用 normal、warning 或 critical。", rule.metric))
-                }
+            if case .text(let value) = rule.value, !isValidRuleText(value, for: rule.metric) {
+                throw Problem(message: L("告警 %@ 需要数值。mem.pressure 也可使用 normal、warning 或 critical。", rule.metric))
             }
             try check(!rule.metric.isEmpty && inWordSet(rule.op, "> < >= <= == !=") && rule.action == "notify" && (rule.duration ?? 0) >= 0 && (rule.cooldown.map { (0...86400).contains($0) } ?? true), "告警需要指标、比较符、非负持续时间及 notify 动作。")
         }
@@ -434,15 +450,9 @@ final class ConfigFile {
     @inline(never)
     static func applySavedMenuPreset(_ saved: Config.Menu.SavedPreset, in document: inout [String: Any]) {
         var menu = document["menubar"] as? [String: Any] ?? [:]
-        menu["layout"] = saved.layout
-        menu["font"] = saved.font.toDict()
-        menu["separator"] = saved.separator
-        menu["leftPadding"] = saved.leftPadding
-        menu["rightPadding"] = saved.rightPadding
-        menu["itemSpacing"] = saved.itemSpacing
-        if let hideWhenIdle = saved.hideWhenIdle { menu["hideWhenIdle"] = hideWhenIdle }
-        menu["items"] = saved.items.map { $0.toDict() }
-        if let runner = saved.runner { menu["runner"] = runner.toDict() }
+        for (key, value) in saved.toDict() where key != "name" {
+            menu[key] = value
+        }
         document["menubar"] = menu
     }
 

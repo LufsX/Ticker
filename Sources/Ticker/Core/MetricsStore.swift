@@ -201,13 +201,13 @@ final class MetricsStore {
         cachedHistoryKeys = nil
     }
 
-    func menuTrends(keys: [String]) -> [String: [MetricPoint]] {
+    func menuTrends(keys: [String], reusing recent: [String: [MetricPoint]]) -> [String: [MetricPoint]] {
         guard !keys.isEmpty else { return [:] }
         lock.lock()
         defer { lock.unlock() }
-        var trends: [String: [MetricPoint]] = [:]
+        var trends = [String: [MetricPoint]](minimumCapacity: keys.count)
         for key in keys where trends[key] == nil {
-            trends[key] = series[key]?.recent.points(at: timestamp)
+            trends[key] = recent[key] ?? series[key]?.recent.points(at: timestamp)
         }
         return trends
     }

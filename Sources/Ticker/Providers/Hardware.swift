@@ -117,7 +117,8 @@ final class HardwareProvider {
         if fastThermalDue { thermalMask |= thermalFastMask }
         if slowThermalDue { thermalMask |= Self.thermalMaskAll }
         if thermalMask != 0 {
-            if fastThermalDue { lastFastThermal = now }
+            // An all-sensor poll also fulfills the fast group's refresh.
+            if fastThermalDue || slowThermalDue { lastFastThermal = now }
             if slowThermalDue { lastSlowThermal = now }
             var t = Self.emptySensors
             let fanCount = withUnsafeMutablePointer(to: &t) {

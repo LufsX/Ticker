@@ -743,7 +743,7 @@ final class SettingsDraft {
                     }
                     assign(value, to: path, in: &object)
                 }
-                data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                data = try ConfigFile.encodeDocument(object)
             }
             try ConfigFile.save(data, replacing: baseline, migratingLegacyValues: false)
             pendingRunners.removeAll()

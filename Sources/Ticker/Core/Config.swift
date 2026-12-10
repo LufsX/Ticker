@@ -98,9 +98,11 @@ struct Config: Sendable {
             }
 
             func toDict() -> [String: Any] {
-                var d: [String: Any] = ["name": name, "size": size]
-                if let weight { d["weight"] = weight }
-                return d
+                ConfigFile.jsonFields(
+                    ("name", name),
+                    ("size", size),
+                    ("weight", weight)
+                )
             }
         }
         struct Item: Equatable {
@@ -136,20 +138,21 @@ struct Config: Sendable {
             }
 
             func toDict() -> [String: Any] {
-                var d: [String: Any] = ["metric": metric]
-                if let template { d["template"] = template }
-                if let sparkline { d["sparkline"] = sparkline }
-                if let sparkWidth { d["sparkWidth"] = sparkWidth }
-                if let graph { d["graph"] = graph }
-                if let gradient { d["gradient"] = gradient }
-                if let pairNetwork { d["pairNetwork"] = pairNetwork }
-                if let layout { d["layout"] = layout }
-                if let label { d["label"] = label }
-                if let fontName { d["fontName"] = fontName }
-                if let fontSize { d["fontSize"] = fontSize }
-                if let fontWeight { d["fontWeight"] = fontWeight }
-                if let unit { d["unit"] = unit }
-                return d
+                ConfigFile.jsonFields(
+                    ("metric", metric),
+                    ("template", template),
+                    ("sparkline", sparkline),
+                    ("sparkWidth", sparkWidth),
+                    ("graph", graph),
+                    ("gradient", gradient),
+                    ("pairNetwork", pairNetwork),
+                    ("layout", layout),
+                    ("label", label),
+                    ("fontName", fontName),
+                    ("fontSize", fontSize),
+                    ("fontWeight", fontWeight),
+                    ("unit", unit)
+                )
             }
 
             static func fromResilientDict(_ raw: [String: Any]) -> Item? {
@@ -298,25 +301,26 @@ struct Config: Sendable {
                 }
 
                 func toDict() -> [String: Any] {
-                    var d: [String: Any] = ["name": name]
-                    if let enabled { d["enabled"] = enabled }
-                    if let trigger { d["trigger"] = trigger }
-                    if let metric { d["metric"] = metric }
-                    if let op { d["op"] = op }
-                    if let value { d["value"] = value.jsonValue }
-                    if let duration { d["for"] = duration }
-                    if let style { d["style"] = style }
-                    if let customPath { d["customPath"] = customPath }
-                    if let animation { d["animation"] = animation }
-                    if let template { d["template"] = template }
-                    if let color { d["color"] = color }
-                    if let speedMetric { d["speedMetric"] = speedMetric }
-                    if let minValue { d["minValue"] = minValue }
-                    if let maxValue { d["maxValue"] = maxValue }
-                    if let minSpeed { d["minSpeed"] = minSpeed }
-                    if let maxSpeed { d["maxSpeed"] = maxSpeed }
-                    if let pauseBelowMin { d["pauseBelowMin"] = pauseBelowMin }
-                    return d
+                    ConfigFile.jsonFields(
+                        ("name", name),
+                        ("enabled", enabled),
+                        ("trigger", trigger),
+                        ("metric", metric),
+                        ("op", op),
+                        ("value", value?.jsonValue),
+                        ("for", duration),
+                        ("style", style),
+                        ("customPath", customPath),
+                        ("animation", animation),
+                        ("template", template),
+                        ("color", color),
+                        ("speedMetric", speedMetric),
+                        ("minValue", minValue),
+                        ("maxValue", maxValue),
+                        ("minSpeed", minSpeed),
+                        ("maxSpeed", maxSpeed),
+                        ("pauseBelowMin", pauseBelowMin)
+                    )
                 }
 
                 static func fromResilientDict(_ raw: [String: Any]) -> StateRule? {
@@ -382,6 +386,7 @@ struct Config: Sendable {
             }
 
             private var box = Box()
+            @inline(never)
             private mutating func uniq() -> Box {
                 if !isKnownUniquelyReferenced(&box) { box = Box(copying: box) }
                 return box
@@ -406,24 +411,23 @@ struct Config: Sendable {
             init() {}
 
             func toDict() -> [String: Any] {
-                var d: [String: Any] = [
-                    "enabled": enabled,
-                    "style": style,
-                    "metric": metric,
-                    "position": position
-                ]
-                if let minValue { d["minValue"] = minValue }
-                if let maxValue { d["maxValue"] = maxValue }
-                if let minSpeed { d["minSpeed"] = minSpeed }
-                if let maxSpeed { d["maxSpeed"] = maxSpeed }
-                if let pauseBelowMin { d["pauseBelowMin"] = pauseBelowMin }
-                if let customPath { d["customPath"] = customPath }
-                if let defaultAnimation { d["defaultAnimation"] = defaultAnimation }
-                if let activeState { d["activeState"] = activeState }
-                if let states { d["states"] = states.map { $0.toDict() } }
-                if let template { d["template"] = template }
-                if let color { d["color"] = color }
-                return d
+                ConfigFile.jsonFields(
+                    ("enabled", enabled),
+                    ("style", style),
+                    ("metric", metric),
+                    ("position", position),
+                    ("minValue", minValue),
+                    ("maxValue", maxValue),
+                    ("minSpeed", minSpeed),
+                    ("maxSpeed", maxSpeed),
+                    ("pauseBelowMin", pauseBelowMin),
+                    ("customPath", customPath),
+                    ("defaultAnimation", defaultAnimation),
+                    ("activeState", activeState),
+                    ("states", states?.map { $0.toDict() }),
+                    ("template", template),
+                    ("color", color)
+                )
             }
         }
         struct SavedPreset: Equatable {
@@ -448,20 +452,20 @@ struct Config: Sendable {
                 self.hideWhenIdle = hideWhenIdle; self.items = items; self.runner = runner
             }
 
+            @inline(never)
             func toDict() -> [String: Any] {
-                var d: [String: Any] = [
-                    "name": name,
-                    "layout": layout,
-                    "font": font.toDict(),
-                    "separator": separator,
-                    "leftPadding": leftPadding,
-                    "rightPadding": rightPadding,
-                    "itemSpacing": itemSpacing,
-                    "items": items.map { $0.toDict() }
-                ]
-                if let hideWhenIdle { d["hideWhenIdle"] = hideWhenIdle }
-                if let runner { d["runner"] = runner.toDict() }
-                return d
+                ConfigFile.jsonFields(
+                    ("name", name),
+                    ("layout", layout),
+                    ("font", font.toDict()),
+                    ("separator", separator),
+                    ("leftPadding", leftPadding),
+                    ("rightPadding", rightPadding),
+                    ("itemSpacing", itemSpacing),
+                    ("items", items.map { $0.toDict() }),
+                    ("hideWhenIdle", hideWhenIdle),
+                    ("runner", runner?.toDict())
+                )
             }
         }
 
@@ -492,6 +496,7 @@ struct Config: Sendable {
         }
 
         private var box = Box()
+        @inline(never)
         private mutating func uniq() -> Box {
             if !isKnownUniquelyReferenced(&box) { box = Box(copying: box) }
             return box
@@ -578,6 +583,7 @@ struct Config: Sendable {
     }
 
     private var storage = Storage()
+    @inline(never)
     private mutating func uniq() -> Storage {
         if !isKnownUniquelyReferenced(&storage) { storage = Storage(copying: storage) }
         return storage
@@ -631,8 +637,14 @@ extension Config {
         private func fullPath(_ key: String) -> String { path.isEmpty ? key : "\(path).\(key)" }
 
         @inline(never)
+        func value(_ key: String) -> Any? {
+            guard let raw = dict[key], !(raw is NSNull) else { return nil }
+            return raw
+        }
+
+        @inline(never)
         func optBool(_ k: String) throws -> Bool? {
-            guard let v = dict[k], !(v is NSNull) else { return nil }
+            guard let v = value(k) else { return nil }
             guard let num = v as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else {
                 try Self.fail(fullPath(k), "expected boolean")
             }
@@ -645,7 +657,7 @@ extension Config {
         }
         @inline(never)
         func optDouble(_ k: String) throws -> Double? {
-            guard let v = dict[k], !(v is NSNull) else { return nil }
+            guard let v = value(k) else { return nil }
             guard let num = v as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else {
                 try Self.fail(fullPath(k), "expected number")
             }
@@ -669,7 +681,7 @@ extension Config {
         }
         @inline(never)
         func optStr(_ k: String) throws -> String? {
-            guard let v = dict[k], !(v is NSNull) else { return nil }
+            guard let v = value(k) else { return nil }
             guard let s = v as? String else { try Self.fail(fullPath(k), "expected string") }
             return s
         }
@@ -679,15 +691,29 @@ extension Config {
             return s
         }
         @inline(never)
+        func optChild(_ k: String) throws -> DocReader? {
+            guard let raw = value(k) else { return nil }
+            return try Self.object(raw, at: fullPath(k))
+        }
+        @inline(never)
         func reqChild(_ k: String) throws -> DocReader {
-            let full = fullPath(k)
-            guard let sub = dict[k] as? [String: Any] else { try Self.fail(full, "expected object") }
-            return DocReader(dict: sub, path: full)
+            guard let child = try optChild(k) else { try Self.fail(fullPath(k), "expected object") }
+            return child
+        }
+        @inline(never)
+        static func object(_ raw: Any, at path: String) throws -> DocReader {
+            guard let dict = raw as? [String: Any] else { try fail(path, "expected object") }
+            return DocReader(dict: dict, path: path)
+        }
+        @inline(never)
+        func optArr(_ k: String) throws -> [Any]? {
+            guard let raw = value(k) else { return nil }
+            guard let array = raw as? [Any] else { try Self.fail(fullPath(k), "expected array") }
+            return array
         }
         @inline(never)
         func reqArr(_ k: String) throws -> [Any] {
-            let full = fullPath(k)
-            guard let arr = dict[k] as? [Any] else { try Self.fail(full, "expected array") }
+            guard let arr = try optArr(k) else { try Self.fail(fullPath(k), "expected array") }
             return arr
         }
         @inline(never)
@@ -731,9 +757,7 @@ extension Config {
         var out: [Menu.Item] = []
         out.reserveCapacity(arr.count)
         for (idx, raw) in arr.enumerated() {
-            let ip = "\(p)[\(idx)]"
-            guard let d = raw as? [String: Any] else { try DocReader.fail(ip, "expected object") }
-            let r = DocReader(dict: d, path: ip)
+            let r = try DocReader.object(raw, at: "\(p)[\(idx)]")
             out.append(Menu.Item(
                 metric: try r.reqStr("metric"),
                 template: try r.optStr("template"),
@@ -770,16 +794,14 @@ extension Config {
         out.activeState = try r.optStr("activeState")
         out.template = try r.optBool("template")
         out.color = try r.optStr("color")
-        if let rawStates = r.dict["states"], !(rawStates is NSNull) {
-            guard let arr = rawStates as? [Any] else { try DocReader.fail("\(r.path).states", "expected array") }
+        if let arr = try r.optArr("states") {
             var list: [Menu.Runner.StateRule] = []
             list.reserveCapacity(arr.count)
             for (idx, elem) in arr.enumerated() {
                 let sp = "\(r.path).states[\(idx)]"
-                guard let sd = elem as? [String: Any] else { try DocReader.fail(sp, "expected object") }
-                let sr = DocReader(dict: sd, path: sp)
+                let sr = try DocReader.object(elem, at: sp)
                 let rv: RuleValue?
-                if let v = sd["value"], !(v is NSNull) {
+                if let v = sr.value("value") {
                     rv = try RuleValue.parse(v, path: "\(sp).value")
                 } else {
                     rv = nil
@@ -839,11 +861,9 @@ extension Config {
         thresholds.reserveCapacity(td.count)
         for (metric, rawT) in td {
             let tp = "menubar.thresholds.\(metric)"
-            guard let entry = rawT as? [String: Any] else { try DocReader.fail(tp, "expected object") }
-            let tr = DocReader(dict: entry, path: tp)
+            let tr = try DocReader.object(rawT, at: tp)
             var colors: [String?]?
-            if let rawColors = entry["colors"], !(rawColors is NSNull) {
-                guard let arr = rawColors as? [Any] else { try DocReader.fail("\(tp).colors", "expected array") }
+            if let arr = try tr.optArr("colors") {
                 colors = try arr.map { elem in
                     if elem is NSNull { return nil }
                     guard let s = elem as? String else { try DocReader.fail("\(tp).colors", "expected string or null") }
@@ -851,12 +871,9 @@ extension Config {
                 }
             }
             var stops: [Menu.Threshold.Stop]?
-            if let rawStops = entry["stops"], !(rawStops is NSNull) {
-                guard let arr = rawStops as? [Any] else { try DocReader.fail("\(tp).stops", "expected array") }
+            if let arr = try tr.optArr("stops") {
                 stops = try arr.enumerated().map { idx, elem in
-                    let stp = "\(tp).stops[\(idx)]"
-                    guard let sDict = elem as? [String: Any] else { try DocReader.fail(stp, "expected object") }
-                    let sr = DocReader(dict: sDict, path: stp)
+                    let sr = try DocReader.object(elem, at: "\(tp).stops[\(idx)]")
                     return Menu.Threshold.Stop(value: try sr.reqDouble("value"), color: try sr.optStr("color"))
                 }
             }
@@ -873,32 +890,27 @@ extension Config {
         }
 
         var presets: [Menu.SavedPreset]?
-        if let rawPresets = md.dict["presets"], !(rawPresets is NSNull) {
-            guard let arr = rawPresets as? [Any] else { try DocReader.fail("menubar.presets", "expected array") }
+        if let arr = try md.optArr("presets") {
             var list: [Menu.SavedPreset] = []
             list.reserveCapacity(arr.count)
             for (idx, elem) in arr.enumerated() {
                 let pp = "menubar.presets[\(idx)]"
-                guard let pd = elem as? [String: Any] else { try DocReader.fail(pp, "expected object") }
-                let pr = DocReader(dict: pd, path: pp)
+                let pr = try DocReader.object(elem, at: pp)
                 let pFont: Menu.Font
-                if let pf = pd["font"], !(pf is NSNull) {
-                    guard let pfd = pf as? [String: Any] else { try DocReader.fail("\(pp).font", "expected object") }
-                    pFont = try parseFont(DocReader(dict: pfd, path: "\(pp).font"))
+                if let font = try pr.optChild("font") {
+                    pFont = try parseFont(font)
                 } else {
                     pFont = Menu.Font()
                 }
                 let pItems: [Menu.Item]
-                if let pi = pd["items"], !(pi is NSNull) {
-                    guard let pia = pi as? [Any] else { try DocReader.fail("\(pp).items", "expected array") }
+                if let pia = try pr.optArr("items") {
                     pItems = try parseItems(pia, "\(pp).items")
                 } else {
                     pItems = []
                 }
                 let pRunner: Menu.Runner?
-                if let rObj = pd["runner"], !(rObj is NSNull) {
-                    guard let prd = rObj as? [String: Any] else { try DocReader.fail("\(pp).runner", "expected object") }
-                    pRunner = try parseRunner(DocReader(dict: prd, path: "\(pp).runner"))
+                if let runner = try pr.optChild("runner") {
+                    pRunner = try parseRunner(runner)
                 } else {
                     pRunner = nil
                 }
@@ -974,9 +986,8 @@ extension Config {
         alerts.reserveCapacity(rawAlerts.count)
         for (idx, elem) in rawAlerts.enumerated() {
             let ap = "alerts[\(idx)]"
-            guard let ad = elem as? [String: Any] else { try DocReader.fail(ap, "expected object") }
-            guard let rawVal = ad["value"], !(rawVal is NSNull) else { try DocReader.fail("\(ap).value", "missing value") }
-            let ar = DocReader(dict: ad, path: ap)
+            let ar = try DocReader.object(elem, at: ap)
+            guard let rawVal = ar.value("value") else { try DocReader.fail("\(ap).value", "missing value") }
             alerts.append(Alert(
                 metric: try ar.reqStr("metric"),
                 op: try ar.reqStr("op"),
