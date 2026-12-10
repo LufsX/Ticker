@@ -205,13 +205,7 @@ extension MenuBarRunner {
         if let hit = cache.first(where: { $0.key.path == resolvedPath && $0.key.animation == animKey && $0.key.maxWidth == 0 && $0.thumbnailOnly == thumbnailOnly }) {
             return hit.asset
         }
-        if thumbnailOnly, let hit = cache.first(where: { $0.key.path == resolvedPath && $0.key.animation == animKey && !$0.thumbnailOnly }) {
-            return hit.asset
-        }
-        if !thumbnailOnly, let hit = cache.first(where: { $0.key.path == resolvedPath && $0.key.animation == animKey && !$0.thumbnailOnly }) {
-            return hit.asset
-        }
-        return nil
+        return cache.first { $0.key.path == resolvedPath && $0.key.animation == animKey && !$0.thumbnailOnly }?.asset
     }
 
     static func loadCustom(path: String?, animation: String? = nil, thumbnailOnly: Bool = false, maximumSpriteWidth: Int? = nil) -> CustomAsset? {
@@ -290,7 +284,7 @@ extension MenuBarRunner {
         var evicted = false
         if clearThumbnails {
             let before = cache.count
-            cache.removeAll { $0.thumbnailOnly }
+            cache.removeAll { $0.thumbnailOnly || $0.key.maxWidth > 0 }
             if cache.count != before { evicted = true }
         }
         var fullCount = cache.count(where: { !$0.thumbnailOnly })

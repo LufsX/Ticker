@@ -16,24 +16,26 @@ extension PetPack {
         if !ok { try fail(L(key)) }
     }
 
-    /// Returns `true` if `sourceFolder` is a dsh-Go or Codex pet pack and was imported to `destination`.
-    /// Returns `false` if neither `pack.json` nor `pet.json` is present (so caller can run standard import).
+    private static let manifestImporters: [(name: String, run: (Data, URL, URL) throws -> Void)] = [
+        ("pack.json", importDSHPack),
+        ("pet.json", importCodexPack),
+        ("theme.json", importClawdTheme),
+    ]
+
+    /// Imports the first supported manifest by precedence, or returns false for a loose asset.
     static func importIfPetPack(from sourceFolder: URL, to destination: URL) throws -> Bool {
         let matches = findManifests(in: sourceFolder)
-        // Keep the import precedence for folders containing multiple formats.
-        if let files = matches["pack.json"], let url = files.first {
-            if files.count != 1 { try fail(L("宠物包包含多个 %@，请仅保留一个。", "pack.json")) }
-            try importDSHPack(manifestURL: url, to: destination)
-        } else if let files = matches["pet.json"], let url = files.first {
-            if files.count != 1 { try fail(L("宠物包包含多个 %@，请仅保留一个。", "pet.json")) }
-            try importCodexPack(manifestURL: url, to: destination)
-        } else if let files = matches["theme.json"], let url = files.first {
-            if files.count != 1 { try fail(L("宠物包包含多个 %@，请仅保留一个。", "theme.json")) }
-            try importClawdTheme(manifestURL: url, to: destination)
-        } else {
-            return false
+        for (name, importManifest) in manifestImporters {
+            guard let files = matches[name], let url = files.first else { continue }
+            if files.count != 1 { try fail(L("宠物包包含多个 %@，请仅保留一个。", name)) }
+            let data = try Data(contentsOf: url)
+            if data.count > maxPackJSONBytes {
+                try fail(L("%@ 文件过大（上限 256 KB）。", name))
+            }
+            try importManifest(data, url, destination)
+            return true
         }
-        return true
+        return false
     }
 
     /// Finds manifest files at root or exactly one subdirectory deep (matching dsh-Go §1).
@@ -97,12 +99,8 @@ extension PetPack {
         return exact
     }
 
-    private static func importDSHPack(manifestURL: URL, to destination: URL) throws {
+    private static func importDSHPack(data: Data, manifestURL: URL, to destination: URL) throws {
         let fm = FileManager.default
-        let data = try Data(contentsOf: manifestURL)
-        if data.count > maxPackJSONBytes {
-            try fail(L("%@ 文件过大（上限 256 KB）。", "pack.json"))
-        }
         try require(!data.starts(with: [0xEF, 0xBB, 0xBF]), "pack.json 不能包含 UTF-8 BOM。")
         let manifest: PetPackManifest
         do {
@@ -214,12 +212,8 @@ extension PetPack {
     }
 
     @inline(never)
-    private static func importCodexPack(manifestURL: URL, to destination: URL) throws {
+    private static func importCodexPack(data: Data, manifestURL: URL, to destination: URL) throws {
         let fm = FileManager.default
-        let data = try Data(contentsOf: manifestURL)
-        if data.count > maxPackJSONBytes {
-            try fail(L("%@ 文件过大（上限 256 KB）。", "pet.json"))
-        }
         let codex: [String: Any]
         do {
             codex = try ConfigFile.rawDocument(data)
@@ -415,13 +409,18 @@ extension PetPack {
             return key
         }
 
+        @inline(never)
+        func registerState(_ name: String, files: [String]) {
+            var keys: [String] = []
+            for file in files {
+                if let key = registerFile(file), !keys.contains(key) { keys.append(key) }
+            }
+            if !keys.isEmpty { states[name] = keys }
+        }
+
         if let rawStates = theme["states"] as? [String: [String]] {
             for (stateName, files) in rawStates {
-                var keys: [String] = []
-                for f in files {
-                    if let key = registerFile(f), !keys.contains(key) { keys.append(key) }
-                }
-                if !keys.isEmpty { states[stateName] = keys }
+                registerState(stateName, files: files)
             }
         }
         if let idleAnims = theme["idleAnimations"] as? [Any] {
@@ -454,11 +453,7 @@ extension PetPack {
         }
         if let miniStates = (theme["miniMode"] as? [String: Any])?["states"] as? [String: [String]] {
             for (miniState, files) in miniStates where states[miniState] == nil {
-                var keys: [String] = []
-                for f in files {
-                    if let key = registerFile(f), !keys.contains(key) { keys.append(key) }
-                }
-                if !keys.isEmpty { states[miniState] = keys }
+                registerState(miniState, files: files)
             }
         }
 
@@ -505,12 +500,8 @@ extension PetPack {
     }
 
     @inline(never)
-    private static func importClawdTheme(manifestURL: URL, to destination: URL) throws {
+    private static func importClawdTheme(data: Data, manifestURL: URL, to destination: URL) throws {
         let fm = FileManager.default
-        let data = try Data(contentsOf: manifestURL)
-        if data.count > maxPackJSONBytes {
-            try fail(L("%@ 文件过大（上限 256 KB）。", "theme.json"))
-        }
         let themeDir = manifestURL.deletingLastPathComponent()
         guard let manifest = parseClawdThemeManifest(from: data, in: themeDir) else {
             try fail(L("theme.json 无效或未找到可用的动画资源。"))

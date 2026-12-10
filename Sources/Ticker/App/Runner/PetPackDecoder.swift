@@ -177,15 +177,22 @@ extension PetPack {
     private struct CachedSheet {
         let path: String
         let mtimeSec: Int
+        let mtimeNsec: Int
         let size: off_t
         let image: CGImage
     }
     private static let sheetCacheLock = NSLock()
     private static var lastDecodedSheet: CachedSheet?
+    private static var sheetCacheGeneration = 0
+    private static let decodedImageOptions = [
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceShouldCache: true
+    ] as CFDictionary
 
     static func clearSheetDecodeCache() {
         sheetCacheLock.lock()
         lastDecodedSheet = nil
+        sheetCacheGeneration &+= 1
         sheetCacheLock.unlock()
     }
 
@@ -193,10 +200,13 @@ extension PetPack {
         let path = sheetURL.path
         var st = stat()
         guard stat(path, &st) == 0 else { return nil }
+        var generation = 0
         if allowCache {
             sheetCacheLock.lock()
+            generation = sheetCacheGeneration
             if let hit = lastDecodedSheet,
-               hit.path == path, hit.mtimeSec == st.st_mtimespec.tv_sec, hit.size == st.st_size {
+               hit.path == path, hit.mtimeSec == st.st_mtimespec.tv_sec,
+               hit.mtimeNsec == st.st_mtimespec.tv_nsec, hit.size == st.st_size {
                 let img = hit.image
                 sheetCacheLock.unlock()
                 return img
@@ -204,25 +214,19 @@ extension PetPack {
             sheetCacheLock.unlock()
         }
 
-        // Decode into our own bitmap context with uncached CGImageSource so ImageIO never retains
-        // a permanent multi-megabyte sheet cache in phys_footprint. Only retain `lastDecodedSheet`
-        // during batch preview/thumbnail decoding so background live runners never pin full sheets.
+        // Decode one atlas for all cell crops without copying it into a second bitmap.
         guard let src = CGImageSourceCreateWithURL(sheetURL as CFURL, MenuBarRunner.uncachedSourceOptions),
-              let raw = CGImageSourceCreateImageAtIndex(src, 0, MenuBarRunner.uncachedSourceOptions) else { return nil }
-        let w = raw.width, h = raw.height
-        guard w > 0, h > 0 else { return nil }
-        let image: CGImage
-        if w <= maxSheetDimension, h <= maxSheetDimension,
-           let ctx = MenuBarRunner.makeRGBContext(width: w, height: h) {
-            ctx.interpolationQuality = .none
-            ctx.draw(raw, in: CGRect(x: 0, y: 0, width: w, height: h))
-            image = ctx.makeImage() ?? raw
-        } else {
-            image = raw
-        }
-        if allowCache {
+              let image = CGImageSourceCreateImageAtIndex(src, 0, decodedImageOptions),
+              image.width > 0, image.height > 0 else { return nil }
+        // Large atlases are transient. A preview session can otherwise hold up to 64 MiB
+        // for the last sheet alone, even after every visible cell has been composited.
+        // Budget for up to 16 bits per channel, including alpha.
+        if allowCache, image.width <= (1024 * 1024) / image.height {
             sheetCacheLock.lock()
-            lastDecodedSheet = CachedSheet(path: path, mtimeSec: st.st_mtimespec.tv_sec, size: st.st_size, image: image)
+            if generation == sheetCacheGeneration, !Task.isCancelled {
+                lastDecodedSheet = CachedSheet(path: path, mtimeSec: st.st_mtimespec.tv_sec,
+                                               mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size, image: image)
+            }
             sheetCacheLock.unlock()
         }
         return image

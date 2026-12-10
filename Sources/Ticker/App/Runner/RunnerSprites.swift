@@ -219,7 +219,7 @@ extension MenuBarRunner {
 
         let fills: [CGPath] = [
             torso,
-            CGPath(ellipseIn: CGRect(x: headX - 2.4, y: headY - 2.1, width: 5.2, height: 4.3), transform: nil),
+            spriteEllipse(CGRect(x: headX - 2.4, y: headY - 2.1, width: 5.2, height: 4.3)),
             polyFill([CGPoint(x: headX - 1.6, y: headY + 1.4), CGPoint(x: headX - 1.1, y: headY + 4.3), CGPoint(x: headX + 0.3, y: headY + 1.7)]),
             polyFill([CGPoint(x: headX + 0.1, y: headY + 1.5), CGPoint(x: headX + 1.2, y: headY + 4.1), CGPoint(x: headX + 2.0, y: headY + 1.3)]),
             polyFill([CGPoint(x: chestX - 1.2, y: bodyY + 1.4), CGPoint(x: headX - 1.4, y: headY + 1.0), CGPoint(x: headX - 0.2, y: headY - 1.6), CGPoint(x: chestX + 0.6, y: bodyY - 1.4)])
@@ -270,7 +270,7 @@ extension MenuBarRunner {
 
         let fills: [CGPath] = [
             torso,
-            CGPath(ellipseIn: CGRect(x: hx - 2.3, y: hy - 2.0, width: 4.5, height: 4.3), transform: nil),
+            spriteEllipse(CGRect(x: hx - 2.3, y: hy - 2.0, width: 4.5, height: 4.3)),
             CGPath(roundedRect: CGRect(x: hx + 1.0, y: hy - 1.4, width: 3.4, height: 2.5), cornerWidth: 1.1, cornerHeight: 1.1, transform: nil),
             ear,
             polyFill([CGPoint(x: 14.2, y: y0 + 1.6), CGPoint(x: hx - 1.4, y: hy + 1.2), CGPoint(x: hx + 0.4, y: hy - 1.6), CGPoint(x: 16.2, y: y0 - 1.6)])
@@ -326,10 +326,16 @@ extension MenuBarRunner {
 
     // MARK: - Spinning Turbine (6-frame 3-blade rotor)
 
+    private static func spriteEllipse(_ rect: CGRect) -> CGPath {
+        let path = CGMutablePath()
+        path.addEllipse(in: rect)
+        return path
+    }
+
     private static func buildTurbineFrame(_ index: Int) -> SpriteFrame {
         let cx: CGFloat = 12, cy: CGFloat = 9
         let baseAngle = CGFloat(index) * (.pi / 9)
-        var fills: [CGPath] = [CGPath(ellipseIn: CGRect(x: cx - 2.0, y: cy - 2.0, width: 4.0, height: 4.0), transform: nil)]
+        var fills = [spriteEllipse(CGRect(x: cx - 2.0, y: cy - 2.0, width: 4.0, height: 4.0))]
 
         for b in 0..<3 {
             let a = baseAngle + CGFloat(b) * (2 * .pi / 3)
