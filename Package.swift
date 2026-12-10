@@ -19,7 +19,9 @@ let package = Package(
                     // Reduce repeated SwiftUI code in the signed executable.
                     "-Xfrontend", "-sil-inline-caller-benefit-reduction-factor", "-Xfrontend", "4",
                     "-Xfrontend", "-disable-reflection-names",
-                    "-Xfrontend", "-disable-preallocated-instantiation-caches"
+                    "-Xfrontend", "-disable-preallocated-instantiation-caches",
+                    // Let IRGen share Swift support code before link-time optimization.
+                    "-Xfrontend", "-enable-single-module-llvm-emission"
                 ], .when(configuration: .release))
             ],
             linkerSettings: [
@@ -34,7 +36,9 @@ let package = Package(
                     "-Xlinker", "-mllvm", "-Xlinker", "-enable-merge-functions",
                     "-Xlinker", "-mllvm", "-Xlinker", "-mergefunc-use-aliases",
                     "-Xlinker", "-mllvm", "-Xlinker", "-enable-machine-outliner=always",
-                    "-Xlinker", "-mllvm", "-Xlinker", "-machine-outliner-reruns=3"
+                    "-Xlinker", "-mllvm", "-Xlinker", "-machine-outliner-reruns=3",
+                    // Share repeated ARM64 function frame sequences across the release image.
+                    "-Xlinker", "-mllvm", "-Xlinker", "-homogeneous-prolog-epilog"
                 ], .when(configuration: .release))
             ]
         )
