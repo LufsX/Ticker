@@ -3,14 +3,36 @@ import Carbon
 import ServiceManagement
 import SwiftUI
 
+// Keep the recurring label and symbol modifier chains out of Settings view builders.
+@inline(never)
+func settingsText(_ title: String, font: Font, style: HierarchicalShapeStyle) -> Text {
+    Text(title).font(font).foregroundStyle(style)
+}
+
+@inline(never)
+func settingsText(_ title: String, font: Font, style: HierarchicalShapeStyle, lineLimit: Int) -> some View {
+    settingsText(title, font: font, style: style).lineLimit(lineLimit)
+}
+
+@inline(never)
+func settingsSymbol(_ name: String, font: Font, style: HierarchicalShapeStyle) -> some View {
+    Image(systemName: name).font(font).foregroundStyle(style)
+}
+
+@inline(never)
+func settingsSymbol(_ name: String, font: Font, tint: Color) -> some View {
+    Image(systemName: name).font(font).foregroundStyle(tint)
+}
+
 struct FontWeightSelector: View {
     let currentWeight: MenuBarFontWeight
     let select: (MenuBarFontWeight) -> Void
     @Namespace private var weightNamespace
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        HStack(spacing: 2) {
+    @inline(never)
+    var body: AnyView {
+        return AnyView(erasedHStack(spacing: 2) {
             ForEach(MenuBarFontWeight.allCases) { weight in
                 let active = currentWeight == weight
                 Button {
@@ -34,7 +56,7 @@ struct FontWeightSelector: View {
             }
         }
         .padding(2)
-        .background(SegmentSurface(radius: 7.5))
+        .background(SegmentSurface(radius: 7.5)))
     }
 }
 
@@ -47,10 +69,11 @@ struct PresetTileButton: View {
     @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 2.5) {
-                HStack(spacing: 5) {
+    @inline(never)
+    var body: AnyView {
+        return AnyView(Button(action: action) {
+            erasedVStack(spacing: 2.5) {
+                erasedHStack(spacing: 5) {
                     Image(systemName: icon)
                         .font(.system(size: 11, weight: active ? .semibold : .medium))
                         .foregroundStyle(active || hovered ? Color.accentColor : Color.secondary)
@@ -67,8 +90,7 @@ struct PresetTileButton: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 8)
-            .padding(.vertical, subtitle == nil ? 6.5 : 6)
+            .padding(horizontal: 8, vertical: subtitle == nil ? 6.5 : 6)
             .cardSurface(
                 radius: 7.5,
                 fill: active
@@ -83,7 +105,7 @@ struct PresetTileButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(TactilePressStyle(scale: 0.975))
-        .onHover { hovered = $0 }
+        .onHover { hovered = $0 })
     }
 }
 
@@ -96,14 +118,14 @@ struct LoginItemSetting: View {
         status == .enabled || status == .requiresApproval
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .center, spacing: 8) {
+    @inline(never)
+    var body: AnyView {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 7) {
+            erasedHStack(alignment: .center, spacing: 8) {
                 SectionIconBadge(icon: "power", tint: .accentColor)
-                VStack(alignment: .leading, spacing: 1) {
+                erasedVStack(alignment: .leading, spacing: 1) {
                     Text(L("登录时启动")).font(.system(size: 12.5, weight: .semibold))
-                    Text(L("开机自动运行，切换即生效"))
-                        .font(.caption).foregroundStyle(.secondary)
+                    settingsText(L("开机自动运行，切换即生效"), font: .caption, style: .secondary)
                 }
                 Spacer(minLength: 8)
                 Toggle("", isOn: Binding(get: { isRegistered }, set: setRegistered))
@@ -114,9 +136,8 @@ struct LoginItemSetting: View {
             }
 
             if status == .requiresApproval {
-                HStack(spacing: 8) {
-                    Text(L("需在系统设置中允许"))
-                        .font(.caption).foregroundStyle(.secondary)
+                erasedHStack(spacing: 8) {
+                    settingsText(L("需在系统设置中允许"), font: .caption, style: .secondary)
                     Spacer()
                     Button(L("打开登录项"), action: SMAppService.openSystemSettingsLoginItems)
                         .buttonStyle(TickerButtonStyle(mini: true))
@@ -133,7 +154,7 @@ struct LoginItemSetting: View {
         .onAppear(perform: refreshStatus)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshStatus()
-        }
+        })
     }
 
     private func refreshStatus() {
@@ -161,9 +182,10 @@ struct TestNotificationControl: View {
     @State private var sending = false
     @State private var feedback: (ok: Bool, text: String)?
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+    @inline(never)
+    var body: AnyView {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 6) {
+            erasedHStack(spacing: 8) {
                 Button {
                     guard !sending else { return }
                     sending = true
@@ -186,7 +208,7 @@ struct TestNotificationControl: View {
                 }
                 Spacer(minLength: 0)
             }
-        }
+        })
     }
 }
 
@@ -211,18 +233,14 @@ struct SavedMenuPresetsSection: View {
         let list = draft.savedMenuPresets
         let trimmed = presetName.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        VStack(alignment: .leading, spacing: 7) {
-            VStack(alignment: .leading, spacing: 1.5) {
-                Text(L("我的预设"))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Text(L("同时保存菜单栏与动态图标，保存设置后可在状态栏右键快速切换"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+        erasedVStack(alignment: .leading, spacing: 7) {
+            erasedVStack(alignment: .leading, spacing: 1.5) {
+                settingsText(L("我的预设"), font: .system(size: 11, weight: .semibold), style: .secondary)
+                settingsText(L("同时保存菜单栏与动态图标，保存设置后可在状态栏右键快速切换"), font: .caption2, style: .secondary)
             }
 
             if showSaveField {
-                HStack(spacing: 6) {
+                erasedHStack(spacing: 6) {
                     TextField(L("给当前方案起个名字，如 工作 / 专注"), text: $presetName)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5))
@@ -258,7 +276,7 @@ struct SavedMenuPresetsSection: View {
             }
 
             if !list.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
+                erasedVStack(alignment: .leading, spacing: 5) {
                     ForEach(list.indices, id: \.self) { i in
                         savedPresetRow(index: i, entry: list[i])
                             .transition(PanelMotion.card(reduced: reduced))
@@ -278,18 +296,13 @@ struct SavedMenuPresetsSection: View {
             hPad: 8,
             vPad: 6
         ) {
-            HStack(spacing: 7) {
-                Image(systemName: "bookmark.fill")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 1) {
+            erasedHStack(spacing: 7) {
+                settingsSymbol("bookmark.fill", font: .system(size: 10.5), tint: Color.accentColor)
+                erasedVStack(alignment: .leading, spacing: 1) {
                     Text(name)
                         .font(.system(size: 11.5, weight: .semibold))
                         .lineLimit(1)
-                    Text(summary(for: entry))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    settingsText(summary(for: entry), font: .caption2, style: .secondary, lineLimit: 1)
                 }
                 Spacer(minLength: 4)
                 ActionButton(title: L("使用"), mini: true) {
@@ -336,7 +349,7 @@ func presentModalPanel(_ panel: NSSavePanel, onOK: @escaping () -> Void) {
 @inline(never)
 private func _expandableCardDrawer(isExpanded: Bool, radius: CGFloat, padding: CGFloat, content: @escaping () -> AnyView) -> StagedDisclosure {
     StagedDisclosure(isExpanded: isExpanded) {
-        VStack(alignment: .leading, spacing: 0) {
+        erasedVStack(alignment: .leading, spacing: 0) {
             Divider().opacity(0.45).padding(.horizontal, 9)
             content()
                 .padding(padding)
@@ -369,8 +382,7 @@ func settingsDragPill(_ title: String, icon: String = "line.3.horizontal") -> An
     AnyView(
         Label(title, systemImage: icon)
             .font(.system(size: 11.5, weight: .medium))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
+            .padding(horizontal: 9, vertical: 5)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
             .scaleEffect(0.84)
     )
@@ -413,38 +425,33 @@ struct HotkeyRecorderControl: View {
         spec.isEmpty || HotKeys.parse(spec) != nil
     }
 
-    var body: some View {
-        AnyView(VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+    @inline(never)
+    var body: AnyView {
+        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 6) {
+            erasedHStack(spacing: 8) {
                 Button {
                     if recording { stopRecording() } else { startRecording() }
                 } label: {
-                    AnyView(HStack(spacing: 5) {
+                    AnyView(erasedHStack(spacing: 5) {
                         if recording {
                             Circle().fill(Color.accentColor).frame(width: 7, height: 7)
                             Text(L("按下组合键（Esc 取消）"))
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(Color.accentColor)
                         } else if tokens.isEmpty {
-                            Text(L("点击录制快捷键"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                            settingsText(L("点击录制快捷键"), font: .system(size: 12), style: .secondary)
                         } else {
                             ForEach(Array(tokens.enumerated()), id: \.offset) { _, badge in
                                 Text(badge)
                                     .font(.system(size: 11.5, weight: .semibold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2.5)
+                                    .padding(horizontal: 6, vertical: 2.5)
                                     .cardSurface(radius: 5, fill: Color.primary.opacity(0.08), stroke: Color.primary.opacity(0.14), lineWidth: 0.5)
                             }
                         }
                         Spacer(minLength: 4)
-                        Text(recording ? L("录制中") : L("更改"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        settingsText(recording ? L("录制中") : L("更改"), font: .caption, style: .secondary)
                     })
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
+                    .padding(horizontal: 10, vertical: 7)
                     .cardSurface(
                         radius: 8,
                         fill: recording ? Color.accentColor.opacity(0.08) : Color(nsColor: .textBackgroundColor).opacity(0.7),
@@ -482,7 +489,7 @@ struct HotkeyRecorderControl: View {
         .animation(PanelMotion.quick(reduced: reduced), value: recording)
         .animation(PanelMotion.quick(reduced: reduced), value: spec.isEmpty)
         .animation(PanelMotion.quick(reduced: reduced), value: hint)
-        .onDisappear { stopRecording() }
+        .onDisappear { stopRecording() })
     }
 
     private func startRecording() {

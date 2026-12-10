@@ -10,7 +10,7 @@ extension SettingsView {
         switch index {
         case 0:
             return sectionCard(title: L("外观"), icon: "circle.lefthalf.filled") {
-                HStack(spacing: 8) {
+                erasedHStack(spacing: 8) {
                     themeOption("system", title: L("跟随系统"), icon: "macwindow.on.rectangle")
                     themeOption("light", title: L("浅色"), icon: "sun.max.fill")
                     themeOption("dark", title: L("深色"), icon: "moon.stars.fill")
@@ -33,8 +33,8 @@ extension SettingsView {
             }
         case 4:
             return sectionCard(title: L("配置文件"), icon: "doc.text", subtitle: ConfigFile.url.path) {
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 5) {
+                erasedVStack(alignment: .leading, spacing: 9) {
+                    erasedHStack(spacing: 5) {
                         ActionButton(title: L("打开 JSON"), icon: "square.and.pencil") {
                             withConfigFileURL { url in
                                 if !NSWorkspace.shared.open(url) {
@@ -152,7 +152,7 @@ extension SettingsView {
                 lineWidth: active ? 1.25 : 0.75,
                 vPad: 10
             ) {
-                VStack(spacing: 6) {
+                erasedVStack(spacing: 6) {
                     Image(systemName: icon)
                         .font(.system(size: 16))
                         .foregroundStyle(active ? Color.accentColor : .secondary)
@@ -180,7 +180,7 @@ private struct ResetDefaultsRow: View {
     var body: AnyView {
         AnyView(Group {
             if confirming {
-                HStack(spacing: 6) {
+                erasedHStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(.orange)
@@ -199,13 +199,12 @@ private struct ResetDefaultsRow: View {
                         }
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
+                .padding(horizontal: 8, vertical: 6)
                 .cardSurface(radius: 8, fill: Color.orange.opacity(0.08), stroke: Color.orange.opacity(0.28))
                 .transition(PanelMotion.card(reduced: reduced))
             } else {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 1.5) {
+                erasedHStack(spacing: 8) {
+                    erasedVStack(alignment: .leading, spacing: 1.5) {
                         Text(L("恢复默认配置"))
                             .font(.system(size: 12, weight: .medium))
                         Text(feedback ?? L("将全部设置恢复为出厂默认值，点击「保存」后生效"))

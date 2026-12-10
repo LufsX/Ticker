@@ -21,7 +21,7 @@ extension RunnerSettingsSection {
                 ? Color.accentColor.opacity(0.48)
                 : Color.accentColor.opacity(ui.defaultHovered ? 0.36 : 0.22),
             lineWidth: 0.9,
-            content: AnyView(AnyView(VStack(alignment: .leading, spacing: 0) {
+            content: AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 0) {
                 defaultFallbackHeader(subtitle: subtitle)
                 expandableCardDrawer(isExpanded: ui.defaultExpanded) {
                     defaultDrawer
@@ -39,7 +39,7 @@ extension RunnerSettingsSection {
                 ui.defaultExpanded.toggle()
             }
         } label: {
-            HStack(spacing: 8) {
+            erasedHStack(spacing: 8) {
                 iconBadge(
                     style: store.style,
                     path: store.customPath,
@@ -48,22 +48,18 @@ extension RunnerSettingsSection {
                     playing: (ui.previewAllAnimations && ui.tab == .states) || ui.defaultExpanded
                 )
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
+                erasedVStack(alignment: .leading, spacing: 2) {
+                    erasedHStack(spacing: 5) {
                         Text(L("主图标"))
                             .font(.system(size: 12, weight: .semibold))
                         StatusPill(text: L("平时"), color: .accentColor)
                     }
-                    Text(subtitle)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    settingsText(subtitle, font: .system(size: 10.5), style: .secondary, lineLimit: 1)
                 }
                 Spacer(minLength: 4)
                 SettingsChevron(expanded: ui.defaultExpanded, size: 10, width: 18, height: 22)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 8)
+            .padding(horizontal: 9, vertical: 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -78,7 +74,7 @@ extension RunnerSettingsSection {
 
     @inline(never)
     private var defaultDrawer: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 10) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 10) {
             makeEditorGroup(title: L("图标与素材"), icon: "face.smiling", body: defaultIconGroup)
             makeEditorGroup(title: L("播放速度"), icon: "speedometer", body: defaultSpeedGroup)
         })
@@ -92,7 +88,7 @@ extension RunnerSettingsSection {
         let monochromeFallback = currentAsset?.isMonochrome
             ?? MenuBarRunner.cachedCustom(path: store.customPath, animation: store.defaultAnimation, thumbnailOnly: true)?.isMonochrome
 
-        return AnyView(VStack(alignment: .leading, spacing: 8) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             ChoiceChipStrip(
                 choices: [("builtin", L("内置图标")), ("asset", L("素材 / 宠物包"))],
                 selection: Binding(
@@ -126,7 +122,7 @@ extension RunnerSettingsSection {
 
     @inline(never)
     private func defaultCustomAssetSection(pack: PetPackManifest?, monochromeFallback: Bool?) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 8) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             visualAssetPicker(
                 selectedPath: store.customPath,
                 onSelect: { store.setBaseAsset($0.storedPath, template: $0.isMonochrome) },
@@ -161,7 +157,7 @@ extension RunnerSettingsSection {
         let scale = MenuBarRunner.metricScale(for: store.metric)
         let isFixedSpeed = store.isBaseFixedSpeed
 
-        return AnyView(VStack(alignment: .leading, spacing: 8) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             ChoiceChipStrip(
                 choices: [("metric", L("随指标变速")), ("fixed", L("固定速度"))],
                 selection: Binding(
@@ -188,7 +184,7 @@ extension RunnerSettingsSection {
                 fixedFpsSliderRow(binding: fpsBinding, subtitle: L("恒定速度循环播放，不随系统负载变化"))
                     .transition(.opacity)
             } else {
-                VStack(alignment: .leading, spacing: 8) {
+                erasedVStack(alignment: .leading, spacing: 8) {
                     metricSpeedFields(
                         selection: Binding(get: { store.metric }, set: { store.setBaseMetric($0) }), scale: scale
                     ) { key, uiScale in
@@ -211,17 +207,15 @@ extension RunnerSettingsSection {
 
     @inline(never)
     func fixedFpsSliderRow(binding: Binding<Double>, subtitle: String? = nil) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 4) {
+            erasedHStack(spacing: 8) {
                 SmoothSlider(value: binding, range: 0.5...15, step: 0.5)
                 Text("\(cleanFps(binding.wrappedValue)) fps")
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .frame(width: 48, alignment: .trailing)
             }
             if let subtitle {
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                settingsText(subtitle, font: .caption2, style: .secondary)
             }
         })
     }
@@ -240,14 +234,10 @@ extension RunnerSettingsSection {
             hPad: 8,
             vPad: 8,
             expandWidth: true,
-            content: AnyView(VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 4) {
-                    Image(systemName: icon)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                    Text(title)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
+            content: AnyView(erasedVStack(alignment: .leading, spacing: 6) {
+                erasedHStack(spacing: 4) {
+                    settingsSymbol(icon, font: .system(size: 10, weight: .semibold), tint: Color.accentColor)
+                    settingsText(title, font: .system(size: 11, weight: .semibold), style: .secondary)
                 }
                 body
             })
@@ -275,7 +265,7 @@ extension RunnerSettingsSection {
                 .animation(PanelMotion.tactile(reduced: reduced), value: selectedIndex)
             }
 
-            HStack(spacing: spacing) {
+            erasedHStack(spacing: spacing) {
                 ForEach(items) { item in
                     builtinStyleTile(item, selected: selected, onSelect: onSelect)
                 }
@@ -305,7 +295,7 @@ extension RunnerSettingsSection {
                 stroke: active ? .clear : (isHovered ? Color.primary.opacity(0.18) : Color.primary.opacity(0.08)),
                 lineWidth: 0.75,
                 vPad: 6,
-                content: AnyView(VStack(spacing: 3) {
+                content: AnyView(erasedVStack(spacing: 3) {
                     if ui.previewAllAnimations {
                         RunnerAssetThumb(builtinStyle: item, frameUpdates: previewSamples.runnerFrame)
                             .frame(width: 20, height: 15)
@@ -365,7 +355,7 @@ extension RunnerSettingsSection {
                 lineWidth: active ? 1.1 : 0.6,
                 hPad: 7,
                 vPad: 5,
-                content: AnyView(HStack(spacing: 5) {
+                content: AnyView(erasedHStack(spacing: 5) {
                     if ui.previewAllAnimations && ui.tab == .states {
                         AsyncRunnerIconBadge(
                             style: RunnerStyle.custom.rawValue,
@@ -384,7 +374,7 @@ extension RunnerSettingsSection {
                         RunnerAssetThumb(image: item.thumb, template: item.isMonochrome)
                             .frame(width: 20, height: 18)
                     }
-                    VStack(alignment: .leading, spacing: 0.5) {
+                    erasedVStack(alignment: .leading, spacing: 0.5) {
                         Text(item.displayName)
                             .font(.system(size: 10.5, weight: active ? .semibold : .medium))
                             .foregroundStyle(active || isHovered ? .primary : .secondary)
@@ -417,7 +407,7 @@ extension RunnerSettingsSection {
                 lineWidth: 0.8,
                 hPad: 8,
                 vPad: 6,
-                content: AnyView(HStack(spacing: 4) {
+                content: AnyView(erasedHStack(spacing: 4) {
                     Image(systemName: "plus")
                         .font(.system(size: 10, weight: .semibold))
                     Text(L("导入…"))
@@ -436,11 +426,9 @@ extension RunnerSettingsSection {
         let quickStates = Array(states.prefix(7))
         let overflowStates = Array(states.dropFirst(7))
 
-        return AnyView(VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 4) {
-                Text(L("宠物动作"))
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+        return AnyView(erasedVStack(alignment: .leading, spacing: 5) {
+            erasedHStack(spacing: 4) {
+                settingsText(L("宠物动作"), font: .system(size: 10.5, weight: .medium), style: .secondary)
                 if !selected.isEmpty {
                     StatusPill(text: selected, color: .purple)
                         .transition(PanelMotion.badge(reduced: reduced))
@@ -495,8 +483,8 @@ extension RunnerSettingsSection {
         selection: Binding<String>, scale: RunnerMetricScale,
         numberBinding: (String, Double) -> Binding<String>
     ) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 7) {
+            erasedHStack(spacing: 6) {
                 SettingsFieldLabel(title: L("指标"), width: 44)
                 CategorizedMetricPicker(label: L("绑定指标"), selection: selection, includeCores: true)
                     .labelsHidden()
@@ -527,15 +515,15 @@ extension RunnerSettingsSection {
         lowText: Binding<String>, highText: Binding<String>,
         lowPlaceholder: String, highPlaceholder: String, unit: String
     ) -> AnyView {
-        AnyView(HStack(spacing: 5) {
+        AnyView(erasedHStack(spacing: 5) {
             SettingsFieldLabel(title: title, width: 44)
-            Text(lowLabel).font(.system(size: 10.5)).foregroundStyle(.tertiary)
+            settingsText(lowLabel, font: .system(size: 10.5), style: .tertiary)
             SettingsNumberField(placeholder: lowPlaceholder, text: lowText, width: 48)
             Text("–").foregroundStyle(.tertiary)
-            Text(highLabel).font(.system(size: 10.5)).foregroundStyle(.tertiary)
+            settingsText(highLabel, font: .system(size: 10.5), style: .tertiary)
             SettingsNumberField(placeholder: highPlaceholder, text: highText, width: 48)
             if !unit.isEmpty {
-                Text(unit).font(.caption2).foregroundStyle(.secondary)
+                settingsText(unit, font: .caption2, style: .secondary)
             }
             Spacer(minLength: 0)
         })

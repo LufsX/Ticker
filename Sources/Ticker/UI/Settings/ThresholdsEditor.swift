@@ -112,11 +112,9 @@ struct ThresholdsEditor: View {
         let current = rules
         let sortedKeys = current.keys.sorted()
 
-        return AnyView(AnyView(VStack(alignment: .leading, spacing: 8) {
+        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             if sortedKeys.isEmpty {
-                Text(L("暂无阈值规则"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                settingsText(L("暂无阈值规则"), font: .caption, style: .secondary)
             } else {
                 ForEach(sortedKeys, id: \.self) { metric in
                     if let rule = current[metric] {
@@ -134,7 +132,7 @@ struct ThresholdsEditor: View {
 
     @inline(never)
     private func addRuleBar(current: [String: Entry]) -> AnyView {
-        AnyView(HStack(spacing: 8) {
+        AnyView(erasedHStack(spacing: 8) {
             CategorizedMetricPicker(label: L("指标"), selection: $newMetric, includeCores: false)
                 .labelsHidden()
                 .frame(maxWidth: 190)
@@ -172,7 +170,7 @@ struct ThresholdsEditor: View {
             stroke: expanded
                 ? Color.accentColor.opacity(0.38)
                 : Color.primary.opacity(isHovered ? 0.15 : 0.08),
-            content: AnyView(AnyView(VStack(alignment: .leading, spacing: 0) {
+            content: AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 0) {
                 thresholdCardHeader(
                     metric: metric,
                     parsed: parsed,
@@ -205,7 +203,7 @@ struct ThresholdsEditor: View {
         expanded: Bool,
         isHovered: Bool
     ) -> AnyView {
-        AnyView(AnyView(HStack(spacing: 7) {
+        AnyView(AnyView(erasedHStack(spacing: 7) {
             SettingsSwitch(isOn: Binding(
                 get: { parsed.enabled },
                 set: { on in editRule(metric) { $0.enabled = on } }
@@ -230,8 +228,7 @@ struct ThresholdsEditor: View {
                 }
             }
         })
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
+        .padding(horizontal: 9, vertical: 8)
         .onHover { over in
             guard scrollTracker?.isScrolling != true else {
                 if hoveredMetric == metric { hoveredMetric = nil }
@@ -255,12 +252,12 @@ struct ThresholdsEditor: View {
                 expandedMetric = expanded ? nil : metric
             }
         } label: {
-            HStack(spacing: 6) {
+            erasedHStack(spacing: 6) {
                 Circle()
                     .fill(TickerMeta.metricColor(for: metric).opacity(parsed.enabled ? 1 : 0.4))
                     .frame(width: 7, height: 7)
-                VStack(alignment: .leading, spacing: 1.5) {
-                    HStack(spacing: 5) {
+                erasedVStack(alignment: .leading, spacing: 1.5) {
+                    erasedHStack(spacing: 5) {
                         Text(MetricFormat.label(metric).name)
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(parsed.enabled ? .primary : .secondary)
@@ -269,10 +266,7 @@ struct ThresholdsEditor: View {
                             StatusPill(text: L("渐变"), color: .accentColor)
                         }
                     }
-                    Text(summary)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    settingsText(summary, font: .system(size: 10, design: .monospaced), style: .secondary, lineLimit: 1)
                         .truncationMode(.tail)
                 }
                 Spacer(minLength: 4)
@@ -302,7 +296,7 @@ struct ThresholdsEditor: View {
         let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 56
         let opSymbol = parsed.direction == .above ? "≥" : "≤"
 
-        return AnyView(VStack(alignment: .leading, spacing: 9) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             ThresholdRampBar(baseHex: parsed.baseColor, stopColors: orderedStops.map(\.color), smooth: parsed.mode == .smooth, height: 8)
                 .equatable()
 
@@ -354,7 +348,7 @@ struct ThresholdsEditor: View {
 
     @inline(never)
     private func quickSchemesRow(metric: String, labelWidth: CGFloat) -> AnyView {
-        AnyView(HStack(alignment: .top, spacing: 8) {
+        AnyView(erasedHStack(alignment: .top, spacing: 8) {
             SettingsFieldLabel(title: L("快捷配色"), width: labelWidth)
                 .padding(.top, 3)
             FlowChipRow(spacing: 4) {
@@ -370,7 +364,7 @@ struct ThresholdsEditor: View {
 
     @inline(never)
     private func baseColorRow(metric: String, baseColor: String?, labelWidth: CGFloat) -> AnyView {
-        AnyView(HStack(spacing: 8) {
+        AnyView(erasedHStack(spacing: 8) {
             SettingsFieldLabel(title: L("默认底色"), width: labelWidth, weight: .medium)
 
             if let hex = baseColor {
@@ -379,11 +373,8 @@ struct ThresholdsEditor: View {
                 }
                 .frame(maxWidth: 145)
             } else {
-                Text(L("跟随系统"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
+                settingsText(L("跟随系统"), font: .system(size: 11), style: .tertiary)
+                    .padding(horizontal: 8, vertical: 3.5)
                     .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
             }
 
@@ -434,11 +425,9 @@ struct ThresholdsEditor: View {
         unit: ThresholdUnit,
         outOfOrder: Bool
     ) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 6) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(L("阈值色档 (%d/8)", parsed.stops.count))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                settingsText(L("阈值色档 (%d/8)", parsed.stops.count), font: .system(size: 11, weight: .medium), style: .secondary)
                 Spacer()
                 if outOfOrder {
                     ActionButton(title: L("按数值排序"), icon: "arrow.up.arrow.down", mini: true) {
@@ -481,10 +470,8 @@ struct ThresholdsEditor: View {
         canRemove: Bool
     ) -> AnyView {
         let fallbackHex = Self.stopPalette[index % Self.stopPalette.count]
-        return AnyView(HStack(spacing: 6) {
-            Text(opSymbol)
-                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.secondary)
+        return AnyView(erasedHStack(spacing: 6) {
+            settingsText(opSymbol, font: .system(size: 11.5, weight: .semibold, design: .monospaced), style: .secondary)
                 .frame(width: 12)
 
             DoubleTextField(
@@ -499,9 +486,7 @@ struct ThresholdsEditor: View {
             )
 
             if !unit.label.isEmpty {
-                Text(unit.label)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+                settingsText(unit.label, font: .system(size: 10, design: .monospaced), style: .tertiary)
                     .frame(minWidth: 24, alignment: .leading)
             }
 
@@ -525,9 +510,7 @@ struct ThresholdsEditor: View {
                 Button {
                     editStop(metric, at: index) { $0.color = nil }
                 } label: {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
+                    settingsSymbol("arrow.uturn.backward", font: .system(size: 9.5), style: .secondary)
                 }
                 .buttonStyle(.plain)
                 .help(L("恢复跟随系统"))

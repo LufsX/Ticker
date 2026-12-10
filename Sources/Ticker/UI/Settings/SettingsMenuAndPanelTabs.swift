@@ -10,15 +10,11 @@ extension SettingsView {
         switch index {
         case 0:
             return sectionCard(title: L("预设"), icon: "sparkles", subtitle: L("套用常用布局，或把当前菜单栏与动态图标存为预设")) {
-                VStack(alignment: .leading, spacing: 9) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 5) {
-                            Text(L("内置布局"))
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Text(L("仅调整排版与指标"))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                erasedVStack(alignment: .leading, spacing: 9) {
+                    erasedVStack(alignment: .leading, spacing: 5) {
+                        erasedHStack(spacing: 5) {
+                            settingsText(L("内置布局"), font: .system(size: 11, weight: .semibold), style: .secondary)
+                            settingsText(L("仅调整排版与指标"), font: .caption2, style: .secondary)
                         }
                         BuiltinMenuPresetsGrid(draft: draft)
                     }
@@ -58,7 +54,7 @@ extension SettingsView {
             }
         case 1:
             return sectionCard(title: L("面板尺寸"), icon: "arrow.up.left.and.arrow.down.right") {
-                VStack(alignment: .leading, spacing: 10) {
+                erasedVStack(alignment: .leading, spacing: 10) {
                     panelDimensionSlider(
                         title: L("宽度"),
                         key: "panel.width",
@@ -90,7 +86,7 @@ extension SettingsView {
             }
         default:
             return sectionCard(title: L("历史记录"), icon: "clock.arrow.circlepath") {
-                VStack(alignment: .leading, spacing: 10) {
+                erasedVStack(alignment: .leading, spacing: 10) {
                     CurveWindowsEditor(value: anyBinding("panel.curveWindow", fallback: [60, 300, 3600]))
                     SettingsDivider()
                     switchRow(L("重启后保留历史"), detail: L("本地定期缓存，最长 %d 天", HistoryWindows.maximum / 86400), isOn: boolBinding("panel.persistHistory"))
@@ -104,10 +100,10 @@ extension SettingsView {
     private var panelAutoCloseContent: AnyView {
         let idleSec = doubleBinding("panel.autoCloseIdleSeconds", default: 60)
         let idleEnabled = idleSec.wrappedValue > 0
-        return AnyView(VStack(alignment: .leading, spacing: 10) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 10) {
             toggleRow(L("点击外部关闭"), detail: L("关闭后弹窗不会因点击外部收起"), key: "panel.closeOnClickOutside")
             SettingsDivider()
-            VStack(alignment: .leading, spacing: 0) {
+            erasedVStack(alignment: .leading, spacing: 0) {
                 switchRow(L("闲置自动关闭"), detail: L("无操作超时自动收起"), isOn: Binding(
                     get: { idleEnabled },
                     set: { enabled in
@@ -125,7 +121,7 @@ extension SettingsView {
 
     @inline(never)
     private func panelIdleDisclosure(idleSec: Binding<Double>) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 8) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             ChoiceChipStrip(
                 choices: [15, 30, 60, 180, 300].map { (String($0), L10n.duration($0)) },
                 selection: Binding(
@@ -133,12 +129,12 @@ extension SettingsView {
                     set: { if let v = Double($0) { idleSec.wrappedValue = v } }
                 )
             )
-            HStack(spacing: 6) {
-                Text(L("自定义")).font(.caption).foregroundStyle(.secondary)
+            erasedHStack(spacing: 6) {
+                settingsText(L("自定义"), font: .caption, style: .secondary)
                 SettingsNumberField(placeholder: "60", text: stringBinding("panel.autoCloseIdleSeconds", default: "60"), width: 62)
                 Stepper("", value: idleSec, in: 5...3600, step: 15)
                     .labelsHidden()
-                Text(L("秒")).font(.caption).foregroundStyle(.secondary)
+                settingsText(L("秒"), font: .caption, style: .secondary)
             }
         }
         .padding(.top, 10))
@@ -156,8 +152,8 @@ extension SettingsView {
     ) -> AnyView {
         let binding = doubleBinding(key, default: defaultValue)
         let displayed = Int(max(minDisplay, binding.wrappedValue).rounded())
-        return AnyView(VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 6) {
+            erasedHStack(spacing: 8) {
                 SettingsFieldLabel(title: title, width: 34, size: 11.5, weight: .medium)
                 SmoothSlider(value: Binding(
                     get: { min(sliderRange.upperBound, max(sliderRange.lowerBound, binding.wrappedValue)) },
@@ -203,9 +199,7 @@ private struct BuiltinMenuPresetsGrid: View {
         }
         .overlay(alignment: .topTrailing) {
             if isActive {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                settingsSymbol("checkmark.circle.fill", font: .system(size: 10, weight: .semibold), tint: Color.accentColor)
                     .padding(4)
                     .allowsHitTesting(false)
                     .transition(PanelMotion.badge(reduced: reduced))
@@ -229,11 +223,11 @@ private struct MenuTypographySection: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 9) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             layoutAndSeparatorRows
             fontRows
             SettingsDivider()
-            HStack(spacing: 12) {
+            erasedHStack(spacing: 12) {
                 spacingSlider(L("左边距"), key: "menubar.leftPadding")
                 spacingSlider(L("右边距"), key: "menubar.rightPadding")
                 spacingSlider(L("项间距"), key: "menubar.itemSpacing")
@@ -245,7 +239,7 @@ private struct MenuTypographySection: View {
 
     @inline(never)
     private var layoutAndSeparatorRows: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 9) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("排列方式"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
                     choices: [("stacked", L("双行标签")), ("single", L("单行紧凑"))],
@@ -256,7 +250,7 @@ private struct MenuTypographySection: View {
 
             FormRow(L("分隔符"), width: labelWidth, primary: true) {
                 let sep = draft.stringBinding("menubar.separator", default: " | ")
-                HStack(spacing: 5) {
+                erasedHStack(spacing: 5) {
                     ChoiceChipStrip(
                         choices: [(" | ", L("竖线 │")), (" · ", L("圆点 ·")), (" ", L("空格")), ("", L("无"))],
                         selection: sep
@@ -272,7 +266,7 @@ private struct MenuTypographySection: View {
 
     @inline(never)
     private var fontRows: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 9) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("默认字体"), width: labelWidth, primary: true) {
                 FontFamilyPicker(selection: Binding(
                     get: {
@@ -307,9 +301,9 @@ private struct MenuTypographySection: View {
     @inline(never)
     private func spacingSlider(_ title: String, key: String) -> AnyView {
         let val = draft.intBinding(key, default: 1)
-        return AnyView(VStack(alignment: .leading, spacing: 3) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 3) {
             HStack {
-                Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
+                settingsText(title, font: .system(size: 11), style: .secondary)
                 Spacer()
                 Text("\(val.wrappedValue) pt").font(.system(size: 11, weight: .medium).monospacedDigit())
             }

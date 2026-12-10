@@ -271,9 +271,7 @@ struct AsyncRunnerIconBadge: View {
                     frameUpdates: frameUpdates
                 )
             } else {
-                Image(systemName: (RunnerStyle(rawValue: style) ?? .cat).symbol)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                settingsSymbol((RunnerStyle(rawValue: style) ?? .cat).symbol, font: .system(size: 12), style: .secondary)
             }
         }
         .frame(width: badgeWidth, height: badgeHeight)

@@ -177,7 +177,7 @@ struct ThresholdRampBar: View, Equatable {
             if smooth && palette.count >= 2 {
                 LinearGradient(colors: palette, startPoint: .leading, endPoint: .trailing)
             } else {
-                HStack(spacing: 1) {
+                erasedHStack(spacing: 1) {
                     ForEach(Array(palette.enumerated()), id: \.offset) { _, color in
                         color
                     }

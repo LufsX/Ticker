@@ -79,9 +79,7 @@ struct SettingsDragHandle: View {
 
     @inline(never)
     var body: some View {
-        Image(systemName: "line.3.horizontal")
-            .font(.system(size: size))
-            .foregroundStyle(.tertiary)
+        settingsSymbol("line.3.horizontal", font: .system(size: size), style: .tertiary)
             .help(help)
     }
 }
@@ -113,9 +111,7 @@ struct SettingsFieldLabel: View {
 
     @inline(never)
     var body: some View {
-        Text(title)
-            .font(.system(size: size, weight: weight))
-            .foregroundStyle(.secondary)
+        settingsText(title, font: .system(size: size, weight: weight), style: .secondary)
             .frame(width: width, alignment: .leading)
     }
 }
@@ -156,10 +152,10 @@ struct SettingsDurationControls: View {
 
     @inline(never)
     var body: some View {
-        HStack(spacing: spacing) {
+        erasedHStack(spacing: spacing) {
             DoubleTextField(placeholder: "0", value: $value, width: fieldWidth)
             Stepper("", value: $value, in: 0...3600, step: 5).labelsHidden()
-            Text(hint).font(hintFont).foregroundStyle(.tertiary)
+            settingsText(hint, font: hintFont, style: .tertiary)
         }
     }
 }
@@ -312,7 +308,7 @@ struct MenuBarItemsEditor: View {
         let ids = resolvedIDs(for: currentRows.count)
         let existingMetrics = Set(currentRows.compactMap { $0["metric"] as? String })
 
-        return AnyView(AnyView(VStack(alignment: .leading, spacing: 6) {
+        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 6) {
             if currentRows.isEmpty {
                 EmptyStateView(
                     icon: "menubar.rectangle",
@@ -362,14 +358,14 @@ struct MenuBarItemsEditor: View {
     @inline(never)
     private func addMetricBar(existingMetrics: Set<String>) -> AnyView {
         let suggested = Array(Self.quickMetrics.filter { !existingMetrics.contains($0) }.prefix(4))
-        return AnyView(HStack(spacing: 6) {
+        return AnyView(erasedHStack(spacing: 6) {
             ActionButton(title: L("添加项目"), icon: "plus.circle.fill", prominent: true) {
                 addMetric(nextUnusedMetric(excluding: existingMetrics))
             }
 
             if !suggested.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
+                    erasedHStack(spacing: 4) {
                         ForEach(suggested, id: \.self) { key in
                             ActionButton(title: "+ \(MetricFormat.label(key).caption)", mini: true) {
                                 addMetric(key)
@@ -434,12 +430,12 @@ struct MenuBarItemsEditor: View {
         let line = Rectangle()
             .fill(paired ? Color.accentColor.opacity(0.28) : Color.primary.opacity(0.08))
             .frame(height: 0.75)
-        return AnyView(HStack(spacing: 6) {
+        return AnyView(erasedHStack(spacing: 6) {
             line
             Button {
                 setNetworkPair(!paired, at: leadIndex)
             } label: {
-                HStack(spacing: 4) {
+                erasedHStack(spacing: 4) {
                     Image(systemName: paired ? "link" : "arrow.left.and.right")
                         .font(.system(size: 9.5, weight: .semibold))
                     Text(paired ? L("上下行已合并 · 点击拆分") : L("上下行已拆分 · 点击合并"))
@@ -447,8 +443,7 @@ struct MenuBarItemsEditor: View {
                         .lineLimit(1)
                 }
                 .foregroundStyle(paired ? Color.accentColor : Color.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2.5)
+                .padding(horizontal: 8, vertical: 2.5)
                 .background(
                     CapsuleSurface(
                         fill: paired ? Color.accentColor.opacity(0.11) : Color.primary.opacity(0.045),
@@ -463,8 +458,7 @@ struct MenuBarItemsEditor: View {
             .help(paired ? L("将上传与下载拆分为独立两列显示") : L("将相邻的上传与下载合并为上下两行"))
             line
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, -1))
+        .padding(horizontal: 12, vertical: -1))
     }
 
     static func resolvedGraph(for row: Entry) -> MenuBarGraph {
@@ -487,7 +481,7 @@ struct MenuBarItemsEditor: View {
                 ? Color.accentColor
                 : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(isHovered ? 0.15 : 0.085)),
             lineWidth: dropTargetID == rowID ? 1.5 : 0.75,
-            content: AnyView(AnyView(VStack(alignment: .leading, spacing: 0) {
+            content: AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 0) {
                 itemCardHeader(i, id: rowID, key: key, row: row, expanded: expanded, total: total)
                 expandableCardDrawer(isExpanded: expanded) {
                     itemInspector(i, row: row)
@@ -525,7 +519,7 @@ struct MenuBarItemsEditor: View {
     @inline(never)
     private func itemCardHeader(_ i: Int, id rowID: UUID, key: String, row: Entry, expanded: Bool, total: Int) -> AnyView {
         let pills = itemCardPills(key: key, row: row)
-        return AnyView(AnyView(HStack(spacing: 7) {
+        return AnyView(AnyView(erasedHStack(spacing: 7) {
             SettingsDragHandle(help: L("拖拽调整顺序"))
             Circle()
                 .fill(TickerMeta.metricColor(for: key))
@@ -533,8 +527,7 @@ struct MenuBarItemsEditor: View {
             itemCardTitleButton(id: rowID, name: MetricFormat.label(key).name, pills: pills, expanded: expanded)
             itemCardActions(i, id: rowID, expanded: expanded, total: total)
         })
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
+        .padding(horizontal: 9, vertical: 7)
         .onHover { over in
             guard scrollTracker?.isScrolling != true else {
                 if hoveredID == rowID { hoveredID = nil }
@@ -551,11 +544,8 @@ struct MenuBarItemsEditor: View {
                 expandedID = expanded ? nil : rowID
             }
         } label: {
-            HStack(spacing: 5) {
-                Text(name)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+            erasedHStack(spacing: 5) {
+                settingsText(name, font: .system(size: 12, weight: .medium), style: .primary, lineLimit: 1)
                 ForEach(pills, id: \.id) { pill in
                     StatusPill(text: pill.text, color: pill.color)
                 }
@@ -568,7 +558,7 @@ struct MenuBarItemsEditor: View {
 
     @inline(never)
     private func itemCardActions(_ i: Int, id rowID: UUID, expanded: Bool, total: Int) -> AnyView {
-        AnyView(HStack(spacing: 3) {
+        AnyView(erasedHStack(spacing: 3) {
             EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveItem(from: i, to: i - 1) }
             EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == total) { moveItem(from: i, to: i + 1) }
             EditorIconButton(systemName: "doc.on.doc", help: L("复制项目")) { duplicateItem(at: i) }

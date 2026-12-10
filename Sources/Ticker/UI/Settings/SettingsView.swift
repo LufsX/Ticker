@@ -87,12 +87,13 @@ struct SettingsView: View {
         draft.anyBinding(key, fallback: fallback)
     }
 
-    var body: some View {
-        Group {
+    @inline(never)
+    var body: AnyView {
+        return AnyView(Group {
             if windowMode {
                 windowLayout
             } else {
-                VStack(spacing: 0) {
+                erasedVStack(spacing: 0) {
                     mainStage
                     Divider().opacity(0.6)
                     SettingsFooterBar(
@@ -113,17 +114,17 @@ struct SettingsView: View {
             }
         } message: {
             Text(L("当前编辑中的改动将被丢弃，并恢复为磁盘上的配置。"))
-        }
+        })
     }
 
     @inline(never)
     private var windowLayout: AnyView {
-        AnyView(HStack(spacing: 0) {
+        AnyView(erasedHStack(spacing: 0) {
             SettingsWindowSidebar(category: $category, categoryDirection: $categoryDirection)
                 .frame(width: 184)
                 .frame(maxHeight: .infinity, alignment: .top)
             Divider().opacity(0.38)
-            VStack(spacing: 0) {
+            erasedVStack(spacing: 0) {
                 if draft.repair {
                     repairView.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -145,7 +146,7 @@ struct SettingsView: View {
         if draft.repair {
             return AnyView(repairView.frame(maxWidth: .infinity, maxHeight: .infinity))
         }
-        return AnyView(VStack(spacing: 0) {
+        return AnyView(erasedVStack(spacing: 0) {
             SettingsCategoryBar(category: $category, categoryDirection: $categoryDirection)
                 .zIndex(2)
             Divider().opacity(0.5)
@@ -164,42 +165,38 @@ struct SettingsView: View {
         let transition: AnyTransition = verticalTransition
             ? PanelMotion.card(reduced: reduced)
             : PanelMotion.slide(direction: categoryDirection, distance: 14, reduced: reduced)
-        let showPreview = category == .menu
-        return AnyView(AnyView(ZStack(alignment: .top) {
-            // Keep ScrollView at constant full height so NSScrollView NEVER reflows/resizes during tab switches.
-            ZStack(alignment: .topLeading) {
-                ScrollView {
-                    AnyView(LazyVStack(alignment: .leading, spacing: verticalTransition ? 12 : 10) {
-                        if category == .menu {
-                            Color.clear.frame(height: max(0, previewSamples.headerHeight - 10))
-                        }
-                        ForEach(0..<cardCount(for: category), id: \.self) { index in
-                            categoryCard(category, index: index)
-                        }
-                    })
-                    .frame(maxWidth: constrainedWidth ?? .infinity, alignment: .leading)
-                    .padding(.horizontal, horizontalPadding)
-                    .padding(.vertical, verticalPadding)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .trackScrollActivity(scrollTracker)
+        let activeCategory = category
+        let showPreview = activeCategory == .menu
+        return AnyView(ZStack(alignment: .top) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: verticalTransition ? 12 : 10) {
+                    if showPreview {
+                        Color.clear.frame(height: max(0, previewSamples.headerHeight - 10))
+                    }
+                    ForEach(0..<cardCount(for: activeCategory), id: \.self) { index in
+                        categoryCard(activeCategory, index: index)
+                    }
                 }
-                .id(category)
-                .transition(transition)
+                .frame(maxWidth: constrainedWidth ?? .infinity, alignment: .leading)
+                .padding(horizontal: horizontalPadding, vertical: verticalPadding)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .trackScrollActivity(scrollTracker)
             }
+            .id(activeCategory)
+            .transition(transition)
             .disabled(!draft.loaded)
 
             // Floating preview header animates with pure GPU transform + opacity and unmounts
             // after fade-out when viewing other tabs so its MenuBarRenderer/backing store are reclaimed.
             if mountPreview {
-                AnyView(VStack(spacing: 0) {
+                AnyView(erasedVStack(spacing: 0) {
                     MenuBarPreviewCard(
                         draft: draft,
                         samples: previewSamples,
                         isActive: showPreview
                     )
                     .frame(maxWidth: constrainedWidth ?? .infinity)
-                    .padding(.horizontal, horizontalPadding)
-                    .padding(.vertical, 8)
+                    .padding(horizontal: horizontalPadding, vertical: 8)
                     .frame(maxWidth: .infinity, alignment: .center)
                     Divider().opacity(0.45)
                 })
@@ -207,41 +204,35 @@ struct SettingsView: View {
                     Color(nsColor: .windowBackgroundColor)
                         .opacity(colorScheme == .light ? 0.88 : 0.78)
                 )
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(key: PreviewHeightKey.self, value: geo.size.height)
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.size.height
+                } action: { next in
+                    if next > 20, abs(next - previewSamples.headerHeight) > 0.5 {
+                        previewSamples.headerHeight = next
                     }
-                )
+                }
                 .opacity(showPreview ? 1 : 0)
                 .offset(y: showPreview || reduced ? 0 : -12)
                 .allowsHitTesting(showPreview)
                 .accessibilityHidden(!showPreview)
                 .animation(PanelMotion.stage(reduced: reduced), value: showPreview)
             }
-        })
+        }
         .clipped()
-        .onAppear {
-            previewSamples.isMenuTabActive = showPreview
-            if showPreview { mountPreview = true }
-        }
-        .onPreferenceChange(PreviewHeightKey.self) { next in
-            if next > 20, abs(next - previewSamples.headerHeight) > 0.5 {
-                previewSamples.headerHeight = next
-            }
-        }
-        .onChange(of: showPreview) { _, visible in
+        .onChange(of: showPreview, initial: true) { _, visible in
             previewSamples.isMenuTabActive = visible
             if visible {
                 mountPreview = true
             } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
-                    if category != .menu {
-                        mountPreview = false
-                        previewSamples.frame = ([:], [:])
-                        MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true)
-                    }
-                }
+                previewSamples.frame = ([:], [:])
             }
+        }
+        .task(id: showPreview) {
+            guard !showPreview, mountPreview else { return }
+            try? await Task.sleep(nanoseconds: 320_000_000)
+            guard !Task.isCancelled else { return }
+            mountPreview = false
+            MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true)
         })
     }
 
@@ -296,10 +287,11 @@ private struct SettingsFooterBar: View {
     var horizontalPadding: CGFloat = 12
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let errorText = [draft.runtimeIssue, draft.message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         let statusKey = "\(draft.dirty):\(draft.savedBanner):\(draft.repair):\(errorText)"
-        HStack(spacing: 8) {
+        return AnyView(erasedHStack(spacing: 8) {
             statusIndicator(errorText: errorText)
             Spacer(minLength: 6)
             Button(L("还原")) {
@@ -323,10 +315,9 @@ private struct SettingsFooterBar: View {
             .keyboardShortcut("s")
             .disabled(!draft.dirty && !draft.repair)
         }
-        .padding(.horizontal, horizontalPadding)
-        .padding(.vertical, 9)
+        .padding(horizontal: horizontalPadding, vertical: 9)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
-        .animation(PanelMotion.micro(reduced: reduced), value: statusKey)
+        .animation(PanelMotion.micro(reduced: reduced), value: statusKey))
     }
 
     @inline(never)
@@ -338,7 +329,7 @@ private struct SettingsFooterBar: View {
             return nil
         }()
         guard let state else { return AnyView(EmptyView()) }
-        return AnyView(HStack(spacing: 5) {
+        return AnyView(erasedHStack(spacing: 5) {
             if let icon = state.icon {
                 Image(systemName: icon)
                     .font(.system(size: 11))
@@ -355,28 +346,17 @@ private struct SettingsFooterBar: View {
     }
 }
 
-private struct PreviewHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        let next = nextValue()
-        if next > 20 { value = next }
-    }
-}
-
 @inline(never)
 private func makeSettingsSectionCard(title: String, icon: String, subtitle: String?, bodyContent: AnyView) -> SurfaceCard {
     SurfaceCard(padding: 11, cornerRadius: 10) {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .center, spacing: 7) {
+        erasedVStack(alignment: .leading, spacing: 9) {
+            erasedHStack(alignment: .center, spacing: 7) {
                 SectionIconBadge(icon: icon, tint: .accentColor)
-                VStack(alignment: .leading, spacing: 1.5) {
+                erasedVStack(alignment: .leading, spacing: 1.5) {
                     Text(title)
                         .font(.system(size: 12.5, weight: .semibold))
                     if let subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                        settingsText(subtitle, font: .system(size: 10.5), style: .secondary, lineLimit: 2)
                             .truncationMode(.middle)
                     }
                 }
@@ -393,8 +373,9 @@ private struct SettingsWindowSidebar: View {
     @Namespace private var categoryNamespace
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+    @inline(never)
+    var body: AnyView {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 3) {
             ForEach(SettingsCategory.allCases) { item in
                 let selected = category == item
                 let isHovered = hoveredCategory == item && !selected
@@ -408,7 +389,7 @@ private struct SettingsWindowSidebar: View {
                         category = item
                     }
                 } label: {
-                    AnyView(HStack(spacing: 9) {
+                    AnyView(erasedHStack(spacing: 9) {
                         Image(systemName: item.icon)
                             .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
                             .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
@@ -419,8 +400,7 @@ private struct SettingsWindowSidebar: View {
                             .lineLimit(1)
                         Spacer(minLength: 0)
                     })
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7.5)
+                    .padding(horizontal: 10, vertical: 7.5)
                     .background {
                         if selected {
                             RoundedCardSurface(radius: 7.5, fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.28), lineWidth: 0.6)
@@ -438,9 +418,8 @@ private struct SettingsWindowSidebar: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 12)
-        .animation(PanelMotion.tactile(reduced: reduced), value: category)
+        .padding(horizontal: 10, vertical: 12)
+        .animation(PanelMotion.tactile(reduced: reduced), value: category))
     }
 }
 
@@ -451,8 +430,9 @@ private struct SettingsCategoryBar: View {
     @Namespace private var categoryNamespace
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        HStack(spacing: 3) {
+    @inline(never)
+    var body: AnyView {
+        return AnyView(erasedHStack(spacing: 3) {
             ForEach(SettingsCategory.allCases) { item in
                 let selected = category == item
                 let isHovered = hoveredCategory == item && !selected
@@ -465,7 +445,7 @@ private struct SettingsCategoryBar: View {
                         category = item
                     }
                 } label: {
-                    AnyView(HStack(spacing: 3.5) {
+                    AnyView(erasedHStack(spacing: 3.5) {
                         Image(systemName: item.icon)
                             .font(.system(size: 10, weight: selected ? .semibold : .regular))
                         Text(item.title)
@@ -475,8 +455,7 @@ private struct SettingsCategoryBar: View {
                     })
                     .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
                     .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 5.5)
+                    .padding(horizontal: 4, vertical: 5.5)
                     .background {
                         if selected {
                             CapsuleSurface(fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.35))
@@ -492,7 +471,6 @@ private struct SettingsCategoryBar: View {
                 .onHover { over in hoveredCategory = over ? item : (hoveredCategory == item ? nil : hoveredCategory) }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(horizontal: 10, vertical: 7))
     }
 }

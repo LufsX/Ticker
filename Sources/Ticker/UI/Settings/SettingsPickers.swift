@@ -11,7 +11,8 @@ private final class DetachedPopover: NSObject, NSPopoverDelegate {
     private var popover: NSPopover?
     private weak var anchor: NSView?
 
-    func close() {
+    func close(from view: NSView? = nil) {
+        if let view, anchor !== view { return }
         if let active = popover {
             active.contentViewController?.view.window?.makeFirstResponder(nil)
             active.performClose(nil)
@@ -76,6 +77,10 @@ private struct PopoverAnchor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         box.view = nsView
     }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: ()) {
+        DetachedPopover.shared.close(from: nsView)
+    }
 }
 
 // MARK: - On-Demand Font Family Picker (Avoids Eager 400-Font ATS Catalog Load)
@@ -85,22 +90,12 @@ struct FontFamilyPicker: View {
     var allowInherit: Bool = false
 
     @State private var anchorBox = PopoverAnchor.Box()
-    private static var cachedFamilies: [String]?
-
     @MainActor static func releaseTransientCaches() {
-        cachedFamilies = nil
         DetachedPopover.shared.close()
     }
 
     private static var curated: [String] {
         "SF Mono|Menlo|Monaco|Helvetica Neue|Avenir Next|PingFang SC|DIN Alternate".split(separator: "|").map(String.init)
-    }
-
-    private static func loadAllFamilies() -> [String] {
-        if let cachedFamilies { return cachedFamilies }
-        let loaded = ((CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []).sorted()
-        cachedFamilies = loaded
-        return loaded
     }
 
     private var presetValues: [String] {
@@ -110,7 +105,7 @@ struct FontFamilyPicker: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        erasedHStack(spacing: 4) {
             Picker(L("字体"), selection: $selection) {
                 if allowInherit { Text(L("跟随默认字体")).tag("") }
                 Text(L("系统字体")).tag("System-Regular")
@@ -124,12 +119,11 @@ struct FontFamilyPicker: View {
             .labelsHidden()
 
             Button {
-                let families = Self.loadAllFamilies()
                 let current = selection
                 let apply = selectionBindingSetter
                 DetachedPopover.shared.toggle(from: anchorBox.view) {
                     FontBrowserPopover(
-                        allFamilies: families,
+                        allFamilies: ((CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []).sorted(),
                         initialSelection: current,
                         onSelect: { picked in
                             apply(picked)
@@ -138,9 +132,7 @@ struct FontFamilyPicker: View {
                     )
                 }
             } label: {
-                Image(systemName: "textformat")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                settingsSymbol("textformat", font: .system(size: 10.5), style: .secondary)
                     .frame(width: 22, height: 22)
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
             }
@@ -170,7 +162,7 @@ struct ThresholdColorField: View {
 
     var body: some View {
         let swatchColor = Color(hex: hex) ?? Color(hex: fallbackHex) ?? .accentColor
-        HStack(spacing: 5) {
+        erasedHStack(spacing: 5) {
             Button {
                 DetachedPopover.shared.toggle(from: anchorBox.view) {
                     ColorPalettePopover(
@@ -214,9 +206,10 @@ private struct FontBrowserPopover: View {
     @State private var hovered: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let matches = search.isEmpty ? allFamilies : allFamilies.filter { $0.localizedCaseInsensitiveContains(search) }
-        AnyView(VStack(alignment: .leading, spacing: 8) {
+        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             TextField(L("搜索系统字体…"), text: $search)
                 .textFieldStyle(.roundedBorder)
             ScrollView {
@@ -231,13 +224,10 @@ private struct FontBrowserPopover: View {
                                 Text(family).font(.system(size: 12))
                                 Spacer()
                                 if isSelected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(Color.accentColor)
+                                    settingsSymbol("checkmark", font: .system(size: 10, weight: .semibold), tint: Color.accentColor)
                                 }
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
+                            .padding(horizontal: 8, vertical: 5)
                             .background(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .fill(isHovered ? Color.primary.opacity(0.08) : Color.clear)
@@ -258,7 +248,7 @@ private struct FontBrowserPopover: View {
         })
         .padding(10)
         .focusEffectDisabled()
-        .onDisappear { hovered = nil }
+        .onDisappear { hovered = nil })
     }
 }
 
@@ -272,9 +262,10 @@ private struct ColorPalettePopover: View {
     @State private var hoveredCode: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        AnyView(VStack(alignment: .leading, spacing: 8) {
-            Text(L("常用告警色")).font(.caption).foregroundStyle(.secondary)
+    @inline(never)
+    var body: AnyView {
+        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+            settingsText(L("常用告警色"), font: .caption, style: .secondary)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(22), spacing: 6), count: 5), spacing: 6) {
                 ForEach(swatches, id: \.self) { code in
                     let isSelected = hex.uppercased() == code
@@ -309,7 +300,7 @@ private struct ColorPalettePopover: View {
         .padding(10)
         .frame(width: 164)
         .focusEffectDisabled()
-        .onDisappear { hoveredCode = nil }
+        .onDisappear { hoveredCode = nil })
     }
 }
 

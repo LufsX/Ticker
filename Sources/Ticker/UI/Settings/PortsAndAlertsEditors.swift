@@ -27,11 +27,9 @@ struct ExcludedPortsEditor: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 8) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             if ports.isEmpty {
-                Text(L("暂无排除端口"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                settingsText(L("暂无排除端口"), font: .caption, style: .secondary)
             } else {
                 FlowChipRow {
                     ForEach(ports, id: \.self) { port in
@@ -46,24 +44,21 @@ struct ExcludedPortsEditor: View {
 
     @inline(never)
     private func portChip(_ port: Int) -> AnyView {
-        AnyView(HStack(spacing: 4) {
+        AnyView(erasedHStack(spacing: 4) {
             Text(":\(port)")
                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
             Button { removePort(port) } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(.secondary)
+                settingsSymbol("xmark", font: .system(size: 8.5, weight: .bold), style: .secondary)
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(horizontal: 8, vertical: 4)
         .background(CapsuleSurface(fill: Color.primary.opacity(0.06), stroke: Color.primary.opacity(0.10))))
     }
 
     @inline(never)
     private var addPortBar: AnyView {
-        AnyView(HStack(spacing: 6) {
+        AnyView(erasedHStack(spacing: 6) {
             TextField(L("输入端口号 (0–65535)"), text: $input)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 165)
@@ -187,7 +182,7 @@ struct AlertsEditor: View {
     var body: AnyView {
         let list = rules
         let ids = resolvedIDs(for: list.count)
-        return AnyView(AnyView(VStack(alignment: .leading, spacing: 8) {
+        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             AlertMuteControlBar()
 
             if list.isEmpty {
@@ -261,7 +256,7 @@ struct AlertsEditor: View {
             stroke: Color.primary.opacity(0.08),
             hPad: 9,
             vPad: 9,
-            content: AnyView(VStack(alignment: .leading, spacing: 8) {
+            content: AnyView(erasedVStack(alignment: .leading, spacing: 8) {
                 alertCardHeader(i, row: row)
                 alertConditionRow(i, metric: metric, unit: unit, row: row)
                 alertDurationRow(i, row: row)
@@ -272,7 +267,7 @@ struct AlertsEditor: View {
 
     @inline(never)
     private func alertCardHeader(_ i: Int, row: Entry) -> AnyView {
-        AnyView(HStack(spacing: 6) {
+        AnyView(erasedHStack(spacing: 6) {
             Image(systemName: "bell.badge.fill")
                 .font(.system(size: 11))
                 .foregroundStyle(.orange)
@@ -292,7 +287,7 @@ struct AlertsEditor: View {
 
     @inline(never)
     private func alertConditionRow(_ i: Int, metric: String, unit: ThresholdUnit, row: Entry) -> AnyView {
-        AnyView(HStack(spacing: 6) {
+        AnyView(erasedHStack(spacing: 6) {
             CategorizedMetricPicker(label: L("指标"), selection: Binding(
                 get: { metric },
                 set: { setAlertMetric(at: i, from: metric, to: $0) }
@@ -316,9 +311,7 @@ struct AlertsEditor: View {
                     width: 72
                 )
                 if !unit.label.isEmpty {
-                    Text(unit.label)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    settingsText(unit.label, font: .caption, style: .secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -327,10 +320,8 @@ struct AlertsEditor: View {
 
     @inline(never)
     private func alertDurationRow(_ i: Int, row: Entry) -> AnyView {
-        AnyView(HStack(spacing: 6) {
-            Text(L("持续时间"))
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+        AnyView(erasedHStack(spacing: 6) {
+            settingsText(L("持续时间"), font: .system(size: 11), style: .secondary)
             SettingsDurationControls(
                 value: Binding(
                     get: { row["for"] as? Double ?? 0 },
@@ -346,11 +337,9 @@ struct AlertsEditor: View {
 
     @inline(never)
     private func alertOptionsRow(_ i: Int, row: Entry) -> AnyView {
-        AnyView(HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                Text(L("冷却"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+        AnyView(erasedHStack(spacing: 10) {
+            erasedHStack(spacing: 4) {
+                settingsText(L("冷却"), font: .system(size: 11), style: .secondary)
                 DoubleTextField(placeholder: "0", value: Binding(
                     get: { row["cooldown"] as? Double ?? 0 },
                     set: { next in
@@ -360,9 +349,7 @@ struct AlertsEditor: View {
                         }
                     }
                 ), width: 50)
-                Text(L("秒"))
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                settingsText(L("秒"), font: .caption, style: .tertiary)
             }
             .help(L("持续满足条件时重复提醒的冷却秒数（0 表示仅提醒一次）"))
 
@@ -387,7 +374,7 @@ private struct AlertMuteControlBar: View {
             stroke: muted ? Color.orange.opacity(0.32) : Color.primary.opacity(0.08),
             hPad: 9,
             vPad: 7,
-            content: AnyView(HStack(spacing: 6) {
+            content: AnyView(erasedHStack(spacing: 6) {
                 Image(systemName: muted ? "bell.slash.fill" : "bell.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(muted ? Color.orange : Color.secondary)
@@ -443,7 +430,7 @@ private struct AlertHistorySection: View {
     @inline(never)
     var body: AnyView {
         let records = center.records
-        return AnyView(VStack(alignment: .leading, spacing: 0) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             historyHeader(recordsCount: records.count)
             StagedDisclosure(isExpanded: expanded) {
                 historyListView(records)
@@ -454,15 +441,11 @@ private struct AlertHistorySection: View {
     @inline(never)
     private func historyHeader(recordsCount: Int) -> AnyView {
         let isEmpty = recordsCount == 0
-        return AnyView(HStack(spacing: 6) {
+        return AnyView(erasedHStack(spacing: 6) {
             Button(action: toggleExpanded) {
-                HStack(spacing: 5) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Text(L("最近告警记录"))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
+                erasedHStack(spacing: 5) {
+                    settingsSymbol("clock.arrow.circlepath", font: .system(size: 10.5, weight: .medium), style: .secondary)
+                    settingsText(L("最近告警记录"), font: .system(size: 11.5, weight: .semibold), style: .primary)
                     StatusPill(text: "\(recordsCount)", color: isEmpty ? .secondary : .orange)
                     Spacer(minLength: 4)
                 }
@@ -494,7 +477,7 @@ private struct AlertHistorySection: View {
                 .foregroundStyle(.secondary)
                 .padding(.top, 6))
         }
-        let rows = VStack(alignment: .leading, spacing: 5) {
+        let rows = erasedVStack(alignment: .leading, spacing: 5) {
             ForEach(records) { historyRow($0) }
         }
         if records.count > 4 {
@@ -514,27 +497,19 @@ private struct AlertHistorySection: View {
             stroke: Color.primary.opacity(0.065),
             hPad: 8,
             vPad: 6,
-            content: AnyView(HStack(alignment: .top, spacing: 7) {
+            content: AnyView(erasedHStack(alignment: .top, spacing: 7) {
                 Image(systemName: entry.isRecovery ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.system(size: 10.5))
                     .foregroundStyle(entry.isRecovery ? Color.green : Color.orange)
                     .padding(.top, 1.5)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(entry.title)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
+                erasedVStack(alignment: .leading, spacing: 2) {
+                    erasedHStack(spacing: 6) {
+                        settingsText(entry.title, font: .system(size: 11, weight: .semibold), style: .primary, lineLimit: 1)
                         Spacer(minLength: 4)
-                        Text(ts)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.tertiary)
+                        settingsText(ts, font: .system(size: 10, design: .monospaced), style: .tertiary)
                     }
                     if !entry.body.isEmpty {
-                        Text(entry.body)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                        settingsText(entry.body, font: .system(size: 10.5), style: .secondary, lineLimit: 2)
                     }
                 }
             })

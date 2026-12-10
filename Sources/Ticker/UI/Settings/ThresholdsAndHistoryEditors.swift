@@ -17,12 +17,10 @@ struct HistoryCacheRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        erasedVStack(alignment: .leading, spacing: 4) {
             if let formattedSize {
-                HStack(spacing: 8) {
-                    Text(L("本地缓存 %@", formattedSize))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                erasedHStack(spacing: 8) {
+                    settingsText(L("本地缓存 %@", formattedSize), font: .caption, style: .secondary)
                         .monospacedDigit()
                     Spacer()
                     Button(L("清除缓存")) {
@@ -44,7 +42,7 @@ struct HistoryCacheRow: View {
                 }
             }
             if let failure {
-                Text(failure).font(.caption).foregroundStyle(.secondary)
+                settingsText(failure, font: .caption, style: .secondary)
             }
         }
         .task {
@@ -102,30 +100,27 @@ struct CurveWindowsEditor: View {
     var body: some View {
         let remainingPresets = Self.presetSeconds.filter { !windows.contains($0) }
         let parsedCustom = parseSeconds(customInput)
-        VStack(alignment: .leading, spacing: 8) {
+        erasedVStack(alignment: .leading, spacing: 8) {
             AnyView(FlowChipRow {
                 ForEach(windows, id: \.self) { sec in
-                    HStack(spacing: 4) {
+                    erasedHStack(spacing: 4) {
                         Text(label(for: sec))
                             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                         if windows.count > 1 {
                             Button { remove(sec) } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .foregroundStyle(.secondary)
+                                settingsSymbol("xmark", font: .system(size: 8.5, weight: .bold), style: .secondary)
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
+                    .padding(horizontal: 9, vertical: 4)
                     .background(CapsuleSurface(fill: Color.accentColor.opacity(0.13), stroke: Color.accentColor.opacity(0.32)))
                 }
             })
 
             if !remainingPresets.isEmpty {
                 AnyView(FlowChipRow(spacing: 5) {
-                    Text(L("快速添加")).font(.caption).foregroundStyle(.secondary).padding(.vertical, 2)
+                    settingsText(L("快速添加"), font: .caption, style: .secondary).padding(.vertical, 2)
                     ForEach(remainingPresets, id: \.self) { sec in
                         Button("+ \(label(for: sec))") { add(sec) }
                             .buttonStyle(TickerButtonStyle(mini: true))
@@ -133,7 +128,7 @@ struct CurveWindowsEditor: View {
                 })
             }
 
-            AnyView(HStack(spacing: 6) {
+            AnyView(erasedHStack(spacing: 6) {
                 TextField(L("自定义（如 12h、14d、30d）"), text: $customInput)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 195)

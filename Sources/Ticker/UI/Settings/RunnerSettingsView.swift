@@ -45,12 +45,12 @@ struct RunnerSettingsSection: View {
         let libraryRequest = enabled && (ui.tab == .library || (ui.tab == .states && (ui.defaultExpanded || ui.expandedStateID != nil)))
             ? ui.libraryRevision : nil
         let countRequest = enabled && libraryRequest == nil && ui.loadedLibraryRevision != ui.libraryRevision ? ui.libraryRevision : nil
-        return AnyView(AnyView(VStack(alignment: .leading, spacing: 0) {
+        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             headerRow(enabled: enabled)
 
             StagedDisclosure(isExpanded: enabled) {
                 let tabSlide = PanelMotion.slide(direction: ui.tabDirection, distance: 14, reduced: reduced)
-                VStack(alignment: .leading, spacing: 10) {
+                erasedVStack(alignment: .leading, spacing: 10) {
                     SettingsDivider()
                     tabStrip
                     ZStack(alignment: .topLeading) {
@@ -89,13 +89,11 @@ struct RunnerSettingsSection: View {
 
     @inline(never)
     private func headerRow(enabled: Bool) -> AnyView {
-        AnyView(HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 1.5) {
+        AnyView(erasedHStack(alignment: .center, spacing: 8) {
+            erasedVStack(alignment: .leading, spacing: 1.5) {
                 Text(L("启用动态图标"))
                     .font(.system(size: 12, weight: .medium))
-                Text(L("空闲或锁屏时自动降频暂停"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                settingsText(L("空闲或锁屏时自动降频暂停"), font: .caption, style: .secondary)
             }
             Spacer(minLength: 6)
             if enabled {
@@ -184,7 +182,7 @@ struct RunnerSettingsSection: View {
                     .animation(PanelMotion.tactile(reduced: reduced), value: selectedIndex)
             }
 
-            HStack(spacing: spacing) {
+            erasedHStack(spacing: spacing) {
                 ForEach(items) { item in
                     tabButton(for: item)
                 }
@@ -213,7 +211,7 @@ struct RunnerSettingsSection: View {
             ui.tabDirection = item.order >= ui.tab.order ? 1 : -1
             withAnimation(PanelMotion.stage(reduced: reduced)) { ui.tab = item }
         } label: {
-            HStack(spacing: 4) {
+            erasedHStack(spacing: 4) {
                 Image(systemName: item.icon)
                     .font(.system(size: 10, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
@@ -225,8 +223,7 @@ struct RunnerSettingsSection: View {
                     Text("\(badge)")
                         .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1)
+                        .padding(horizontal: 4.5, vertical: 1)
                         .background(
                             Capsule(style: .continuous)
                                 .fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.08))
@@ -254,7 +251,7 @@ struct RunnerSettingsSection: View {
 
     @inline(never)
     private var libraryTab: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 9) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             libraryDropZone
 
             if let importError = ui.importError {
@@ -283,17 +280,15 @@ struct RunnerSettingsSection: View {
     @inline(never)
     private var libraryDropZone: AnyView {
         @Bindable var ui = ui
-        return AnyView(AnyView(VStack(spacing: 7) {
+        return AnyView(AnyView(erasedVStack(spacing: 7) {
             Image(systemName: ui.dropTargeted ? "arrow.down.doc.fill" : "square.and.arrow.down.on.square")
                 .font(.system(size: 18))
                 .foregroundStyle(ui.dropTargeted ? Color.accentColor : Color.secondary)
             Text(L("拖入动图或宠物包，或点击导入"))
                 .font(.system(size: 12, weight: .semibold))
-            Text(L("支持 GIF / APNG / WebP、图片文件夹及 ZIP 动画/宠物包"))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            settingsText(L("支持 GIF / APNG / WebP、图片文件夹及 ZIP 动画/宠物包"), font: .caption2, style: .secondary)
                 .multilineTextAlignment(.center)
-            HStack(spacing: 8) {
+            erasedHStack(spacing: 8) {
                 ActionButton(title: L("导入文件 / 文件夹…"), icon: "plus", prominent: true) {
                     openImportPanel(forStateIndex: nil)
                 }
@@ -306,8 +301,7 @@ struct RunnerSettingsSection: View {
             .padding(.top, 2)
         })
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .padding(.horizontal, 10)
+        .padding(horizontal: 10, vertical: 12)
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(ui.dropTargeted ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.035))
@@ -334,7 +328,7 @@ struct RunnerSettingsSection: View {
             stroke: usage.isDefault ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08),
             hPad: 9,
             vPad: 7,
-            content: AnyView(AnyView(HStack(spacing: 9) {
+            content: AnyView(AnyView(erasedHStack(spacing: 9) {
                 AsyncRunnerIconBadge(
                     style: RunnerStyle.custom.rawValue,
                     path: item.storedPath,
@@ -358,8 +352,8 @@ struct RunnerSettingsSection: View {
 
     @inline(never)
     private func libraryRowMeta(_ item: MenuBarRunner.LibraryEntry, isDefault: Bool, stateCount: Int, inUse: Bool) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 2) {
+            erasedHStack(spacing: 5) {
                 Text(item.displayName)
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
@@ -367,23 +361,20 @@ struct RunnerSettingsSection: View {
                     StatusPill(text: L("宠物包 · %d 动作", item.animationCount), color: .purple)
                 }
             }
-            HStack(spacing: 5) {
+            erasedHStack(spacing: 5) {
                 if isDefault {
                     Text(L("平时显示使用中")).font(.caption2).foregroundStyle(Color.accentColor)
                 }
                 if stateCount > 0 {
-                    Text(L("%d 个状态引用", stateCount)).font(.caption2).foregroundStyle(.secondary)
+                    settingsText(L("%d 个状态引用", stateCount), font: .caption2, style: .secondary)
                 }
                 if !inUse {
-                    Text(L("未使用")).font(.caption2).foregroundStyle(.tertiary)
+                    settingsText(L("未使用"), font: .caption2, style: .tertiary)
                 }
                 Text("·")
                     .font(.caption2)
                     .foregroundStyle(.quaternary)
-                Text(item.cliID)
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
+                settingsText(item.cliID, font: .system(size: 9.5, design: .monospaced), style: .tertiary, lineLimit: 1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
             }
@@ -392,7 +383,7 @@ struct RunnerSettingsSection: View {
 
     @inline(never)
     private func libraryRowActions(_ item: MenuBarRunner.LibraryEntry, isDefault: Bool, inUse: Bool) -> AnyView {
-        AnyView(HStack(spacing: 9) {
+        AnyView(erasedHStack(spacing: 9) {
             CopyActionButton(title: L("复制 ID"), mini: true) { item.cliID }
                 .help(L("复制图标 ID（%@），可用于命令行 --icon 参数", item.cliID))
 
@@ -436,7 +427,7 @@ struct RunnerSettingsSection: View {
 
     @inline(never)
     private var appearanceTab: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 10) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 10) {
             FormRow(L("显示位置"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
                     choices: RunnerPosition.allCases.map { ($0.rawValue, $0.title) },
@@ -459,7 +450,7 @@ struct RunnerSettingsSection: View {
             guard let raw = store.rawColor else { return "threshold" }
             return raw.lowercased() == "system" ? "system" : "custom"
         }()
-        return AnyView(VStack(alignment: .leading, spacing: 6) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 6) {
             FormRow(L("默认颜色"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
                     choices: [("threshold", L("跟随阈值")), ("system", L("跟随系统")), ("custom", L("自定义"))],
@@ -488,29 +479,22 @@ struct RunnerSettingsSection: View {
                 }
                 .transition(.opacity)
             }
-            Text(L("仅对内置图标和开启「单色模板」的剪影生效，全彩宠物包保留原色"))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            settingsText(L("仅对内置图标和开启「单色模板」的剪影生效，全彩宠物包保留原色"), font: .caption2, style: .secondary)
         })
     }
 
     @inline(never)
     private var appearanceCLISection: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 5) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(L("命令行切换状态"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                settingsText(L("命令行切换状态"), font: .system(size: 11, weight: .medium), style: .secondary)
                 Spacer()
                 CopyActionButton(title: L("复制命令"), mini: true) {
                     "\(Bundle.main.executablePath ?? "Ticker") --set-state working"
                 }
             }
-            Text(L("Ticker --set-state <状态名|auto>"))
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+            settingsText(L("Ticker --set-state <状态名|auto>"), font: .system(size: 10.5, design: .monospaced), style: .secondary)
+                .padding(horizontal: 8, vertical: 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         })

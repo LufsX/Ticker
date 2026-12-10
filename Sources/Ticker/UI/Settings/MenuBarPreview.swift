@@ -434,8 +434,7 @@ struct MenuBarPreviewCard: View {
             }
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(Color.purple)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2.5)
+            .padding(horizontal: 6, vertical: 2.5)
             .background(CapsuleSurface(fill: Color.purple.opacity(0.14), stroke: Color.purple.opacity(0.35)))
         }
         .buttonStyle(.plain)
@@ -570,8 +569,7 @@ struct MenuBarPreviewCard: View {
             }
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(active ? tint : .secondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3.5)
+            .padding(horizontal: 6, vertical: 3.5)
             .background(CapsuleSurface(
                 fill: active ? tint.opacity(0.16) : Color.primary.opacity(0.045),
                 stroke: active ? tint.opacity(0.45) : Color.primary.opacity(0.08)

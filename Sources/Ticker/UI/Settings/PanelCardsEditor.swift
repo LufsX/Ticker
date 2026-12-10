@@ -104,7 +104,7 @@ struct PanelCardsEditor: View {
     var body: AnyView {
         let list = orderedCards
         let hiddenMetrics = hiddenMetricsSet
-        return AnyView(VStack(alignment: .leading, spacing: 5) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 5) {
             ForEach(list, id: \.self) { id in
                 let i = list.firstIndex(of: id) ?? 0
                 let meta = TickerMeta.card(id)
@@ -139,7 +139,7 @@ struct PanelCardsEditor: View {
                 ? Color.accentColor
                 : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(visible ? 0.08 : 0.04)),
             lineWidth: dropTargetID == id ? 1.5 : 0.75,
-            content: AnyView(VStack(alignment: .leading, spacing: 0) {
+            content: AnyView(erasedVStack(alignment: .leading, spacing: 0) {
                 panelCardHeader(
                     id: id,
                     index: i,
@@ -177,15 +177,14 @@ struct PanelCardsEditor: View {
         hiddenCount: Int,
         expanded: Bool
     ) -> AnyView {
-        AnyView(HStack(spacing: 8) {
+        AnyView(erasedHStack(spacing: 8) {
             SettingsDragHandle(help: L("拖拽调整顺序"))
             SectionIconBadge(icon: meta.icon, tint: visible ? meta.tint : .secondary, size: 22)
             panelCardTitleButton(id: id, meta: meta, visible: visible, hasParams: hasParams, hiddenCount: hiddenCount, expanded: expanded)
             panelCardActions(id: id, index: i, total: total, hasParams: hasParams, expanded: expanded)
             SettingsSwitch(isOn: Binding(get: { visible }, set: { setVisible(id, $0) }))
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6))
+        .padding(horizontal: 9, vertical: 6))
     }
 
     @inline(never)
@@ -203,8 +202,8 @@ struct PanelCardsEditor: View {
                 expandedID = expanded ? nil : id
             }
         } label: {
-            VStack(alignment: .leading, spacing: 1.5) {
-                HStack(spacing: 5) {
+            erasedVStack(alignment: .leading, spacing: 1.5) {
+                erasedHStack(spacing: 5) {
                     Text(meta.title)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(visible ? .primary : .secondary)
@@ -213,10 +212,7 @@ struct PanelCardsEditor: View {
                     }
                 }
                 if !meta.subtitle.isEmpty {
-                    Text(meta.subtitle)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+                    settingsText(meta.subtitle, font: .system(size: 10), style: .tertiary, lineLimit: 1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -227,7 +223,7 @@ struct PanelCardsEditor: View {
 
     @inline(never)
     private func panelCardActions(id: String, index i: Int, total: Int, hasParams: Bool, expanded: Bool) -> AnyView {
-        AnyView(HStack(spacing: 2) {
+        AnyView(erasedHStack(spacing: 2) {
             EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveCard(from: i, to: i - 1) }
             EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == total) { moveCard(from: i, to: i + 1) }
             if hasParams {
@@ -252,11 +248,9 @@ struct PanelCardsEditor: View {
         cardVisible: Bool
     ) -> AnyView {
         let shownCount = params.count - hiddenCount
-        return AnyView(VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Text(L("显示参数"))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
+        return AnyView(erasedVStack(alignment: .leading, spacing: 7) {
+            erasedHStack(spacing: 6) {
+                settingsText(L("显示参数"), font: .system(size: 11, weight: .semibold), style: .secondary)
                 StatusPill(text: "\(shownCount)/\(params.count)", color: hiddenCount > 0 ? .orange : .secondary)
                 Spacer(minLength: 4)
                 if hiddenCount > 0 {
@@ -289,7 +283,7 @@ private struct PanelParamToggleTile: View {
     @inline(never)
     var body: AnyView {
         AnyView(Button(action: action) {
-            HStack(spacing: 5) {
+            erasedHStack(spacing: 5) {
                 Image(systemName: shown ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 11))
                     .foregroundStyle(shown ? Color.accentColor : Color.secondary.opacity(0.45))
@@ -300,8 +294,7 @@ private struct PanelParamToggleTile: View {
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
+            .padding(horizontal: 7, vertical: 5)
             .cardSurface(
                 radius: 6.5,
                 fill: shown

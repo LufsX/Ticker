@@ -5,7 +5,7 @@ extension MenuBarItemsEditor {
     func itemInspector(_ i: Int, row: Entry) -> AnyView {
         let key = row["metric"] as? String ?? ""
         let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 68
-        return AnyView(VStack(alignment: .leading, spacing: 9) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             inspectorMetricAndFormat(i, key: key, row: row, labelWidth: labelWidth)
             inspectorLayoutSection(i, key: key, row: row, labelWidth: labelWidth)
             inspectorFontSection(i, row: row, labelWidth: labelWidth)
@@ -32,7 +32,7 @@ extension MenuBarItemsEditor {
     private func inspectorMetricAndFormat(_ i: Int, key: String, row: Entry, labelWidth: CGFloat) -> AnyView {
         let units = MetricFormat.unitChoices(for: key)
 
-        return AnyView(VStack(alignment: .leading, spacing: 9) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("监控指标"), width: labelWidth) {
                 CategorizedMetricPicker(label: L("监控指标"), selection: metricBinding(at: i))
                     .labelsHidden()
@@ -62,7 +62,7 @@ extension MenuBarItemsEditor {
     @inline(never)
     private func formatSection(at i: Int, key: String, row: Entry, labelWidth: CGFloat) -> AnyView {
         let currentTemplate = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate
-        return AnyView(VStack(alignment: .leading, spacing: 5) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 5) {
             FormRow(L("显示格式"), width: labelWidth, spacing: 6) {
                 TextField(L("例如 {v}{u}"), text: Binding(
                     get: { currentTemplate },
@@ -76,10 +76,8 @@ extension MenuBarItemsEditor {
                     }
                 }
             }
-            HStack(spacing: 4) {
-                Text(L("插入占位符"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
+            erasedHStack(spacing: 4) {
+                settingsText(L("插入占位符"), font: .system(size: 10.5), style: .tertiary)
                     .frame(width: labelWidth, alignment: .leading)
                 ForEach([("{v}", L("值")), ("{u}", L("单位")), ("{min}", L("低")), ("{max}", L("高"))], id: \.0) { token, desc in
                     ActionButton(title: "\(token) \(desc)", mini: true) {
@@ -98,7 +96,7 @@ extension MenuBarItemsEditor {
         let customLayout = (row["layout"] as? String)?.lowercased()
         let itemIsStacked = customLayout == "stacked" ? true : (customLayout == "single" ? false : isStacked)
 
-        return AnyView(VStack(alignment: .leading, spacing: 0) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             FormRow(L("布局样式"), width: labelWidth) {
                 ChoiceChipStrip(
                     choices: [("", L("跟随全局")), ("single", L("单行")), ("stacked", L("双行"))],
@@ -123,7 +121,7 @@ extension MenuBarItemsEditor {
         let labelMeta = MetricFormat.label(key)
         let pairLead = networkPairLeadIndex(for: i, in: rows)
         let currentlyPaired = pairLead.map { isNetworkPaired(at: $0, in: rows) } ?? false
-        return AnyView(VStack(alignment: .leading, spacing: 9) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             if let pairLead {
                 FormRow(L("网速排布"), width: labelWidth) {
                     ChoiceChipStrip(
@@ -147,9 +145,7 @@ extension MenuBarItemsEditor {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11.5))
                 } else {
-                    Text(currentlyPaired ? L("默认：合并网速") : L("默认：%@", labelMeta.caption))
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                    settingsText(currentlyPaired ? L("默认：合并网速") : L("默认：%@", labelMeta.caption), font: .caption, style: .tertiary)
                     Spacer(minLength: 4)
                 }
                 SettingsSwitch(
@@ -170,7 +166,7 @@ extension MenuBarItemsEditor {
 
     @inline(never)
     private func inspectorFontSection(_ i: Int, row: Entry, labelWidth: CGFloat) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 9) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("字体覆写"), width: labelWidth) {
                 let rawFontName = row["fontName"] as? String ?? ""
                 FontFamilyPicker(
@@ -237,7 +233,7 @@ extension MenuBarItemsEditor {
     @inline(never)
     private func inspectorGraphSection(_ i: Int, row: Entry, labelWidth: CGFloat) -> AnyView {
         let graph = Self.resolvedGraph(for: row)
-        return AnyView(VStack(alignment: .leading, spacing: 0) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             FormRow(L("微图表"), width: labelWidth) {
                 ChoiceChipStrip(
                     choices: MenuBarGraph.allCases.map { ($0.rawValue, $0.title) },
@@ -265,7 +261,7 @@ extension MenuBarItemsEditor {
 
     @inline(never)
     private func graphOptionsDisclosure(at i: Int, graph: MenuBarGraph, row: Entry, labelWidth: CGFloat) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 7) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 7) {
             FormRow(L("图表着色"), width: labelWidth) {
                 let isGradient = (row["gradient"] as? Bool) == true
                 ChoiceChipStrip(

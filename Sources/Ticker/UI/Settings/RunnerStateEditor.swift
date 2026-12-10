@@ -16,22 +16,15 @@ extension RunnerSettingsSection {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
-                    Text(L("按条件自动切换"))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                    settingsText(L("按条件自动切换"), font: .system(size: 11.5, weight: .semibold), style: .secondary)
                     if !rows.isEmpty {
                         StatusPill(text: L("%d 条规则", rows.count), color: .secondary)
                     } else {
-                        Text(L("可选"))
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                        settingsText(L("可选"), font: .caption2, style: .tertiary)
                     }
                     Spacer(minLength: 4)
                     if !rows.isEmpty {
-                        Text(L("自上而下匹配，未命中则用主图标"))
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
+                        settingsText(L("自上而下匹配，未命中则用主图标"), font: .caption2, style: .tertiary, lineLimit: 1)
                     }
                 }
                 .padding(.top, 2)
@@ -39,15 +32,11 @@ extension RunnerSettingsSection {
                 if rows.isEmpty, let pack {
                     CardBox(radius: 8, fill: Color.accentColor.opacity(0.08), stroke: Color.accentColor.opacity(0.28), hPad: 9, vPad: 9) {
                         HStack(spacing: 8) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color.accentColor)
+                            settingsSymbol("sparkles", font: .system(size: 12), tint: Color.accentColor)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(L("已加载宠物包「%@」", pack.displayName))
                                     .font(.system(size: 11.5, weight: .semibold))
-                                Text(L("可一键生成高负载、高温、休眠等推荐规则"))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                settingsText(L("可一键生成高负载、高温、休眠等推荐规则"), font: .caption2, style: .secondary)
                             }
                             Spacer(minLength: 4)
                             ActionButton(title: L("一键生成"), prominent: true, mini: true) {
@@ -117,17 +106,12 @@ extension RunnerSettingsSection {
                 vPad: 7
             ) {
                 HStack(spacing: 8) {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                    settingsSymbol("pin.fill", font: .system(size: 11, weight: .semibold), tint: Color.accentColor)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(L("当前已临时锁定为「%@」", displayTitle))
                             .font(.system(size: 11.5, weight: .semibold))
                             .lineLimit(1)
-                        Text(L("自动规则已暂停，随时可恢复或在状态栏右键切换"))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        settingsText(L("自动规则已暂停，随时可恢复或在状态栏右键切换"), font: .caption2, style: .secondary, lineLimit: 1)
                     }
                     Spacer(minLength: 4)
                     ActionButton(title: L("恢复自动"), mini: true) {

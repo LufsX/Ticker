@@ -98,7 +98,7 @@ struct AboutAndUpdatesView: View {
         let ver = AppVersion.current
         let labelWidth: CGFloat = L10n.resolved == .en ? 96 : 64
         let status = headerStatus
-        return AnyView(AnyView(VStack(alignment: .leading, spacing: 9) {
+        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             headerSection(displayVersion: ver.display, status: status)
             SettingsDivider()
             updateSourceControls(labelWidth: labelWidth)
@@ -124,9 +124,9 @@ struct AboutAndUpdatesView: View {
 
     @inline(never)
     private func headerSection(displayVersion: String, status: (text: String, color: Color)?) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+            erasedHStack(alignment: .center, spacing: 10) {
+                erasedVStack(alignment: .leading, spacing: 2) {
                     versionTitleRow(displayVersion: displayVersion, status: status)
                     headerSubtitleRow
                 }
@@ -148,13 +148,10 @@ struct AboutAndUpdatesView: View {
 
     @inline(never)
     private func versionTitleRow(displayVersion: String, status: (text: String, color: Color)?) -> AnyView {
-        AnyView(HStack(alignment: .center, spacing: 6) {
+        AnyView(erasedHStack(alignment: .center, spacing: 6) {
             Button { copyVersion(displayVersion) } label: {
-                HStack(spacing: 4) {
-                    Text(displayVersion)
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                erasedHStack(spacing: 4) {
+                    settingsText(displayVersion, font: .system(size: 11.5, weight: .semibold, design: .monospaced), style: .primary, lineLimit: 1)
                         .truncationMode(.middle)
                     Image(systemName: ui.copiedVersion ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 9.5, weight: .medium))
@@ -178,7 +175,7 @@ struct AboutAndUpdatesView: View {
 
     @inline(never)
     private var headerSubtitleRow: AnyView {
-        AnyView(HStack(spacing: 5) {
+        AnyView(erasedHStack(spacing: 5) {
             if isChecking {
                 ProgressView()
                     .controlSize(.mini)
@@ -200,7 +197,7 @@ struct AboutAndUpdatesView: View {
     @inline(never)
     private func updateSourceControls(labelWidth: CGFloat) -> AnyView {
         let busy = updater.isBusy
-        return AnyView(VStack(alignment: .leading, spacing: 9) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("更新通道"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
                     choices: UpdateChannel.allCases.map { ($0.rawValue, $0.title) },
@@ -209,7 +206,7 @@ struct AboutAndUpdatesView: View {
             }
 
             FormRow(L("下载线路"), width: labelWidth, primary: true, alignment: .top, labelTopPadding: 4) {
-                VStack(alignment: .leading, spacing: 0) {
+                erasedVStack(alignment: .leading, spacing: 0) {
                     FlowChipRow(spacing: 5) {
                         ForEach(UpdateMirror.allCases) { item in
                             FilterChipButton(title: item.title, active: selectedMirror == item) {
@@ -221,9 +218,7 @@ struct AboutAndUpdatesView: View {
                     }
                     StagedDisclosure(isExpanded: mirrorHint != nil) {
                         if let hint = mirrorHint ?? ui.lastMirrorHint {
-                            Text(hint)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            settingsText(hint, font: .caption2, style: .secondary)
                                 .padding(.top, 5)
                         }
                     }
@@ -239,7 +234,7 @@ struct AboutAndUpdatesView: View {
     @inline(never)
     private var autoUpdateControls: AnyView {
         let canInstall = updater.canInstallInPlace
-        return AnyView(VStack(alignment: .leading, spacing: 0) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             SwitchRow(
                 title: L("自动检查更新"),
                 detail: L("每天最多检查一次，发现新版时提醒"),
@@ -356,7 +351,7 @@ struct AboutAndUpdatesView: View {
     private func updateBannerContent(for state: AppUpdater.State) -> AnyView {
         switch state {
         case .available(let release):
-            return AnyView(HStack(spacing: 6) {
+            return AnyView(erasedHStack(spacing: 6) {
                 Text("\(AppVersion.current.display) → \(release.version)")
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -371,7 +366,7 @@ struct AboutAndUpdatesView: View {
                 }
             })
         case .downloading(_, _, let progress):
-            return AnyView(HStack(spacing: 8) {
+            return AnyView(erasedHStack(spacing: 8) {
                 MiniProgressBar(fraction: Double(progress) / 100, tint: .accentColor)
                 Text("\(progress)%")
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
@@ -410,7 +405,7 @@ struct AboutAndUpdatesView: View {
         lineLimit: Int,
         releaseURL: URL?
     ) -> AnyView {
-        AnyView(HStack(spacing: 6) {
+        AnyView(erasedHStack(spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 10.5))
                 .foregroundStyle(iconColor)
