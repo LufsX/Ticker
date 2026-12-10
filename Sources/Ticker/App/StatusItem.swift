@@ -68,14 +68,18 @@ private final class StatusDrawingView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let height: CGFloat = placeholder == nil ? MenuBarRenderer.barHeight : 18
+        let originY = (bounds.height - height) / 2
         context.saveGState()
         defer { context.restoreGState() }
-        context.translateBy(x: leftPadding, y: (bounds.height - height) / 2)
+        context.translateBy(x: leftPadding, y: originY)
         if let placeholder {
             (placeholder as NSString).draw(at: .zero, withAttributes: [.foregroundColor: NSColor.labelColor])
         } else {
+            var damage = dirtyRect
+            damage.origin.x -= leftPadding
+            damage.origin.y -= originY
             renderer?.draw(segments, scale: scale, runnerFrame: runnerHost.frameIndex, runnerRGB: runnerRGB,
-                           dirtyRect: dirtyRect.offsetBy(dx: -leftPadding, dy: -(bounds.height - height) / 2),
+                           dirtyRect: damage,
                            includeRunner: false, isDark: isDark)
         }
     }

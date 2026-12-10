@@ -7,9 +7,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: StatusItem?
     @MainActor private var panel: PanelController?
     @MainActor private var dashboard: DashboardWindowController?
+    @MainActor private var closeMemoryRelief: DispatchWorkItem?
     private var launchedAt: TimeInterval = 0
     private var autoCheckTick = 0
-    private var mainMenuInstalled = false
+    private var startupActionPending = true
     private weak var viewMenu: NSMenu?
     private var config = Config()
     private var configIssue: String?
@@ -24,7 +25,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @MainActor private func cancelCloseMemoryRelief() {
+        closeMemoryRelief?.cancel()
+        closeMemoryRelief = nil
+    }
+
+    @MainActor private func reclaimClosedSurfaceMemory() {
+        cancelCloseMemoryRelief()
+        let work = DispatchWorkItem { malloc_zone_pressure_relief(nil, 0) }
+        closeMemoryRelief = work
+        DispatchQueue.main.async {
+            if !work.isCancelled { malloc_zone_pressure_relief(nil, 0) }
+        }
+        // AppKit and Core Animation can release more pages after the close animation.
+        sampler.queue.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
     @MainActor private func openDashboard(page: DashboardPage? = nil, historyMetric: String? = nil, processSort: ProcessSort? = nil) {
+        cancelCloseMemoryRelief()
+        if viewMenu == nil { installMainMenu() }
         if dashboard == nil {
             let controller = DashboardWindowController { [sampler] in
                 try await sampler.clearPersistedHistory()
@@ -66,12 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if self.panel == nil, AppUpdater.isInitialized {
                     AppUpdater.shared.applyPendingInstallIfReady()
                 }
-                DispatchQueue.main.async {
-                    malloc_zone_pressure_relief(nil, 0)
-                }
-                self.sampler.queue.asyncAfter(deadline: .now() + 0.35) {
-                    malloc_zone_pressure_relief(nil, 0)
-                }
+                self.reclaimClosedSurfaceMemory()
             }
             controller.configure(config, issue: issue)
             dashboard = controller
@@ -99,6 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showPanel(button, page: .ports, byKeyboard: false, activity: subPage)
     }
     @MainActor private func showPanel(_ button: NSStatusBarButton, page: PanelPage? = nil, byKeyboard: Bool = false, activity: ActivitySubPage? = nil) {
+        cancelCloseMemoryRelief()
+        if viewMenu == nil { installMainMenu() }
         if panel == nil {
             let controller = PanelController { [sampler] in
                 try await sampler.clearPersistedHistory()
@@ -185,13 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         AppUpdater.shared.applyPendingInstallIfReady()
                     }
                 }
-                DispatchQueue.main.async {
-                    malloc_zone_pressure_relief(nil, 0)
-                }
-                // Reclaim CoreAnimation/AppKit popover window buffers released after the close fade completes.
-                self.sampler.queue.asyncAfter(deadline: .now() + 0.35) {
-                    malloc_zone_pressure_relief(nil, 0)
-                }
+                self.reclaimClosedSurfaceMemory()
             }
             controller.configure(config, issue: issue)
             panel = controller
@@ -305,10 +315,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.config = config
             self.configIssue = issue
             let langChanged = L10n.shared.setLanguage(config.language)
-            if !self.mainMenuInstalled || langChanged {
-                self.mainMenuInstalled = true
-                self.installMainMenu()
-                if langChanged { item.rebuildMenu() }
+            if langChanged {
+                if self.viewMenu != nil { self.installMainMenu() }
+                item.rebuildMenu()
             }
             self.configureHotkey()
             // Keep NSApp.appearance unset so the macOS status bar item always adapts to the
@@ -322,6 +331,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self.panel?.configure(config, issue: self.issue)
             self.dashboard?.configure(config, issue: self.issue)
+            if self.startupActionPending {
+                self.startupActionPending = false
+                self.openStartupViews()
+            }
         }
         sampler.onRunnerFrame = { frame in
             item.updateRunnerFrame(frame)
@@ -451,6 +464,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sampler.setPowerNotificationInstalled(true)
         }
         sampler.start()
+    }
+
+    @MainActor private func openStartupViews() {
+        // Build the first view and its menu using the language loaded by the sampler.
         if CommandLine.arguments.contains("--dashboard") {
             DispatchQueue.main.async { self.openDashboard() }
         }
@@ -459,7 +476,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--open-ports") { openActivity(.ports) }
         if CommandLine.arguments.contains("--open-processes") { openActivity(.processes) }
         if CommandLine.arguments.contains("--open-panel") {
-            DispatchQueue.main.async { item.openPanel() }
+            DispatchQueue.main.async { self.statusItem?.openPanel() }
         }
     }
 

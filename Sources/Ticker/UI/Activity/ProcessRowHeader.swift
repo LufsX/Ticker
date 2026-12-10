@@ -40,32 +40,14 @@ final class ProcessHeaderButton: NSButton {
     private static let secondaryMetricFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
     private static let badgeFont = NSFont.systemFont(ofSize: 8.5, weight: .bold)
     private static let countBadgeFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
-    private static let titleAttrs = makeCTAttrs(font: titleFont)
-    private static let metaAttrs = makeCTAttrs(font: metaFont)
-    private static let primaryAttrs = makeCTAttrs(font: primaryMetricFont)
-    private static let secondaryAttrs = makeCTAttrs(font: secondaryMetricFont)
-    private static let badgeAttrs = makeCTAttrs(font: badgeFont)
-    private static let countBadgeCTAttrs = makeCTAttrs(font: countBadgeFont)
+    private static let titleAttrs = MenuBarRenderer.makeTextAttributes(for: titleFont)
+    private static let metaAttrs = MenuBarRenderer.makeTextAttributes(for: metaFont)
+    private static let primaryAttrs = MenuBarRenderer.makeTextAttributes(for: primaryMetricFont)
+    private static let secondaryAttrs = MenuBarRenderer.makeTextAttributes(for: secondaryMetricFont)
+    private static let badgeAttrs = MenuBarRenderer.makeTextAttributes(for: badgeFont)
+    private static let countBadgeCTAttrs = MenuBarRenderer.makeTextAttributes(for: countBadgeFont)
     private static let ellipsisTitleLine = makeCTLine("…", attrs: titleAttrs)
     private static let ellipsisMetaLine = makeCTLine("…", attrs: metaAttrs)
-
-    private static func makeCTAttrs(font: NSFont) -> CFDictionary {
-        var keyPtrs: [UnsafeRawPointer?] = [
-            UnsafeRawPointer(Unmanaged.passUnretained(kCTFontAttributeName).toOpaque()),
-            UnsafeRawPointer(Unmanaged.passUnretained(kCTForegroundColorFromContextAttributeName).toOpaque())
-        ]
-        var valPtrs: [UnsafeRawPointer?] = [
-            UnsafeRawPointer(Unmanaged.passUnretained(font).toOpaque()),
-            UnsafeRawPointer(Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
-        ]
-        return keyPtrs.withUnsafeMutableBufferPointer { kb in
-            valPtrs.withUnsafeMutableBufferPointer { vb in
-                var kcb = kCFTypeDictionaryKeyCallBacks
-                var vcb = kCFTypeDictionaryValueCallBacks
-                return CFDictionaryCreate(kCFAllocatorDefault, kb.baseAddress, vb.baseAddress, 2, &kcb, &vcb)!
-            }
-        }
-    }
 
     private static func makeCTLine(_ text: String, attrs: CFDictionary) -> CTLine {
         let cfStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs)!

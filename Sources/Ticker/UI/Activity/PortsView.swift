@@ -378,7 +378,7 @@ final class PortsModel {
         if visibleRows != matches { visibleRows = matches }
         if visibleCount != matches.count { visibleCount = matches.count }
         if !matches.isEmpty {
-            iconCache.prefetchAppIcons(for: matches.prefix(32).map(\.path))
+            iconCache.prefetchAppIcons(for: matches.prefix(32))
         } else {
             let kind: EmptyStateKind = snapshot == nil ? .scanning
                 : (snapshot?.isEmpty == true ? .noPorts

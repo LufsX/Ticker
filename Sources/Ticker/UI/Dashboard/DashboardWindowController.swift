@@ -414,7 +414,6 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     private var isClosingConfirmed = false
     private var suppressFocusWorkItem: DispatchWorkItem?
     private var pageReleaseWorkItem: DispatchWorkItem?
-    private var memoryReliefWorkItem: DispatchWorkItem?
     private var publishedDemand = Sampler.DashboardDemand()
     private var savedFullFrame: NSRect?
     private var savedFullPinned: Bool?
@@ -679,8 +678,6 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     func show(page target: DashboardPage? = nil, historyMetric: String? = nil, processSort: ProcessSort? = nil) {
-        memoryReliefWorkItem?.cancel()
-        memoryReliefWorkItem = nil
         if model.showProcesses { _ = ensureProcesses() }
         let win = ensureWindow()
         suppressFocusWorkItem?.cancel()
@@ -969,6 +966,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         window?.removeTrafficLightObserver()
         window?.delegate = nil
         window?.contentViewController = nil
+        window?.contentView = nil
         host = nil
         window = nil
         savedFullFrame = nil
@@ -994,12 +992,6 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         Killer.clearProtectedCache()
         MenuBarRunner.trimCache(clearThumbnails: true)
         CATransaction.flush()
-        memoryReliefWorkItem?.cancel()
-        let relief = DispatchWorkItem {
-            malloc_zone_pressure_relief(nil, 0)
-        }
-        memoryReliefWorkItem = relief
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: relief)
         onDidClose?()
     }
 }

@@ -57,7 +57,7 @@ final class MenuBarRenderer {
     private var runs: [GlyphKey: GlyphRun] = [:]
     private var fontAttrs: [ObjectIdentifier: CFDictionary] = [:]
 
-    private static func makeTextAttributes(for font: NSFont) -> CFDictionary {
+    static func makeTextAttributes(for font: NSFont) -> CFDictionary {
         var keys: (UnsafeRawPointer?, UnsafeRawPointer?) = (
             UnsafeRawPointer(Unmanaged.passUnretained(kCTFontAttributeName).toOpaque()),
             UnsafeRawPointer(Unmanaged.passUnretained(kCTForegroundColorFromContextAttributeName).toOpaque())
@@ -103,20 +103,16 @@ final class MenuBarRenderer {
 
     private func glyphs(_ text: String, font: NSFont, isStatic: Bool = false) -> GlyphRun {
         let key = GlyphKey(font: ObjectIdentifier(font), text: text)
-        if isStatic {
-            if let cached = staticRuns[key] { return cached }
-            let string = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, textAttributes(for: font))!
-            let line = CTLineCreateWithAttributedString(string)
-            let run = GlyphRun(line: line, width: CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
-            staticRuns[key] = run
-            return run
-        }
-        if let cached = runs[key] { return cached }
+        if let cached = isStatic ? staticRuns[key] : runs[key] { return cached }
         let string = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, textAttributes(for: font))!
         let line = CTLineCreateWithAttributedString(string)
         let run = GlyphRun(line: line, width: CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
-        if runs.count >= 96 { runs.removeAll(keepingCapacity: true) }
-        runs[key] = run
+        if isStatic {
+            staticRuns[key] = run
+        } else {
+            if runs.count >= 96 { runs.removeAll(keepingCapacity: true) }
+            runs[key] = run
+        }
         return run
     }
     static let barHeight: CGFloat = 22

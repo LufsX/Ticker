@@ -1,5 +1,4 @@
 import AppKit
-import Darwin
 import SwiftUI
 
 @MainActor
@@ -57,8 +56,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     private var workspaceActivateObserver: NSObjectProtocol?
 
     private var popover: NSPopover?
-    private var host: NSHostingController<PanelShellView>?
-    private var memoryReliefWorkItem: DispatchWorkItem?
+    private var host: NSHostingController<PanelShellView?>?
 
     private func ensurePopover() -> NSPopover {
         if let popover { return popover }
@@ -279,8 +277,6 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     func show(relativeTo button: NSStatusBarButton, page target: PanelPage? = nil, byKeyboard: Bool = false,
               activity: ActivitySubPage? = nil) {
-        memoryReliefWorkItem?.cancel()
-        memoryReliefWorkItem = nil
         if let activePopover = popover, activePopover.isShown {
             if let target { selectPage(target, viaKeyboard: byKeyboard, activity: activity) } else { activePopover.performClose(nil) }
             return
@@ -390,7 +386,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
             onClearHistoryCache: onClearHistoryCache,
             onSaved: { [weak self] in self?.onSaved?() }
         )
-        let controller = NSHostingController(rootView: root)
+        let controller = NSHostingController(rootView: Optional(root))
         controller.sizingOptions = []
         controller.preferredContentSize = shell.preferredSize
         controller.view.focusRingType = .none
@@ -513,6 +509,10 @@ final class PanelController: NSObject, NSPopoverDelegate {
         onPage?(nil)
         if let host {
             host.view.window?.makeFirstResponder(nil)
+            // Apply the empty root before AppKit detaches the view and stops its layout passes.
+            host.rootView = nil
+            host.view.needsLayout = true
+            host.view.layoutSubtreeIfNeeded()
             host.view.removeFromSuperview()
         }
         if let activePopover = popover {
@@ -521,19 +521,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
         popover = nil
         host = nil
-        settings.releaseSavedValues()
         metrics.scrollOffset = 0
         for p in PanelPage.allCases { releasePage(p) }
         FontFamilyPicker.releaseTransientCaches()
         Killer.clearProtectedCache()
-        MenuBarRunner.trimCache(clearThumbnails: true)
         CATransaction.flush()
-        memoryReliefWorkItem?.cancel()
-        let relief = DispatchWorkItem {
-            malloc_zone_pressure_relief(nil, 0)
-        }
-        memoryReliefWorkItem = relief
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: relief)
         if (openedViaKeyboard || NSWorkspace.shared.isVoiceOverEnabled), let button = anchorButton {
             button.window?.makeFirstResponder(button)
         }

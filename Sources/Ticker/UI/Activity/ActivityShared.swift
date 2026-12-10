@@ -184,9 +184,9 @@ final class ProcessIconCache {
         return badge
     }
 
-    func prefetchAppIcons(for paths: [String]) {
-        for path in paths {
-            if let appBundle = Self.enclosingAppPath(for: path), appIcons[appBundle] == nil {
+    func prefetchAppIcons(for rows: ArraySlice<PortRow>) {
+        for row in rows {
+            if let appBundle = Self.enclosingAppPath(for: row.path), appIcons[appBundle] == nil {
                 enqueueAppIcon(appBundle)
             }
         }
