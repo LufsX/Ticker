@@ -19,6 +19,8 @@ make run             # 构建并重启 Ticker.app
 make install         # 安装到 /Applications/Ticker.app 并启动（可用 INSTALL_DIR 覆盖）
 make bench           # 运行 60 秒基准测试，输出启动耗时、RSS / footprint、CPU 与唤醒次数
 make hardware-check  # 运行 Rust 硬件核心与工具链单元测试
+make version         # 查看当前版本号、距上次发版提交数与待发布更新日志
+make release         # 启动交互式版本升级与发布向导（也可传 TO=minor DRY_RUN=1 / TAG=1 / PUSH=1）
 make clean           # 清理构建产物
 ```
 

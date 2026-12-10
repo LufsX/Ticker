@@ -19,6 +19,8 @@ make run             # Build and restart Ticker.app
 make install         # Install to /Applications/Ticker.app and launch (override via INSTALL_DIR)
 make bench           # Run a 60s benchmark (startup time, RSS / footprint, CPU, wakeups)
 make hardware-check  # Run Rust hardware core and tooling unit tests
+make version         # Show current version, commits since last tag, and pending changelog summary
+make release         # Launch interactive version bump & release wizard (or pass TO=minor DRY_RUN=1 / TAG=1 / PUSH=1)
 make clean           # Remove build artifacts
 ```
 

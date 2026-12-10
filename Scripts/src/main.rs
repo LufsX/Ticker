@@ -3,6 +3,7 @@ mod bench;
 mod plist;
 mod release;
 mod sha256;
+mod version;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ pub fn repo_root() -> PathBuf {
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     let Some(cmd) = args.next() else {
-        eprintln!("Usage: ticker-scripts <bench|release|appcast|sha256> [args...]");
+        eprintln!("Usage: ticker-scripts <bench|release|appcast|sha256|version> [args...]");
         return ExitCode::from(2);
     };
     let rest: Vec<String> = args.collect();
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
         "bench" => bench::run(&rest),
         "release" => release::run(&rest),
         "appcast" => appcast::run(&rest),
+        "version" => version::run(&rest),
         "sha256" => {
             if rest.len() != 1 {
                 eprintln!("Usage: ticker-scripts sha256 <file>");
@@ -43,7 +45,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            eprintln!("Unknown command '{cmd}'. Expected bench, release, appcast, or sha256.");
+            eprintln!("Unknown command '{cmd}'. Expected bench, release, appcast, sha256, or version.");
             ExitCode::from(2)
         }
     }

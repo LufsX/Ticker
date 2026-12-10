@@ -84,6 +84,16 @@ jobs:
             PRERELEASE="true"
           fi
 
+          if [ "$CHANNEL" = "release" ]; then
+            PLIST_VER="$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - Resources/Info.plist)"
+            TAG_CORE="${TAG#v}"
+            TAG_CORE="${TAG_CORE%%-*}"
+            if [ "$TAG_CORE" != "$PLIST_VER" ]; then
+              echo "::error::发布标签 ${TAG} 与 Resources/Info.plist 版本号 (${PLIST_VER}) 不一致，请先运行 make release 升级版本"
+              exit 1
+            fi
+          fi
+
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
@@ -160,6 +170,7 @@ jobs:
           ZIP_SIZE="$(awk -v b="${ZIP_BYTES}" 'BEGIN { printf "%.2f MB", b / 1048576 }')"
 
           : > dist/release-notes.md
+          HAS_CHANGELOG_NOTES="false"
 
           if [ "$CHANNEL" = "nightly" ]; then
             PREV_NIGHTLY="$(git rev-parse -q --verify 'refs/tags/nightly^{commit}' 2>/dev/null || true)"
@@ -182,6 +193,15 @@ jobs:
                   echo ""
                 } >> dist/release-notes.md
               fi
+            fi
+          else
+            CHANGELOG_SECTION="$(.build/scripts/release/ticker-scripts version changelog "$TAG" 2>/dev/null || true)"
+            if [ -n "$CHANGELOG_SECTION" ]; then
+              HAS_CHANGELOG_NOTES="true"
+              {
+                echo "$CHANGELOG_SECTION"
+                echo ""
+              } >> dist/release-notes.md
             fi
           fi
 
@@ -244,6 +264,10 @@ jobs:
             if [ "$PRERELEASE" = "true" ]; then
               EXTRA_FLAGS+=(--prerelease)
             fi
+            CREATE_FLAGS=()
+            if [ "$HAS_CHANGELOG_NOTES" != "true" ]; then
+              CREATE_FLAGS+=(--generate-notes)
+            fi
 
             if gh release view "${TAG}" >/dev/null 2>&1; then
               gh release upload "${TAG}" "dist/${ZIP_NAME}" dist/SHA256SUMS.txt dist/latest.json --clobber
@@ -253,7 +277,7 @@ jobs:
                 "dist/${ZIP_NAME}" dist/SHA256SUMS.txt dist/latest.json \
                 --title "Ticker ${TAG}" \
                 --notes-file dist/release-notes.md \
-                --generate-notes \
+                ${CREATE_FLAGS[@]+"${CREATE_FLAGS[@]}"} \
                 ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
             fi
           fi

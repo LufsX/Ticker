@@ -16,7 +16,7 @@ export TMPDIR := $(CURDIR)/.build/tmp
 export CLANG_MODULE_CACHE_PATH := $(CURDIR)/.build/ModuleCache
 export SWIFTPM_MODULECACHE_OVERRIDE := $(CLANG_MODULE_CACHE_PATH)
 
-.PHONY: all hardware scripts hardware-check build bundle run install stop bench clean probe release-local release-sign release-notarize appcast
+.PHONY: all hardware scripts hardware-check build bundle run install stop bench clean probe version release release-local release-sign release-notarize appcast
 
 all: bundle
 
@@ -101,6 +101,20 @@ clean:
 
 probe: build
 	@$(BIN) --sample 5 1000
+
+version: scripts
+	@"$(SCRIPT_BIN)" version
+
+release: scripts
+	@set -- release; \
+	if [ -n "$(TO)" ]; then set -- "$$@" "$(TO)"; fi; \
+	if [ "$(DRY_RUN)" = "1" ]; then set -- "$$@" --dry-run; fi; \
+	if [ "$(NO_CHANGELOG)" = "1" ]; then set -- "$$@" --no-changelog; fi; \
+	if [ "$(COMMIT)" = "1" ]; then set -- "$$@" --commit; fi; \
+	if [ "$(TAG)" = "1" ]; then set -- "$$@" --tag; fi; \
+	if [ "$(PUSH)" = "1" ]; then set -- "$$@" --push; fi; \
+	if [ "$(ALLOW_DOWNGRADE)" = "1" ]; then set -- "$$@" --allow-downgrade; fi; \
+	"$(SCRIPT_BIN)" version "$$@"
 
 release-local: scripts
 	@"$(SCRIPT_BIN)" release local
