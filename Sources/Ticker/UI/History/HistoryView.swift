@@ -349,8 +349,7 @@ struct HistoryView: View {
                     .transition(PanelMotion.badge(reduced: reduced))
                 }
                 plotStage
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
+                    .padding(horizontal: 18, vertical: 12)
             }
             .animation(PanelMotion.quick(reduced: reduced), value: exportError != nil)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -390,8 +389,7 @@ struct HistoryView: View {
                         Text(info.caption)
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1.5)
+                            .padding(horizontal: 5.5, vertical: 1.5)
                             .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
                             .lineLimit(1)
                     }
@@ -668,8 +666,7 @@ struct HistoryView: View {
                     .font(.system(size: 11.5, weight: .medium))
             }
             .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
+            .padding(horizontal: 7, vertical: 4)
             .background(Color.accentColor.opacity(0.12), in: Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
@@ -697,8 +694,7 @@ struct HistoryView: View {
             return AnyView(ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     windowButtonsStrip(expand: false)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(horizontal: 6, vertical: 2)
                 }
                 .mask(
                     HStack(spacing: 0) {
@@ -736,8 +732,7 @@ struct HistoryView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(expand ? 0.85 : 1)
                         .foregroundStyle(active ? .primary : .secondary)
-                        .padding(.horizontal, expand ? 4 : 7)
-                        .padding(.vertical, 2.5)
+                        .padding(horizontal: expand ? 4 : 7, vertical: 2.5)
                         .frame(maxWidth: expand ? .infinity : nil)
                         .fixedSize(horizontal: !expand, vertical: true)
                         .background {
@@ -1060,8 +1055,7 @@ private struct HistoryMetricSidebar: View, Equatable {
                         }
                         .animation(PanelMotion.reorder(reduced: reduced), value: trimmed)
                         .animation(PanelMotion.snappy(reduced: reduced), value: coresOpen)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 12)
+                        .padding(horizontal: 10, vertical: 12)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .trackScrollActivity(hoverTracker)
                     })

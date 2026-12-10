@@ -216,76 +216,6 @@ struct HistoryPlot: View {
         return (lo, hi, avg, hasSpread)
     }
 
-    /// Equatable static Y-axis grid + labels layer so live sample ticks skip
-    /// horizontal gridline and Y-label rasterization whenever the Y-axis scale is unchanged.
-    struct YAxisGridCanvas: View, Equatable {
-        let axis: AxisScale
-        var rightAxis: AxisScale? = nil
-        var rightTint: Color = .secondary
-        let geom: ChartGeometry
-        let size: CGSize
-
-        static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.size == rhs.size
-                && lhs.geom.axisWidth == rhs.geom.axisWidth
-                && lhs.geom.rightAxisWidth == rhs.geom.rightAxisWidth
-                && lhs.axis == rhs.axis
-                && lhs.rightAxis == rhs.rightAxis
-                && (lhs.rightAxis == nil || lhs.rightTint == rhs.rightTint)
-        }
-
-        var body: some View {
-            let plotLeft = geom.plotLeft
-            let plotRight = plotLeft + geom.plotWidth(for: size.width)
-            let plotBottom = geom.padTop + geom.plotHeight(for: size.height)
-            Canvas { context, _ in
-                for (index, tick) in axis.ticks.enumerated() {
-                    let y = geom.y(tick.value, height: size.height, axis: axis)
-                    let isZeroCrossing = axis.min < 0 && axis.max > 0 && abs(tick.value) < 1e-9
-                    let isBaseline = index == 0 || isZeroCrossing
-
-                    var grid = Path()
-                    grid.move(to: CGPoint(x: plotLeft, y: y))
-                    grid.addLine(to: CGPoint(x: plotRight, y: y))
-                    if isBaseline {
-                        context.stroke(grid, with: .color(.primary.opacity(0.15)), lineWidth: 0.75)
-                    } else {
-                        context.stroke(grid, with: .color(.primary.opacity(0.08)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
-                    }
-
-                    let text = Text(tick.label)
-                        .font(.system(size: 9.5).monospacedDigit())
-                        .foregroundStyle(.secondary.opacity(0.85))
-                    context.draw(text, at: CGPoint(x: geom.axisWidth, y: y), anchor: .trailing)
-                }
-
-                if let rightAxis {
-                    var spine = Path()
-                    spine.move(to: CGPoint(x: plotRight, y: geom.padTop))
-                    spine.addLine(to: CGPoint(x: plotRight, y: plotBottom))
-                    context.stroke(spine, with: .color(rightTint.opacity(0.24)), lineWidth: 0.75)
-
-                    var lastDrawnY: CGFloat = .infinity
-                    for tick in rightAxis.ticks {
-                        let y = geom.y(tick.value, height: size.height, axis: rightAxis)
-                        guard abs(y - lastDrawnY) >= 13 else { continue }
-                        lastDrawnY = y
-
-                        var mark = Path()
-                        mark.move(to: CGPoint(x: plotRight, y: y))
-                        mark.addLine(to: CGPoint(x: plotRight + 3, y: y))
-                        context.stroke(mark, with: .color(rightTint.opacity(0.45)), lineWidth: 0.75)
-
-                        let text = Text(tick.label)
-                            .font(.system(size: 9.5).monospacedDigit())
-                            .foregroundStyle(rightTint.opacity(0.88))
-                        context.draw(text, at: CGPoint(x: plotRight + geom.axisGap, y: y), anchor: .leading)
-                    }
-                }
-            }
-        }
-    }
-
     /// Equatable static chart layer so 60–120 Hz hover scrubbing never recomputes
     /// `prepareRenderSeries`, X-axis ticks, spline paths, or redraws the base Canvas.
     struct ChartCanvas: View, Equatable {
@@ -298,6 +228,7 @@ struct HistoryPlot: View {
         let showRecordingStart: Bool
         var overlaySnapshot: HistorySnapshot? = nil
         var overlayAxis: AxisScale? = nil
+        var rightAxis: AxisScale? = nil
         var overlayColor: Color = .orange
 
         private var key: String { snapshot.metric }
@@ -331,8 +262,56 @@ struct HistoryPlot: View {
             case let (lOv?, rOv?):
                 return sameSnapshot(lOv, rOv, checkSecondary: false)
                     && lhs.overlayAxis == rhs.overlayAxis
+                    && lhs.rightAxis == rhs.rightAxis
                     && lhs.overlayColor == rhs.overlayColor
             default: return false
+            }
+        }
+
+        @inline(never)
+        private func drawYGrid(_ context: GraphicsContext, left plotLeft: CGFloat, right plotRight: CGFloat, bottom plotBottom: CGFloat) {
+            for (index, tick) in axis.ticks.enumerated() {
+                let y = geom.y(tick.value, height: size.height, axis: axis)
+                let isZeroCrossing = axis.min < 0 && axis.max > 0 && abs(tick.value) < 1e-9
+                let isBaseline = index == 0 || isZeroCrossing
+
+                var grid = Path()
+                grid.move(to: CGPoint(x: plotLeft, y: y))
+                grid.addLine(to: CGPoint(x: plotRight, y: y))
+                if isBaseline {
+                    context.stroke(grid, with: .color(.primary.opacity(0.15)), lineWidth: 0.75)
+                } else {
+                    context.stroke(grid, with: .color(.primary.opacity(0.08)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                }
+
+                let text = Text(tick.label)
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(.secondary.opacity(0.85))
+                context.draw(text, at: CGPoint(x: geom.axisWidth, y: y), anchor: .trailing)
+            }
+
+            if let rightAxis {
+                var spine = Path()
+                spine.move(to: CGPoint(x: plotRight, y: geom.padTop))
+                spine.addLine(to: CGPoint(x: plotRight, y: plotBottom))
+                context.stroke(spine, with: .color(overlayColor.opacity(0.24)), lineWidth: 0.75)
+
+                var lastDrawnY: CGFloat = .infinity
+                for tick in rightAxis.ticks {
+                    let y = geom.y(tick.value, height: size.height, axis: rightAxis)
+                    guard abs(y - lastDrawnY) >= 13 else { continue }
+                    lastDrawnY = y
+
+                    var mark = Path()
+                    mark.move(to: CGPoint(x: plotRight, y: y))
+                    mark.addLine(to: CGPoint(x: plotRight + 3, y: y))
+                    context.stroke(mark, with: .color(overlayColor.opacity(0.45)), lineWidth: 0.75)
+
+                    let text = Text(tick.label)
+                        .font(.system(size: 9.5).monospacedDigit())
+                        .foregroundStyle(overlayColor.opacity(0.88))
+                    context.draw(text, at: CGPoint(x: plotRight + geom.axisGap, y: y), anchor: .leading)
+                }
             }
         }
 
@@ -359,7 +338,7 @@ struct HistoryPlot: View {
 
         @inline(never)
         private static func traceSegmented(
-            _ points: [MetricPoint],
+            _ points: ArraySlice<MetricPoint>,
             discrete: Bool,
             baseline: CGFloat?,
             project: (MetricPoint) -> CGPoint
@@ -412,6 +391,8 @@ struct HistoryPlot: View {
             let isDiscrete = AxisScale.isDiscreteMetric(key)
 
             Canvas { context, _ in
+            // Keep both axes and the series in a single backing surface, including during transitions.
+            drawYGrid(context, left: plotLeft, right: plotRight, bottom: plotBottom)
             // 1. Vertical time gridlines + X-axis labels
             var lastLabelRight: CGFloat = -1000
             for tick in xTicks {
@@ -469,30 +450,43 @@ struct HistoryPlot: View {
             var isolatedBars = Path()
 
             var segMean: [CGPoint] = []
-            var segHigh: [CGPoint] = []
-            var segLow: [CGPoint] = []
+            var segmentStart = 0
             var segHasSpread = false
             var currentSegment: Int?
+
+            func bound(at index: Int, upper: Bool) -> CGPoint {
+                let reading = renderSamples[segmentStart + index]
+                let value = upper ? reading.max : reading.min
+                return CGPoint(x: segMean[index].x, y: geom.y(value, height: size.height, axis: axis))
+            }
 
             func flushSegment() {
                 guard let first = segMean.first else { return }
                 if segMean.count == 1 {
-                    if segHasSpread, let hiPt = segHigh.first, let loPt = segLow.first {
-                        isolatedBars.move(to: hiPt)
-                        isolatedBars.addLine(to: loPt)
+                    if segHasSpread {
+                        isolatedBars.move(to: bound(at: 0, upper: true))
+                        isolatedBars.addLine(to: bound(at: 0, upper: false))
                     }
                     isolatedDots.addEllipse(in: CGRect(x: first.x - 2.25, y: first.y - 2.25, width: 4.5, height: 4.5))
                 } else {
                     if segHasSpread && !isDiscrete {
-                        envelopeFill.move(to: segHigh[0])
-                        for pt in segHigh.dropFirst() { envelopeFill.addLine(to: pt) }
-                        for pt in segLow.reversed() { envelopeFill.addLine(to: pt) }
+                        let high = bound(at: 0, upper: true)
+                        envelopeFill.move(to: high)
+                        envelopeEdges.move(to: high)
+                        for index in segMean.indices.dropFirst() {
+                            let point = bound(at: index, upper: true)
+                            envelopeFill.addLine(to: point)
+                            envelopeEdges.addLine(to: point)
+                        }
+                        let low = bound(at: segMean.count - 1, upper: false)
+                        envelopeFill.addLine(to: low)
+                        envelopeEdges.move(to: low)
+                        for index in segMean.indices.dropLast().reversed() {
+                            let point = bound(at: index, upper: false)
+                            envelopeFill.addLine(to: point)
+                            envelopeEdges.addLine(to: point)
+                        }
                         envelopeFill.closeSubpath()
-
-                        envelopeEdges.move(to: segHigh[0])
-                        for pt in segHigh.dropFirst() { envelopeEdges.addLine(to: pt) }
-                        envelopeEdges.move(to: segLow[0])
-                        for pt in segLow.dropFirst() { envelopeEdges.addLine(to: pt) }
                     }
 
                     if isDiscrete {
@@ -503,23 +497,18 @@ struct HistoryPlot: View {
                         ChartCurve.append(segMean, baseline: areaBaselineY, stroke: &strokePath, area: &areaPath)
                     }
                 }
+                segmentStart += segMean.count
                 segMean.removeAll(keepingCapacity: true)
-                segHigh.removeAll(keepingCapacity: true)
-                segLow.removeAll(keepingCapacity: true)
                 segHasSpread = false
             }
 
             for rp in renderSamples {
                 let x = geom.x(rp.timestamp, width: size.width, end: snapshot.timestamp, span: effectiveSpan)
                 let yVal = geom.y(rp.value, height: size.height, axis: axis)
-                let yHi = geom.y(rp.max, height: size.height, axis: axis)
-                let yLo = geom.y(rp.min, height: size.height, axis: axis)
                 if currentSegment != nil && currentSegment != rp.segment {
                     flushSegment()
                 }
                 segMean.append(CGPoint(x: x, y: yVal))
-                segHigh.append(CGPoint(x: x, y: yHi))
-                segLow.append(CGPoint(x: x, y: yLo))
                 if rp.hasSpread { segHasSpread = true }
                 currentSegment = rp.segment
             }
@@ -557,7 +546,7 @@ struct HistoryPlot: View {
 
             // 5b. Combined secondary series (e.g. cpu.system overlaid on cpu.usage)
             if hasSecondary {
-                let sec = Self.traceSegmented(renderSecondary, discrete: false, baseline: areaBaselineY) {
+                let sec = Self.traceSegmented(renderSecondary[...], discrete: false, baseline: areaBaselineY) {
                     geom.position($0, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan)
                 }
                 let secColor = Color.red
@@ -574,7 +563,7 @@ struct HistoryPlot: View {
             if hasOverlay, let ovSnap = activeOverlay {
                 let ovAxis = overlayAxis ?? axis
                 let windowStart = snapshot.timestamp - effectiveSpan
-                let visibleOv = renderOverlay.filter { $0.timestamp >= windowStart - ovSnap.bucketSeconds }
+                let visibleOv = renderOverlay.drop { $0.timestamp < windowStart - ovSnap.bucketSeconds }
                 let ov = Self.traceSegmented(visibleOv, discrete: AxisScale.isDiscreteMetric(ovSnap.metric), baseline: nil) { rp in
                     let rawFraction = effectiveSpan > 0 ? 1 - (snapshot.timestamp - rp.timestamp) / effectiveSpan : 1
                     return CGPoint(x: plotLeft + CGFloat(rawFraction) * plotWidth, y: geom.y(rp.value, height: size.height, axis: ovAxis))

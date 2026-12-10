@@ -125,30 +125,20 @@ extension HistoryPlot {
                             let plotBottom = geom.padTop + plotHeight
 
                             ZStack {
-                                ZStack {
-                                    HistoryPlot.YAxisGridCanvas(
-                                        axis: axis,
-                                        rightAxis: rightAxis,
-                                        rightTint: overlayColor,
-                                        geom: geom,
-                                        size: geo.size
-                                    )
-                                    .equatable()
-
-                                    ChartCanvas(
-                                        snapshot: snapshot,
-                                        axis: axis,
-                                        geom: geom,
-                                        size: geo.size,
-                                        effectiveSpan: effectiveSpan,
-                                        averageValue: averageValue,
-                                        showRecordingStart: showRecordingStart,
-                                        overlaySnapshot: overlaySnapshot,
-                                        overlayAxis: overlayAxis,
-                                        overlayColor: overlayColor
-                                    )
-                                    .equatable()
-                                }
+                                ChartCanvas(
+                                    snapshot: snapshot,
+                                    axis: axis,
+                                    geom: geom,
+                                    size: geo.size,
+                                    effectiveSpan: effectiveSpan,
+                                    averageValue: averageValue,
+                                    showRecordingStart: showRecordingStart,
+                                    overlaySnapshot: overlaySnapshot,
+                                    overlayAxis: overlayAxis,
+                                    rightAxis: rightAxis,
+                                    overlayColor: overlayColor
+                                )
+                                .equatable()
                                 .id(chartKey)
                                 .transition(chartTransition)
                             }
@@ -406,8 +396,7 @@ extension HistoryPlot {
                     .font(.system(size: 9.5))
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 7.5)
-            .padding(.vertical, 5)
+            .padding(horizontal: 7.5, vertical: 5)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(Color(nsColor: .windowBackgroundColor).opacity(0.96))
@@ -490,8 +479,7 @@ extension HistoryPlot {
                     .contentTransition(reduced ? .identity : .numericText())
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8.5)
-            .padding(.vertical, 6.5)
+            .padding(horizontal: 8.5, vertical: 6.5)
             .cardSurface(
                 radius: 8.5,
                 fill: highlighted ? accent.opacity(0.11) : Color(nsColor: .controlBackgroundColor).opacity(0.72),
@@ -549,8 +537,7 @@ extension HistoryPlot {
                                 .font(.system(size: 10, weight: .medium))
                         }
                         .foregroundStyle(fitToData ? Color.accentColor : .secondary)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
+                        .padding(horizontal: 6.5, vertical: 2)
                         .background(
                             Capsule(style: .continuous)
                                 .fill(fitToData ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
