@@ -161,6 +161,7 @@ impl TemperatureClient {
 struct Sensors {
     // Drop retained services before their client.
     sensors: RawBuf<Sensor>,
+    candidates: u32,
     group_counts: [u16; 4],
     group_phase: [u8; 4],
     client: TemperatureClient,
@@ -171,11 +172,13 @@ impl Sensors {
         let client = TemperatureClient::open()?;
         let mut sensors = RawBuf::new();
         let mut group_counts = [0u16; 4];
+        let mut candidates = 0;
         client.visit(|service, name| {
             // Skip disconnected/invalid sensors upfront so periodic polls never waste Mach IPC.
             // Keep the valid initial reading so rolling refreshes can average all sensors immediately.
-            if let Some(group) = sensor_group(name)
-                && let Some(initial) = client.temperature(service)
+            let Some(group) = sensor_group(name) else { return Some(()) };
+            candidates |= 1 << (group as usize);
+            if let Some(initial) = client.temperature(service)
                 && let Some(service) = unsafe { CfObject::retain(service) }
             {
                 if !sensors.push(Sensor {
@@ -193,6 +196,7 @@ impl Sensors {
         })?;
         Some(Self {
             sensors,
+            candidates,
             group_counts,
             group_phase: [0; 4],
             client,
@@ -243,7 +247,7 @@ impl Sensors {
                 if stride[i] > 1 {
                     self.group_phase[i] = ((usize::from(self.group_phase[i]) + 1) % stride[i]) as u8;
                 }
-                if polled[i] > 0 && failed[i] == polled[i] && counts[i] == 0 {
+                if self.candidates & (1 << i) != 0 && failed[i] == polled[i] && counts[i] == 0 {
                     needs_reopen = true;
                 }
                 out[i] = if counts[i] > 0 {
@@ -514,6 +518,7 @@ impl PowerKeys {
 
 pub struct TickerThermal {
     sensors: Option<Sensors>,
+    retry_in: u8,
     smc: Option<SmcConnection>,
     fans: Option<FanKeys>,
     power: Option<PowerKeys>,
@@ -526,6 +531,7 @@ pub extern "C" fn ticker_thermal_create() -> *mut TickerThermal {
     let power = smc.as_ref().map(PowerKeys::open);
     into_handle(TickerThermal {
         sensors: Sensors::open(),
+        retry_in: 30,
         smc,
         fans,
         power,
@@ -554,10 +560,12 @@ pub unsafe extern "C" fn ticker_thermal_read_masked(
             } else {
                 true
             };
-            if needs_reopen {
-                handle.sensors = Sensors::open();
-                if let Some(sensors) = &mut handle.sensors {
-                    let _ = sensors.temperatures(effective, &mut values);
+            handle.retry_in = handle.retry_in.saturating_sub(1);
+            if needs_reopen && handle.retry_in == 0 {
+                handle.retry_in = 30;
+                if let Some(mut sensors) = Sensors::open() {
+                    sensors.temperatures(effective, &mut values);
+                    handle.sensors = Some(sensors);
                 }
             }
         }

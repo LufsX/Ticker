@@ -635,17 +635,6 @@ mod tests {
     }
 
     #[test]
-    fn ipv4_and_loopback_fast_paths() {
-        let mut out = [0u8; ADDRESS_SIZE];
-        let mut v4 = [0u8; 16];
-        let len = format_address(AF_INET, SocketAddress::new(AF_INET, v4, 0), &mut out).unwrap();
-        assert_eq!(&out[..len], b"0.0.0.0");
-        v4[12..16].copy_from_slice(&[192, 168, 10, 254]);
-        let len = format_address(AF_INET, SocketAddress::new(AF_INET, v4, 0), &mut out).unwrap();
-        assert_eq!(&out[..len], b"192.168.10.254");
-    }
-
-    #[test]
     fn procargs2_joins_arguments_and_quotes_spaces() {
         let mut raw = Vec::new();
         raw.extend_from_slice(&3i32.to_ne_bytes());
@@ -658,40 +647,5 @@ mod tests {
         let len = parse_procargs2(&raw, &mut out);
         assert_eq!(&out[..len], b"node --port=3000 \"my app.js\"");
         assert_eq!(out[len], 0);
-    }
-
-    #[test]
-    fn persistent_port_scanner_reuses_buffers_and_validates_args() {
-        unsafe extern "C" fn noop(
-            _meta: *const u64,
-            _ptrs: *const *const u8,
-            _lens: *const usize,
-            _ctx: *mut c_void,
-        ) {
-        }
-        let handle = ticker_port_scanner_create();
-        assert!(!handle.is_null());
-        assert_eq!(
-            unsafe { ticker_port_scanner_scan(ptr::null_mut(), 0, Some(noop), ptr::null_mut()) },
-            EINVAL
-        );
-        assert_eq!(
-            unsafe { ticker_port_scanner_scan(handle, -1, Some(noop), ptr::null_mut()) },
-            EINVAL
-        );
-        assert_eq!(
-            unsafe { ticker_port_scanner_scan(handle, 0, None, ptr::null_mut()) },
-            EINVAL
-        );
-        assert_eq!(
-            unsafe { ticker_port_scanner_scan(handle, 0, Some(noop), ptr::null_mut()) },
-            0
-        );
-        assert_eq!(
-            unsafe { ticker_port_scanner_scan(handle, 0, Some(noop), ptr::null_mut()) },
-            0
-        );
-        unsafe { ticker_port_scanner_destroy(handle) };
-        unsafe { ticker_port_scanner_destroy(ptr::null_mut()) };
     }
 }

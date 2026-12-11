@@ -74,45 +74,66 @@ extension MetricsStore {
         }
     }
 
+    private enum ReadState {
+        case missing, complete, truncatedTail, corrupt, ioFailure
+
+        var canMerge: Bool { self == .complete || self == .missing || self == .truncatedTail }
+    }
+
+    // Check the directory entry on a failed read. Permission errors and dangling
+    // symlinks must never authorize replacing a history file as a first save.
+    private static func failedRead(at url: URL) -> ReadState {
+        var info = stat()
+        return lstat(url.path, &info) == -1 && errno == ENOENT ? .missing : .ioFailure
+    }
+
     private static func writeAll(_ fd: Int32, _ data: Data) -> Bool {
         data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return true }
             var written = 0
             while written < raw.count {
                 let n = Darwin.write(fd, base + written, raw.count - written)
-                if n > 0 { written += n } else if errno != EINTR { return false }
+                if n > 0 { written += n }
+                else if n == 0 { errno = EIO; return false }
+                else if errno != EINTR { return false }
             }
             return true
         }
     }
 
     @inline(never)
-    private static func walkWAL(at url: URL, expectedEpoch: UInt16? = nil, body: (UnsafeRawBufferPointer, UInt32, UInt16) -> Bool) -> (valid: Bool, staleEpoch: Bool) {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-              data.count >= walHeaderBytes else { return (false, false) }
+    private static func walkWAL(at url: URL, expectedEpoch: UInt16? = nil, body: (UnsafeRawBufferPointer, UInt32, UInt16) -> Bool) -> (state: ReadState, staleEpoch: Bool) {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return (failedRead(at: url), false) }
+        guard data.count >= walHeaderBytes else { return (.corrupt, false) }
         return data.withUnsafeBytes { buf in
-            guard buf.prefix(4).elementsEqual(walMagic) else { return (false, false) }
+            guard buf.prefix(4).elementsEqual(walMagic) else { return (.corrupt, false) }
             let ver = UInt16(littleEndian: buf.loadUnaligned(fromByteOffset: 4, as: UInt16.self))
-            guard ver >= 1 && ver <= walVersion else { return (false, false) }
+            guard ver >= 1 && ver <= walVersion else { return (.corrupt, false) }
             let walEpoch = UInt16(littleEndian: buf.loadUnaligned(fromByteOffset: 6, as: UInt16.self))
             if let expectedEpoch, expectedEpoch != 0, walEpoch != 0, walEpoch != expectedEpoch {
-                return (true, true)
+                return (.complete, true)
             }
             var cursor = walHeaderBytes
             while cursor < buf.count {
-                guard cursor + walFrameHeaderBytes <= buf.count,
-                      buf[cursor..<(cursor + 4)].elementsEqual(walFrameMagic) else { return (false, false) }
+                let remaining = buf.count - cursor
+                if remaining < walFrameHeaderBytes {
+                    let prefixLen = min(walFrameMagic.count, remaining)
+                    let matchesPrefix = buf[cursor..<(cursor + prefixLen)].elementsEqual(walFrameMagic.prefix(prefixLen))
+                    return (matchesPrefix ? .truncatedTail : .corrupt, false)
+                }
+                guard buf[cursor..<(cursor + 4)].elementsEqual(walFrameMagic) else { return (.corrupt, false) }
                 let length = UInt32(littleEndian: buf.loadUnaligned(fromByteOffset: cursor + 4, as: UInt32.self))
                 let checksum = UInt32(littleEndian: buf.loadUnaligned(fromByteOffset: cursor + 8, as: UInt32.self))
                 let count = UInt32(littleEndian: buf.loadUnaligned(fromByteOffset: cursor + 12, as: UInt32.self))
+                guard length <= 8 * 1024 * 1024, count <= 16_384 else { return (.corrupt, false) }
                 let start = cursor + walFrameHeaderBytes, end = start + Int(length)
-                guard length <= 8 * 1024 * 1024, count <= 16_384, end <= buf.count else { return (false, false) }
+                if end > buf.count { return (.truncatedTail, false) }
                 let payload = UnsafeRawBufferPointer(rebasing: buf[start..<end])
-                guard fnv1a32(payload) == checksum else { return (false, false) }
+                guard fnv1a32(payload) == checksum else { return (.corrupt, false) }
                 cursor = end
-                if !body(payload, count, ver) { return (false, false) }
+                if !body(payload, count, ver) { return (.corrupt, false) }
             }
-            return (true, false)
+            return (.complete, false)
         }
     }
 
@@ -387,18 +408,20 @@ extension MetricsStore {
     @inline(never)
     private func appendToWAL(keys: [String], monotonicNow: Double, wallNow: Double, since clearedCutoff: Double) -> Bool {
         let walURL = Self.historyWalURL
-        let binEpoch = lock.withLock { historyEpoch } != 0
-            ? lock.withLock { historyEpoch }
-            : (Self.readHeaderEpoch(at: Self.historyURL, magic: Self.fileMagic, maxVersion: Self.fileVersion) ?? 0)
-        var existingSize = Self.fileSizeBytes(at: walURL.path) ?? 0
+        guard let binEpoch = Self.readHeaderEpoch(at: Self.historyURL, magic: Self.fileMagic, maxVersion: Self.fileVersion) else { return false }
+        let existingSize: Int64
+        var info = stat()
+        if lstat(walURL.path, &info) == 0 {
+            guard info.st_mode & S_IFMT == S_IFREG else { return false }
+            existingSize = info.st_size
+        } else {
+            guard errno == ENOENT else { return false }
+            existingSize = 0
+        }
         if existingSize > 0 {
             let check = Self.walkWAL(at: walURL, expectedEpoch: binEpoch, body: { _, _, _ in true })
-            if check.staleEpoch {
-                Darwin.unlink(walURL.path)
-                existingSize = 0
-            } else if !check.valid {
-                return false
-            }
+            // Retire a stale WAL only after a successful full checkpoint.
+            guard check.state == .complete, !check.staleEpoch else { return false }
         }
 
         let timeDelta = wallNow - monotonicNow
@@ -451,40 +474,55 @@ extension MetricsStore {
 
         let fd = Darwin.open(walURL.path, O_WRONLY | O_CREAT | O_APPEND, S_IRUSR | S_IWUSR)
         guard fd >= 0 else { NSLog("Ticker: failed to open history.wal: errno=%d", errno); return false }
-        let ok = Self.writeAll(fd, frame) && Darwin.close(fd) == 0
-        if !ok { NSLog("Ticker: failed to append history.wal: errno=%d", errno) }
-        return ok
+        let start = Darwin.lseek(fd, 0, SEEK_END)
+        var failure: Int32 = 0
+        if start < 0 {
+            failure = errno
+        } else if start != existingSize {
+            failure = EIO
+        } else if !Self.writeAll(fd, frame) {
+            failure = errno
+            if Darwin.ftruncate(fd, start) != 0 {
+                NSLog("Ticker: failed to roll back history.wal: errno=%d", errno)
+            } else if start == 0 {
+                Darwin.unlink(walURL.path)
+            }
+        }
+        if Darwin.close(fd) != 0, failure == 0 { failure = errno }
+        if failure != 0 { NSLog("Ticker: failed to append history.wal: errno=%d", failure) }
+        return failure == 0
     }
 
     @inline(never)
-    private func readMainFile(at url: URL, wallNow: Double, monotonicNow: Double, snapLongest: Int, snapHistCap: Int, strict: Bool, onEpoch: ((UInt16) -> Void)? = nil, onSeries: (String, TierPoints) -> Bool) -> Bool {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count >= 20 else { return !strict }
+    private func readMainFile(at url: URL, wallNow: Double, monotonicNow: Double, snapLongest: Int, snapHistCap: Int, onEpoch: ((UInt16) -> Void)? = nil, onSeries: (String, TierPoints) -> Bool) -> ReadState {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return Self.failedRead(at: url) }
+        guard data.count >= 20 else { return .corrupt }
         return data.withUnsafeBytes { buf in
             var cursor = 4
             guard buf.prefix(4).elementsEqual(Self.fileMagic),
                   let version = readLE(from: buf, at: &cursor, as: UInt16.self), version >= 1 && version <= Self.fileVersion,
                   let epoch = readLE(from: buf, at: &cursor, as: UInt16.self),
                   let saved = readLE(from: buf, at: &cursor, as: UInt64.self), Double(bitPattern: saved).isFinite,
-                  let count = readLE(from: buf, at: &cursor, as: UInt32.self), count <= 2048 else { return !strict }
+                  let count = readLE(from: buf, at: &cursor, as: UInt32.self), count <= 2048 else { return .corrupt }
             onEpoch?(epoch)
-            var seen = strict ? Set<String>(minimumCapacity: Int(count)) : []
+            var seen = Set<String>(minimumCapacity: Int(count))
             let tierCount = version >= 2 ? 4 : 3
             for _ in 0..<count {
-                guard let key = readKey(from: buf, at: &cursor), !strict || seen.insert(key).inserted else { return !strict }
+                guard let key = readKey(from: buf, at: &cursor), seen.insert(key).inserted else { return .corrupt }
                 var pts = TierPoints()
                 for t in 0..<tierCount {
                     let (maxAge, cap) = Self.tierBounds(t, snapLongest: snapLongest, snapHistCap: snapHistCap)
-                    guard let decoded = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: maxAge, capacity: cap, version: version) else { return !strict }
+                    guard let decoded = decodeTier(from: buf, at: &cursor, wallNow: wallNow, monotonicNow: monotonicNow, maxAge: maxAge, capacity: cap, version: version) else { return .corrupt }
                     pts[t] = decoded
                 }
-                if !onSeries(key, pts) { return false }
+                if !onSeries(key, pts) { return .ioFailure }
             }
-            return !strict || cursor == buf.count
+            return cursor == buf.count ? .complete : .corrupt
         }
     }
 
     @inline(never)
-    private func decodeWAL(wallNow: Double, monotonicNow: Double, snapLongest: Int, snapHistCap: Int, expectedEpoch: UInt16? = nil) -> (batches: [String: [TierPoints]], staleEpoch: Bool) {
+    private func decodeWAL(wallNow: Double, monotonicNow: Double, snapLongest: Int, snapHistCap: Int, expectedEpoch: UInt16? = nil) -> (batches: [String: [TierPoints]], state: ReadState) {
         var result: [String: [TierPoints]] = [:]
         let outcome = Self.walkWAL(at: Self.historyWalURL, expectedEpoch: expectedEpoch) { slice, recordCount, walVer in
             let tierVersion: UInt16 = walVer >= 2 ? 4 : 3
@@ -502,7 +540,7 @@ extension MetricsStore {
             for (key, batch) in frameBatches { result[key, default: []].append(batch) }
             return true
         }
-        return (result, outcome.staleEpoch)
+        return (result, outcome.state)
     }
 
     private func evictColdHistoryLocked() {
@@ -547,9 +585,17 @@ extension MetricsStore {
             return true
         }
 
-        let prevEpoch = cachedEpoch != 0
-            ? cachedEpoch
-            : (Self.readHeaderEpoch(at: url, magic: Self.fileMagic, maxVersion: Self.fileVersion) ?? 0)
+        let prevEpoch: UInt16
+        if deferred {
+            if let epoch = Self.readHeaderEpoch(at: url, magic: Self.fileMagic, maxVersion: Self.fileVersion) {
+                prevEpoch = epoch
+            } else {
+                guard Self.failedRead(at: url) == .missing else { return false }
+                prevEpoch = 0
+            }
+        } else {
+            prevEpoch = cachedEpoch
+        }
         let nextEpoch: UInt16 = prevEpoch == UInt16.max ? 1 : prevEpoch &+ 1
 
         let tempPath = directory.appendingPathComponent("history.\(getpid()).\(UInt64.random(in: 0...UInt64.max)).tmp").path
@@ -602,15 +648,17 @@ extension MetricsStore {
 
         var writtenKeys = Set<String>()
         if deferred {
-            var walByKey = decodeWAL(wallNow: wallNow, monotonicNow: monotonicNow, snapLongest: snapLongest, snapHistCap: snapHistCap, expectedEpoch: prevEpoch).batches
-            let mergeOK = readMainFile(at: url, wallNow: wallNow, monotonicNow: monotonicNow, snapLongest: snapLongest, snapHistCap: snapHistCap, strict: false) { key, disk in
+            let wal = decodeWAL(wallNow: wallNow, monotonicNow: monotonicNow, snapLongest: snapLongest, snapHistCap: snapHistCap, expectedEpoch: prevEpoch)
+            guard wal.state.canMerge else { return false }
+            var walByKey = wal.batches
+            let mergeOK = readMainFile(at: url, wallNow: wallNow, monotonicNow: monotonicNow, snapLongest: snapLongest, snapHistCap: snapHistCap) { key, disk in
                 let walBatches = walByKey.removeValue(forKey: key) ?? []
                 writtenKeys.insert(key)
                 if Self.isStaticMetadataKey(key) { return true }
                 let m = buildRestoredSeries(key: key, disk: disk, walBatches: walBatches, live: lock.withLock { series[key] }, monotonicNow: monotonicNow)
                 return writeSeries(key, m.recent, m.history, m.longTerm, m.extended)
             }
-            guard mergeOK else { return false }
+            guard mergeOK.canMerge else { return false }
             for (key, walBatches) in walByKey {
                 writtenKeys.insert(key)
                 if Self.isStaticMetadataKey(key) { continue }
@@ -631,10 +679,11 @@ extension MetricsStore {
         let closeOK = Darwin.close(fd) == 0
         closed = true
         guard patchOK && closeOK else { NSLog("Ticker: failed to save history: finalize errno=%d", errno); return false }
-        if count == 0 && Darwin.access(url.path, F_OK) != 0 { Darwin.unlink(Self.historyWalURL.path); return true }
+        if count == 0 && Self.failedRead(at: url) == .missing && Self.failedRead(at: Self.historyWalURL) == .missing { return true }
         guard Darwin.rename(tempPath, url.path) == 0 else { NSLog("Ticker: failed to save history: rename errno=%d", errno); return false }
         renamed = true
         lock.withLock {
+            checkpointPending = false
             historyEpoch = nextEpoch
             if evictCold { evictColdHistoryLocked() }
         }
@@ -651,26 +700,21 @@ extension MetricsStore {
         let wallNow = Date().timeIntervalSince1970
         var items: [(String, TierPoints)] = []
         var mainEpoch: UInt16 = 0
-        let fileValid = readMainFile(at: Self.historyURL, wallNow: wallNow, monotonicNow: monotonicNow, snapLongest: snapLongest, snapHistCap: snapHistCap, strict: true, onEpoch: { mainEpoch = $0 }) {
+        let main = readMainFile(at: Self.historyURL, wallNow: wallNow, monotonicNow: monotonicNow, snapLongest: snapLongest, snapHistCap: snapHistCap, onEpoch: { mainEpoch = $0 }) {
             items.append(($0, $1)); return true
         }
-        let decoded: [(String, TierPoints)]? = fileValid ? items : nil
-        let walExisted = Darwin.access(Self.historyWalURL.path, F_OK) == 0
-        let walResult: (batches: [String: [TierPoints]], staleEpoch: Bool) = walExisted
-            ? decodeWAL(wallNow: wallNow, monotonicNow: monotonicNow, snapLongest: snapLongest, snapHistCap: snapHistCap, expectedEpoch: fileValid ? mainEpoch : nil)
-            : (batches: [:], staleEpoch: false)
-        var walByKey = walResult.batches
-        if walResult.staleEpoch { Darwin.unlink(Self.historyWalURL.path) }
-
-        let ok: Bool = lock.withLock {
+        guard main.canMerge else { return false }
+        let wal = decodeWAL(wallNow: wallNow, monotonicNow: monotonicNow, snapLongest: snapLongest, snapHistCap: snapHistCap, expectedEpoch: mainEpoch)
+        guard wal.state.canMerge else { return false }
+        var walByKey = wal.batches
+        return lock.withLock {
             guard diskHistoryDeferred else { return true }
             diskHistoryDeferred = false
-            if fileValid && mainEpoch != 0 { historyEpoch = mainEpoch }
-            guard decoded != nil || !walByKey.isEmpty else { return false }
-            let decodedItems = decoded ?? []
+            historyEpoch = mainEpoch
+            checkpointPending = wal.state == .complete || wal.state == .truncatedTail
             var restored: [String: Series] = [:]
-            restored.reserveCapacity(max(decodedItems.count + walByKey.count, series.count))
-            for (key, disk) in decodedItems {
+            restored.reserveCapacity(max(items.count + walByKey.count, series.count))
+            for (key, disk) in items {
                 let walBatches = walByKey.removeValue(forKey: key) ?? []
                 if Self.isStaticMetadataKey(key) { continue }
                 let live = series[key]
@@ -691,11 +735,6 @@ extension MetricsStore {
             }
             return true
         }
-        if ok {
-            if walExisted && !walResult.staleEpoch { saveToDisk(monotonicNow: monotonicNow, evictCold: false, fullCheckpoint: true) }
-            else { malloc_zone_pressure_relief(nil, 0) }
-        }
-        return ok
     }
 
     @discardableResult
@@ -713,6 +752,7 @@ extension MetricsStore {
         lock.withLock {
             clearedAt = now
             diskHistoryDeferred = false
+            checkpointPending = false
             historyEpoch = 0
             for s in series.values { s.evictedFineSegment = nil }
             invalidateKeyCaches()

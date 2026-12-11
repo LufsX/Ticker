@@ -62,6 +62,7 @@ struct ProcessRow: Identifiable, Equatable {
 final class ProcessScanner {
     private struct Sample {
         let cpuNs: UInt64
+        let rusageTime: Double?
         let diskReadBytes: UInt64
         let diskWriteBytes: UInt64
         let wakeups: UInt64
@@ -74,7 +75,7 @@ final class ProcessScanner {
     private var current: [ProcessRow.ID: Sample] = [:]
     private var rows: [ProcessRow] = []
     private var lastTime: Double?
-    private var elapsedSec = 0.0
+    private var sampleTime = 0.0
     private var elapsedNs = 0.0
 
     deinit {
@@ -92,7 +93,8 @@ final class ProcessScanner {
     }
 
     func scan(now: Double) -> [ProcessRow]? {
-        elapsedSec = lastTime.map { now - $0 } ?? 0
+        sampleTime = now
+        let elapsedSec = lastTime.map { now - $0 } ?? 0
         elapsedNs = elapsedSec * 1_000_000_000
         current.removeAll(keepingCapacity: true)
         rows.reserveCapacity(max(64, previous.count))
@@ -142,7 +144,9 @@ final class ProcessScanner {
         let diskReadPerSec: Double
         let diskWritePerSec: Double
         let wakeupsPerSec: Double
-        if elapsedSec > 0, let prior {
+        let valid = meta[10] != 0
+        if valid, let prior, let priorTime = prior.rusageTime, sampleTime > priorTime {
+            let elapsedSec = sampleTime - priorTime
             diskReadPerSec = diskReadBytes >= prior.diskReadBytes
                 ? Double(diskReadBytes - prior.diskReadBytes) / elapsedSec
                 : 0
@@ -166,9 +170,10 @@ final class ProcessScanner {
         }
         current[id] = Sample(
             cpuNs: cpuNs,
-            diskReadBytes: diskReadBytes,
-            diskWriteBytes: diskWriteBytes,
-            wakeups: wakeups,
+            rusageTime: valid ? sampleTime : prior?.rusageTime,
+            diskReadBytes: valid ? diskReadBytes : prior?.diskReadBytes ?? 0,
+            diskWriteBytes: valid ? diskWriteBytes : prior?.diskWriteBytes ?? 0,
+            wakeups: valid ? wakeups : prior?.wakeups ?? 0,
             name: internedName
         )
         rows.append(ProcessRow(
@@ -188,7 +193,6 @@ final class ProcessScanner {
     static func resolvePath(pid: Int32, start: UInt64) -> String {
         withUnsafeTemporaryAllocation(of: CChar.self, capacity: 4096) { buf in
             guard let base = buf.baseAddress else { return "" }
-            base[0] = 0
             guard ticker_process_path(pid, start, base, buf.count) == 0, base[0] != 0 else { return "" }
             return String(cString: base)
         }

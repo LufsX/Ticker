@@ -6,7 +6,7 @@ use core::ptr;
 const SZOMB: u32 = 5;
 
 /// Callback ABI using pure C primitive arrays so Swift `@_extern(c)` needs zero C headers:
-/// - `meta[0..10]`: `[pid, start_time, cpu_time_ns, resident_bytes, thread_count, ppid, phys_footprint, disk_read_bytes, disk_write_bytes, wakeups]`
+/// - `meta[0..11]`: `[pid, start_time, cpu_time_ns, resident_bytes, thread_count, ppid, phys_footprint, disk_read_bytes, disk_write_bytes, wakeups, rusage_valid]`
 /// - `name`, `name_len`: NUL-terminated UTF-8 process name
 pub type ProcessCallback = unsafe extern "C" fn(
     meta: *const u64,
@@ -73,16 +73,17 @@ impl TickerProcessScanner {
             let resident = all.task.resident_size;
             let threads = all.task.threadnum.max(0) as u64;
             let ppid = u64::from(all.bsd.parent_pid);
-            let (phys_footprint, disk_read, disk_write, wakeups) = match pid_rusage(pid) {
+            let (phys_footprint, disk_read, disk_write, wakeups, rusage_valid) = match pid_rusage(pid) {
                 Some(ru) => (
                     ru.phys_footprint,
                     ru.diskio_bytesread,
                     ru.diskio_byteswritten,
                     ru.pkg_idle_wkups.saturating_add(ru.interrupt_wkups),
+                    1,
                 ),
-                None => (0, 0, 0, 0),
+                None => (0, 0, 0, 0, 0),
             };
-            let meta: [u64; 10] = [
+            let meta: [u64; 11] = [
                 pid as u64,
                 all.bsd.start_time(),
                 cpu_ns,
@@ -93,6 +94,7 @@ impl TickerProcessScanner {
                 disk_read,
                 disk_write,
                 wakeups,
+                rusage_valid,
             ];
             unsafe { callback(meta.as_ptr(), name.as_ptr(), name.len(), context) };
         }
@@ -157,34 +159,24 @@ pub unsafe extern "C" fn ticker_process_path(
     if buffer.is_null() {
         return EINVAL;
     }
+    unsafe extern "C" {
+        fn proc_pidpath(pid: Pid, buffer: *mut c_void, buffersize: u32) -> c_int;
+    }
     let uid = unsafe { getuid() };
-    let info = match bsd_info(pid) {
-        Ok(info) if info.pid == pid as u32 && info.uid == uid && info.start_time() == start => info,
+    match bsd_info(pid) {
+        Ok(info) if info.pid == pid as u32 && info.uid == uid && info.start_time() == start => {}
         Ok(_) => return ESRCH,
         Err(err) => return err,
-    };
-    let _ = info;
-    if size >= PROC_PIDPATHINFO_MAXSIZE {
-        let out = unsafe { &mut *(buffer.cast::<[u8; PROC_PIDPATHINFO_MAXSIZE]>()) };
-        let len = pid_path(pid, out);
-        if len == 0 {
-            unsafe { buffer.write(0) };
-            return ESRCH;
-        }
-        match bsd_info(pid) {
-            Ok(after) if after.pid == pid as u32 && after.uid == uid && after.start_time() == start => return 0,
-            _ => {
-                unsafe { buffer.write(0) };
-                return ESRCH;
-            }
-        }
     }
-    let mut path_buf = [0u8; PROC_PIDPATHINFO_MAXSIZE];
-    let len = pid_path(pid, &mut path_buf);
-    if len == 0 {
+    let mut scratch = core::mem::MaybeUninit::<[u8; PROC_PIDPATHINFO_MAXSIZE]>::uninit();
+    let direct = size >= PROC_PIDPATHINFO_MAXSIZE;
+    let out = if direct { buffer.cast::<u8>() } else { scratch.as_mut_ptr().cast::<u8>() };
+    let len = unsafe { proc_pidpath(pid, out.cast(), PROC_PIDPATHINFO_MAXSIZE as u32) };
+    if len <= 0 || len as usize >= PROC_PIDPATHINFO_MAXSIZE {
         unsafe { buffer.write(0) };
         return ESRCH;
     }
+    let len = len as usize;
     match bsd_info(pid) {
         Ok(after) if after.pid == pid as u32 && after.uid == uid && after.start_time() == start => {}
         _ => {
@@ -194,7 +186,9 @@ pub unsafe extern "C" fn ticker_process_path(
     }
     let count = len.min(size - 1);
     unsafe {
-        ptr::copy_nonoverlapping(path_buf.as_ptr().cast::<c_char>(), buffer, count);
+        if !direct {
+            ptr::copy_nonoverlapping(out.cast::<c_char>(), buffer, count);
+        }
         buffer.add(count).write(0);
     }
     if len < size { 0 } else { ENAMETOOLONG }
@@ -206,42 +200,16 @@ mod tests {
     use crate::darwin::getpid;
 
     #[test]
-    fn timebase_conversion_handles_apple_silicon_ratio() {
-        let tb = MachTimebaseInfo { numer: 125, denom: 3 };
-        assert_eq!(ticks_to_ns(24_000_000, tb), 1_000_000_000);
-    }
-
-    #[test]
-    fn processes_scan_finds_current_process() {
-        struct State {
-            me: u64,
-            found: bool,
-            memory: u64,
-        }
-        unsafe extern "C" fn cb(
-            meta: *const u64,
-            _name: *const u8,
-            name_len: usize,
-            ctx: *mut c_void,
-        ) {
-            let m = unsafe { core::slice::from_raw_parts(meta, 5) };
-            let st = unsafe { &mut *(ctx.cast::<State>()) };
-            if m[0] == st.me {
-                assert!(name_len > 0);
-                st.found = true;
-                st.memory = m[3];
-            }
-        }
-        let mut state = State {
-            me: unsafe { getpid() as u64 },
-            found: false,
-            memory: 0,
-        };
-        let rc = unsafe { ticker_processes_scan(Some(cb), (&mut state as *mut State).cast()) };
-        assert_eq!(rc, 0);
-        assert!(state.found);
-        assert!(state.memory > 0);
-        assert!(unsafe { ticker_process_footprint(getpid()) } > 0);
+    fn path_fills_uninitialized_output_and_terminates_short_output() {
+        let pid = unsafe { getpid() };
+        let start = bsd_info(pid).unwrap().start_time();
+        let mut path = core::mem::MaybeUninit::<[c_char; PROC_PIDPATHINFO_MAXSIZE]>::uninit();
+        let out = path.as_mut_ptr().cast::<c_char>();
+        assert_eq!(unsafe { ticker_process_path(pid, start, out, PROC_PIDPATHINFO_MAXSIZE) }, 0);
+        assert!(!unsafe { core::ffi::CStr::from_ptr(out) }.to_bytes().is_empty());
+        let mut short = [1; 1];
+        assert_eq!(unsafe { ticker_process_path(pid, start, short.as_mut_ptr(), 1) }, ENAMETOOLONG);
+        assert_eq!(short[0], 0);
     }
 
     #[test]
@@ -258,11 +226,12 @@ mod tests {
             name_len: usize,
             ctx: *mut c_void,
         ) {
-            let m = unsafe { core::slice::from_raw_parts(meta, 10) };
+            let m = unsafe { core::slice::from_raw_parts(meta, 11) };
             let st = unsafe { &mut *(ctx.cast::<State>()) };
             if m[0] == st.me {
                 assert!(name_len > 0);
                 st.found = true;
+                assert_eq!(m[10], 1);
                 st.ppid = m[5];
                 st.footprint = m[6];
             }

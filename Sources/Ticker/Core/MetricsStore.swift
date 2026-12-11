@@ -110,6 +110,8 @@ final class MetricsStore {
     var longTermCapacity = 0
     var extendedCapacity = 0
     var diskHistoryDeferred = false
+    var checkpointPending = false
+    var needsHistoryCheckpoint: Bool { lock.withLock { checkpointPending } }
     var historyEpoch: UInt16 = 0
 
     var isHistoryHydrated: Bool {
@@ -125,9 +127,9 @@ final class MetricsStore {
     }
 
     func deferDiskHistory() {
-        let exists = Darwin.access(Self.historyURL.path, R_OK) == 0 || Darwin.access(Self.historyWalURL.path, R_OK) == 0
+        // Probe on the first read even when the existing files are inaccessible.
         lock.withLock {
-            if exists && series.isEmpty {
+            if series.isEmpty {
                 diskHistoryDeferred = true
             }
         }

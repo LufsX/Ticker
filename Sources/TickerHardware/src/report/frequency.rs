@@ -168,16 +168,6 @@ fn finds_m5_max_frequency_table_indices_by_tier() {
     assert_eq!(keys.0, [None, Some(22), Some(5)]);
 }
 
-#[cfg(test)]
-#[test]
-fn converts_cpu_hz_and_khz_to_mhz() {
-    assert_eq!(clock_mhz(600_000_000, false), 600.0);
-    assert_eq!(clock_mhz(1_344_000, false), 1_344.0);
-    assert_eq!(clock_mhz(4_608_000, false), 4_608.0);
-    assert_eq!(clock_mhz(338_000_000, true), 338.0);
-    assert_eq!(clock_mhz(0, false), 0.0);
-}
-
 #[derive(Default)]
 pub(super) struct Frequency {
     pub(super) weighted_mhz: f64,

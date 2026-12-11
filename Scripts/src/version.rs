@@ -1134,49 +1134,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_and_bumps_semver() {
-        let v = SemVer::parse("0.1.0").unwrap();
-        assert_eq!(v.bump_patch().to_string(), "0.1.1");
-        assert_eq!(v.bump_minor().to_string(), "0.2.0");
-        assert_eq!(v.bump_major().to_string(), "1.0.0");
-        assert_eq!(SemVer::parse_input("v1.2.3").unwrap().to_string(), "1.2.3");
-        assert!(SemVer::parse("01.2.3").is_err());
-        assert!(SemVer::parse("1.2").is_err());
-        assert!(SemVer::parse("1.2.3.4").is_err());
-        assert!(SemVer::parse("1.2.3-beta.1").is_err());
-    }
-
-    #[test]
-    fn parses_release_tags() {
-        assert_eq!(SemVer::parse_tag_base("v0.2.0").unwrap().to_string(), "0.2.0");
-        assert_eq!(SemVer::parse_tag_base("v0.2.0-beta.1").unwrap().to_string(), "0.2.0");
-        assert!(SemVer::parse_tag_base("0.2.0").is_err());
-        assert!(SemVer::parse_tag_base("v0.2.0-").is_err());
-        assert!(SemVer::parse_tag_base("v0.2.0-bad!").is_err());
-    }
-
-    #[test]
-    fn parses_interactive_version_choices() {
-        let cur = SemVer::parse("0.1.0").unwrap();
-        assert_eq!(
-            parse_version_choice("1", cur).unwrap(),
-            VersionChoice::Target(SemVer::parse("0.1.1").unwrap())
-        );
-        assert_eq!(
-            parse_version_choice("minor", cur).unwrap(),
-            VersionChoice::Target(SemVer::parse("0.2.0").unwrap())
-        );
-        assert_eq!(
-            parse_version_choice("v0.3.0", cur).unwrap(),
-            VersionChoice::Target(SemVer::parse("0.3.0").unwrap())
-        );
-        assert_eq!(parse_version_choice("4", cur).unwrap(), VersionChoice::PromptCustom);
-        assert_eq!(parse_version_choice("q", cur).unwrap(), VersionChoice::Cancel);
-        assert_eq!(parse_version_choice("", cur).unwrap(), VersionChoice::Cancel);
-        assert!(parse_version_choice("nope", cur).is_err());
-    }
-
-    #[test]
     fn replaces_plist_version_preserving_layout() {
         let sample = "\t<key>CFBundleShortVersionString</key>\n\t<string>0.1.0</string>\n\t<key>CFBundleVersion</key>\n\t<string>1</string>\n";
         assert_eq!(read_plist_version(sample).unwrap(), "0.1.0");

@@ -19,7 +19,7 @@ final class HardwareProvider {
     private static let powerFlagTemp: UInt32 = 1 << 2
 
     private let report = ticker_report_create()
-    private let thermal = ticker_thermal_create()
+    private var thermal = ticker_thermal_create()
     private var storage = StoragePowerProvider()
     private var lastFastThermal = -Double.infinity, lastSlowThermal = -Double.infinity
     private var lastSlowReport = -Double.infinity, slowReportWarmup = 0
@@ -45,6 +45,11 @@ final class HardwareProvider {
     }
     func reset() {
         ticker_report_reset(report)
+        ticker_thermal_destroy(thermal)
+        thermal = ticker_thermal_create()
+        sensors = Self.emptySensors
+        hasFans = false
+        smcMask = 0
         lastFastThermal = -.infinity
         lastSlowThermal = -.infinity
         lastSlowReport = -.infinity

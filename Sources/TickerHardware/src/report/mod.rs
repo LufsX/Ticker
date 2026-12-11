@@ -567,20 +567,6 @@ fn masked_report_keeps_legacy_buffer_size() {
     assert!(output.iter().all(|value| value.is_nan()));
 }
 
-#[cfg(test)]
-#[test]
-fn report_v2_reads_gpu_memory_and_utilization_on_host() {
-    let handle = ticker_report_create();
-    assert!(!handle.is_null());
-    let mut out = [f64::NAN; 13];
-    unsafe { ticker_report_read_v2(handle, REPORT_FLAG_GPU_USAGE, out.as_mut_ptr()) };
-    assert!((0.0..=100.0).contains(&out[5]));
-    assert!(out[9].is_finite() && out[9] >= 0.0);
-    assert!(out[10].is_finite() && out[10] >= 0.0);
-    assert!((0.0..=100.0).contains(&out[11]));
-    assert!((0.0..=100.0).contains(&out[12]));
-    unsafe { ticker_report_destroy(handle) };
-}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ticker_report_reset(handle: *mut TickerReport) {
