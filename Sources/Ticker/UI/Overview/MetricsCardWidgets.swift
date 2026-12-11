@@ -448,33 +448,25 @@ struct AreaSparkline: View, Equatable {
             func drawSeries(_ series: [MetricPoint], color: Color, lineWidth: CGFloat, fillAlpha: Double, showHalo: Bool) {
                 var strokePath = Path()
                 var area = Path()
-                var run: [CGPoint] = []
-                run.reserveCapacity(series.count)
-                var previousSegment: Int?
-                var latestPoint: CGPoint?
-
-                func flushRun() {
-                    ChartCurve.append(run, baseline: size.height, stroke: &strokePath, area: &area)
-                    run.removeAll(keepingCapacity: true)
-                }
-
-                for sample in series {
+                func point(at index: Int) -> CGPoint {
+                    let sample = series[index]
                     let xFrac = min(max(1 - (end - sample.timestamp) / 60, 0), 1)
                     let yFrac = min(max((sample.value - loBound) / span, 0), 1)
-                    let point = CGPoint(x: xFrac * usableW + pad, y: pad + (1 - yFrac) * usableH)
-                    if previousSegment != nil && previousSegment != sample.segment {
-                        flushRun()
-                    }
-                    run.append(point)
-                    previousSegment = sample.segment
-                    latestPoint = point
+                    return CGPoint(x: xFrac * usableW + pad, y: pad + (1 - yFrac) * usableH)
                 }
-                flushRun()
+                var start = 0
+                while start < series.count {
+                    var endIndex = start + 1
+                    while endIndex < series.count && series[endIndex].segment == series[start].segment { endIndex += 1 }
+                    ChartCurve.append(start..<endIndex, point: point, baseline: size.height, stroke: &strokePath, area: &area)
+                    start = endIndex
+                }
 
                 let gradient = Gradient(colors: [color.opacity(fillAlpha), color.opacity(0.01)])
                 context.fill(area, with: .linearGradient(gradient, startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
                 context.stroke(strokePath, with: .color(color), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
-                if let last = latestPoint {
+                if !series.isEmpty {
+                    let last = point(at: series.count - 1)
                     if showHalo {
                         context.fill(Path(ellipseIn: CGRect(x: last.x - 3, y: last.y - 3, width: 6, height: 6)), with: .color(color.opacity(0.22)))
                     }

@@ -252,7 +252,7 @@ struct AsyncRunnerIconBadge: View {
         let request = request(playing: activePlay)
         let current = loaded?.request == request ? loaded : nil
         let cached = current == nil ? request.flatMap {
-            MenuBarRunner.cachedCustom(path: $0.path, animation: $0.animation, thumbnailOnly: $0.thumbnailOnly)
+            MenuBarRunner.cachedCustom(path: $0.path, animation: $0.animation, thumbnailOnly: $0.thumbnailOnly, maximumSpriteWidth: $0.maximumSpriteWidth)
                 ?? (activePlay ? MenuBarRunner.cachedCustom(path: $0.path, animation: $0.animation, thumbnailOnly: true) : nil)
         } : nil
         Group {
@@ -287,9 +287,8 @@ struct AsyncRunnerIconBadge: View {
                 loaded = nil
                 return
             }
-            if let hit = MenuBarRunner.cachedCustom(path: request.path, animation: request.animation, thumbnailOnly: request.thumbnailOnly),
-               let first = hit.frames.first,
-               (request.thumbnailOnly || hit.frames.count > 1) {
+            if let hit = MenuBarRunner.cachedCustom(path: request.path, animation: request.animation, thumbnailOnly: request.thumbnailOnly, maximumSpriteWidth: request.maximumSpriteWidth),
+               let first = hit.frames.first {
                 loaded = (request, first, hit.isMonochrome, request.thumbnailOnly ? [] : hit.frames)
                 return
             }

@@ -234,7 +234,7 @@ private struct WindowProcessTable: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .trackScrollActivity(hoverTracker)
             }
-            .onChange(of: model.selection) { _, next in
+            .onChange(of: model.selection, initial: true) { _, next in
                 guard let next else { return }
                 withAnimation(PanelMotion.quick(reduced: reduced)) {
                     proxy.scrollTo(next)

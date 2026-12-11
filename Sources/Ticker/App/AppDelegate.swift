@@ -303,12 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let rows, forced || !panel.processes.isPaused { panel.processes.update(rows) }
                 panel.processes.tick()
             }
-            if let dash = self?.dashboard,
-               dash.showing(.processes) || (dash.showing(.dashboard) && dash.model.showProcesses && !dash.model.isPaused),
-               let procs = dash.processesModel {
-                if let rows, forced || !procs.isPaused { procs.update(rows) }
-                procs.tick()
-            }
+            self?.dashboard?.deliverProcesses(rows, forced: forced)
         }
         sampler.onConfig = { [weak self] config, issue in
             guard let self else { return }
@@ -612,7 +607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @MainActor @objc private func menuCopySystemBrief() {
         let topProcesses: [ProcessDisplayItem] = {
             if let procs = dashboard?.processesModel {
-                if !procs.topCPUItems.isEmpty { return procs.topCPUItems }
+                if procs.hasOverviewSample || !procs.topCPUItems.isEmpty { return procs.topCPUItems }
                 if !procs.items.isEmpty { return procs.items }
             }
             if let procs = panel?.processes {

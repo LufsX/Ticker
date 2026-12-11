@@ -138,6 +138,7 @@ final class PortsModel {
     }
 
     func select(_ row: PortRow) {
+        pendingFocusRow = nil
         clearCopiedFeedback()
         if selection == row.id { selection = nil; return }
         selection = row.id
@@ -145,6 +146,7 @@ final class PortsModel {
     }
 
     func highlight(_ row: PortRow) {
+        pendingFocusRow = nil
         guard selection != row.id else { return }
         clearCopiedFeedback()
         selection = row.id
@@ -163,16 +165,18 @@ final class PortsModel {
         if next != filters { filters = next }
 
         clearCopiedFeedback()
-        if let matched = visibleRows.first(where: { $0.id == row.id })
-            ?? visibleRows.first(where: { $0.pid == row.pid && $0.localPort == row.localPort && $0.transport == row.transport }) {
+        if let matched = Self.focusMatch(row, in: visibleRows) {
             pendingFocusRow = nil
             selection = matched.id
             loadDetails(for: matched)
         } else {
+            selection = nil
             pendingFocusRow = row
-            selection = row.id
-            loadDetails(for: row)
-            if snapshot == nil { onRescan?() }
+            // Navigation publishes the destination's scan demand before this request runs.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.pendingFocusRow?.id == row.id else { return }
+                self.onRescan?()
+            }
         }
     }
 
@@ -240,9 +244,9 @@ final class PortsModel {
             hasDeferredRows = true
             return
         }
-        guard rows != snapshot else { return }
+        guard rows != snapshot || pendingFocusRow != nil else { return }
         snapshot = rows
-        filter()
+        filter(scanCompleted: rows != nil)
     }
 
     func configure(_ config: Config.Ports) {
@@ -307,8 +311,22 @@ final class PortsModel {
         let scope: String
     }
 
+    private static func dualStackKey(_ row: PortRow) -> DualStackKey? {
+        guard isListener(row), row.localPort > 0 else { return nil }
+        let scope = PortScanner.bindScope(for: row.localAddress)
+        guard scope == "localhost" || scope == "*" else { return nil }
+        return DualStackKey(pid: row.pid, start: row.start, localPort: row.localPort,
+                            transport: row.transport, state: row.state, scope: scope)
+    }
+
+    private static func focusMatch(_ target: PortRow, in rows: [PortRow]) -> PortRow? {
+        if let exact = rows.first(where: { $0.id == target.id }) { return exact }
+        guard let key = dualStackKey(target) else { return nil }
+        return rows.first { dualStackKey($0) == key }
+    }
+
     @inline(never)
-    private func filter() {
+    private func filter(scanCompleted: Bool = false) {
         let filters = self.filters
         let terms = searchTerms
         var protection: [Int32: (start: UInt64, isProtected: Bool)] = [:]
@@ -333,17 +351,10 @@ final class PortsModel {
                 if protection[row.pid]?.isProtected == true { continue }
             }
             // Preserve order while merging dual-stack listeners, preferring IPv4.
-            guard isListener && row.localPort > 0 else {
+            guard let key = Self.dualStackKey(row) else {
                 matches.append(row)
                 continue
             }
-            let scope = PortScanner.bindScope(for: row.localAddress)
-            guard scope == "localhost" || scope == "*" else {
-                matches.append(row)
-                continue
-            }
-            let key = DualStackKey(pid: row.pid, start: row.start, localPort: row.localPort,
-                                   transport: row.transport, state: row.state, scope: scope)
             if let existingIdx = listenerIndex[key] {
                 // Prefer IPv4 over IPv6 when collapsing identical dual-stack listeners.
                 if matches[existingIdx].localAddress.contains(":") && !row.localAddress.contains(":") {
@@ -362,15 +373,14 @@ final class PortsModel {
             matches = sortIndicesScratch.map { matches[$0] }
         }
         if let pending = pendingFocusRow {
-            if let matched = matches.first(where: { $0.id == pending.id })
-                ?? matches.first(where: { $0.pid == pending.pid && $0.localPort == pending.localPort && $0.transport == pending.transport }) {
+            if let matched = Self.focusMatch(pending, in: matches) {
                 pendingFocusRow = nil
                 if selection != matched.id {
                     clearCopiedFeedback()
                     selection = matched.id
                     loadDetails(for: matched)
                 }
-            } else if snapshot != nil {
+            } else if scanCompleted {
                 pendingFocusRow = nil
             }
         }

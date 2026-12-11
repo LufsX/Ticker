@@ -76,8 +76,8 @@ struct RunnerSettingsSection: View {
         .task(id: countRequest, priority: .utility) {
             await loadLibraryCount(request: countRequest)
         }
-        .onChange(of: enabled) { _, on in
-            if !on {
+        .onChange(of: libraryRequest) { _, request in
+            if request == nil {
                 ui.library = []
                 ui.loadedLibraryRevision = nil
             }

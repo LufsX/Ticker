@@ -446,6 +446,24 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         guard let window else { return false }
         return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
     }
+    private var awaitingProcessRefresh = false
+
+    func deliverProcesses(_ rows: [ProcessRow]?, forced: Bool) {
+        let requested = forced && awaitingProcessRefresh
+        if forced { awaitingProcessRefresh = false }
+        guard let processesModel else { return }
+        if showing(.processes) {
+            if let rows, requested || !processesModel.isPaused { processesModel.update(rows) }
+            processesModel.tick()
+        } else if let rows, showsLiveProcessSummary {
+            processesModel.updateOverview(rows)
+        }
+    }
+
+    private var showsLiveProcessSummary: Bool {
+        showing(.dashboard) && !model.isCompactHUD && model.showProcesses && !model.isPaused
+    }
+
     func showing(_ page: DashboardPage) -> Bool {
         guard isPresenting else { return false }
         if model.isCompactHUD { return page == .dashboard }
@@ -504,8 +522,15 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         if let existing = processesModel { return existing }
         let m = ProcessesModel()
         m.configure(lastConfig.ports)
-        m.onRescan = { [weak self] in self?.onRescanProcesses?() }
-        m.onPausedChange = { [weak self] _ in self?.publishDemand() }
+        m.onRescan = { [weak self] in
+            guard let self else { return }
+            self.awaitingProcessRefresh = true
+            self.onRescanProcesses?()
+        }
+        m.onPausedChange = { [weak self, weak m] paused in
+            if !paused, self?.showing(.processes) == true { m?.restoreOverviewSample() }
+            self?.publishDemand()
+        }
         m.onInspectPort = { [weak self] row in
             guard let self else { return }
             self.ensurePorts().focusPort(row)
@@ -614,8 +639,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
                         next.overview = true
                         next.trendKeys = model.activeTrendKeys
                         next.curveWindow = model.curveWindow
-                        next.processes = model.showProcesses
-                        next.processesPaused = false
+                        next.processes = showsLiveProcessSummary
                     }
                 case .history:
                     next.history = true
@@ -738,7 +762,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         switch target {
         case .history: _ = ensureHistory()
         case .ports: _ = ensurePorts()
-        case .processes: _ = ensureProcesses()
+        case .processes: ensureProcesses().restoreOverviewSample()
         case .settings:
             let (draft, _) = ensureSettings()
             draft.checkDisk()
@@ -746,6 +770,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             if model.showProcesses { _ = ensureProcesses() }
         }
         if target != model.page {
+            awaitingProcessRefresh = false
             model.direction = target.order >= model.page.order ? 1 : -1
             model.keyboardTriggered = viaKeyboard
             model.page = target
@@ -783,8 +808,8 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             if active != .ports { portsModel = nil }
         }
         let needsProcesses = !model.isCompactHUD && (active == .processes || (active == .dashboard && model.showProcesses))
-        let keepsPausedProcesses = processesModel?.isPaused == true || (active == .dashboard && model.isPaused)
-        if !needsProcesses || (miniaturized && !keepsPausedProcesses) {
+        let keepsPausedProcesses = processesModel?.isPaused == true || (needsProcesses && active == .dashboard && model.isPaused)
+        if !keepsPausedProcesses && (!needsProcesses || miniaturized) {
             processesModel?.close()
             if !needsProcesses { processesModel = nil }
             ProcessIconCache.shared.clear()
@@ -829,8 +854,8 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             onSelectProcess: { [weak self] row in
                 guard let self else { return }
                 let proc = self.ensureProcesses()
-                proc.focusProcess(row)
                 self.navigate(.processes, viaKeyboard: false)
+                proc.focusOverviewProcess(row)
             },
             onRecordingHotkey: { [weak self] recording in
                 guard let self, self.isRecordingHotkey != recording else { return }

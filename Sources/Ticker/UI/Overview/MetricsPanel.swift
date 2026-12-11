@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 
 struct PanelCardParam: Identifiable {
@@ -129,6 +130,16 @@ struct MetricsPanel: View {
     let onOpenSettings: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var extrasGeneration: OSAllocatedUnfairLock<Bool>?
+    private struct ExtrasDemand: Equatable {
+        let network: Bool, volumes: Bool, bluetooth: Bool
+    }
+    private var extrasDemand: ExtrasDemand {
+        let visible = snapshot?.values.isEmpty == false
+        return ExtrasDemand(network: visible && cards.contains("network") && !model.collapsedCards.contains("network") && show("net.interface"),
+                           volumes: visible && cards.contains("disk") && !model.collapsedCards.contains("disk") && show("disk.volumes"),
+                           bluetooth: cards.contains("bluetooth"))
+    }
     @State private var bluetoothDevices: [BluetoothDeviceBattery] = []
     @State private var scrollTracker = ScrollRowHoverTracker()
     private var snapshot: PanelSnapshot? { model.snapshot }
@@ -151,21 +162,17 @@ struct MetricsPanel: View {
             scrollTracker.onScrollingChanged = { [weak model] scrolling in
                 model?.setScrolling(scrolling)
             }
-            refreshBluetoothIfNeeded()
-            refreshActiveNetworkIfNeeded()
-            refreshVolumesIfNeeded()
+            restartExtras()
+        }
+        .onDisappear {
+            extrasGeneration?.withLock { $0 = false }
+            extrasGeneration = nil
         }
         .onChange(of: extrasTick) { _, _ in refreshBluetoothIfNeeded() }
         .onChange(of: networkTick) { _, _ in refreshActiveNetworkIfNeeded() }
         .onChange(of: volumesTick) { _, _ in refreshVolumesIfNeeded() }
-        .onChange(of: cards) { _, _ in
-            refreshBluetoothIfNeeded()
-            refreshActiveNetworkIfNeeded()
-            refreshVolumesIfNeeded()
-        }
-        .onChange(of: hiddenMetrics) { _, _ in
-            refreshActiveNetworkIfNeeded()
-            refreshVolumesIfNeeded()
+        .onChange(of: extrasDemand) { _, _ in
+            if extrasGeneration != nil { restartExtras() }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
             refreshVolumesIfNeeded()
@@ -175,13 +182,22 @@ struct MetricsPanel: View {
         }
     }
 
+    private func restartExtras() {
+        extrasGeneration?.withLock { $0 = false }
+        extrasGeneration = OSAllocatedUnfairLock(initialState: true)
+        refreshBluetoothIfNeeded()
+        refreshActiveNetworkIfNeeded()
+        refreshVolumesIfNeeded()
+    }
+
     private func refreshActiveNetworkIfNeeded() {
-        guard cards.contains("network"), show("net.interface") else { return }
+        guard let generation = extrasGeneration, extrasDemand.network else { return }
         let animate = !reduced
         overviewExtrasQueue.async {
+            guard generation.withLock({ $0 }) else { return }
             let next = NetworkProvider.activeInterfaceInfo()
             DispatchQueue.main.async { [weak model] in
-                guard let model, model.activeNetwork != next else { return }
+                guard generation.withLock({ $0 }), let model, model.activeNetwork != next else { return }
                 withAnimation(PanelMotion.snappy(reduced: !animate)) {
                     model.activeNetwork = next
                 }
@@ -190,12 +206,13 @@ struct MetricsPanel: View {
     }
 
     private func refreshVolumesIfNeeded() {
-        guard cards.contains("disk"), show("disk.volumes") else { return }
+        guard let generation = extrasGeneration, extrasDemand.volumes else { return }
         let animate = !reduced
         overviewExtrasQueue.async {
+            guard generation.withLock({ $0 }) else { return }
             let list = OverviewExtras.mountedSecondaryVolumes()
             DispatchQueue.main.async { [weak model] in
-                guard let model, model.mountedVolumes != list else { return }
+                guard generation.withLock({ $0 }), let model, model.mountedVolumes != list else { return }
                 withAnimation(PanelMotion.snappy(reduced: !animate)) {
                     model.mountedVolumes = list
                 }
@@ -204,16 +221,18 @@ struct MetricsPanel: View {
     }
 
     private func refreshBluetoothIfNeeded() {
-        guard cards.contains("bluetooth") else {
+        guard let generation = extrasGeneration else { return }
+        guard extrasDemand.bluetooth else {
             if !bluetoothDevices.isEmpty {
                 withAnimation(PanelMotion.snappy(reduced: reduced)) { bluetoothDevices = [] }
             }
             return
         }
         overviewExtrasQueue.async {
+            guard generation.withLock({ $0 }) else { return }
             let list = OverviewExtras.scanBluetoothBatteries()
             DispatchQueue.main.async {
-                guard bluetoothDevices != list else { return }
+                guard generation.withLock({ $0 }), bluetoothDevices != list else { return }
                 withAnimation(PanelMotion.snappy(reduced: reduced)) {
                     bluetoothDevices = list
                 }

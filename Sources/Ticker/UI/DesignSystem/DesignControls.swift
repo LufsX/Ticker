@@ -446,29 +446,20 @@ private struct VerticalRevealLayout: Layout, Animatable {
     }
 }
 
-private struct DisclosureTransition: Transition {
-    let reduced: Bool
-
-    func body(content: Content, phase: TransitionPhase) -> some View {
-        let hidden = phase != .identity
-        VerticalRevealLayout(progress: reduced ? 1 : (hidden ? 0 : 1)) {
-            content
-                .opacity(hidden ? 0 : 1)
-                .offset(y: (!reduced && hidden) ? -6 : 0)
-        }
-        .clipped()
-    }
-}
-
 struct StagedDisclosure: View {
     let isExpanded: Bool
     let content: () -> AnyView
+    @State private var mounted: Bool
+    @State private var revealed: Bool
+    @State private var animationGen = 0
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
     fileprivate init(erasedIsExpanded isExpanded: Bool, content: @escaping () -> AnyView) {
         self.isExpanded = isExpanded
         self.content = content
+        _mounted = State(initialValue: isExpanded)
+        _revealed = State(initialValue: isExpanded)
     }
 
     @inline(__always)
@@ -479,14 +470,44 @@ struct StagedDisclosure: View {
     @inline(never)
     var body: AnyView {
         AnyView(VStack(alignment: .leading, spacing: 0) {
-            if isExpanded {
-                content()
-                    .transition(DisclosureTransition(reduced: reduced))
+            if mounted {
+                VerticalRevealLayout(progress: revealed ? 1 : 0) {
+                    content()
+                        .opacity(revealed ? 1 : 0)
+                        .offset(y: (!reduced && !revealed) ? -6 : 0)
+                }
+                .clipped()
+                .allowsHitTesting(revealed)
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .clipped()
-        .animation(PanelMotion.standard(reduced: reduced), value: isExpanded))
+        .onChange(of: isExpanded) { _, expanded in
+            animationGen &+= 1
+            let gen = animationGen
+            if expanded {
+                if mounted {
+                    withAnimation(PanelMotion.standard(reduced: reduced)) {
+                        revealed = true
+                    }
+                } else {
+                    mounted = true
+                    DispatchQueue.main.async {
+                        guard animationGen == gen else { return }
+                        withAnimation(PanelMotion.standard(reduced: reduced)) {
+                            revealed = true
+                        }
+                    }
+                }
+            } else if mounted {
+                withAnimation(PanelMotion.standard(reduced: reduced), completionCriteria: .removed) {
+                    revealed = false
+                } completion: {
+                    if animationGen == gen && !revealed {
+                        mounted = false
+                    }
+                }
+            }
+        })
     }
 }
 

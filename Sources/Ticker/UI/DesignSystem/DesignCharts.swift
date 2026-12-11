@@ -415,35 +415,42 @@ enum ChartCurve {
 
     @inline(never)
     private static func traceSpline(
-        _ points: [CGPoint],
+        _ range: Range<Int>, point: (Int) -> CGPoint,
         move: (CGPoint) -> Void,
         line: (CGPoint) -> Void,
         curve: (CGPoint, CGPoint, CGPoint) -> Void
     ) {
-        let n = points.count
-        guard n >= 2, let first = points.first, let last = points.last else { return }
-        move(first)
-        if n == 2 {
-            line(last)
-            return
-        }
-        var left = edge(first, points[1])
-        var right = edge(points[1], points[2])
+        guard range.count >= 2 else { return }
+        let start = range.lowerBound, end = range.upperBound
+        var a = point(start), b = point(start + 1)
+        move(a)
+        if range.count == 2 { line(b); return }
+        var c = point(start + 2)
+        var left = edge(a, b)
+        var right = edge(b, c)
         var startSlope = left.slope * right.slope <= 0 ? 0 : left.slope
-        for i in 0..<(n - 1) {
-            let a = points[i], b = points[i + 1]
+        for i in start..<(end - 1) {
+            var following = c
             let dx = left.width
             let endSlope: CGFloat
-            if i < n - 2 {
+            if i < end - 2 {
                 endSlope = tangent(left: left, right: right)
                 let previousSlope = left.slope
                 left = right
-                if i + 3 < n { right = edge(points[i + 2], points[i + 3]) }
+                if i + 3 < end {
+                    following = point(i + 3)
+                    right = edge(c, following)
+                }
                 else if previousSlope * right.slope <= 0 { right.slope = 0 }
             } else {
                 endSlope = right.slope
             }
-            defer { startSlope = endSlope }
+            defer {
+                startSlope = endSlope
+                a = b
+                b = c
+                c = following
+            }
             if dx < 0.5 {
                 line(b)
                 continue
@@ -460,9 +467,15 @@ enum ChartCurve {
     /// Builds smooth monotone cubic Hermite curves directly into SwiftUI `Path`s,
     /// avoiding CGMutablePath -> Path -> addPath double copies on every sparkline tick.
     static func append(_ points: [CGPoint], baseline: CGFloat, stroke: inout Path, area: inout Path) {
-        guard points.count >= 2, let first = points.first, let last = points.last else { return }
+        append(points.indices, point: { points[$0] }, baseline: baseline, stroke: &stroke, area: &area)
+    }
+
+    @inline(never)
+    static func append(_ range: Range<Int>, point: (Int) -> CGPoint, baseline: CGFloat, stroke: inout Path, area: inout Path) {
+        guard range.count >= 2 else { return }
+        let first = point(range.lowerBound), last = point(range.upperBound - 1)
         traceSpline(
-            points,
+            range, point: point,
             move: { stroke.move(to: $0); area.move(to: $0) },
             line: { stroke.addLine(to: $0); area.addLine(to: $0) },
             curve: { to, c1, c2 in
@@ -478,7 +491,7 @@ enum ChartCurve {
     @inline(never)
     static func appendStroke(_ points: [CGPoint], to path: inout Path) {
         traceSpline(
-            points,
+            points.indices, point: { points[$0] },
             move: { path.move(to: $0) },
             line: { path.addLine(to: $0) },
             curve: { to, c1, c2 in path.addCurve(to: to, control1: c1, control2: c2) }
@@ -489,7 +502,7 @@ enum ChartCurve {
         let stroke = CGMutablePath()
         guard points.count >= 2, let first = points.first, let last = points.last else { return (stroke, nil) }
         traceSpline(
-            points,
+            points.indices, point: { points[$0] },
             move: { stroke.move(to: $0) },
             line: { stroke.addLine(to: $0) },
             curve: { to, c1, c2 in stroke.addCurve(to: to, control1: c1, control2: c2) }

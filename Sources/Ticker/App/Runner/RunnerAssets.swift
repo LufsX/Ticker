@@ -12,7 +12,7 @@ extension MenuBarRunner {
     // MARK: - Custom Imported Runner Assets (GIF / APNG / WebP / RunCat ZIP / dsh-Go Pet Pack / Frame Folder)
 
     struct CustomAsset {
-        let frames: [CGImage]
+        var frames: [CGImage]
         let frameDurations: [Double]?
         let averageFrameDuration: Double?
         let width: CGFloat
@@ -196,16 +196,16 @@ extension MenuBarRunner {
     }
 
     /// Bounds the lookup to the small decoded cache without reading or decoding the file.
-    static func cachedCustom(path: String?, animation: String? = nil, thumbnailOnly: Bool = false) -> CustomAsset? {
+    static func cachedCustom(path: String?, animation: String? = nil, thumbnailOnly: Bool = false, maximumSpriteWidth: Int? = nil) -> CustomAsset? {
         guard let url = resolveCustomURL(path) else { return nil }
         let resolvedPath = url.path
         let animKey = animation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         cacheLock.lock()
         defer { cacheLock.unlock() }
-        if let hit = cache.first(where: { $0.key.path == resolvedPath && $0.key.animation == animKey && $0.key.maxWidth == 0 && $0.thumbnailOnly == thumbnailOnly }) {
-            return hit.asset
-        }
-        return cache.first { $0.key.path == resolvedPath && $0.key.animation == animKey && !$0.thumbnailOnly }?.asset
+        let width = thumbnailOnly ? 0 : (maximumSpriteWidth ?? 0)
+        return cache.first {
+            $0.key.path == resolvedPath && $0.key.animation == animKey && $0.key.maxWidth == width && $0.thumbnailOnly == thumbnailOnly
+        }?.asset
     }
 
     static func loadCustom(path: String?, animation: String? = nil, thumbnailOnly: Bool = false, maximumSpriteWidth: Int? = nil) -> CustomAsset? {
@@ -246,22 +246,27 @@ extension MenuBarRunner {
             cacheLock.unlock()
             return hit.asset
         }
-        // Reuse an already-decoded full-resolution animation instead of re-decoding a smaller or thumbnail copy.
-        if let hit = cache.first(where: {
-            $0.key.path == key.path && $0.key.animation == key.animation
-                && $0.key.mtimeSec == key.mtimeSec && $0.key.mtimeNsec == key.mtimeNsec && $0.key.size == key.size
-                && $0.key.maxWidth == 0 && !$0.thumbnailOnly
-        }) {
-            cacheLock.unlock()
-            return hit.asset
-        }
         cacheLock.unlock()
 
         let loaded: CustomAsset? = autoreleasepool {
             if maxW > 0, let asset = PetPack.decodeAnimation(at: url, animation: animKey.isEmpty ? nil : animKey, maximumSpriteWidth: maxW) {
                 return asset
             }
-            return decodeAsset(at: url, animation: animKey.isEmpty ? nil : animKey, thumbnailOnly: thumbnailOnly)
+            guard var asset = decodeAsset(at: url, animation: animKey.isEmpty ? nil : animKey, thumbnailOnly: thumbnailOnly) else { return nil }
+            if maxW > 0 {
+                // File animations and nested/ZIP packs use the general decoder.
+                for index in asset.frames.indices where asset.frames[index].width > maxW {
+                    guard !Task.isCancelled else { return nil }
+                    let frame = asset.frames[index]
+                    let height = max(1, Int((Double(frame.height) * Double(maxW) / Double(frame.width)).rounded()))
+                    guard let context = makeRGBContext(width: maxW, height: height) else { return nil }
+                    context.interpolationQuality = .high
+                    context.draw(frame, in: CGRect(x: 0, y: 0, width: maxW, height: height))
+                    guard let scaled = context.makeImage() else { return nil }
+                    asset.frames[index] = scaled
+                }
+            }
+            return asset
         }
         guard !Task.isCancelled else { return nil }
         cacheLock.lock()

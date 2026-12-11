@@ -60,6 +60,30 @@ final class HistoryModel: ObservableObject {
             }
         }
     }
+    private var cachedWindowLayouts: (options: [Int], language: AppLanguage.Resolved, popover: WindowBarLayout, window: WindowBarLayout)?
+
+    @MainActor fileprivate func windowBarLayouts() -> (popover: WindowBarLayout, window: WindowBarLayout) {
+        let language = L10n.resolved
+        if let cachedWindowLayouts, cachedWindowLayouts.options == windows, cachedWindowLayouts.language == language {
+            return (cachedWindowLayouts.popover, cachedWindowLayouts.window)
+        }
+        var total = CGFloat(max(0, windows.count - 1)) * 2 + 4
+        let gaps = total
+        var widest: CGFloat = 0
+        for seconds in windows {
+            let width = HistoryTextMetrics.windowPillWidth(formattedDuration(seconds))
+            total += width
+            widest = max(widest, width)
+        }
+        let popover: WindowBarLayout
+        if windows.count <= 3 && total <= 148 { popover = .inline }
+        else if windows.count <= 6 && widest * CGFloat(windows.count) + gaps <= 384 { popover = .fullWidth }
+        else { popover = .scrollable }
+        let window: WindowBarLayout = total <= 260 ? .inline : .scrollable
+        cachedWindowLayouts = (windows, language, popover, window)
+        return (popover, window)
+    }
+
     @Published private(set) var windows = HistoryWindows.defaults
     @Published private(set) var keys: [String] = []
     @Published private(set) var allowedKeySet: Set<String> = []
@@ -202,32 +226,11 @@ struct HistoryView: View {
     let metricNamespace: Namespace.ID
     let onReturnToMetrics: (() -> Void)?
     var windowMode: Bool = false
-    @Namespace private var windowNamespace
     @State private var sidebarQuery = ""
     @State private var overlayHovered = false
     @State private var exportError: String?
     @State private var exportErrorTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduced
-
-    private enum WindowBarLayout {
-        case inline
-        case fullWidth
-        case scrollable
-    }
-
-    private var windowBarLayout: WindowBarLayout {
-        let widths = model.windows.map { HistoryTextMetrics.windowPillWidth(formattedDuration($0)) }
-        let gaps = CGFloat(max(0, widths.count - 1)) * 2 + 4
-        let total = widths.reduce(0, +) + gaps
-        if model.windows.count <= 3 && total <= 148 {
-            return .inline
-        }
-        let maxPill = widths.max() ?? 0
-        if model.windows.count <= 6 && (maxPill * CGFloat(model.windows.count) + gaps) <= 384 {
-            return .fullWidth
-        }
-        return .scrollable
-    }
 
     var body: some View {
         Group {
@@ -253,7 +256,7 @@ struct HistoryView: View {
 
     @inline(never)
     private var popoverBody: AnyView {
-        let barLayout = windowBarLayout
+        let barLayout = model.windowBarLayouts().popover
         let exportable = exportableSnapshot
         return AnyView(VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
@@ -357,19 +360,12 @@ struct HistoryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
     }
 
-    private var windowModeBarLayout: WindowBarLayout {
-        let widths = model.windows.map { HistoryTextMetrics.windowPillWidth(formattedDuration($0)) }
-        let gaps = CGFloat(max(0, widths.count - 1)) * 2 + 4
-        let total = widths.reduce(0, +) + gaps
-        return total <= 260 ? .inline : .scrollable
-    }
-
     @inline(never)
     private var windowTopBar: AnyView {
         let displayedMetric = model.snapshot?.metric ?? model.metric
         let info = MetricFormat.label(displayedMetric)
         let tint = TickerMeta.metricColor(for: displayedMetric)
-        let barLayout = windowModeBarLayout
+        let barLayout = model.windowBarLayouts().window
         return AnyView(HStack(spacing: 8) {
             if let onReturnToMetrics {
                 returnToOverviewButton(action: onReturnToMetrics)
@@ -675,80 +671,9 @@ struct HistoryView: View {
         .keyboardShortcut("[", modifiers: .command))
     }
 
-    @inline(never)
-    private func windowBar(layout: WindowBarLayout) -> AnyView {
-        switch layout {
-        case .inline:
-            return AnyView(windowButtonsStrip(expand: false)
-                .padding(2)
-                .background(SegmentSurface(radius: 8))
-                .fixedSize(horizontal: true, vertical: false))
-
-        case .fullWidth:
-            return AnyView(windowButtonsStrip(expand: true)
-                .padding(2)
-                .frame(maxWidth: .infinity)
-                .background(SegmentSurface(radius: 8)))
-
-        case .scrollable:
-            return AnyView(ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    windowButtonsStrip(expand: false)
-                        .padding(horizontal: 6, vertical: 2)
-                }
-                .mask(
-                    HStack(spacing: 0) {
-                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: 10)
-                        Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: 14)
-                    }
-                )
-                .onChange(of: model.window) { _, next in
-                    withAnimation(PanelMotion.quick(reduced: reduced)) {
-                        proxy.scrollTo(next, anchor: .center)
-                    }
-                }
-            }
-            .background(SegmentSurface(radius: 8))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)))
-        }
-    }
-
-    @inline(never)
-    private func windowButtonsStrip(expand: Bool) -> AnyView {
-        AnyView(HStack(spacing: 2) {
-            ForEach(model.windows, id: \.self) { seconds in
-                let active = model.window == seconds
-                Button {
-                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
-                        model.window = seconds
-                    }
-                } label: {
-                    Text(formattedDuration(seconds))
-                        .font(.system(size: 10.5, weight: active ? .semibold : .medium))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(expand ? 0.85 : 1)
-                        .foregroundStyle(active ? .primary : .secondary)
-                        .padding(horizontal: expand ? 4 : 7, vertical: 2.5)
-                        .frame(maxWidth: expand ? .infinity : nil)
-                        .fixedSize(horizontal: !expand, vertical: true)
-                        .background {
-                            if active {
-                                SegmentSurface(radius: 6, selected: true)
-                                    .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
-                                    .matchedGeometryEffect(id: "history-window-pill", in: windowNamespace)
-                            }
-                        }
-                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .id(seconds)
-            }
-        }
-        .animation(PanelMotion.tactile(reduced: reduced), value: model.window))
+    private func windowBar(layout: WindowBarLayout) -> some View {
+        HistoryWindowBar(windows: model.windows, selected: model.window, language: L10n.resolved,
+                         layout: layout, select: { [model] in model.window = $0 }).equatable()
     }
 
     private func exportCSV(_ snapshot: HistorySnapshot) {
@@ -1138,5 +1063,97 @@ private struct HistorySidebarRow: View, Equatable {
         }
         .buttonStyle(.plain)
         .onScrollRowHover(hoverTracker, id: key, isHovered: $hovered)
+    }
+}
+
+private enum WindowBarLayout { case inline, fullWidth, scrollable }
+
+private struct HistoryWindowBar: View, Equatable {
+    let windows: [Int]
+    let selected: Int
+    let language: AppLanguage.Resolved
+    let layout: WindowBarLayout
+    let select: (Int) -> Void
+    @Namespace private var windowNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.windows == rhs.windows && lhs.selected == rhs.selected && lhs.language == rhs.language && lhs.layout == rhs.layout
+    }
+
+    @inline(never)
+    var body: AnyView {
+        switch layout {
+        case .inline:
+            return AnyView(windowButtonsStrip(expand: false)
+                .padding(2)
+                .background(SegmentSurface(radius: 8))
+                .fixedSize(horizontal: true, vertical: false))
+
+        case .fullWidth:
+            return AnyView(windowButtonsStrip(expand: true)
+                .padding(2)
+                .frame(maxWidth: .infinity)
+                .background(SegmentSurface(radius: 8)))
+
+        case .scrollable:
+            return AnyView(ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    windowButtonsStrip(expand: false)
+                        .padding(horizontal: 6, vertical: 2)
+                }
+                .mask(
+                    HStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 10)
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 14)
+                    }
+                )
+                .onChange(of: selected) { _, next in
+                    withAnimation(PanelMotion.quick(reduced: reduced)) {
+                        proxy.scrollTo(next, anchor: .center)
+                    }
+                }
+            }
+            .background(SegmentSurface(radius: 8))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)))
+        }
+    }
+
+    @inline(never)
+    private func windowButtonsStrip(expand: Bool) -> AnyView {
+        AnyView(HStack(spacing: 2) {
+            ForEach(windows, id: \.self) { seconds in
+                let active = selected == seconds
+                Button {
+                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
+                        select(seconds)
+                    }
+                } label: {
+                    Text(formattedDuration(seconds))
+                        .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(expand ? 0.85 : 1)
+                        .foregroundStyle(active ? .primary : .secondary)
+                        .padding(horizontal: expand ? 4 : 7, vertical: 2.5)
+                        .frame(maxWidth: expand ? .infinity : nil)
+                        .fixedSize(horizontal: !expand, vertical: true)
+                        .background {
+                            if active {
+                                SegmentSurface(radius: 6, selected: true)
+                                    .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
+                                    .matchedGeometryEffect(id: "history-window-pill", in: windowNamespace)
+                            }
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .id(seconds)
+            }
+        }
+        .animation(PanelMotion.tactile(reduced: reduced), value: selected))
     }
 }

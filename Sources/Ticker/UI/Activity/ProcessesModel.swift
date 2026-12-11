@@ -261,7 +261,14 @@ final class ProcessesModel {
     private(set) var totalProcessCount: Int?
     var selection: ProcessDisplayItem.ID? {
         didSet {
-            if selection != oldValue { clearAssociatedPorts() }
+            if selection != oldValue {
+                clearAssociatedPorts()
+                if let pin = overviewPin, selection != .process(pin.id) {
+                    overviewPin = nil
+                    items.removeAll { $0.id == .process(pin.id) }
+                    visibleProcessCount = items.count
+                }
+            }
         }
     }
     private(set) var associatedPorts: [PortRow] = []
@@ -270,13 +277,34 @@ final class ProcessesModel {
     var selectedPath = ""
     var copiedField: String?
     var processAction = ActivityActionState()
-    var isPaused = false { didSet { if isPaused != oldValue { onPausedChange?(isPaused) } } }
+    var isPaused = false {
+        didSet {
+            guard isPaused != oldValue else { return }
+            if isPaused {
+                deferredRows = nil
+                hasDeferredRows = false
+            }
+            onPausedChange?(isPaused)
+        }
+    }
     private(set) var displayLimit = 40
     @ObservationIgnored private(set) var isScrolling = false
 
     private struct GroupBucket {
         var head: Int
         var count = 1
+        var primary: Int
+        var metrics: SortMetrics
+        var diskRead: Double
+        var diskWrite: Double
+
+        init(index: Int, row: ProcessRow) {
+            head = index
+            primary = index
+            metrics = SortMetrics(row)
+            diskRead = row.diskReadPerSec
+            diskWrite = row.diskWritePerSec
+        }
     }
 
     @ObservationIgnored private var snapshot: [ProcessRow]?
@@ -342,13 +370,33 @@ final class ProcessesModel {
         }
     }
 
+    @ObservationIgnored private var overviewRows: [ProcessRow]?
+
+    var hasOverviewSample: Bool { overviewRows != nil }
+
+    func updateOverview(_ rows: [ProcessRow]) {
+        deferredRows = nil
+        hasDeferredRows = false
+        isScrolling = false
+        overviewRows = rows
+        updateTopCPUItems(from: rows)
+    }
+
+    func restoreOverviewSample() {
+        guard !isPaused, let overviewRows else { return }
+        update(overviewRows)
+    }
+
     func update(_ rows: [ProcessRow]?) {
         if isScrolling && rows != nil {
             deferredRows = rows
             hasDeferredRows = true
             return
         }
-        guard rows != snapshot else { return }
+        let hadOverview = overviewRows != nil || overviewPin != nil
+        overviewPin = nil
+        overviewRows = nil
+        guard rows != snapshot || hadOverview else { return }
         snapshot = rows
         cachedChildCount = nil
         if let rows {
@@ -547,6 +595,22 @@ final class ProcessesModel {
         }
     }
 
+    // An explicit jump can target a process started after the list was paused.
+    // Pin only that row while selected and keep the frozen snapshot for sorting and filtering.
+    @ObservationIgnored private var overviewPin: ProcessRow?
+
+    func focusOverviewProcess(_ row: ProcessRow) {
+        if isPaused, snapshot?.contains(where: { $0.id == row.id }) != true {
+            if !query.isEmpty { query = "" }
+            let id = ProcessDisplayItem.ID.process(row.id)
+            applySelection(id: id, row: row, isGroup: false)
+            overviewPin = row
+            rebuild(userInitiated: true)
+        } else {
+            focusProcess(row)
+        }
+    }
+
     func focusProcess(_ row: ProcessRow) {
         pendingFocusTarget = nil
         pendingFocusPID = nil
@@ -722,12 +786,12 @@ final class ProcessesModel {
 
     private struct SortMetrics {
         let name: String
-        let cpu: Double
-        let memory: UInt64
-        let pid: Int32
-        let threads: Int
-        let diskIO: Double
-        let wakeups: Double
+        var cpu: Double
+        var memory: UInt64
+        var pid: Int32
+        var threads: Int
+        var diskIO: Double
+        var wakeups: Double
 
         init(_ row: ProcessRow) {
             name = row.name
@@ -737,16 +801,6 @@ final class ProcessesModel {
             threads = row.threads
             diskIO = row.diskReadPerSec + row.diskWritePerSec
             wakeups = row.wakeupsPerSec
-        }
-
-        init(_ item: ProcessDisplayItem) {
-            name = item.name
-            cpu = item.cpuPercent
-            memory = item.memoryBytes
-            pid = item.primary.pid
-            threads = item.threads
-            diskIO = item.diskIOPerSec
-            wakeups = item.wakeupsPerSec
         }
     }
 
@@ -841,62 +895,83 @@ final class ProcessesModel {
                 groupBuckets[idx].count += 1
             } else {
                 groupIndexByName[row.name] = groupBuckets.count
-                groupBuckets.append(GroupBucket(head: index))
+                groupBuckets.append(GroupBucket(index: index, row: row))
                 previousGroupMember.append(-1)
             }
         }
-        var groups: [ProcessDisplayItem] = []
-        groups.reserveCapacity(groupBuckets.count)
-        let activeGroupID = selection ?? retainedGroupID
-        for bucket in groupBuckets {
-            let head = filtered[bucket.head]
-            if bucket.count == 1 {
-                groups.append(.single(head, id: .name(head.name)))
-            } else {
-                let id = ProcessDisplayItem.ID.name(head.name)
-                let expanded = activeGroupID == id
-                if expanded { rankedScratch.removeAll(keepingCapacity: true) }
-                var primary = head
-                var cpu = 0.0, diskRead = 0.0, diskWrite = 0.0, wakeups = 0.0
-                var memory: UInt64 = 0
-                var threads = 0
-                var index = bucket.head
-                while index >= 0 {
-                    let member = filtered[index]
-                    if member.pid < primary.pid { primary = member }
-                    cpu += member.cpuPercent
-                    memory &+= member.memoryBytes
-                    threads += member.threads
-                    diskRead += member.diskReadPerSec
-                    diskWrite += member.diskWritePerSec
-                    wakeups += member.wakeupsPerSec
-                    if expanded {
-                        Self.insertTopRow(member, into: &rankedScratch, limit: 12, column: memberColumn, ascending: false)
-                    }
-                    index = previousGroupMember[index]
+        // Visit members in their existing order to preserve floating-point sums and ties.
+        for i in groupBuckets.indices where groupBuckets[i].count > 1 {
+            var bucket = groupBuckets[i]
+            let first = filtered[bucket.head]
+            bucket.metrics = SortMetrics(first)
+            bucket.primary = bucket.head
+            bucket.diskRead = first.diskReadPerSec
+            bucket.diskWrite = first.diskWritePerSec
+            var index = previousGroupMember[bucket.head]
+            while index >= 0 {
+                let member = filtered[index]
+                if member.pid < bucket.metrics.pid {
+                    bucket.primary = index
+                    bucket.metrics.pid = member.pid
                 }
-                groups.append(ProcessDisplayItem(
-                    id: id, primary: primary, memberCount: bucket.count,
-                    previewMembers: expanded ? rankedScratch : [],
-                    cpuPercent: cpu, memoryBytes: memory, threads: threads,
-                    diskReadPerSec: diskRead, diskWritePerSec: diskWrite, wakeupsPerSec: wakeups
-                ))
+                bucket.metrics.cpu += member.cpuPercent
+                bucket.metrics.memory &+= member.memoryBytes
+                bucket.metrics.threads += member.threads
+                bucket.metrics.wakeups += member.wakeupsPerSec
+                bucket.diskRead += member.diskReadPerSec
+                bucket.diskWrite += member.diskWritePerSec
+                index = previousGroupMember[index]
             }
+            bucket.metrics.diskIO = bucket.diskRead + bucket.diskWrite
+            groupBuckets[i] = bucket
         }
-        activitySortIndices(&indexScratch, count: groups.count) { a, b in
-            Self.orderedBefore(SortMetrics(groups[a]), SortMetrics(groups[b]), column: column, ascending: ascending, byThreads: true)
+        func precedes(_ a: Int, _ b: Int) -> Bool {
+            Self.orderedBefore(groupBuckets[a].metrics, groupBuckets[b].metrics,
+                               column: column, ascending: ascending, byThreads: true)
         }
-        let take = min(limit, indexScratch.count)
+        if limit < groupBuckets.count {
+            indexScratch.removeAll(keepingCapacity: true)
+            indexScratch.reserveCapacity(limit + 1)
+            for index in groupBuckets.indices {
+                if indexScratch.count == limit, !precedes(index, indexScratch[limit - 1]) { continue }
+                var lo = 0, hi = indexScratch.count
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    if precedes(index, indexScratch[mid]) { hi = mid } else { lo = mid + 1 }
+                }
+                indexScratch.insert(index, at: lo)
+                if indexScratch.count > limit { indexScratch.removeLast() }
+            }
+            if case let .name(name)? = selection, let pinned = groupIndexByName[name], !indexScratch.contains(pinned) {
+                indexScratch.append(pinned)
+            }
+        } else {
+            activitySortIndices(&indexScratch, count: groupBuckets.count, by: precedes)
+        }
+        let activeGroupID = selection ?? retainedGroupID
         var top: [ProcessDisplayItem] = []
-        top.reserveCapacity(take + 1)
-        var hasSelection = false
-        for i in 0..<take {
-            let item = groups[indexScratch[i]]
-            if item.id == selection { hasSelection = true }
-            top.append(item)
-        }
-        if let selection, !hasSelection, let pinned = groups.first(where: { $0.id == selection }) {
-            top.append(pinned)
+        top.reserveCapacity(indexScratch.count)
+        for index in indexScratch {
+            let bucket = groupBuckets[index], primary = filtered[bucket.primary]
+            let id = ProcessDisplayItem.ID.name(primary.name)
+            if bucket.count == 1 {
+                top.append(.single(primary, id: id))
+                continue
+            }
+            let expanded = activeGroupID == id
+            if expanded {
+                rankedScratch.removeAll(keepingCapacity: true)
+                var member = bucket.head
+                while member >= 0 {
+                    Self.insertTopRow(filtered[member], into: &rankedScratch, limit: 12, column: memberColumn, ascending: false)
+                    member = previousGroupMember[member]
+                }
+            }
+            let totals = bucket.metrics
+            top.append(ProcessDisplayItem(id: id, primary: primary, memberCount: bucket.count,
+                                          previewMembers: expanded ? rankedScratch : [], cpuPercent: totals.cpu,
+                                          memoryBytes: totals.memory, threads: totals.threads, diskReadPerSec: bucket.diskRead,
+                                          diskWritePerSec: bucket.diskWrite, wakeupsPerSec: totals.wakeups))
         }
         return top
     }
@@ -946,13 +1021,14 @@ final class ProcessesModel {
 
     @inline(never)
     private func rebuild(userInitiated: Bool = false, sampleInterval: Double = 3.0, now: Double = 0) {
-        guard let snapshot else {
+        guard snapshot != nil || overviewPin != nil else {
             if !items.isEmpty {
                 items = []
                 visibleProcessCount = 0
             }
             return
         }
+        let snapshot = snapshot ?? []
         let terms = searchTerms
         let filtered = terms.isEmpty ? snapshot : snapshot.filter { row in
             let cachedPath = pathCache[row.id]
@@ -966,9 +1042,10 @@ final class ProcessesModel {
         let ascending = self.sortAscending
         let limit = (column == .name || column == .pid || displayLimit == 0) ? Int.max : displayLimit
         defer { rankedScratch.removeAll(keepingCapacity: true) }
-        let top = groupByName
+        var top = groupByName
             ? buildGroupedItems(from: filtered, column: column, ascending: ascending, limit: limit)
             : buildFlatItems(from: filtered, column: column, ascending: ascending, limit: limit)
+        if let pin = overviewPin { top.append(.single(pin)) }
         if let selection {
             if let next = top.first(where: { $0.id == selection }) {
                 if let old = items.first(where: { $0.id == selection }),

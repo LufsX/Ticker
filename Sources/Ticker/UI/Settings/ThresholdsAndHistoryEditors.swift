@@ -9,6 +9,14 @@ struct HistoryCacheRow: View {
     @State private var clearing = false
     @State private var failure: String?
 
+    @State private var clearTask: Task<Void, Never>?
+    @MainActor private static var pendingClear: Task<Void, Error>?
+
+    nonisolated private static func readSize() async -> Int64? {
+        guard !Task.isCancelled else { return nil }
+        return MetricsStore.diskHistorySizeBytes()
+    }
+
     private var formattedSize: String? {
         guard let bytes = sizeBytes, bytes > 0 else { return nil }
         if bytes < 1024 { return "\(bytes) B" }
@@ -27,13 +35,19 @@ struct HistoryCacheRow: View {
                         guard !clearing else { return }
                         clearing = true
                         failure = nil
-                        Task { @MainActor in
-                            defer { clearing = false }
-                            do {
-                                try await clear()
-                                sizeBytes = nil
-                            } catch {
-                                failure = L("清除缓存失败：%@", error.localizedDescription)
+                        let operation = Self.pendingClear ?? Task { @MainActor [clear] in
+                            defer { Self.pendingClear = nil }
+                            try await clear()
+                        }
+                        Self.pendingClear = operation
+                        clearTask = Task { @MainActor in
+                            let result = await operation.result
+                            guard !Task.isCancelled else { return }
+                            clearing = false
+                            clearTask = nil
+                            switch result {
+                            case .success: sizeBytes = nil
+                            case .failure(let error): failure = L("清除缓存失败：%@", error.localizedDescription)
                             }
                         }
                     }
@@ -45,9 +59,18 @@ struct HistoryCacheRow: View {
                 settingsText(failure, font: .caption, style: .secondary)
             }
         }
-        .task {
-            let bytes = await Task.detached(priority: .utility) { MetricsStore.diskHistorySizeBytes() }.value
+        .task(priority: .utility) {
+            failure = nil
+            sizeBytes = nil
+            if let pending = Self.pendingClear { _ = await pending.result }
+            guard !Task.isCancelled else { return }
+            let bytes = await Self.readSize()
             if !Task.isCancelled { sizeBytes = bytes }
+        }
+        .onDisappear {
+            clearTask?.cancel()
+            clearTask = nil
+            clearing = false
         }
     }
 }
