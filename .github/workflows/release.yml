@@ -111,7 +111,10 @@ jobs:
         env:
           CHANNEL: ${{ steps.meta.outputs.channel }}
           TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          SIGNING_KEY: ${{ secrets.TICKER_UPDATE_ED25519_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           FULL_VER="$(Ticker.app/Contents/MacOS/Ticker --version)"
@@ -122,20 +125,100 @@ jobs:
           (cd dist && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS.txt)
           SHA256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
           ZIP_BYTES="$(stat -f%z "dist/${ZIP_NAME}")"
-          cat > dist/latest.json <<EOF
-          {
-            "schema": 1,
-            "version": "${FULL_VER}",
-            "tag": "${TAG}",
-            "channel": "${CHANNEL}",
-            "published_at": "${PUBLISHED_AT}",
-            "asset": "${ZIP_NAME}",
-            "url": "https://github.com/${REPO}/releases/download/${TAG}/${ZIP_NAME}",
-            "sha256": "${SHA256}",
-            "size": ${ZIP_BYTES},
-            "page": "https://github.com/${REPO}/releases/tag/${TAG}"
+
+          : > dist/notes.txt
+          if [ "$CHANNEL" = "nightly" ]; then
+            git log --no-merges -n 4 --pretty=format:'%s' "${COMMIT_SHA}" > dist/notes.txt || true
+          else
+            CHANGELOG_SECTION="$(.build/scripts/release/ticker-scripts version changelog "$TAG" 2>/dev/null || true)"
+            if [ -n "$CHANGELOG_SECTION" ]; then
+              printf '%s\n' "$CHANGELOG_SECTION" | sed -n 's/^[[:space:]]*-[[:space:]]*//p' | head -n 4 > dist/notes.txt || true
+            fi
+          fi
+
+          FULL_VER="$FULL_VER" ZIP_NAME="$ZIP_NAME" PUBLISHED_AT="$PUBLISHED_AT" \
+          SHA256="$SHA256" ZIP_BYTES="$ZIP_BYTES" swift - <<'SWIFT'
+          import CryptoKit
+          import Foundation
+
+          let env = ProcessInfo.processInfo.environment
+          guard let version = env["FULL_VER"],
+                let tag = env["TAG"],
+                let channel = env["CHANNEL"],
+                let publishedAt = env["PUBLISHED_AT"],
+                let asset = env["ZIP_NAME"],
+                let sha256 = env["SHA256"],
+                let repo = env["REPO"],
+                let sizeStr = env["ZIP_BYTES"],
+                let size = Int64(sizeStr) else {
+              fputs("missing required manifest environment variables\n", stderr)
+              exit(1)
           }
-          EOF
+
+          let rawNotes = (try? String(contentsOfFile: "dist/notes.txt", encoding: .utf8)) ?? ""
+          let notes = rawNotes
+              .split(whereSeparator: \.isNewline)
+              .map {
+                  $0.replacingOccurrences(of: "\r", with: " ")
+                      .replacingOccurrences(of: "\n", with: " ")
+                      .trimmingCharacters(in: .whitespacesAndNewlines)
+              }
+              .filter { !$0.isEmpty }
+              .prefix(4)
+              .map { $0.count > 120 ? String($0.prefix(119)) + "…" : $0 }
+
+          var manifest: [String: Any] = [
+              "schema": 1,
+              "version": version,
+              "tag": tag,
+              "channel": channel,
+              "published_at": publishedAt,
+              "asset": asset,
+              "url": "https://github.com/\(repo)/releases/download/\(tag)/\(asset)",
+              "sha256": sha256,
+              "size": size,
+              "page": "https://github.com/\(repo)/releases/tag/\(tag)",
+          ]
+          if !notes.isEmpty {
+              manifest["notes"] = Array(notes)
+          }
+
+          let keyB64 = env["SIGNING_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          if keyB64.isEmpty {
+              if repo == "LufsX/Ticker" {
+                  fputs("missing TICKER_UPDATE_ED25519_PRIVATE_KEY secret for official release\n", stderr)
+                  exit(1)
+              }
+          } else {
+              guard let keyData = Data(base64Encoded: keyB64),
+                    let privateKey = try? Curve25519.Signing.PrivateKey(rawRepresentation: keyData) else {
+                  fputs("invalid TICKER_UPDATE_ED25519_PRIVATE_KEY\n", stderr)
+                  exit(1)
+              }
+              let derivedPubB64 = privateKey.publicKey.rawRepresentation.base64EncodedString()
+              let source = try String(contentsOfFile: "Sources/Ticker/Core/AppUpdaterTransfer.swift", encoding: .utf8)
+              guard source.contains("manifestPublicKeyBase64 = \"\(derivedPubB64)\"") else {
+                  fputs("TICKER_UPDATE_ED25519_PRIVATE_KEY does not match pinned client public key\n", stderr)
+                  exit(1)
+              }
+              let sigChannel: String
+              if channel == "nightly" {
+                  sigChannel = "nightly"
+              } else if env["PRERELEASE"] == "true" {
+                  sigChannel = "prerelease"
+              } else {
+                  sigChannel = "stable"
+              }
+              let notesBody = notes.joined(separator: "\n")
+              let payload = Data("ticker-update-v1\n\(sigChannel)\n\(tag)\n\(version)\n\(asset)\n\(sha256)\n\(size)\n\(notesBody)".utf8)
+              let sig = try privateKey.signature(for: payload)
+              manifest["sig"] = sig.base64EncodedString()
+          }
+
+          let data = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+          try data.write(to: URL(fileURLWithPath: "dist/latest.json"))
+          SWIFT
+          rm -f dist/notes.txt
           cat dist/SHA256SUMS.txt
           cat dist/latest.json
           echo "full_ver=${FULL_VER}" >> "$GITHUB_OUTPUT"

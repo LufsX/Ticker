@@ -701,8 +701,12 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         previewSamplesModel?.frame = (values, trends)
     }
 
-    func show(page target: DashboardPage? = nil, historyMetric: String? = nil, processSort: ProcessSort? = nil) {
+    func show(page target: DashboardPage? = nil, historyMetric: String? = nil, processSort: ProcessSort? = nil,
+              settingsFocus: (SettingsCategory, Int?)? = nil) {
         if model.showProcesses { _ = ensureProcesses() }
+        if target == .settings, let (category, cardIndex) = settingsFocus {
+            ensureSettings().0.focus(category: category, cardIndex: cardIndex)
+        }
         let win = ensureWindow()
         suppressFocusWorkItem?.cancel()
         suppressFocusWorkItem = nil

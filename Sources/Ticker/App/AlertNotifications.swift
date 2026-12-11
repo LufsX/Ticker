@@ -8,6 +8,12 @@ import UniformTypeIdentifiers
 enum AlertNotifications {
     static let cliNotifyName = Notification.Name("com.ticker.app.cli.notify")
 
+    enum ActivationTarget: Sendable {
+        case overview
+        case metric(String)
+        case updates(refreshIfIdle: Bool)
+    }
+
     private final class PresentationDelegate: NSObject, UNUserNotificationCenterDelegate {
         func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
@@ -20,10 +26,26 @@ enum AlertNotifications {
 
         func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                     withCompletionHandler completionHandler: @escaping () -> Void) {
-            let metric = response.notification.request.content.userInfo["metric"] as? String
+            guard response.actionIdentifier != UNNotificationDismissActionIdentifier else {
+                completionHandler()
+                return
+            }
+            let info = response.notification.request.content.userInfo
+            let target: ActivationTarget
+            if let rawTarget = info["target"] as? String {
+                switch rawTarget {
+                case "updates.available": target = .updates(refreshIfIdle: true)
+                case "updates.installed": target = .updates(refreshIfIdle: false)
+                default: target = .overview
+                }
+            } else if let metric = info["metric"] as? String, !metric.isEmpty {
+                target = .metric(metric)
+            } else {
+                target = .overview
+            }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    AlertNotifications.onActivate?(metric)
+                    AlertNotifications.onActivate?(target)
                 }
             }
             completionHandler()
@@ -31,7 +53,7 @@ enum AlertNotifications {
     }
 
     private static let presentationDelegate = PresentationDelegate()
-    @MainActor static var onActivate: ((String?) -> Void)?
+    @MainActor static var onActivate: ((ActivationTarget) -> Void)?
     @MainActor private static var pending: [AlertEvent] = []
     @MainActor private static var checkingPermission = false
     @MainActor private static var runnerConfig: Config.Menu.Runner?
@@ -232,9 +254,10 @@ enum AlertNotifications {
         if !event.subtitle.isEmpty { content.subtitle = event.subtitle }
         content.body = event.body
         if event.sound { content.sound = .default }
-        if let metric = event.metric, !metric.isEmpty {
-            content.userInfo = ["metric": metric]
-        }
+        var userInfo: [String: String] = [:]
+        if let metric = event.metric, !metric.isEmpty { userInfo["metric"] = metric }
+        if let target = event.target, !target.isEmpty { userInfo["target"] = target }
+        if !userInfo.isEmpty { content.userInfo = userInfo }
         var tempURL: URL?
         if event.attachIcon, let built = makeAttachment(for: event, runner: runner) {
             content.attachments = [built.attachment]

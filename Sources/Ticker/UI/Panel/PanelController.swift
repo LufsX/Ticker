@@ -278,7 +278,16 @@ final class PanelController: NSObject, NSPopoverDelegate {
     func show(relativeTo button: NSStatusBarButton, page target: PanelPage? = nil, byKeyboard: Bool = false,
               activity: ActivitySubPage? = nil) {
         if let activePopover = popover, activePopover.isShown {
-            if let target { selectPage(target, viaKeyboard: byKeyboard, activity: activity) } else { activePopover.performClose(nil) }
+            if let target {
+                selectPage(target, viaKeyboard: byKeyboard, activity: activity)
+                if isDashboardVisible?() ?? false {
+                    host?.view.window?.makeKey()
+                } else {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            } else {
+                activePopover.performClose(nil)
+            }
             return
         }
         anchorButton = button

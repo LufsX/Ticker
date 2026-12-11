@@ -827,7 +827,7 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 稳定版	穩定版	Stable
 每夜版		Nightly
 自动	自動	Auto
-先尝试 GitHub，失败后依次尝试加速镜像	先嘗試 GitHub，失敗後依序嘗試加速鏡像	Try GitHub first, then fall back to mirrors
+自动选择可用线路	自動選擇可用線路	Automatically choose an available mirror
 优先使用所选镜像下载，失败时自动回退 GitHub	優先使用所選鏡像下載，失敗時自動回退 GitHub	Download via selected mirror first, falling back to GitHub
 发现 Ticker 新版本	發現 Ticker 新版本	Ticker Update Available
 新版本 %@ 已发布，可在「设置 → 通用」一键更新。	新版本 %@ 已發布，可在「設定 → 一般」一鍵更新。	Version %@ is available. Update in Settings → General.
@@ -850,20 +850,19 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 重新检查	重新檢查	Check Again
 正在检查更新…	正在檢查更新…	Checking for updates…
 已是最新		Up to date
-发现新版本 %@	發現新版本 %@	Update %@ available
 新版		New
 更新并重启	更新並重啟	Update & Relaunch
 前往下载	前往下載	Download Page
 发布页	發布頁	Release Page
+跳过	略過	Skip
 正在通过 %@ 下载 %@…	正在透過 %@ 下載 %@…	Downloading %2$@ via %1$@…
 正在校验并安装 %@…	正在驗證並安裝 %@…	Verifying & installing %@…
 自动安装更新	自動安裝更新	Install Updates Automatically
 后台静默下载校验，空闲或关闭面板后自动重启生效	背景靜默下載驗證，閒置或關閉面板後自動重啟生效	Download & verify silently; relaunch when idle or panel closes
 当前运行位置不可写入，请移至「应用程序」目录后启用	目前執行位置無法寫入，請移至「應用程式」目錄後啟用	Current app location isn't writable; move to Applications to enable
-新版本 %@ 已就绪	新版本 %@ 已就緒	Version %@ ready
 已就绪	已就緒	Ready
 立即重启	立即重啟	Relaunch Now
-关闭面板后将自动重启更新至 %@	關閉面板後將自動重啟更新至 %@	Will update to %@ and relaunch when panel closes
+关闭面板后将自动重启生效	關閉面板後將自動重啟生效	Will relaunch automatically when panel closes
 Ticker 已自动更新	Ticker 已自動更新	Ticker Updated
 已更新至 %@ 并重新启动。	已更新至 %@ 並重新啟動。	Updated to %@ and relaunched.
 经典告警	經典告警	Classic Alert

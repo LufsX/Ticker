@@ -3,6 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum SettingsCategory: String, CaseIterable, Identifiable {
+    static let aboutCardIndex = 5
+
     case menu
     case panel
     case general
@@ -58,14 +60,35 @@ struct SettingsView: View {
     let onSaved: () -> Void
     var windowMode: Bool = false
 
-    @State private var category: SettingsCategory = .menu
+    @State private var category: SettingsCategory
     @State private var categoryDirection: Int = 1
-    @State private var mountPreview = true
+    @State private var mountPreview: Bool
     @State private var confirmReload = false
     @State var confirmImport = false
     @State private var scrollTracker = ScrollRowHoverTracker()
     @Environment(\.accessibilityReduceMotion) var reduced
     @Environment(\.colorScheme) private var colorScheme
+
+    init(
+        draft: SettingsDraft,
+        previewSamples: PreviewSampleModel,
+        onRecordingHotkey: @escaping (Bool) -> Void,
+        onPreviewTheme: @escaping (String) -> Void,
+        onClearHistoryCache: @escaping () async throws -> Void,
+        onSaved: @escaping () -> Void,
+        windowMode: Bool = false
+    ) {
+        self.draft = draft
+        self.previewSamples = previewSamples
+        self.onRecordingHotkey = onRecordingHotkey
+        self.onPreviewTheme = onPreviewTheme
+        self.onClearHistoryCache = onClearHistoryCache
+        self.onSaved = onSaved
+        self.windowMode = windowMode
+        let initialCategory = draft.pendingFocus?.category ?? .menu
+        _category = State(initialValue: initialCategory)
+        _mountPreview = State(initialValue: initialCategory == .menu)
+    }
 
     func stringBinding(_ key: String, default fallback: String = "") -> Binding<String> {
         draft.stringBinding(key, default: fallback)
@@ -114,6 +137,25 @@ struct SettingsView: View {
             }
         } message: {
             Text(L("当前编辑中的改动将被丢弃，并恢复为磁盘上的配置。"))
+        }
+        .onChange(of: draft.pendingFocus) { _, request in
+            guard let request else { return }
+            if draft.repair {
+                draft.pendingFocus = nil
+                return
+            }
+            if category != request.category {
+                let all = SettingsCategory.allCases
+                let oldIdx = all.firstIndex(of: category) ?? 0
+                let newIdx = all.firstIndex(of: request.category) ?? 0
+                categoryDirection = newIdx >= oldIdx ? 1 : -1
+                withAnimation(PanelMotion.tactile(reduced: reduced)) {
+                    category = request.category
+                }
+            }
+            if request.cardIndex == nil {
+                draft.pendingFocus = nil
+            }
         })
     }
 
@@ -168,19 +210,36 @@ struct SettingsView: View {
         let activeCategory = category
         let showPreview = activeCategory == .menu
         return AnyView(ZStack(alignment: .top) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: verticalTransition ? 12 : 10) {
-                    if showPreview {
-                        Color.clear.frame(height: max(0, previewSamples.headerHeight - 10))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: verticalTransition ? 12 : 10) {
+                        if showPreview {
+                            Color.clear.frame(height: max(0, previewSamples.headerHeight - 10))
+                        }
+                        ForEach(0..<cardCount(for: activeCategory), id: \.self) { index in
+                            categoryCard(activeCategory, index: index)
+                                .id(index)
+                        }
                     }
-                    ForEach(0..<cardCount(for: activeCategory), id: \.self) { index in
-                        categoryCard(activeCategory, index: index)
+                    .frame(maxWidth: constrainedWidth ?? .infinity, alignment: .leading)
+                    .padding(horizontal: horizontalPadding, vertical: verticalPadding)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .trackScrollActivity(scrollTracker)
+                }
+                .task(id: draft.pendingFocus) {
+                    guard let request = draft.pendingFocus,
+                          request.category == activeCategory else { return }
+                    if let cardIndex = request.cardIndex {
+                        try? await Task.sleep(for: .milliseconds(reduced ? 30 : 70))
+                        guard !Task.isCancelled else { return }
+                        withAnimation(PanelMotion.standard(reduced: reduced)) {
+                            proxy.scrollTo(cardIndex, anchor: .bottom)
+                        }
+                    }
+                    if draft.pendingFocus?.id == request.id {
+                        draft.pendingFocus = nil
                     }
                 }
-                .frame(maxWidth: constrainedWidth ?? .infinity, alignment: .leading)
-                .padding(horizontal: horizontalPadding, vertical: verticalPadding)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .trackScrollActivity(scrollTracker)
             }
             .id(activeCategory)
             .transition(transition)

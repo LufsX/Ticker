@@ -112,6 +112,20 @@ final class SettingsDraft {
     @ObservationIgnored private var cachedThresholdsRev = -1
     @ObservationIgnored private var cachedThresholds: [String: Config.Menu.Threshold] = [:]
 
+    struct FocusRequest: Equatable {
+        let id: Int
+        let category: SettingsCategory
+        let cardIndex: Int?
+    }
+
+    var pendingFocus: FocusRequest?
+    @ObservationIgnored private var nextFocusID = 0
+
+    func focus(category: SettingsCategory, cardIndex: Int? = nil) {
+        nextFocusID &+= 1
+        pendingFocus = FocusRequest(id: nextFocusID, category: category, cardIndex: cardIndex)
+    }
+
     // Only this draft's unpublished imports are disposable. Saved assets may be referenced by backups.
     @ObservationIgnored private var pendingRunners = Set<String>()
 

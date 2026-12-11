@@ -11,6 +11,7 @@ struct AlertEvent {
     let icon: String?
     let attachIcon: Bool
     let metric: String?
+    let target: String?
     let isRecovery: Bool
 
     init(
@@ -22,6 +23,7 @@ struct AlertEvent {
         icon: String? = nil,
         attachIcon: Bool = true,
         metric: String? = nil,
+        target: String? = nil,
         isRecovery: Bool = false
     ) {
         self.title = title
@@ -32,6 +34,7 @@ struct AlertEvent {
         self.icon = icon
         self.attachIcon = attachIcon
         self.metric = metric
+        self.target = target
         self.isRecovery = isRecovery
     }
 }

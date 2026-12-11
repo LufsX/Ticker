@@ -56,26 +56,14 @@ struct AboutAndUpdatesView: View {
     private var mirrorHint: String? {
         switch selectedMirror {
         case .direct: return nil
-        case .auto: return L("先尝试 GitHub，失败后依次尝试加速镜像")
+        case .auto: return L("自动选择可用线路")
         case .ghproxy, .ghfast, .etc: return L("优先使用所选镜像下载，失败时自动回退 GitHub")
         }
     }
 
-    private var headerSubtitle: String {
-        switch updater.state {
-        case .idle, .upToDate, .failed:
-            return L("原生轻量 macOS 菜单栏系统监视器")
-        case .checking:
-            return L("正在检查更新…")
-        case .available(let release):
-            return L("发现新版本 %@", release.version)
-        case .downloading(let release, let mirrorName, _):
-            return L("正在通过 %@ 下载 %@…", mirrorName, release.version)
-        case .installing(let version):
-            return L("正在校验并安装 %@…", version)
-        case .readyToRelaunch(let version):
-            return L("新版本 %@ 已就绪", version)
-        }
+    private static func formatAssetSize(_ bytes: Int64?) -> String? {
+        guard let bytes, bytes > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     private var isChecking: Bool {
@@ -83,23 +71,52 @@ struct AboutAndUpdatesView: View {
         return false
     }
 
-    private var actionStateKey: Int {
+    private var isUpToDate: Bool {
+        if case .upToDate = updater.state { return true }
+        return false
+    }
+
+    private var headerSubtitle: String {
+        isChecking ? L("正在检查更新…") : L("原生轻量 macOS 菜单栏系统监视器")
+    }
+
+    private var headerActionKey: Int {
         switch updater.state {
         case .idle, .upToDate, .failed: return 0
-        case .checking, .downloading: return 1
-        case .available: return 2
+        case .available, .readyToRelaunch: return 1
+        case .checking, .downloading: return 2
+        case .installing: return 3
+        }
+    }
+
+    private var bannerStateKey: Int {
+        switch updater.state {
+        case .available: return 1
+        case .downloading: return 2
         case .installing: return 3
         case .readyToRelaunch: return 4
+        case .failed: return 5
+        default: return 0
         }
+    }
+
+    private static func isBannerState(_ state: AppUpdater.State) -> Bool {
+        switch state {
+        case .available, .downloading, .installing, .readyToRelaunch, .failed: return true
+        default: return false
+        }
+    }
+
+    private var hasBanner: Bool {
+        Self.isBannerState(updater.state)
     }
 
     @inline(never)
     var body: AnyView {
         let ver = AppVersion.current
         let labelWidth: CGFloat = L10n.resolved == .en ? 96 : 64
-        let status = headerStatus
         return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 9) {
-            headerSection(displayVersion: ver.display, status: status)
+            headerSection(displayVersion: ver.display)
             SettingsDivider()
             updateSourceControls(labelWidth: labelWidth)
             SettingsDivider()
@@ -111,6 +128,7 @@ struct AboutAndUpdatesView: View {
             }
         }
         .onAppear {
+            if Self.isBannerState(updater.state) { ui.lastBannerState = updater.state }
             if let hint = mirrorHint { ui.lastMirrorHint = hint }
         }
         .onChange(of: mirror) { _, _ in
@@ -123,18 +141,18 @@ struct AboutAndUpdatesView: View {
     }
 
     @inline(never)
-    private func headerSection(displayVersion: String, status: (text: String, color: Color)?) -> AnyView {
+    private func headerSection(displayVersion: String) -> AnyView {
         AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             erasedHStack(alignment: .center, spacing: 10) {
                 erasedVStack(alignment: .leading, spacing: 2) {
-                    versionTitleRow(displayVersion: displayVersion, status: status)
+                    versionTitleRow(displayVersion: displayVersion)
                     headerSubtitleRow
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                primaryActionControl
+                headerActionControl
                     .frame(minHeight: 26, alignment: .trailing)
-                    .animation(PanelMotion.quick(reduced: reduced), value: actionStateKey)
+                    .animation(PanelMotion.quick(reduced: reduced), value: headerActionKey)
             }
 
             StagedDisclosure(isExpanded: hasBanner) {
@@ -143,11 +161,12 @@ struct AboutAndUpdatesView: View {
                         .padding(.top, 9)
                 }
             }
+            .animation(PanelMotion.standard(reduced: reduced), value: bannerStateKey)
         })
     }
 
     @inline(never)
-    private func versionTitleRow(displayVersion: String, status: (text: String, color: Color)?) -> AnyView {
+    private func versionTitleRow(displayVersion: String) -> AnyView {
         AnyView(erasedHStack(alignment: .center, spacing: 6) {
             Button { copyVersion(displayVersion) } label: {
                 erasedHStack(spacing: 4) {
@@ -163,14 +182,14 @@ struct AboutAndUpdatesView: View {
             .buttonStyle(.plain)
             .help(L("复制版本号"))
 
-            if let status {
-                StatusPill(text: status.text, color: status.color)
+            if isUpToDate {
+                StatusPill(text: L("已是最新"), color: .green)
                     .layoutPriority(1)
                     .transition(PanelMotion.badge(reduced: reduced))
             }
         }
         .frame(height: 20, alignment: .leading)
-        .animation(PanelMotion.quick(reduced: reduced), value: status?.text))
+        .animation(PanelMotion.quick(reduced: reduced), value: isUpToDate))
     }
 
     @inline(never)
@@ -185,13 +204,184 @@ struct AboutAndUpdatesView: View {
             }
             Text(headerSubtitle)
                 .font(.caption2)
-                .foregroundStyle(subtitleColor)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .contentTransition(.opacity)
         }
         .frame(height: 15, alignment: .leading)
-        .animation(PanelMotion.quick(reduced: reduced), value: headerSubtitle))
+        .animation(PanelMotion.quick(reduced: reduced), value: isChecking))
+    }
+
+    @inline(never)
+    private var headerActionControl: AnyView {
+        switch updater.state {
+        case .idle, .upToDate, .failed:
+            return AnyView(ActionButton(title: L("检查更新"), icon: "arrow.triangle.2.circlepath") {
+                updater.check(channel: selectedChannel, mirror: selectedMirror)
+            })
+        case .available, .readyToRelaunch:
+            return AnyView(ActionButton(title: L("重新检查"), icon: "arrow.triangle.2.circlepath") {
+                updater.check(channel: selectedChannel, mirror: selectedMirror)
+            })
+        case .checking, .downloading:
+            return AnyView(ActionButton(title: L("取消"), icon: "xmark") {
+                updater.cancel()
+            })
+        case .installing:
+            return AnyView(EmptyView())
+        }
+    }
+
+    @inline(never)
+    private func updateBanner(for state: AppUpdater.State) -> CardBox {
+        let tint: Color
+        let muted: Bool
+        switch state {
+        case .available: (tint, muted) = (.accentColor, false)
+        case .readyToRelaunch: (tint, muted) = (.green, false)
+        case .failed: (tint, muted) = (.orange, false)
+        default: (tint, muted) = (.primary, true)
+        }
+        return CardBox(
+            erasedRadius: 8.5,
+            fill: tint.opacity(muted ? 0.035 : 0.075),
+            stroke: tint.opacity(muted ? 0.09 : 0.22),
+            hPad: 10,
+            vPad: 9,
+            content: updateBannerContent(for: state)
+        )
+    }
+
+    @inline(never)
+    private func updateBannerContent(for state: AppUpdater.State) -> AnyView {
+        switch state {
+        case .available(let release):
+            let canInstall = updater.canInstallInPlace
+            return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+                erasedHStack(alignment: .center, spacing: 6) {
+                    StatusPill(text: release.isNightly ? "Nightly" : L("新版"), color: .accentColor)
+                    Text(release.version)
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 6)
+                    if let sizeText = Self.formatAssetSize(release.assetSize) {
+                        Text(sizeText)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
+                }
+
+                if !release.notes.isEmpty {
+                    erasedVStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(release.notes.enumerated()), id: \.offset) { _, line in
+                            Text("• \(line)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+
+                erasedHStack(spacing: 6) {
+                    if canInstall {
+                        ActionButton(title: L("发布页"), icon: "arrow.up.right.square") {
+                            NSWorkspace.shared.open(release.htmlURL)
+                        }
+                    }
+                    ActionButton(title: L("跳过"), icon: "forward.end") {
+                        updater.skip(release)
+                    }
+                    Spacer(minLength: 6)
+                    ActionButton(
+                        title: canInstall ? L("更新并重启") : L("前往下载"),
+                        icon: canInstall ? "arrow.down.circle" : "arrow.up.right.square",
+                        prominent: true
+                    ) {
+                        updater.install(release, mirror: selectedMirror)
+                    }
+                }
+            })
+
+        case .downloading(let release, let mirrorName, let progress):
+            return AnyView(erasedVStack(alignment: .leading, spacing: 6) {
+                erasedHStack(spacing: 6) {
+                    Text(L("正在通过 %@ 下载 %@…", mirrorName, release.version))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 6)
+                    Text("\(progress)%")
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+                MiniProgressBar(fraction: Double(progress) / 100, tint: .accentColor)
+            })
+
+        case .installing(let version):
+            return AnyView(erasedHStack(spacing: 7) {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.72)
+                    .frame(width: 13, height: 13)
+                Text(L("正在校验并安装 %@…", version))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+            })
+
+        case .readyToRelaunch(let version):
+            return AnyView(erasedHStack(alignment: .center, spacing: 8) {
+                erasedVStack(alignment: .leading, spacing: 3) {
+                    erasedHStack(spacing: 6) {
+                        StatusPill(text: L("已就绪"), color: .green)
+                        Text(version)
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Text(L("关闭面板后将自动重启生效"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                ActionButton(title: L("立即重启"), icon: "arrow.clockwise.circle", prominent: true) {
+                    updater.relaunchReadyUpdate()
+                }
+            })
+
+        case .failed(let message, let releaseURL):
+            return AnyView(erasedHStack(spacing: 7) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                if let releaseURL {
+                    ActionButton(title: L("前往下载"), icon: "arrow.up.right.square") {
+                        NSWorkspace.shared.open(releaseURL)
+                    }
+                }
+            })
+
+        default:
+            return AnyView(EmptyView())
+        }
     }
 
     @inline(never)
@@ -252,173 +442,6 @@ struct AboutAndUpdatesView: View {
                 .disabled(!canInstall)
                 .opacity(canInstall ? 1 : 0.6)
                 .padding(.top, 9)
-            }
-        })
-    }
-
-    private var headerStatus: (text: String, color: Color)? {
-        switch updater.state {
-        case .upToDate:
-            return (L("已是最新"), .green)
-        case .available(let release):
-            return (release.isNightly ? "Nightly" : L("新版"), .accentColor)
-        case .readyToRelaunch:
-            return (L("已就绪"), .green)
-        default:
-            return nil
-        }
-    }
-
-    private var subtitleColor: Color {
-        switch updater.state {
-        case .available: return .accentColor
-        case .readyToRelaunch: return .green
-        default: return .secondary
-        }
-    }
-
-    private static func isBannerState(_ state: AppUpdater.State) -> Bool {
-        switch state {
-        case .available, .downloading, .readyToRelaunch, .failed: return true
-        default: return false
-        }
-    }
-
-    private var hasBanner: Bool {
-        Self.isBannerState(updater.state)
-    }
-
-    private var primaryActionControl: AnyView {
-        if let button = primaryActionButton {
-            return AnyView(button)
-        }
-        return AnyView(
-            ProgressView()
-                .controlSize(.small)
-                .scaleEffect(0.8)
-        )
-    }
-
-    private var primaryActionButton: ActionButton? {
-        switch updater.state {
-        case .idle, .upToDate, .failed:
-            return ActionButton(title: L("检查更新"), icon: "arrow.triangle.2.circlepath") {
-                updater.check(channel: selectedChannel, mirror: selectedMirror)
-            }
-        case .checking, .downloading:
-            return ActionButton(title: L("取消"), icon: "xmark") {
-                updater.cancel()
-            }
-        case .available(let release):
-            let canInstall = updater.canInstallInPlace
-            return ActionButton(
-                title: canInstall ? L("更新并重启") : L("前往下载"),
-                icon: canInstall ? "arrow.down.circle" : "arrow.up.right.square",
-                prominent: true
-            ) {
-                updater.install(release, mirror: selectedMirror)
-            }
-        case .installing:
-            return nil
-        case .readyToRelaunch:
-            return ActionButton(title: L("立即重启"), icon: "arrow.clockwise.circle", prominent: true) {
-                updater.relaunchReadyUpdate()
-            }
-        }
-    }
-
-    @inline(never)
-    private func updateBanner(for state: AppUpdater.State) -> CardBox {
-        let tint: Color
-        let muted: Bool
-        switch state {
-        case .available: (tint, muted) = (.accentColor, false)
-        case .readyToRelaunch: (tint, muted) = (.green, false)
-        case .failed: (tint, muted) = (.orange, false)
-        default: (tint, muted) = (.primary, true)
-        }
-        return CardBox(
-            erasedRadius: 7.5,
-            fill: tint.opacity(muted ? 0.035 : 0.08),
-            stroke: tint.opacity(muted ? 0.08 : 0.22),
-            hPad: 8,
-            vPad: 6,
-            content: updateBannerContent(for: state)
-        )
-    }
-
-    @inline(never)
-    private func updateBannerContent(for state: AppUpdater.State) -> AnyView {
-        switch state {
-        case .available(let release):
-            return AnyView(erasedHStack(spacing: 6) {
-                Text("\(AppVersion.current.display) → \(release.version)")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 4)
-                ActionButton(title: L("发布页"), icon: "arrow.up.right.square", mini: true) {
-                    NSWorkspace.shared.open(release.htmlURL)
-                }
-                ActionButton(title: L("重新检查"), icon: "arrow.triangle.2.circlepath", mini: true) {
-                    updater.check(channel: selectedChannel, mirror: selectedMirror)
-                }
-            })
-        case .downloading(_, _, let progress):
-            return AnyView(erasedHStack(spacing: 8) {
-                MiniProgressBar(fraction: Double(progress) / 100, tint: .accentColor)
-                Text("\(progress)%")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 32, alignment: .trailing)
-            })
-        case .readyToRelaunch(let version):
-            return statusBannerRow(
-                icon: "checkmark.circle.fill",
-                iconColor: .green,
-                text: L("关闭面板后将自动重启更新至 %@", version),
-                textColor: .secondary,
-                lineLimit: 1,
-                releaseURL: nil
-            )
-        case .failed(let message, let releaseURL):
-            return statusBannerRow(
-                icon: "exclamationmark.triangle.fill",
-                iconColor: .orange,
-                text: message,
-                textColor: .orange,
-                lineLimit: 2,
-                releaseURL: releaseURL
-            )
-        default:
-            return AnyView(EmptyView())
-        }
-    }
-
-    @inline(never)
-    private func statusBannerRow(
-        icon: String,
-        iconColor: Color,
-        text: String,
-        textColor: Color,
-        lineLimit: Int,
-        releaseURL: URL?
-    ) -> AnyView {
-        AnyView(erasedHStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 10.5))
-                .foregroundStyle(iconColor)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(textColor)
-                .lineLimit(lineLimit)
-                .truncationMode(lineLimit == 1 ? .middle : .tail)
-            Spacer(minLength: lineLimit == 1 ? 0 : 4)
-            if let releaseURL {
-                ActionButton(title: L("前往下载"), icon: "arrow.up.right.square", mini: true) {
-                    NSWorkspace.shared.open(releaseURL)
-                }
             }
         })
     }

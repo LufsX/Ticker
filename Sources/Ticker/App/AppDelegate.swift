@@ -41,7 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sampler.queue.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
-    @MainActor private func openDashboard(page: DashboardPage? = nil, historyMetric: String? = nil, processSort: ProcessSort? = nil) {
+    @MainActor private func openDashboard(page: DashboardPage? = nil, historyMetric: String? = nil, processSort: ProcessSort? = nil,
+                                          settingsFocus: (SettingsCategory, Int?)? = nil) {
         cancelCloseMemoryRelief()
         if viewMenu == nil { installMainMenu() }
         if dashboard == nil {
@@ -93,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if NSApp.activationPolicy() != .regular {
             NSApp.setActivationPolicy(.regular)
         }
-        dashboard?.show(page: page, historyMetric: historyMetric, processSort: processSort)
+        dashboard?.show(page: page, historyMetric: historyMetric, processSort: processSort, settingsFocus: settingsFocus)
     }
 
     @MainActor private func toggleDashboard() {
@@ -112,7 +113,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = statusItem?.button else { return }
         showPanel(button, page: .ports, byKeyboard: false, activity: subPage)
     }
-    @MainActor private func showPanel(_ button: NSStatusBarButton, page: PanelPage? = nil, byKeyboard: Bool = false, activity: ActivitySubPage? = nil) {
+    @MainActor private func openUpdates(refreshIfIdle: Bool) {
+        if !AppUpdater.isInitialized {
+            AppUpdater.shared.canAutoRelaunch = { [weak self] in self?.panel == nil && self?.dashboard == nil }
+            AppUpdater.shared.configure(config.updates)
+        }
+        let focus: (SettingsCategory, Int?) = (.general, SettingsCategory.aboutCardIndex)
+        if dashboard?.isVisible == true {
+            openDashboard(page: .settings, settingsFocus: focus)
+        } else if let button = statusItem?.button {
+            showPanel(button, page: .settings, settingsFocus: focus)
+        } else {
+            openDashboard(page: .settings, settingsFocus: focus)
+        }
+        if refreshIfIdle {
+            AppUpdater.shared.checkIfIdle()
+        }
+    }
+
+    @MainActor private func showPanel(_ button: NSStatusBarButton, page: PanelPage? = nil, byKeyboard: Bool = false,
+                                      activity: ActivitySubPage? = nil,
+                                      settingsFocus: (SettingsCategory, Int?)? = nil) {
         cancelCloseMemoryRelief()
         if viewMenu == nil { installMainMenu() }
         if panel == nil {
@@ -206,6 +227,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.configure(config, issue: issue)
             panel = controller
         }
+        if page == .settings, let (category, cardIndex) = settingsFocus {
+            panel?.settings.focus(category: category, cardIndex: cardIndex)
+        }
         panel?.show(relativeTo: button, page: page, byKeyboard: byKeyboard, activity: activity)
     }
     @MainActor private func refreshHistory(in panel: PanelController) {
@@ -230,9 +254,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var powerSourceRunLoopSource: CFRunLoopSource?
     func applicationDidFinishLaunching(_ notification: Notification) {
         launchedAt = ProcessInfo.processInfo.systemUptime
-        AlertNotifications.onActivate = { [weak self] metric in
+        AlertNotifications.onActivate = { [weak self] target in
             guard let self else { return }
-            if let metric, ConfigFile.isKnownMetric(metric) {
+            switch target {
+            case .updates(let refreshIfIdle):
+                self.openUpdates(refreshIfIdle: refreshIfIdle)
+            case .metric(let metric) where ConfigFile.isKnownMetric(metric):
                 if self.dashboard?.isVisible == true {
                     self.openDashboard(page: .history, historyMetric: metric)
                 } else if let button = self.statusItem?.button {
@@ -240,10 +267,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.panel?.history.metric = metric
                     if let panel = self.panel { self.refreshHistory(in: panel) }
                 }
-            } else if self.dashboard?.isVisible == true {
-                self.openDashboard(page: .dashboard)
-            } else {
-                self.open(.metrics)
+            default:
+                if self.dashboard?.isVisible == true {
+                    self.openDashboard(page: .dashboard)
+                } else {
+                    self.open(.metrics)
+                }
             }
         }
         AlertNotifications.installDelegate()
