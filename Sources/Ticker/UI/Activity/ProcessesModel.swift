@@ -92,14 +92,16 @@ struct ProcessDisplayItem: Identifiable, Equatable {
     var diskIOPerSec: Double { diskReadPerSec + diskWritePerSec }
     var name: String { primary.name }
     var isGroup: Bool { memberCount > 1 }
+    var metaSummary: String {
+        isGroup ? L("%d 个实例 · %d 线程", memberCount, threads)
+            : L("PID %d · %d 线程", Int(primary.pid), threads)
+    }
 
     @inline(never)
     static func visuallyMatches(_ a: ProcessDisplayItem, _ b: ProcessDisplayItem, includeDetail: Bool) -> Bool {
-        let aBand = a.cpuPercent >= 100 ? 2 : (a.cpuPercent >= 50 ? 1 : 0)
-        let bBand = b.cpuPercent >= 100 ? 2 : (b.cpuPercent >= 50 ? 1 : 0)
         guard a.id == b.id, a.primary.id == b.primary.id, a.name == b.name,
               a.memberCount == b.memberCount, a.threads == b.threads,
-              aBand == bBand,
+              processCPUBand(a.cpuPercent) == processCPUBand(b.cpuPercent),
               processCPUTenths(a.cpuPercent) == processCPUTenths(b.cpuPercent),
               memoryDisplayKey(a.memoryBytes) == memoryDisplayKey(b.memoryBytes),
               diskRateDisplayKey(a.diskIOPerSec) == diskRateDisplayKey(b.diskIOPerSec),
@@ -173,6 +175,14 @@ func processCPUTenths(_ percent: Double) -> Int {
     percent >= 99.95 ? Int(percent.rounded()) * 10 : Int((percent * 10).rounded())
 }
 
+func processCPUBand(_ percent: Double) -> Int {
+    percent >= 100 ? 2 : (percent >= 50 ? 1 : 0)
+}
+
+func formatProcessCPUTenths(_ tenths: Int) -> String {
+    tenths >= 1000 ? "\(tenths / 10)%" : "\(tenths / 10).\(tenths % 10)%"
+}
+
 /// Matches `MetricFormat.display("mem.used", ...)` precision without allocating strings,
 /// so tiny page-level fluctuations that render identically skip SwiftUI and AppKit redraws.
 @inline(never)
@@ -210,7 +220,7 @@ func fastNameCompare(_ lhs: String, _ rhs: String) -> ComparisonResult {
 }
 
 @MainActor @Observable
-final class ProcessesModel {
+final class ProcessesModel: ActivityActionModel {
     var query = "" {
         didSet {
             guard query != oldValue else { return }
@@ -280,15 +290,12 @@ final class ProcessesModel {
     var isPaused = false {
         didSet {
             guard isPaused != oldValue else { return }
-            if isPaused {
-                deferredRows = nil
-                hasDeferredRows = false
-            }
+            if isPaused { scrollBuffer.discardPending() }
             onPausedChange?(isPaused)
         }
     }
     private(set) var displayLimit = 40
-    @ObservationIgnored private(set) var isScrolling = false
+    var isScrolling: Bool { scrollBuffer.isScrolling }
 
     private struct GroupBucket {
         var head: Int
@@ -308,14 +315,15 @@ final class ProcessesModel {
     }
 
     @ObservationIgnored private var snapshot: [ProcessRow]?
-    @ObservationIgnored private var deferredRows: [ProcessRow]?
-    @ObservationIgnored private var hasDeferredRows = false
+    @ObservationIgnored private var scrollBuffer = ScrollDeferredBuffer<ProcessRow>()
     @ObservationIgnored private var searchTerms: [(text: String, pid: Int32?)] = []
     @ObservationIgnored private var pathCache: [ProcessRow.ID: String] = [:]
     @ObservationIgnored private var inFlightPaths = Set<ProcessRow.ID>()
     @ObservationIgnored private var pendingPathQueue: [(id: ProcessRow.ID, pid: Int32, start: UInt64)] = []
     @ObservationIgnored private var pathBatchScheduled = false
     @ObservationIgnored private var pendingIconRevisionBump = false
+    @ObservationIgnored private var pendingPathRebuild = false
+    @ObservationIgnored private var pendingAssociatedPorts: (revision: Int, ports: [PortRow])?
     @ObservationIgnored private var groupIndexByName: [String: Int] = [:]
     @ObservationIgnored private var groupBuckets: [GroupBucket] = []
     @ObservationIgnored private var previousGroupMember: [Int] = []
@@ -328,7 +336,7 @@ final class ProcessesModel {
     @ObservationIgnored private var defaults = Config.Ports()
     @ObservationIgnored private var pendingFocusTarget: ProcessRow.ID?
     @ObservationIgnored private var pendingFocusPID: Int32?
-    @ObservationIgnored private var copyResetTask: Task<Void, Never>?
+    @ObservationIgnored var copyResetTask: Task<Void, Never>?
     private let iconCache = ProcessIconCache.shared
     @ObservationIgnored var onRescan: (() -> Void)?
     @ObservationIgnored var onPausedChange: ((Bool) -> Void)?
@@ -355,18 +363,53 @@ final class ProcessesModel {
     }
 
     func setScrolling(_ scrolling: Bool) {
-        guard isScrolling != scrolling else { return }
-        isScrolling = scrolling
-        guard !scrolling else { return }
-        if hasDeferredRows {
-            let pending = deferredRows
-            deferredRows = nil
-            hasDeferredRows = false
-            update(pending)
+        let result = scrollBuffer.setScrolling(scrolling)
+        guard result.changed, !scrollBuffer.isDeferred else { return }
+        flushDeferredUpdates(result.flushed)
+    }
+
+    func freezeForDisclosure(reduced: Bool) {
+        let duration = reduced ? 0 : PanelMotion.standardDuration + 0.06
+        scrollBuffer.freeze(for: duration) { [weak self] in
+            guard let self else { return }
+            let flushed = self.scrollBuffer.flushExpiredFreeze()
+            guard !self.scrollBuffer.isDeferred else { return }
+            self.flushDeferredUpdates(flushed)
         }
+    }
+
+    func rescanNow() {
+        let flushed = scrollBuffer.clearFreeze()
+        if !scrollBuffer.isDeferred {
+            flushDeferredUpdates(flushed)
+        }
+        onRescan?()
+    }
+
+    private func flushDeferredUpdates(_ pendingRows: [ProcessRow]?) {
+        if let pendingRows {
+            update(pendingRows)
+        } else {
+            flushAuxiliaryPendingUpdates(allowRebuild: true)
+        }
+    }
+
+    private func flushAuxiliaryPendingUpdates(allowRebuild: Bool) {
         if pendingIconRevisionBump {
             pendingIconRevisionBump = false
             iconRevision &+= 1
+        }
+        if let pending = pendingAssociatedPorts {
+            pendingAssociatedPorts = nil
+            if pending.revision == associatedPortsRevision, associatedPorts != pending.ports {
+                associatedPorts = pending.ports
+            }
+        }
+        if pendingPathRebuild {
+            pendingPathRebuild = false
+            if allowRebuild && !query.isEmpty {
+                rebuild(userInitiated: false)
+            }
         }
     }
 
@@ -375,9 +418,7 @@ final class ProcessesModel {
     var hasOverviewSample: Bool { overviewRows != nil }
 
     func updateOverview(_ rows: [ProcessRow]) {
-        deferredRows = nil
-        hasDeferredRows = false
-        isScrolling = false
+        scrollBuffer.reset()
         overviewRows = rows
         updateTopCPUItems(from: rows)
     }
@@ -388,15 +429,14 @@ final class ProcessesModel {
     }
 
     func update(_ rows: [ProcessRow]?) {
-        if isScrolling && rows != nil {
-            deferredRows = rows
-            hasDeferredRows = true
-            return
-        }
+        if scrollBuffer.deferIfScrolling(rows) { return }
         let hadOverview = overviewRows != nil || overviewPin != nil
         overviewPin = nil
         overviewRows = nil
-        guard rows != snapshot || hadOverview else { return }
+        if rows == snapshot && !hadOverview {
+            flushAuxiliaryPendingUpdates(allowRebuild: true)
+            return
+        }
         snapshot = rows
         cachedChildCount = nil
         if let rows {
@@ -428,6 +468,7 @@ final class ProcessesModel {
         let sampleDelta = lastSampleAt > 0 ? (now - lastSampleAt) : 3.0
         lastSampleAt = now
         rebuild(userInitiated: false, sampleInterval: sampleDelta, now: now)
+        flushAuxiliaryPendingUpdates(allowRebuild: false)
     }
 
     func resolvedPath(for row: ProcessRow) -> String {
@@ -499,14 +540,18 @@ final class ProcessesModel {
                         }
                     }
                     if anyNewAppIcon {
-                        if self.isScrolling {
+                        if self.scrollBuffer.isDeferred {
                             self.pendingIconRevisionBump = true
                         } else {
                             self.iconRevision &+= 1
                         }
                     }
-                    if anyNewPath && !self.query.isEmpty && !self.isScrolling {
-                        self.rebuild(userInitiated: false)
+                    if anyNewPath && !self.query.isEmpty {
+                        if self.scrollBuffer.isDeferred {
+                            self.pendingPathRebuild = true
+                        } else {
+                            self.rebuild(userInitiated: false)
+                        }
                     }
                 }
             }
@@ -519,23 +564,12 @@ final class ProcessesModel {
             return
         }
         var best: [ProcessRow] = []
-        best.reserveCapacity(3)
+        best.reserveCapacity(4)
         let higher: (ProcessRow, ProcessRow) -> Bool = {
             $0.cpuPercent > $1.cpuPercent || ($0.cpuPercent == $1.cpuPercent && $0.memoryBytes > $1.memoryBytes)
         }
         for row in rows {
-            if best.count < 3 {
-                best.append(row)
-            } else if higher(row, best[2]) {
-                best[2] = row
-            } else {
-                continue
-            }
-            var j = best.count - 1
-            while j > 0 && higher(best[j], best[j - 1]) {
-                best.swapAt(j, j - 1)
-                j -= 1
-            }
+            activityInsertTopK(row, into: &best, limit: 3, by: higher)
         }
         let next = best.map { ProcessDisplayItem.single($0) }
         if !Self.visuallyEqual(topCPUItems, next, selected: nil) {
@@ -662,6 +696,7 @@ final class ProcessesModel {
         associatedPortsRevision &+= 1
         associatedPortsWork?.cancel()
         associatedPortsWork = nil
+        pendingAssociatedPorts = nil
         if !associatedPorts.isEmpty { associatedPorts = [] }
     }
 
@@ -673,38 +708,22 @@ final class ProcessesModel {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.associatedPortsRevision == revision else { return }
                 self.associatedPortsWork = nil
-                if self.associatedPorts != ports { self.associatedPorts = ports }
+                if self.scrollBuffer.isDeferred {
+                    self.pendingAssociatedPorts = (revision, ports)
+                } else if self.associatedPorts != ports {
+                    self.associatedPorts = ports
+                }
             }
         }
         associatedPortsWork = work
         DispatchQueue.global(qos: .utility).async(execute: work)
     }
 
-    func copy(_ text: String, field: String) {
-        copiedField = field
-        activityCopyToPasteboard(text, resetTask: &copyResetTask) { [weak self] in
-            guard let self else { return }
-            if self.copiedField == field { self.copiedField = nil }
-            self.copyResetTask = nil
-        }
-    }
-
-    func clearCopiedFeedback() {
-        copyResetTask?.cancel()
-        copyResetTask = nil
-        if copiedField != nil { copiedField = nil }
-    }
-
-    func revealInFinder(_ path: String) {
-        activityRevealInFinder(path)
-    }
-
     func close() {
         isPaused = false
-        isScrolling = false
-        deferredRows = nil
-        hasDeferredRows = false
+        scrollBuffer.reset()
         pendingIconRevisionBump = false
+        pendingPathRebuild = false
         pathGeneration &+= 1
         inFlightPaths.removeAll()
         pendingPathQueue.removeAll()
@@ -730,11 +749,7 @@ final class ProcessesModel {
     }
 
     func tick() {
-        guard processAction.waitingFor != nil else { return }
-        var next = processAction
-        let refresh = next.tick(childCount: { self.childCount(for: $0) })
-        if next != processAction { processAction = next }
-        if refresh { onRescan?() }
+        tickProcessAction(childCount: { self.childCount(for: $0) })
     }
 
     func requestEnd(_ row: ProcessRow) {
@@ -814,35 +829,32 @@ final class ProcessesModel {
     ) -> Bool {
         switch column {
         case .name:
-            if lhs.name != rhs.name {
-                let order = fastNameCompare(lhs.name, rhs.name)
-                if order != .orderedSame {
-                    return ascending ? (order == .orderedAscending) : (order == .orderedDescending)
-                }
-            }
+            if let ordered = activityCompareNames(lhs.name, rhs.name, ascending: ascending) { return ordered }
         case .pid:
             if byThreads {
-                if lhs.threads != rhs.threads { return ascending ? (lhs.threads < rhs.threads) : (lhs.threads > rhs.threads) }
-            } else if lhs.pid != rhs.pid {
-                return ascending ? (lhs.pid < rhs.pid) : (lhs.pid > rhs.pid)
+                if let ordered = activityCompare(lhs.threads, rhs.threads, ascending: ascending) { return ordered }
+            } else if let ordered = activityCompare(lhs.pid, rhs.pid, ascending: ascending) {
+                return ordered
             }
         case .memory:
-            if lhs.memory != rhs.memory { return ascending ? (lhs.memory < rhs.memory) : (lhs.memory > rhs.memory) }
+            if let ordered = activityCompare(lhs.memory, rhs.memory, ascending: ascending) { return ordered }
         case .diskIO:
-            let l = diskRateDisplayKey(lhs.diskIO), r = diskRateDisplayKey(rhs.diskIO)
-            if l != r { return ascending ? (l < r) : (l > r) }
+            if let ordered = activityCompare(diskRateDisplayKey(lhs.diskIO), diskRateDisplayKey(rhs.diskIO), ascending: ascending) {
+                return ordered
+            }
         case .wakeups:
-            let l = wakeupsDisplayKey(lhs.wakeups), r = wakeupsDisplayKey(rhs.wakeups)
-            if l != r { return ascending ? (l < r) : (l > r) }
+            if let ordered = activityCompare(wakeupsDisplayKey(lhs.wakeups), wakeupsDisplayKey(rhs.wakeups), ascending: ascending) {
+                return ordered
+            }
         case .cpu:
             break
         }
         // Keep equally displayed CPU scores in a stable order across samples.
         let reverseCPU = column == .cpu && ascending
-        let lhsScore = processCPUTenths(lhs.cpu)
-        let rhsScore = processCPUTenths(rhs.cpu)
-        if lhsScore != rhsScore { return reverseCPU ? lhsScore < rhsScore : lhsScore > rhsScore }
-        if lhs.memory != rhs.memory { return reverseCPU ? lhs.memory < rhs.memory : lhs.memory > rhs.memory }
+        if let ordered = activityCompare(processCPUTenths(lhs.cpu), processCPUTenths(rhs.cpu), ascending: reverseCPU) {
+            return ordered
+        }
+        if let ordered = activityCompare(lhs.memory, rhs.memory, ascending: reverseCPU) { return ordered }
         return lhs.pid < rhs.pid
     }
 
@@ -855,20 +867,9 @@ final class ProcessesModel {
         ascending: Bool
     ) {
         let key = SortMetrics(row)
-        if dst.count == limit && !orderedBefore(key, SortMetrics(dst[limit - 1]), column: column, ascending: ascending, byThreads: false) {
-            return
+        activityInsertTopK(row, into: &dst, limit: limit) { _, existing in
+            orderedBefore(key, SortMetrics(existing), column: column, ascending: ascending, byThreads: false)
         }
-        var lo = 0, hi = dst.count
-        while lo < hi {
-            let mid = (lo + hi) >> 1
-            if orderedBefore(key, SortMetrics(dst[mid]), column: column, ascending: ascending, byThreads: false) {
-                hi = mid
-            } else {
-                lo = mid + 1
-            }
-        }
-        dst.insert(row, at: lo)
-        if dst.count > limit { dst.removeLast() }
     }
 
     @inline(never)
@@ -933,14 +934,7 @@ final class ProcessesModel {
             indexScratch.removeAll(keepingCapacity: true)
             indexScratch.reserveCapacity(limit + 1)
             for index in groupBuckets.indices {
-                if indexScratch.count == limit, !precedes(index, indexScratch[limit - 1]) { continue }
-                var lo = 0, hi = indexScratch.count
-                while lo < hi {
-                    let mid = (lo + hi) / 2
-                    if precedes(index, indexScratch[mid]) { hi = mid } else { lo = mid + 1 }
-                }
-                indexScratch.insert(index, at: lo)
-                if indexScratch.count > limit { indexScratch.removeLast() }
+                activityInsertTopK(index, into: &indexScratch, limit: limit, by: precedes)
             }
             if case let .name(name)? = selection, let pinned = groupIndexByName[name], !indexScratch.contains(pinned) {
                 indexScratch.append(pinned)

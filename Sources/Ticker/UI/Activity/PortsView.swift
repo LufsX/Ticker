@@ -17,7 +17,7 @@ enum PortSortColumn: Equatable {
 }
 
 @MainActor @Observable
-final class PortsModel {
+final class PortsModel: ActivityActionModel {
     struct Filters: Equatable {
         static let all = Filters(established: true)
 
@@ -62,19 +62,24 @@ final class PortsModel {
     var processRSS: UInt64 = 0
     var copiedField: String?
     var processAction = ActivityActionState()
-    var isPaused = false { didSet { if isPaused != oldValue { onPausedChange?(isPaused) } } }
+    var isPaused = false {
+        didSet {
+            guard isPaused != oldValue else { return }
+            if isPaused { scrollBuffer.discardPending() }
+            onPausedChange?(isPaused)
+        }
+    }
 
     @ObservationIgnored private var snapshot: [PortRow]?
-    @ObservationIgnored private var deferredRows: [PortRow]?
-    @ObservationIgnored private var hasDeferredRows = false
-    @ObservationIgnored private(set) var isScrolling = false
+    @ObservationIgnored private var scrollBuffer = ScrollDeferredBuffer<PortRow>()
+    var isScrolling: Bool { scrollBuffer.isScrolling }
     @ObservationIgnored private var searchTerms: [SearchTerm] = []
     @ObservationIgnored private var excluded = Set<Int>()
     @ObservationIgnored private var sortIndicesScratch: [Int] = []
     @ObservationIgnored private var configured = false
     @ObservationIgnored private(set) var defaults = Config.Ports()
     @ObservationIgnored private var pendingFocusRow: PortRow?
-    @ObservationIgnored private var copyResetTask: Task<Void, Never>?
+    @ObservationIgnored var copyResetTask: Task<Void, Never>?
     private let username = ProcessIconCache.currentUserName.lowercased()
     private let uid = getuid()
     private let iconCache = ProcessIconCache.shared
@@ -129,8 +134,12 @@ final class PortsModel {
         return false
     }
 
-    static func isListener(_ row: PortRow) -> Bool {
+    nonisolated static func isListener(_ row: PortRow) -> Bool {
         row.state == "LISTEN" || row.state == "BOUND"
+    }
+
+    nonisolated static func isConnected(_ row: PortRow) -> Bool {
+        row.state == "ESTABLISHED" || row.state == "CONNECTED"
     }
 
     func icon(for row: PortRow) -> ProcessIcon {
@@ -158,7 +167,7 @@ final class PortsModel {
         next.query = ""
         next.devOnly = false
         let isListener = Self.isListener(row)
-        let isConnected = row.state == "ESTABLISHED" || row.state == "CONNECTED"
+        let isConnected = Self.isConnected(row)
         if isListener { next.listening = true }
         if isConnected { next.established = true }
         if next.transport != .all { next.transport = .all }
@@ -209,41 +218,29 @@ final class PortsModel {
         }
     }
 
-    func copy(_ text: String, field: String) {
-        copiedField = field
-        activityCopyToPasteboard(text, resetTask: &copyResetTask) { [weak self] in
-            guard let self else { return }
-            if self.copiedField == field { self.copiedField = nil }
-            self.copyResetTask = nil
+    func setScrolling(_ scrolling: Bool) {
+        if let pending = scrollBuffer.setScrolling(scrolling).flushed {
+            update(pending)
         }
     }
 
-    func clearCopiedFeedback() {
-        copyResetTask?.cancel()
-        copyResetTask = nil
-        if copiedField != nil { copiedField = nil }
+    func freezeForDisclosure(reduced: Bool) {
+        let duration = reduced ? 0 : PanelMotion.standardDuration + 0.06
+        scrollBuffer.freeze(for: duration) { [weak self] in
+            guard let self, let pending = self.scrollBuffer.flushExpiredFreeze() else { return }
+            self.update(pending)
+        }
     }
 
-    func revealInFinder(_ path: String) {
-        activityRevealInFinder(path)
-    }
-
-    func setScrolling(_ scrolling: Bool) {
-        guard isScrolling != scrolling else { return }
-        isScrolling = scrolling
-        guard !scrolling, hasDeferredRows else { return }
-        let pending = deferredRows
-        deferredRows = nil
-        hasDeferredRows = false
-        update(pending)
+    func rescanNow() {
+        if let pending = scrollBuffer.clearFreeze() {
+            update(pending)
+        }
+        onRescan?()
     }
 
     func update(_ rows: [PortRow]?) {
-        if isScrolling && rows != nil {
-            deferredRows = rows
-            hasDeferredRows = true
-            return
-        }
+        if scrollBuffer.deferIfScrolling(rows) { return }
         guard rows != snapshot || pendingFocusRow != nil else { return }
         snapshot = rows
         filter(scanCompleted: rows != nil)
@@ -334,7 +331,7 @@ final class PortsModel {
         var listenerIndex: [DualStackKey: Int] = [:]
         for row in snapshot ?? [] {
             let isListener = Self.isListener(row)
-            let isConnected = row.state == "ESTABLISHED" || row.state == "CONNECTED"
+            let isConnected = Self.isConnected(row)
             guard (filters.listening && isListener) || (filters.established && isConnected),
                   !excluded.contains(row.localPort) else { continue }
             switch filters.transport {
@@ -399,9 +396,7 @@ final class PortsModel {
 
     func close() {
         isPaused = false
-        isScrolling = false
-        deferredRows = nil
-        hasDeferredRows = false
+        scrollBuffer.reset()
         pendingFocusRow = nil
         sortIndicesScratch.removeAll()
         processAction = ActivityActionState()
@@ -414,11 +409,7 @@ final class PortsModel {
     }
 
     func tick() {
-        guard processAction.waitingFor != nil else { return }
-        var next = processAction
-        let refresh = next.tick()
-        if next != processAction { processAction = next }
-        if refresh { onRescan?() }
+        tickProcessAction()
     }
 
     func requestEnd(_ row: PortRow) {
@@ -440,40 +431,22 @@ final class PortsModel {
     private static func orderedBefore(_ lhs: PortRow, _ rhs: PortRow, column: PortSortColumn, ascending: Bool) -> Bool {
         switch column {
         case .name:
-            if lhs.name != rhs.name {
-                let order = fastNameCompare(lhs.name, rhs.name)
-                if order != .orderedSame {
-                    return ascending ? order == .orderedAscending : order == .orderedDescending
-                }
-            }
+            if let ordered = activityCompareNames(lhs.name, rhs.name, ascending: ascending) { return ordered }
         case .state:
-            let lListen = lhs.state == "LISTEN" || lhs.state == "BOUND"
-            let rListen = rhs.state == "LISTEN" || rhs.state == "BOUND"
-            if lListen != rListen {
-                return ascending ? lListen : rListen
-            }
-            if lhs.state != rhs.state {
-                return ascending ? (lhs.state < rhs.state) : (lhs.state > rhs.state)
-            }
-            let lScope = PortScanner.bindScope(for: lhs.localAddress)
-            let rScope = PortScanner.bindScope(for: rhs.localAddress)
-            if lScope != rScope {
-                return ascending ? (lScope < rScope) : (lScope > rScope)
-            }
+            let lListen = Self.isListener(lhs)
+            let rListen = Self.isListener(rhs)
+            if lListen != rListen { return ascending ? lListen : rListen }
+            if let ordered = activityCompare(lhs.state, rhs.state, ascending: ascending) { return ordered }
+            if let ordered = activityCompare(PortScanner.bindScope(for: lhs.localAddress),
+                                             PortScanner.bindScope(for: rhs.localAddress),
+                                             ascending: ascending) { return ordered }
         case .transport:
-            if lhs.transport != rhs.transport {
-                return ascending ? (lhs.transport < rhs.transport) : (lhs.transport > rhs.transport)
-            }
+            if let ordered = activityCompare(lhs.transport, rhs.transport, ascending: ascending) { return ordered }
         case .port:
-            if lhs.localPort != rhs.localPort {
-                return ascending ? (lhs.localPort < rhs.localPort) : (lhs.localPort > rhs.localPort)
-            }
+            if let ordered = activityCompare(lhs.localPort, rhs.localPort, ascending: ascending) { return ordered }
         }
         if lhs.localPort != rhs.localPort { return lhs.localPort < rhs.localPort }
-        if column != .name, lhs.name != rhs.name {
-            let order = fastNameCompare(lhs.name, rhs.name)
-            if order != .orderedSame { return order == .orderedAscending }
-        }
+        if column != .name, let ordered = activityCompareNames(lhs.name, rhs.name) { return ordered }
         if lhs.pid != rhs.pid { return lhs.pid < rhs.pid }
         if lhs.transport != rhs.transport { return lhs.transport < rhs.transport }
         if lhs.localAddress != rhs.localAddress { return lhs.localAddress < rhs.localAddress }

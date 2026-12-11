@@ -6,8 +6,7 @@ struct ProcessRowHeader: NSViewRepresentable {
     let item: ProcessDisplayItem
     let model: ProcessesModel
     let expanded: Bool
-    let sort: ProcessSort
-    var sortColumn: ProcessSortColumn? = nil
+    let sortColumn: ProcessSortColumn
     let barPercent: Int
     let cpuTenths: Int
     let cpuBand: Int
@@ -15,10 +14,6 @@ struct ProcessRowHeader: NSViewRepresentable {
     let iconRevision: Int
     let reduced: Bool
     let onPress: () -> Void
-
-    var effectiveSortColumn: ProcessSortColumn {
-        sortColumn ?? ProcessSortColumn(sort)
-    }
 
     func makeNSView(context: Context) -> ProcessHeaderButton {
         ProcessHeaderButton(frame: .zero)
@@ -95,8 +90,6 @@ final class ProcessHeaderButton: NSButton {
         p.addLine(to: CGPoint(x: -1.9, y: 3.5))
         return p
     }()
-    private static let chevronTiming = PanelMotion.caTimingFunction
-    private static let barTiming = PanelMotion.caTimingFunction
 
     private struct RenderSignature: Equatable {
         let primaryID: ProcessRow.ID
@@ -213,7 +206,7 @@ final class ProcessHeaderButton: NSButton {
             }
             if let header = presentation {
                 let color: NSColor
-                switch header.effectiveSortColumn {
+                switch header.sortColumn {
                 case .cpu:
                     color = header.cpuBand == 2 ? NSColor.systemRed.withAlphaComponent(0.55)
                         : header.cpuBand == 1 ? NSColor.systemOrange.withAlphaComponent(0.5)
@@ -231,29 +224,25 @@ final class ProcessHeaderButton: NSButton {
         }
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        guard presentation?.model.isScrolling != true else { return }
-        let reduced = presentation?.reduced ?? false
+    private func setHoverVisual(hovered: Bool, animated: Bool) {
         CATransaction.begin()
-        CATransaction.setDisableActions(reduced)
+        CATransaction.setDisableActions(!animated)
         CATransaction.setAnimationDuration(PanelMotion.microDuration)
         CATransaction.setAnimationTimingFunction(PanelMotion.caMicroTiming)
-        hoverLayer.opacity = 0.04
-        chevronLayer.opacity = 0.85
+        hoverLayer.opacity = hovered ? 0.04 : 0
+        chevronLayer.opacity = hovered ? 0.85 : 0.55
         CATransaction.commit()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard presentation?.model.isScrolling != true else { return }
+        setHoverVisual(hovered: true, animated: !(presentation?.reduced ?? false))
     }
 
     override func mouseExited(with event: NSEvent) {
         guard hoverLayer.opacity > 0 || chevronLayer.opacity > 0.6 else { return }
-        let scrolling = presentation?.model.isScrolling == true
-        let reduced = scrolling || (presentation?.reduced ?? false)
-        CATransaction.begin()
-        CATransaction.setDisableActions(reduced)
-        CATransaction.setAnimationDuration(PanelMotion.microDuration)
-        CATransaction.setAnimationTimingFunction(PanelMotion.caMicroTiming)
-        hoverLayer.opacity = 0
-        chevronLayer.opacity = 0.55
-        CATransaction.commit()
+        let animated = presentation?.model.isScrolling != true && !(presentation?.reduced ?? false)
+        setHoverVisual(hovered: false, animated: animated)
     }
 
     override func accessibilityLabel() -> String? {
@@ -266,7 +255,7 @@ final class ProcessHeaderButton: NSButton {
 
     func update(from header: ProcessRowHeader) {
         let item = header.item
-        let col = header.effectiveSortColumn
+        let col = header.sortColumn
         let diskIOKey = diskRateDisplayKey(item.diskIOPerSec)
         let wakeupsKey = wakeupsDisplayKey(item.wakeupsPerSec)
         let signature = RenderSignature(
@@ -319,7 +308,7 @@ final class ProcessHeaderButton: NSButton {
             CATransaction.begin()
             CATransaction.setDisableActions(!animateBar)
             CATransaction.setAnimationDuration(PanelMotion.standardDuration)
-            CATransaction.setAnimationTimingFunction(Self.barTiming)
+            CATransaction.setAnimationTimingFunction(PanelMotion.caTimingFunction)
             barLayer.transform = CATransform3DMakeScale(scale, 1, 1)
             barLayer.opacity = showBar ? 1 : 0
             CATransaction.commit()
@@ -332,7 +321,7 @@ final class ProcessHeaderButton: NSButton {
             CATransaction.begin()
             CATransaction.setDisableActions(!animate)
             CATransaction.setAnimationDuration(PanelMotion.standardDuration)
-            CATransaction.setAnimationTimingFunction(Self.chevronTiming)
+            CATransaction.setAnimationTimingFunction(PanelMotion.caTimingFunction)
             chevronLayer.transform = targetTransform
             CATransaction.commit()
             lastExpanded = header.expanded
@@ -356,12 +345,10 @@ final class ProcessHeaderButton: NSButton {
             }
         }
         if metaChanged {
-            meta = item.isGroup ? L("%d 个实例 · %d 线程", item.memberCount, item.threads)
-                : L("PID %d · %d 线程", Int(item.primary.pid), item.threads)
+            meta = item.metaSummary
         }
         if cpuChanged {
-            let value = header.cpuTenths
-            cpu = value >= 1000 ? "\(value / 10)%" : "\(value / 10).\(value % 10)%"
+            cpu = formatProcessCPUTenths(header.cpuTenths)
         }
         if memChanged {
             memory = MetricFormat.display("mem.used", Double(item.memoryBytes))
@@ -449,7 +436,7 @@ final class ProcessHeaderButton: NSButton {
         Self.drawCTText(meta, attrs: Self.metaAttrs, font: Self.metaFont, color: secondaryCG,
                         in: ctx, x: labelX, topY: 24.5, maxWidth: titleMaxWidth, ellipsis: Self.ellipsisMetaLine)
 
-        let col = header.effectiveSortColumn
+        let col = header.sortColumn
         let cpuColor: NSColor = header.cpuBand == 2 ? .systemRed
             : header.cpuBand == 1 ? .systemOrange
             : (col == .cpu || col == .name || col == .pid ? .labelColor : .secondaryLabelColor)

@@ -60,18 +60,6 @@ struct ProcessesSubView: View {
         )
     }
 
-    private func moveWindowSelection(by delta: Int) -> Bool {
-        let items = model.items
-        let current = model.selection.flatMap { sel in items.firstIndex { $0.id == sel } }
-        guard let nextIdx = activityMoveSelectionIndex(current: current, count: items.count, delta: delta) else {
-            return false
-        }
-        withAnimation(PanelMotion.snappy(reduced: reduced)) {
-            model.highlight(items[nextIdx])
-        }
-        return true
-    }
-
     @inline(never)
     private var windowBody: AnyView {
         activityWindowShell(
@@ -83,9 +71,17 @@ struct ProcessesSubView: View {
             paused: model.isPaused,
             reduced: reduced,
             onFocusSearch: { searchFocused = true },
-            onRefresh: { model.onRescan?() },
+            onRefresh: { model.rescanNow() },
             onEscape: { handleWindowEscape() },
-            onMoveSelection: { moveWindowSelection(by: $0) }
+            onMoveSelection: {
+                activityMoveWindowSelection(
+                    items: model.items,
+                    selection: model.selection,
+                    delta: $0,
+                    reduced: reduced,
+                    highlight: { model.highlight($0) }
+                )
+            }
         )
     }
 
@@ -152,7 +148,7 @@ struct ProcessesSubView: View {
                 },
                 isPaused: $model.isPaused
             ) {
-                model.onRescan?()
+                model.rescanNow()
             }
         })
     }
@@ -200,76 +196,56 @@ private struct ProcessBarScale {
     }
 }
 
+private func parentProcessLabel(ppid: Int32) -> String {
+    ppid == 1 ? "launchd (PID 1)" : "PID \(ppid)"
+}
+
 private struct WindowProcessTable: View {
     let model: ProcessesModel
     let reduced: Bool
     @State private var hoverTracker = ScrollRowHoverTracker()
 
     @inline(never)
-    private func tableScrollView() -> AnyView {
+    private func tableRows() -> AnyView {
         let barScale = ProcessBarScale(model: model)
-        return AnyView(ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 2) {
-                    ForEach(model.items) { item in
-                        WindowProcessRow(
-                            item: item,
-                            model: model,
-                            selected: model.selection == item.id,
-                            sortColumn: barScale.column,
-                            barPercent: barScale.percent(for: item),
-                            hoverTracker: hoverTracker,
-                            onSelect: {
-                                withAnimation(PanelMotion.snappy(reduced: reduced)) { model.select(item) }
-                            }
-                        )
-                        .equatable()
-                        .id(item.id)
+        return AnyView(LazyVStack(spacing: 2) {
+            ForEach(model.items) { item in
+                WindowProcessRow(
+                    item: item,
+                    model: model,
+                    selected: model.selection == item.id,
+                    sortColumn: barScale.column,
+                    barPercent: barScale.percent(for: item),
+                    hoverTracker: hoverTracker,
+                    onSelect: {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) { model.select(item) }
                     }
-                }
-                .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
-                .animation(PanelMotion.reorder(reduced: reduced), value: model.query)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .trackScrollActivity(hoverTracker)
+                )
+                .equatable()
+                .id(item.id)
             }
-            .onChange(of: model.selection, initial: true) { _, next in
-                guard let next else { return }
-                withAnimation(PanelMotion.quick(reduced: reduced)) {
-                    proxy.scrollTo(next)
-                }
-            }
-        })
+        }
+        .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
+        .animation(PanelMotion.reorder(reduced: reduced), value: model.query))
     }
 
     @inline(never)
     var body: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 0) {
-            WindowProcessTableHeader(model: model, reduced: reduced)
+        activityWindowTableContainer(
+            header: AnyView(WindowProcessTableHeader(model: model, reduced: reduced)
                 .padding(.horizontal, 20)
-                .padding(.vertical, 6.5)
-
-            Divider().opacity(0.30)
-
-            ZStack(alignment: .top) {
-                if model.items.isEmpty {
-                    emptyProcessState(model: model, reduced: reduced)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.opacity)
-                } else {
-                    tableScrollView()
-                        .onAppear {
-                            hoverTracker.onScrollingChanged = { [weak model] scrolling in
-                                model?.setScrolling(scrolling)
-                            }
-                        }
-                        .transition(.opacity)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .animation(PanelMotion.quick(reduced: reduced), value: model.items.isEmpty)
-        })
+                .padding(.vertical, 6.5)),
+            isEmpty: model.items.isEmpty,
+            emptyTransition: .opacity,
+            emptyAnimation: PanelMotion.quick(reduced: reduced),
+            selection: model.selection,
+            scrollOnInitialSelection: true,
+            reduced: reduced,
+            hoverTracker: hoverTracker,
+            onScrollingChanged: { [weak model] scrolling in model?.setScrolling(scrolling) },
+            empty: { AnyView(emptyProcessState(model: model, reduced: reduced)) },
+            content: { tableRows() }
+        )
     }
 }
 
@@ -308,9 +284,7 @@ private struct WindowProcessTableHeader: View {
             alignment: alignment,
             reduced: reduced
         ) {
-            withAnimation(PanelMotion.tactile(reduced: reduced)) {
-                model.toggleColumnSort(column)
-            }
+            model.toggleColumnSort(column)
         }
     }
 }
@@ -321,59 +295,43 @@ private struct ProcessList: View {
     @State private var scrollTracker = ScrollRowHoverTracker()
 
     @inline(never)
-    private func listScrollView() -> AnyView {
+    private func listRows() -> AnyView {
         let barScale = ProcessBarScale(model: model)
         let iconRev = model.iconRevision ^ ProcessIconCache.shared.revision
-        return AnyView(ScrollView {
-            LazyVStack(spacing: 5) {
-                ForEach(model.items) { item in
-                    let expanded = model.selection == item.id
-                    ProcessRowCard(item: item, model: model, expanded: expanded, sort: model.sort,
-                                   sortColumn: barScale.column,
-                                   barPercent: barScale.percent(for: item),
-                                   iconRevision: iconRev,
-                                   directory: expanded ? model.directory : "",
-                                   commandLine: expanded ? model.commandLine : "",
-                                   path: expanded ? model.selectedPath : "",
-                                   copiedField: expanded ? model.copiedField : nil,
-                                   busy: expanded && model.processAction.isBusy,
-                                   childCount: expanded && !item.isGroup ? model.childCount(for: item.primary.pid) : 0,
-                                   parentProcess: expanded && !item.isGroup ? model.parentProcess(for: item.primary) : nil,
-                                   associatedPorts: expanded && !item.isGroup ? model.associatedPorts : [])
-                        .equatable()
-                        .zIndex(expanded ? 2 : 0)
-                        .transition(.opacity)
-                }
+        return AnyView(LazyVStack(alignment: .leading, spacing: 5) {
+            ForEach(model.items) { item in
+                let expanded = model.selection == item.id
+                ProcessRowCard(item: item, model: model, expanded: expanded,
+                               sortColumn: barScale.column,
+                               barPercent: barScale.percent(for: item),
+                               iconRevision: iconRev,
+                               directory: expanded ? model.directory : "",
+                               commandLine: expanded ? model.commandLine : "",
+                               path: expanded ? model.selectedPath : "",
+                               copiedField: expanded ? model.copiedField : nil,
+                               busy: expanded && model.processAction.isBusy,
+                               childCount: expanded && !item.isGroup ? model.childCount(for: item.primary.pid) : 0,
+                               parentProcess: expanded && !item.isGroup ? model.parentProcess(for: item.primary) : nil,
+                               associatedPorts: expanded && !item.isGroup ? model.associatedPorts : [])
+                    .equatable()
+                    .zIndex(expanded ? 2 : 0)
+                    .transition(.opacity)
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 2)
-            .padding(.bottom, 6)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
-            .animation(PanelMotion.snappy(reduced: reduced), value: model.selection)
-            .trackScrollActivity(scrollTracker)
-        })
+        }
+        .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision))
     }
 
     @inline(never)
     var body: AnyView {
-        AnyView(ZStack(alignment: .top) {
-            if model.items.isEmpty {
-                emptyProcessState(model: model, reduced: reduced)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .transition(.opacity)
-            } else {
-                listScrollView()
-                    .onAppear {
-                        scrollTracker.onScrollingChanged = { [weak model] scrolling in
-                            model?.setScrolling(scrolling)
-                        }
-                    }
-                    .transition(.opacity)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(PanelMotion.quick(reduced: reduced), value: model.items.isEmpty))
+        activityPopoverListContainer(
+            isEmpty: model.items.isEmpty,
+            emptyTransition: .opacity,
+            emptyAnimation: PanelMotion.quick(reduced: reduced),
+            hoverTracker: scrollTracker,
+            onScrollingChanged: { [weak model] scrolling in model?.setScrolling(scrolling) },
+            empty: { AnyView(emptyProcessState(model: model, reduced: reduced)) },
+            content: { listRows() }
+        )
     }
 }
 
@@ -383,8 +341,8 @@ private func processGroupMemberMetrics(
     sortColumn: ProcessSortColumn?,
     compact: Bool
 ) -> AnyView {
-    let cpuColor: Color = member.cpuPercent >= 100 ? .red
-        : member.cpuPercent >= 50 ? .orange
+    let band = processCPUBand(member.cpuPercent)
+    let cpuColor: Color = band == 2 ? .red : band == 1 ? .orange
         : (compact ? (sortColumn == .cpu ? .primary : .secondary) : .primary)
     let fontSize: CGFloat = compact ? 10.5 : 11
     return AnyView(HStack(spacing: 6) {
@@ -479,7 +437,6 @@ private struct ProcessRowCard: View, Equatable {
     let item: ProcessDisplayItem
     let model: ProcessesModel
     let expanded: Bool
-    let sort: ProcessSort
     let sortColumn: ProcessSortColumn
     let barPercent: Int
     let iconRevision: Int
@@ -496,7 +453,7 @@ private struct ProcessRowCard: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         ProcessDisplayItem.visuallyMatches(lhs.item, rhs.item, includeDetail: lhs.expanded)
-            && lhs.expanded == rhs.expanded && lhs.sort == rhs.sort && lhs.sortColumn == rhs.sortColumn
+            && lhs.expanded == rhs.expanded && lhs.sortColumn == rhs.sortColumn
             && lhs.barPercent == rhs.barPercent && lhs.iconRevision == rhs.iconRevision
             && (!lhs.expanded || (lhs.directory == rhs.directory && lhs.commandLine == rhs.commandLine
                 && lhs.path == rhs.path && lhs.copiedField == rhs.copiedField && lhs.busy == rhs.busy
@@ -505,7 +462,7 @@ private struct ProcessRowCard: View, Equatable {
     }
 
     private var cpuTenths: Int { processCPUTenths(item.cpuPercent) }
-    private var cpuBand: Int { item.cpuPercent >= 100 ? 2 : item.cpuPercent >= 50 ? 1 : 0 }
+    private var cpuBand: Int { processCPUBand(item.cpuPercent) }
     private var memoryKey: Int { memoryDisplayKey(item.memoryBytes) }
 
     @inline(never)
@@ -516,15 +473,16 @@ private struct ProcessRowCard: View, Equatable {
             stroke: expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.08)
         ) {
             VStack(alignment: .leading, spacing: 0) {
-                ProcessRowHeader(item: item, model: model, expanded: expanded, sort: sort,
+                ProcessRowHeader(item: item, model: model, expanded: expanded,
                                  sortColumn: sortColumn,
                                  barPercent: expanded ? 0 : barPercent,
                                  cpuTenths: cpuTenths, cpuBand: cpuBand, memoryKey: memoryKey,
                                  iconRevision: iconRevision, reduced: reduced) {
+                    model.freezeForDisclosure(reduced: reduced)
                     withAnimation(PanelMotion.snappy(reduced: reduced)) { model.select(item) }
                 }
                 .frame(height: 44)
-                StagedDisclosure(isExpanded: expanded) {
+                expandableCardDrawer(isExpanded: expanded, radius: 9, padding: 9, freezeOnCollapse: true) {
                     expandedContent
                 }
             }
@@ -532,15 +490,11 @@ private struct ProcessRowCard: View, Equatable {
     }
 
     @inline(never)
-    private func diskWakeupsLine(row: ProcessRow, labelW: CGFloat) -> AnyView {
+    private func diskWakeupsLine(row: ProcessRow) -> AnyView {
         let readText = formatProcessDiskRate(row.diskReadPerSec)
         let writeText = formatProcessDiskRate(row.diskWritePerSec)
         let wakeText = formatProcessWakeups(row.wakeupsPerSec)
-        return AnyView(HStack(alignment: .center, spacing: 6) {
-            Text(L("磁盘读 / 写"))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .frame(width: labelW, alignment: .leading)
+        return processDetailRow(title: L("磁盘读 / 写")) {
             Text("\(readText) / \(writeText)")
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(readText == "—" && writeText == "—" ? .tertiary : .primary)
@@ -551,7 +505,7 @@ private struct ProcessRowCard: View, Equatable {
             Text(wakeText)
                 .font(.system(size: 11, weight: wakeText == "—" ? .regular : .medium).monospacedDigit())
                 .foregroundStyle(wakeText == "—" ? .tertiary : .primary)
-        })
+        }
     }
 
     @inline(never)
@@ -575,44 +529,24 @@ private struct ProcessRowCard: View, Equatable {
             .buttonStyle(.plain)
             .help(L("跳转到父进程")))
         }
-        return AnyView(Text(row.ppid == 1 ? "launchd (PID 1)" : "PID \(row.ppid)")
+        return AnyView(Text(parentProcessLabel(ppid: row.ppid))
             .font(.system(size: 11).monospacedDigit())
             .foregroundStyle(.secondary))
     }
 
     @inline(never)
-    private func parentProcessLine(row: ProcessRow, labelW: CGFloat) -> AnyView {
-        AnyView(HStack(alignment: .center, spacing: 6) {
-            Text(L("父进程"))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .frame(width: labelW, alignment: .leading)
+    private func parentProcessLine(row: ProcessRow) -> AnyView {
+        processDetailRow(title: L("父进程")) {
             parentProcessValue(row: row)
             Spacer(minLength: 4)
-        })
+        }
     }
 
     @inline(never)
-    private func portsLine(labelW: CGFloat) -> AnyView {
-        AnyView(HStack(alignment: .center, spacing: 6) {
-            Text(L("监听端口"))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .frame(width: labelW, alignment: .leading)
+    private func portsLine() -> AnyView {
+        processDetailRow(title: L("监听端口")) {
             processPortChipsRow(ports: associatedPorts, reduced: reduced, onInspect: model.onInspectPort)
-        })
-    }
-
-    @inline(never)
-    private func detailLines() -> AnyView {
-        let onCopy: (String, String) -> Void = { model.copy($0, field: $1) }
-        return AnyView(VStack(alignment: .leading, spacing: 6) {
-            if !commandLine.isEmpty {
-                processDetailLine(title: L("启动命令"), value: commandLine, copyKey: "cmd", copiedField: copiedField, reduced: reduced, onCopy: onCopy)
-            }
-            processDetailLine(title: L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory, copyKey: directory.isEmpty ? nil : "cwd", copiedField: copiedField, reduced: reduced, onCopy: onCopy)
-            processDetailLine(title: L("可执行文件"), value: path.isEmpty ? L("无法读取") : path, copyKey: path.isEmpty ? nil : "path", copiedField: copiedField, reduced: reduced, onCopy: onCopy)
-        })
+        }
     }
 
     @inline(never)
@@ -640,33 +574,31 @@ private struct ProcessRowCard: View, Equatable {
     @inline(never)
     private var expandedContent: AnyView {
         if item.isGroup {
-            return AnyView(VStack(alignment: .leading, spacing: 0) {
-                Divider().opacity(0.5).padding(.horizontal, 9)
-                processGroupMembersList(
-                    members: item.previewMembers,
-                    memberCount: item.memberCount,
-                    sortColumn: sortColumn,
-                    busy: busy,
-                    compact: true,
-                    onEnd: { model.requestEnd($0) }
-                )
-                .padding(9)
-            })
+            return processGroupMembersList(
+                members: item.previewMembers,
+                memberCount: item.memberCount,
+                sortColumn: sortColumn,
+                busy: busy,
+                compact: true,
+                onEnd: { model.requestEnd($0) }
+            )
         }
 
         let row = item.primary
         let isProtected = Killer.isProtected(pid: row.pid, start: row.start)
-        let labelW: CGFloat = L10n.resolved == .en ? 68 : 58
-        return AnyView(VStack(alignment: .leading, spacing: 0) {
-            Divider().opacity(0.5).padding(.horizontal, 9)
-            VStack(alignment: .leading, spacing: 6) {
-                diskWakeupsLine(row: row, labelW: labelW)
-                if row.ppid > 0 { parentProcessLine(row: row, labelW: labelW) }
-                if !associatedPorts.isEmpty { portsLine(labelW: labelW) }
-                detailLines()
-                actionBar(row: row, isProtected: isProtected)
-            }
-            .padding(9)
+        return AnyView(VStack(alignment: .leading, spacing: 6) {
+            diskWakeupsLine(row: row)
+            if row.ppid > 0 { parentProcessLine(row: row) }
+            if !associatedPorts.isEmpty { portsLine() }
+            activityCompactProcessDetails(
+                commandLine: commandLine,
+                directory: directory,
+                path: path,
+                copiedField: copiedField,
+                reduced: reduced,
+                onCopy: { model.copy($0, field: $1) }
+            )
+            actionBar(row: row, isProtected: isProtected)
         })
     }
 }
@@ -703,7 +635,7 @@ private struct WindowProcessRow: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var cpuTenths: Int { processCPUTenths(item.cpuPercent) }
-    private var cpuBand: Int { item.cpuPercent >= 100 ? 2 : item.cpuPercent >= 50 ? 1 : 0 }
+    private var cpuBand: Int { processCPUBand(item.cpuPercent) }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         ProcessDisplayItem.visuallyMatches(lhs.item, rhs.item, includeDetail: false)
@@ -711,8 +643,7 @@ private struct WindowProcessRow: View, Equatable {
     }
 
     private var cpuText: String {
-        let v = cpuTenths
-        return v >= 1000 ? "\(v / 10)%" : "\(v / 10).\(v % 10)%"
+        formatProcessCPUTenths(cpuTenths)
     }
 
     private var cpuColor: Color {
@@ -796,7 +727,7 @@ private struct WindowProcessRow: View, Equatable {
             }
             .padding(.horizontal, 8)
             .frame(height: 36)
-            .background(windowRowBackground(selected: selected, hovered: hovered))
+            .background(WindowRowBackground(selected: selected, hovered: hovered))
             .overlay(alignment: .bottomLeading) { progressBarOverlay }
             .animation(PanelMotion.micro(reduced: reduced), value: hovered)
             .contentShape(Rectangle())
@@ -855,52 +786,43 @@ private struct WindowProcessInspector: View {
 
     @inline(never)
     var body: AnyView {
-        if let item = selectedItem {
-            return selectedInspector(for: item)
-        }
-        return activityInspectorEmptyView(
-            icon: "cpu",
-            title: L("选择进程查看详情"),
-            detail: L("点击左侧任意进程可查看启动命令、工作目录、路径或结束进程"),
-            stats: emptyStats()
-        )
-    }
-
-    @inline(never)
-    private func inspectorTitleRow(for item: ProcessDisplayItem) -> AnyView {
-        let row = item.primary
-        return AnyView(HStack(alignment: .top, spacing: 10) {
-            processIconView(model.icon(for: row))
-                .scaleEffect(1.3)
-                .frame(width: 24, height: 24)
-                .padding(.top, 1)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.name)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                Text(item.isGroup
-                    ? L("%d 个实例 · %d 线程", item.memberCount, item.threads)
-                    : L("PID %d · %d 线程", Int(row.pid), item.threads))
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(.secondary)
+        AnyView(ZStack(alignment: .top) {
+            if let item = selectedItem {
+                selectedInspector(for: item)
+                    .transition(.opacity)
+            } else {
+                activityInspectorEmptyView(
+                    icon: "cpu",
+                    title: L("选择进程查看详情"),
+                    detail: L("点击左侧任意进程可查看启动命令、工作目录、路径或结束进程"),
+                    stats: emptyStats()
+                )
+                .transition(.opacity)
             }
-
-            Spacer(minLength: 4)
-
-            activityInspectorClearSelection(reduced: reduced) { model.selection = nil }
-        })
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(PanelMotion.standard(reduced: reduced), value: selectedItem?.id))
     }
 
     @inline(never)
     private func inspectorHeader(for item: ProcessDisplayItem) -> AnyView {
-        let cpuColor: Color = item.cpuPercent >= 100 ? .red : (item.cpuPercent >= 50 ? .orange : .primary)
+        let band = processCPUBand(item.cpuPercent)
+        let cpuColor: Color = band == 2 ? .red : (band == 1 ? .orange : .primary)
         let readText = formatProcessDiskRate(item.diskReadPerSec)
         let writeText = formatProcessDiskRate(item.diskWritePerSec)
         let wakeText = formatProcessWakeups(item.wakeupsPerSec)
         return AnyView(VStack(alignment: .leading, spacing: 10) {
-            inspectorTitleRow(for: item)
+            activityInspectorTitleRow(
+                icon: model.icon(for: item.primary),
+                title: item.name,
+                subtitleSpacing: 2,
+                reduced: reduced,
+                onClearSelection: { model.selection = nil }
+            ) {
+                AnyView(Text(item.metaSummary)
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.secondary))
+            }
             activityInspectorMetricRow([
                 ("CPU", String(format: "%.1f%%", item.cpuPercent), cpuColor),
                 (L("内存"), MetricFormat.display("mem.used", Double(item.memoryBytes)), .primary)
@@ -910,36 +832,29 @@ private struct WindowProcessInspector: View {
                 (L("磁盘写入"), writeText, writeText == "—" ? .secondary : .primary),
                 (L("每秒唤醒"), wakeText, wakeText == "—" ? .secondary : .primary)
             ], spacing: 6)
-        }
-        .padding(14))
-    }
-
-    @inline(never)
-    private func inspectorParentValue(row: ProcessRow, parent: ProcessRow?) -> AnyView {
-        if let parent {
-            return AnyView(WindowParentProcessButton(parent: parent, icon: model.icon(for: parent), reduced: reduced) {
-                withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                    model.focusProcess(parent)
-                }
-            })
-        }
-        return AnyView(Text(row.ppid == 1 ? "launchd (PID 1)" : "PID \(row.ppid)")
-            .font(.system(size: 11).monospacedDigit())
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(RoundedCardSurface(radius: 6.5, fill: Color.primary.opacity(0.038), stroke: Color.primary.opacity(0.06), lineWidth: 0.5)))
+        })
     }
 
     @inline(never)
     private func inspectorParentSection(row: ProcessRow, parent: ProcessRow?) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 4) {
-            Text(L("父进程"))
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.secondary)
-            inspectorParentValue(row: row, parent: parent)
-        })
+        if let parent {
+            return AnyView(VStack(alignment: .leading, spacing: 4) {
+                Text(L("父进程"))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                WindowParentProcessButton(parent: parent, icon: model.icon(for: parent), reduced: reduced) {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                        model.focusProcess(parent)
+                    }
+                }
+            })
+        }
+        return activityInspectorDetailBlock(
+            title: L("父进程"),
+            value: parentProcessLabel(ppid: row.ppid),
+            valueStyle: .secondary,
+            monospaced: false
+        )
     }
 
     @inline(never)
@@ -967,10 +882,7 @@ private struct WindowProcessInspector: View {
                     compact: false,
                     onEnd: { model.requestEnd($0) }
                 )
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .stabilizeVerticalScroll())
+            })
         }
         let row = item.primary
         return AnyView(VStack(alignment: .leading, spacing: 11) {
@@ -988,10 +900,7 @@ private struct WindowProcessInspector: View {
                 reduced: reduced,
                 onCopy: { model.copy($0, field: $1) }
             )
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .stabilizeVerticalScroll())
+        })
     }
 
     @inline(never)
@@ -1031,31 +940,23 @@ private struct WindowProcessInspector: View {
             if hasTree {
                 inspectorFooterTreeRow(for: row, busy: busy)
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10))
+        })
     }
 
     @inline(never)
     private func selectedInspector(for item: ProcessDisplayItem) -> AnyView {
         let row = item.primary
         let busy = model.processAction.isBusy
-        return AnyView(VStack(alignment: .leading, spacing: 0) {
-            inspectorHeader(for: item)
-            Divider().opacity(0.35)
-            ScrollView {
-                inspectorScrollContent(for: item, busy: busy)
-            }
-            if !item.isGroup {
-                Divider().opacity(0.35)
-                inspectorFooter(
-                    for: row,
-                    isProtected: Killer.isProtected(pid: row.pid, start: row.start),
-                    busy: busy,
-                    childCount: model.childCount(for: row.pid)
-                )
-            }
-        })
+        return activityInspectorScaffold(
+            header: inspectorHeader(for: item),
+            body: inspectorScrollContent(for: item, busy: busy),
+            footer: item.isGroup ? nil : inspectorFooter(
+                for: row,
+                isProtected: Killer.isProtected(pid: row.pid, start: row.start),
+                busy: busy,
+                childCount: model.childCount(for: row.pid)
+            )
+        )
     }
 }
 
@@ -1071,7 +972,7 @@ private struct WindowParentProcessButton: View {
     var body: AnyView {
         AnyView(Button(action: action) {
             HStack(spacing: 7) {
-                processIconView(icon)
+                ProcessIconView(icon: icon)
                     .scaleEffect(0.88)
                     .frame(width: 16, height: 16)
                 Text(parent.name)

@@ -133,10 +133,6 @@ final class ProcessIconCache {
         appIconOrder.append(appBundle)
     }
 
-    func hasAppIcon(for appBundle: String) -> Bool {
-        appIcons[appBundle] != nil
-    }
-
     /// Non-blocking icon lookup for scroll rows. Never performs disk I/O or IconServices XPC on the main thread;
     /// cache misses return an instant lightweight fallback and decode the real app icon in a coalesced background batch.
     func icon(name: String, path: String) -> ProcessIcon {
@@ -237,6 +233,21 @@ final class ProcessIconCache {
     }
 }
 
+private struct HexagonShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let cx = rect.midX, cy = rect.midY
+        let r = min(rect.width, rect.height) * 0.48
+        var path = Path()
+        for i in 0..<6 {
+            let angle = CGFloat(i) * (.pi / 3) - .pi / 2
+            let pt = CGPoint(x: cx + cos(angle) * r, y: cy + sin(angle) * r)
+            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
 struct ProcessIconView: View {
     let icon: ProcessIcon
 
@@ -270,8 +281,140 @@ struct ProcessIconView: View {
     }
 }
 
+struct ScrollDeferredBuffer<Element> {
+    private(set) var isScrolling = false
+    private var isFrozen = false
+    private var freezeDeadline: TimeInterval = 0
+    private var freezeFlushWork: DispatchWorkItem?
+    private var deferred: [Element]?
+
+    var isDeferred: Bool { isScrolling || (isFrozen && ProcessInfo.processInfo.systemUptime < freezeDeadline) }
+
+    mutating func deferIfScrolling(_ rows: [Element]?) -> Bool {
+        if isFrozen && ProcessInfo.processInfo.systemUptime >= freezeDeadline {
+            isFrozen = false
+            freezeDeadline = 0
+            freezeFlushWork?.cancel()
+            freezeFlushWork = nil
+            deferred = nil
+        }
+        guard let rows else {
+            deferred = nil
+            return false
+        }
+        guard isScrolling || isFrozen else {
+            deferred = nil
+            return false
+        }
+        deferred = rows
+        return true
+    }
+
+    mutating func setScrolling(_ scrolling: Bool) -> (changed: Bool, flushed: [Element]?) {
+        guard isScrolling != scrolling else { return (false, nil) }
+        isScrolling = scrolling
+        guard !isDeferred, let pending = deferred else { return (true, nil) }
+        deferred = nil
+        return (true, pending)
+    }
+
+    mutating func freeze(for duration: TimeInterval, onExpire: @escaping @MainActor () -> Void) {
+        guard duration > 0 else { return }
+        isFrozen = true
+        let now = ProcessInfo.processInfo.systemUptime
+        let deadline = now + duration
+        if deadline > freezeDeadline { freezeDeadline = deadline }
+        let remaining = max(0, freezeDeadline - now)
+        freezeFlushWork?.cancel()
+        let work = DispatchWorkItem {
+            MainActor.assumeIsolated { onExpire() }
+        }
+        freezeFlushWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
+    }
+
+    mutating func flushExpiredFreeze() -> [Element]? {
+        guard isFrozen, ProcessInfo.processInfo.systemUptime >= freezeDeadline else { return nil }
+        isFrozen = false
+        freezeDeadline = 0
+        freezeFlushWork?.cancel()
+        freezeFlushWork = nil
+        guard !isDeferred, let pending = deferred else { return nil }
+        deferred = nil
+        return pending
+    }
+
+    mutating func clearFreeze() -> [Element]? {
+        isFrozen = false
+        freezeDeadline = 0
+        freezeFlushWork?.cancel()
+        freezeFlushWork = nil
+        guard !isDeferred, let pending = deferred else { return nil }
+        deferred = nil
+        return pending
+    }
+
+    mutating func discardPending() {
+        isFrozen = false
+        freezeDeadline = 0
+        freezeFlushWork?.cancel()
+        freezeFlushWork = nil
+        deferred = nil
+    }
+
+    mutating func clearDeferred() {
+        deferred = nil
+    }
+
+    mutating func reset() {
+        isScrolling = false
+        isFrozen = false
+        freezeDeadline = 0
+        freezeFlushWork?.cancel()
+        freezeFlushWork = nil
+        deferred = nil
+    }
+}
+
+@MainActor
+protocol ActivityActionModel: AnyObject {
+    var copiedField: String? { get set }
+    var copyResetTask: Task<Void, Never>? { get set }
+    var processAction: ActivityActionState { get set }
+    var onRescan: (() -> Void)? { get }
+}
+
+extension ActivityActionModel {
+    func copy(_ text: String, field: String) {
+        copiedField = field
+        activityCopyToPasteboard(text, resetTask: &copyResetTask) { [weak self] in
+            guard let self else { return }
+            if self.copiedField == field { self.copiedField = nil }
+            self.copyResetTask = nil
+        }
+    }
+
+    func clearCopiedFeedback() {
+        copyResetTask?.cancel()
+        copyResetTask = nil
+        if copiedField != nil { copiedField = nil }
+    }
+
+    func revealInFinder(_ path: String) {
+        activityRevealInFinder(path)
+    }
+
+    func tickProcessAction(childCount: ((Int32) -> Int)? = nil) {
+        guard processAction.waitingFor != nil else { return }
+        var next = processAction
+        let refresh = next.tick(childCount: childCount)
+        if next != processAction { processAction = next }
+        if refresh { onRescan?() }
+    }
+}
+
 @MainActor @inline(never)
-func activityCopyToPasteboard(
+private func activityCopyToPasteboard(
     _ text: String,
     resetTask: inout Task<Void, Never>?,
     onReset: @escaping @MainActor () -> Void
@@ -288,9 +431,45 @@ func activityCopyToPasteboard(
 }
 
 @MainActor @inline(never)
-func activityRevealInFinder(_ path: String) {
+private func activityRevealInFinder(_ path: String) {
     guard !path.isEmpty else { return }
     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+}
+
+@inline(__always)
+func activityCompare<T: Comparable>(_ lhs: T, _ rhs: T, ascending: Bool) -> Bool? {
+    guard lhs != rhs else { return nil }
+    return ascending ? (lhs < rhs) : (lhs > rhs)
+}
+
+@inline(__always)
+func activityCompareNames(_ lhs: String, _ rhs: String, ascending: Bool = true) -> Bool? {
+    guard lhs != rhs else { return nil }
+    let order = fastNameCompare(lhs, rhs)
+    guard order != .orderedSame else { return nil }
+    return ascending ? (order == .orderedAscending) : (order == .orderedDescending)
+}
+
+@inline(__always)
+func activityInsertTopK<T>(
+    _ element: T,
+    into dst: inout [T],
+    limit: Int,
+    by isBefore: (T, T) -> Bool
+) {
+    guard limit > 0 else { return }
+    if dst.count == limit, !isBefore(element, dst[limit - 1]) { return }
+    var lo = 0, hi = dst.count
+    while lo < hi {
+        let mid = (lo + hi) >> 1
+        if isBefore(element, dst[mid]) {
+            hi = mid
+        } else {
+            lo = mid + 1
+        }
+    }
+    dst.insert(element, at: lo)
+    if dst.count > limit { dst.removeLast() }
 }
 
 @inline(never)
@@ -301,11 +480,22 @@ func activitySortIndices(_ indices: inout [Int], count: Int, by isBefore: (Int, 
     indices.sort(by: isBefore)
 }
 
-@inline(never)
-func activityMoveSelectionIndex(current: Int?, count: Int, delta: Int) -> Int? {
-    guard count > 0 else { return nil }
-    if let current { return min(count - 1, max(0, current + delta)) }
-    return delta >= 0 ? 0 : count - 1
+@MainActor @inline(never)
+func activityMoveWindowSelection<Item: Identifiable>(
+    items: [Item],
+    selection: Item.ID?,
+    delta: Int,
+    reduced: Bool,
+    highlight: (Item) -> Void
+) -> Bool {
+    guard !items.isEmpty else { return false }
+    let current = selection.flatMap { sel in items.firstIndex { $0.id == sel } }
+    let nextIdx = current.map { min(items.count - 1, max(0, $0 + delta)) }
+        ?? (delta >= 0 ? 0 : items.count - 1)
+    withAnimation(PanelMotion.snappy(reduced: reduced)) {
+        highlight(items[nextIdx])
+    }
+    return true
 }
 
 @MainActor @inline(never)
@@ -357,22 +547,27 @@ struct ActivityActionState: Equatable {
 
     var isBusy: Bool { confirmation != nil || waitingFor != nil }
 
+    private mutating func resetWaitingState() {
+        waitingFor = nil
+        treeChildCount = 0
+        treeTargets.removeAll(keepingCapacity: false)
+    }
+
+    private mutating func pruneTreeTargets(rootPID: Int32) -> Int {
+        treeTargets = treeTargets.filter { Killer.isAlive(pid: $0.pid, start: $0.start) }
+        return treeTargets.filter { $0.pid != rootPID }.count
+    }
+
     mutating func cancel() {
         confirmation = nil
-        if waitingFor == nil {
-            treeChildCount = 0
-            treeTargets.removeAll(keepingCapacity: false)
-        }
+        if waitingFor == nil { resetWaitingState() }
     }
 
     @inline(never)
     mutating func request(_ target: Target, config: Config.Ports, treeChildCount: Int = 0) -> Bool {
         error = nil
+        if treeChildCount > 0 { resetWaitingState() }
         self.treeChildCount = treeChildCount
-        if treeChildCount > 0 {
-            waitingFor = nil
-            treeTargets.removeAll(keepingCapacity: false)
-        }
         force = !config.gracefulFirst
         if force || config.confirmBeforeKill || treeChildCount > 0 {
             confirmation = target
@@ -386,8 +581,7 @@ struct ActivityActionState: Equatable {
         guard let target = waitingFor else { return }
         waitingFor = nil
         if !treeTargets.isEmpty {
-            treeTargets = treeTargets.filter { Killer.isAlive(pid: $0.pid, start: $0.start) }
-            let trackedDescendants = treeTargets.filter { $0.pid != target.pid }.count
+            let trackedDescendants = pruneTreeTargets(rootPID: target.pid)
             treeChildCount = max(remainingChildren, trackedDescendants)
         } else if treeChildCount > 0 {
             treeChildCount = remainingChildren
@@ -405,28 +599,25 @@ struct ActivityActionState: Equatable {
     @inline(never)
     mutating func tick(childCount: ((Int32) -> Int)? = nil) -> Bool {
         guard let target = waitingFor else { return false }
+        let trackedDescendants: Int
+        let finished: Bool
         if !treeTargets.isEmpty {
-            treeTargets = treeTargets.filter { Killer.isAlive(pid: $0.pid, start: $0.start) }
-            if treeTargets.isEmpty {
-                waitingFor = nil
-                treeChildCount = 0
-                if confirmation == target { confirmation = nil }
-                return true
-            }
-            if confirmation == nil, ProcessInfo.processInfo.systemUptime >= deadline {
-                let trackedDescendants = treeTargets.filter { $0.pid != target.pid }.count
-                requestForce(remainingChildren: max(trackedDescendants, childCount?(target.pid) ?? 0))
-            }
-            return false
+            trackedDescendants = pruneTreeTargets(rootPID: target.pid)
+            finished = treeTargets.isEmpty
+        } else {
+            trackedDescendants = 0
+            finished = !Killer.isAlive(pid: target.pid, start: target.start)
         }
-        if !Killer.isAlive(pid: target.pid, start: target.start) {
-            waitingFor = nil
-            treeChildCount = 0
+        if finished {
+            resetWaitingState()
             if confirmation == target { confirmation = nil }
             return true
         }
         if confirmation == nil, ProcessInfo.processInfo.systemUptime >= deadline {
-            requestForce(remainingChildren: treeChildCount > 0 ? (childCount?(target.pid) ?? 0) : 0)
+            let remaining = (trackedDescendants > 0 || treeChildCount > 0 || !treeTargets.isEmpty)
+                ? max(trackedDescendants, childCount?(target.pid) ?? 0)
+                : 0
+            requestForce(remainingChildren: remaining)
         }
         return false
     }
@@ -436,11 +627,7 @@ struct ActivityActionState: Equatable {
         confirmation = nil
         let isTree = treeChildCount > 0 || !treeTargets.isEmpty
         let priorTargets = treeTargets
-        if force {
-            waitingFor = nil
-            treeChildCount = 0
-            treeTargets.removeAll(keepingCapacity: false)
-        }
+        if force { resetWaitingState() }
         let failureMessage: String?
         var trackedAfterSend: [TreeTarget] = []
         if isTree, let rows = treeRows {
@@ -473,9 +660,7 @@ struct ActivityActionState: Equatable {
             }
         }
         if let failureMessage {
-            waitingFor = nil
-            treeChildCount = 0
-            treeTargets.removeAll(keepingCapacity: false)
+            resetWaitingState()
             error = failureMessage
         } else if !force {
             deadline = ProcessInfo.processInfo.systemUptime + 3
@@ -486,20 +671,30 @@ struct ActivityActionState: Equatable {
     }
 }
 
-@inline(__always)
-func processIconView(_ icon: ProcessIcon) -> ProcessIconView {
-    ProcessIconView(icon: icon)
+var activityDetailLabelWidth: CGFloat {
+    L10n.resolved == .en ? 68 : 58
 }
 
-@inline(never)
-func processDetailLine(title: String, value: String, copyKey: String?, copiedField: String?,
-                       reduced: Bool, onCopy: @escaping (String, String) -> Void) -> AnyView {
-    let copied = copyKey != nil && copiedField == copyKey
-    return AnyView(HStack(alignment: .top, spacing: 6) {
+@MainActor @inline(never)
+func processDetailRow(
+    title: String,
+    alignment: VerticalAlignment = .center,
+    @ViewBuilder content: () -> some View
+) -> AnyView {
+    AnyView(HStack(alignment: alignment, spacing: 6) {
         Text(title)
             .font(.system(size: 10.5))
             .foregroundStyle(.secondary)
-            .frame(width: L10n.resolved == .en ? 68 : 58, alignment: .leading)
+            .frame(width: activityDetailLabelWidth, alignment: .leading)
+        content()
+    })
+}
+
+@MainActor @inline(never)
+func processDetailLine(title: String, value: String, copyKey: String?, copiedField: String?,
+                       reduced: Bool, onCopy: @escaping (String, String) -> Void) -> AnyView {
+    let copied = copyKey != nil && copiedField == copyKey
+    return processDetailRow(title: title, alignment: .top) {
         Text(value)
             .font(.system(size: 11).monospaced())
             .foregroundStyle(.primary)
@@ -522,6 +717,29 @@ func processDetailLine(title: String, value: String, copyKey: String?, copiedFie
             .animation(PanelMotion.quick(reduced: reduced), value: copied)
             .help(copied ? L("已复制") : L("复制%@", title))
         }
+    }
+}
+
+@MainActor @inline(never)
+func activityCompactProcessDetails(
+    commandLine: String,
+    directory: String,
+    path: String,
+    copiedField: String?,
+    reduced: Bool,
+    onCopy: @escaping (String, String) -> Void
+) -> AnyView {
+    AnyView(VStack(alignment: .leading, spacing: 6) {
+        if !commandLine.isEmpty {
+            processDetailLine(title: L("启动命令"), value: commandLine, copyKey: "cmd",
+                              copiedField: copiedField, reduced: reduced, onCopy: onCopy)
+        }
+        processDetailLine(title: L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory,
+                          copyKey: directory.isEmpty ? nil : "cwd", copiedField: copiedField,
+                          reduced: reduced, onCopy: onCopy)
+        processDetailLine(title: L("可执行文件"), value: path.isEmpty ? L("无法读取") : path,
+                          copyKey: path.isEmpty ? nil : "path", copiedField: copiedField,
+                          reduced: reduced, onCopy: onCopy)
     })
 }
 
@@ -755,6 +973,87 @@ func activityWindowShell(
     .background(keyHandler))
 }
 
+@MainActor @inline(never)
+func activityPopoverListContainer(
+    isEmpty: Bool,
+    emptyTransition: AnyTransition,
+    emptyAnimation: Animation?,
+    hoverTracker: ScrollRowHoverTracker,
+    onScrollingChanged: @escaping (Bool) -> Void,
+    empty: () -> AnyView,
+    content: () -> AnyView
+) -> AnyView {
+    AnyView(ZStack(alignment: .top) {
+        if isEmpty {
+            empty()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .transition(emptyTransition)
+        } else {
+            ScrollView {
+                content()
+                    .padding(.horizontal, 10)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .trackScrollActivity(hoverTracker)
+            }
+            .onAppear { hoverTracker.onScrollingChanged = onScrollingChanged }
+            .transition(.opacity)
+        }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .animation(emptyAnimation, value: isEmpty))
+}
+
+@MainActor @inline(never)
+func activityWindowTableContainer<Selection: Hashable>(
+    header: AnyView,
+    isEmpty: Bool,
+    emptyTransition: AnyTransition,
+    emptyAnimation: Animation?,
+    selection: Selection?,
+    scrollOnInitialSelection: Bool = false,
+    reduced: Bool,
+    hoverTracker: ScrollRowHoverTracker,
+    onScrollingChanged: @escaping (Bool) -> Void,
+    empty: () -> AnyView,
+    content: () -> AnyView
+) -> AnyView {
+    AnyView(VStack(alignment: .leading, spacing: 0) {
+        header
+        Divider().opacity(0.30)
+
+        ZStack(alignment: .top) {
+            if isEmpty {
+                empty()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(emptyTransition)
+            } else {
+                let listContent = content()
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        listContent
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .trackScrollActivity(hoverTracker)
+                    }
+                    .onChange(of: selection, initial: scrollOnInitialSelection) { _, next in
+                        guard let next else { return }
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            proxy.scrollTo(next)
+                        }
+                    }
+                }
+                .onAppear { hoverTracker.onScrollingChanged = onScrollingChanged }
+                .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(emptyAnimation, value: isEmpty)
+    })
+}
+
 // MARK: - Window-Mode Inspector Helpers
 
 struct WindowRowBackground: View {
@@ -772,11 +1071,6 @@ struct WindowRowBackground: View {
         }
         return AnyView(EmptyView())
     }
-}
-
-@inline(__always)
-func windowRowBackground(selected: Bool, hovered: Bool) -> WindowRowBackground {
-    WindowRowBackground(selected: selected, hovered: hovered)
 }
 
 struct WindowSortableColumnHeader: View {
@@ -801,7 +1095,9 @@ struct WindowSortableColumnHeader: View {
     @inline(never)
     var body: AnyView {
         let titleColor: Color = active ? .primary : (hovered ? .secondary : .secondary.opacity(0.68))
-        return AnyView(Button(action: action) {
+        return AnyView(Button {
+            withAnimation(PanelMotion.tactile(reduced: reduced), action)
+        } label: {
             HStack(spacing: 3) {
                 if alignment == .trailing && active {
                     sortChevron
@@ -823,6 +1119,60 @@ struct WindowSortableColumnHeader: View {
         .onHover { hovered = $0 }
         .help(active ? L("点击切换正序或逆序") : L("按%@排序", title)))
     }
+}
+
+@MainActor @inline(never)
+func activityInspectorTitleRow(
+    icon: ProcessIcon,
+    title: String,
+    subtitleSpacing: CGFloat = 2,
+    reduced: Bool,
+    onClearSelection: @escaping () -> Void,
+    subtitle: () -> AnyView
+) -> AnyView {
+    AnyView(HStack(alignment: .top, spacing: 10) {
+        ProcessIconView(icon: icon)
+            .scaleEffect(1.3)
+            .frame(width: 24, height: 24)
+            .padding(.top, 1)
+
+        VStack(alignment: .leading, spacing: subtitleSpacing) {
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            subtitle()
+        }
+
+        Spacer(minLength: 4)
+
+        activityInspectorClearSelection(reduced: reduced, action: onClearSelection)
+    })
+}
+
+@MainActor @inline(never)
+func activityInspectorScaffold(
+    header: AnyView,
+    body: AnyView,
+    footer: AnyView? = nil
+) -> AnyView {
+    AnyView(VStack(alignment: .leading, spacing: 0) {
+        header
+            .padding(14)
+        Divider().opacity(0.35)
+        ScrollView {
+            body
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .stabilizeVerticalScroll()
+        }
+        if let footer {
+            Divider().opacity(0.35)
+            footer
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+        }
+    })
 }
 
 @inline(never)
@@ -913,10 +1263,12 @@ private func inspectorCopyButton(
 func activityInspectorDetailBlock(
     title: String,
     value: String,
-    copyKey: String?,
-    copiedField: String?,
-    reduced: Bool,
-    onCopy: @escaping (String, String) -> Void
+    copyKey: String? = nil,
+    copiedField: String? = nil,
+    reduced: Bool = false,
+    onCopy: @escaping (String, String) -> Void = { _, _ in },
+    valueStyle: HierarchicalShapeStyle? = nil,
+    monospaced: Bool = true
 ) -> AnyView {
     let copied = copyKey != nil && copiedField == copyKey
     let header = AnyView(HStack(spacing: 6) {
@@ -928,9 +1280,10 @@ func activityInspectorDetailBlock(
             inspectorCopyButton(title: title, value: value, copyKey: copyKey, copied: copied, reduced: reduced, onCopy: onCopy)
         }
     })
+    let baseFont = Font.system(size: 11)
     let bodyText = AnyView(Text(value)
-        .font(.system(size: 11).monospaced())
-        .foregroundStyle(copyKey == nil && value == L("无法读取") ? .tertiary : .primary)
+        .font(monospaced ? baseFont.monospaced() : baseFont.monospacedDigit())
+        .foregroundStyle(valueStyle ?? (copyKey == nil && value == L("无法读取") ? .tertiary : .primary))
         .textSelection(.enabled)
         .lineLimit(6)
         .fixedSize(horizontal: false, vertical: true)
@@ -981,25 +1334,6 @@ func activityInspectorMetricRow(
 }
 
 @inline(never)
-private func activityInspectorEmptyMessage(icon: String, title: String, detail: String) -> AnyView {
-    AnyView(VStack(spacing: 8) {
-        Image(systemName: icon)
-            .font(.system(size: 24, weight: .light))
-            .foregroundStyle(.tertiary)
-        Text(title)
-            .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(.secondary)
-        Text(detail)
-            .font(.system(size: 11))
-            .foregroundStyle(.tertiary)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-    .frame(maxWidth: .infinity)
-    .padding(.horizontal, 12))
-}
-
-@inline(never)
 func activityInspectorEmptyView(
     icon: String,
     title: String,
@@ -1015,7 +1349,21 @@ func activityInspectorEmptyView(
             }
         }
         Spacer(minLength: 12)
-        activityInspectorEmptyMessage(icon: icon, title: title, detail: detail)
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(.tertiary)
+            Text(title)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(detail)
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
         Spacer(minLength: 24)
     }
     .padding(16)

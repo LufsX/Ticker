@@ -32,7 +32,7 @@ struct PortSubView: View {
         activityPopoverShell(
             placeholder: L("搜索进程、PID 或 port:3000"),
             query: $model.filters.query,
-            toolbar: filterToolbar,
+            toolbar: toolbarControls(compact: true),
             list: AnyView(PortList(model: model, reduced: reduced)),
             actionBanners: actionBanners,
             footerText: footerScopeText,
@@ -55,22 +55,10 @@ struct PortSubView: View {
         )
     }
 
-    private func moveWindowSelection(by delta: Int) -> Bool {
-        let rows = model.visibleRows
-        let current = model.selection.flatMap { sel in rows.firstIndex { $0.id == sel } }
-        guard let nextIdx = activityMoveSelectionIndex(current: current, count: rows.count, delta: delta) else {
-            return false
-        }
-        withAnimation(PanelMotion.snappy(reduced: reduced)) {
-            model.highlight(rows[nextIdx])
-        }
-        return true
-    }
-
     @inline(never)
     private var windowBody: AnyView {
         activityWindowShell(
-            toolbar: windowToolbar,
+            toolbar: toolbarControls(compact: false),
             table: AnyView(WindowPortTable(model: model, reduced: reduced)),
             inspector: AnyView(WindowPortInspector(model: model, reduced: reduced)),
             actionBanners: actionBanners,
@@ -78,9 +66,17 @@ struct PortSubView: View {
             paused: model.isPaused,
             reduced: reduced,
             onFocusSearch: { searchFocused = true },
-            onRefresh: { model.onRescan?() },
+            onRefresh: { model.rescanNow() },
             onEscape: { handleWindowEscape() },
-            onMoveSelection: { moveWindowSelection(by: $0) }
+            onMoveSelection: {
+                activityMoveWindowSelection(
+                    items: model.visibleRows,
+                    selection: model.selection,
+                    delta: $0,
+                    reduced: reduced,
+                    highlight: { model.highlight($0) }
+                )
+            }
         )
     }
 
@@ -97,7 +93,7 @@ struct PortSubView: View {
     }
 
     @inline(never)
-    private func primaryFilterChips(compact: Bool) -> AnyView {
+    private func filterChips(compact: Bool) -> AnyView {
         AnyView(HStack(spacing: compact ? 3 : 4) {
             filterChip(L("监听"), icon: "antenna.radiowaves.left.and.right", active: model.filters.listening, compact: compact) {
                 model.filters.listening.toggle()
@@ -108,12 +104,10 @@ struct PortSubView: View {
             filterChip(L("开发"), icon: "hammer", active: model.filters.devOnly, compact: compact) {
                 model.filters.devOnly.toggle()
             }
-        })
-    }
-
-    @inline(never)
-    private func transportFilterChips(compact: Bool) -> AnyView {
-        AnyView(HStack(spacing: compact ? 3 : 4) {
+            Capsule()
+                .fill(Color.primary.opacity(0.12))
+                .frame(width: 1, height: compact ? 12 : 14)
+                .padding(.horizontal, compact ? 1 : 2)
             filterChip("TCP", active: model.filters.transport == .tcp, compact: compact) {
                 model.filters.transport = model.filters.transport == .tcp ? .all : .tcp
             }
@@ -124,49 +118,35 @@ struct PortSubView: View {
     }
 
     @inline(never)
-    private func filterChips(compact: Bool) -> AnyView {
-        AnyView(HStack(spacing: compact ? 3 : 4) {
-            primaryFilterChips(compact: compact)
-            Capsule()
-                .fill(Color.primary.opacity(0.12))
-                .frame(width: 1, height: compact ? 12 : 14)
-                .padding(.horizontal, compact ? 1 : 2)
-            transportFilterChips(compact: compact)
-        })
-    }
-
-    @inline(never)
-    private var windowToolbar: AnyView {
-        AnyView(HStack(spacing: 8) {
-            searchFieldBar(
-                placeholder: L("搜索进程、PID 或 port:3000"),
-                text: $model.filters.query,
-                reduced: reduced,
-                focusBinding: $searchFocused
-            )
-            .frame(minWidth: 180, maxWidth: 240)
-
-            filterChips(compact: false)
-
-            Spacer(minLength: 6)
-
+    private func toolbarControls(compact: Bool) -> AnyView {
+        AnyView(HStack(spacing: compact ? 3 : 8) {
+            if !compact {
+                searchFieldBar(
+                    placeholder: L("搜索进程、PID 或 port:3000"),
+                    text: $model.filters.query,
+                    reduced: reduced,
+                    focusBinding: $searchFocused
+                )
+                .frame(minWidth: 180, maxWidth: 240)
+            }
+            filterChips(compact: compact)
+            Spacer(minLength: compact ? 2 : 6)
             ActivityToolbarTrailing(countText: "\(model.visibleCount)", isPaused: $model.isPaused) {
-                model.onRescan?()
+                model.rescanNow()
             }
         })
     }
 
-    @inline(never)
-    private var filterToolbar: AnyView {
-        AnyView(HStack(spacing: 3) {
-            filterChips(compact: true)
-            Spacer(minLength: 2)
-            ActivityToolbarTrailing(countText: "\(model.visibleCount)", isPaused: $model.isPaused) {
-                model.onRescan?()
-            }
-        })
+}
+
+private extension PortRow {
+    var transportColor: Color {
+        transport.hasPrefix("UDP") ? .purple : .blue
     }
 
+    var listenerScopeSuffix: String {
+        PortsModel.isListener(self) ? " · " + PortScanner.bindScope(for: localAddress) : ""
+    }
 }
 
 private struct PortList: View {
@@ -175,86 +155,65 @@ private struct PortList: View {
     @State private var hoverTracker = ScrollRowHoverTracker()
 
     @inline(never)
-    private func listScrollView() -> AnyView {
-        AnyView(ScrollView {
-            LazyVStack(alignment: .leading, spacing: 5) {
-                ForEach(model.visibleRows) { row in
-                    let expanded = model.selection == row.id
-                    PortRowCard(
-                        row: row,
-                        model: model,
-                        expanded: expanded,
-                        directory: expanded ? model.directory : "",
-                        commandLine: expanded ? model.commandLine : "",
-                        processRSS: expanded ? model.processRSS : 0,
-                        copiedField: expanded ? model.copiedField : nil,
-                        busy: expanded && model.processAction.isBusy,
-                        hoverTracker: hoverTracker,
-                        onToggle: {
-                            withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                model.select(row)
-                            }
-                        },
-                        onCopy: { text, field in model.copy(text, field: field) },
-                        onOpenBrowser: { model.openInBrowser(row) },
-                        onReveal: { model.revealInFinder(row.path) },
-                        onEnd: { model.requestEnd(row) }
-                    )
-                    .equatable()
-                    .zIndex(expanded ? 2 : 0)
-                    .transition(.opacity)
-                }
+    private func listRows() -> AnyView {
+        AnyView(LazyVStack(alignment: .leading, spacing: 5) {
+            ForEach(model.visibleRows) { row in
+                let expanded = model.selection == row.id
+                PortRowCard(
+                    row: row,
+                    expanded: expanded,
+                    directory: expanded ? model.directory : "",
+                    commandLine: expanded ? model.commandLine : "",
+                    processRSS: expanded ? model.processRSS : 0,
+                    copiedField: expanded ? model.copiedField : nil,
+                    busy: expanded && model.processAction.isBusy,
+                    hoverTracker: hoverTracker,
+                    onToggle: {
+                        model.freezeForDisclosure(reduced: reduced)
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            model.select(row)
+                        }
+                    },
+                    onCopy: { text, field in model.copy(text, field: field) },
+                    onOpenBrowser: { model.openInBrowser(row) },
+                    onReveal: { model.revealInFinder(row.path) },
+                    onEnd: { model.requestEnd(row) }
+                )
+                .equatable()
+                .zIndex(expanded ? 2 : 0)
+                .transition(.opacity)
             }
-            .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
-            .padding(.horizontal, 10)
-            .padding(.top, 2)
-            .padding(.bottom, 6)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .trackScrollActivity(hoverTracker)
-        })
+        }
+        .animation(PanelMotion.reorder(reduced: reduced), value: model.filters))
     }
 
     @inline(never)
     var body: AnyView {
-        AnyView(ZStack(alignment: .top) {
-            if model.visibleRows.isEmpty {
-                emptyPortState(model: model, reduced: reduced)
-                    .id(model.emptyKind)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .transition(PanelMotion.card(reduced: reduced))
-            } else {
-                listScrollView()
-                    .onAppear {
-                        hoverTracker.onScrollingChanged = { [weak model] scrolling in
-                            model?.setScrolling(scrolling)
-                        }
-                    }
-                    .transition(.opacity)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(PanelMotion.standard(reduced: reduced), value: model.visibleRows.isEmpty)
+        AnyView(activityPopoverListContainer(
+            isEmpty: model.visibleRows.isEmpty,
+            emptyTransition: PanelMotion.card(reduced: reduced),
+            emptyAnimation: PanelMotion.standard(reduced: reduced),
+            hoverTracker: hoverTracker,
+            onScrollingChanged: { [weak model] scrolling in model?.setScrolling(scrolling) },
+            empty: { AnyView(emptyPortState(model: model, reduced: reduced).id(model.emptyKind)) },
+            content: { listRows() }
+        )
         .animation(PanelMotion.quick(reduced: reduced), value: model.emptyKind))
     }
 }
 
 private struct PortRowIcon: View, Equatable {
-    let model: PortsModel
-    let row: PortRow
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.row.name == rhs.row.name && lhs.row.path == rhs.row.path
-    }
+    let name: String
+    let path: String
 
     var body: some View {
         let _ = ProcessIconCache.shared.revision
-        ProcessIconView(icon: model.icon(for: row))
+        ProcessIconView(icon: ProcessIconCache.shared.icon(name: name, path: path))
     }
 }
 
 private struct PortRowCard: View, Equatable {
     let row: PortRow
-    let model: PortsModel
     let expanded: Bool
     let directory: String
     let commandLine: String
@@ -283,10 +242,6 @@ private struct PortRowCard: View, Equatable {
     @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    private var transportColor: Color {
-        row.transport.hasPrefix("UDP") ? .purple : .blue
-    }
-
     private var isProtected: Bool {
         Killer.isProtected(pid: row.pid, start: row.start)
     }
@@ -312,7 +267,7 @@ private struct PortRowCard: View, Equatable {
     @inline(never)
     private var headerTrailing: AnyView {
         AnyView(HStack(spacing: 8) {
-            StatusPill(text: row.transport, color: transportColor)
+            StatusPill(text: row.transport, color: row.transportColor)
             Text(":\(row.localPort)")
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.primary)
@@ -332,11 +287,10 @@ private struct PortRowCard: View, Equatable {
     @inline(never)
     private var headerContent: AnyView {
         let isListener = PortsModel.isListener(row)
-        let scopeSuffix = isListener ? " · " + PortScanner.bindScope(for: row.localAddress) : ""
         return AnyView(HStack(spacing: 8) {
-            PortRowIcon(model: model, row: row)
+            PortRowIcon(name: row.name, path: row.path)
                 .equatable()
-            headerIdentity(isListener: isListener, scopeSuffix: scopeSuffix)
+            headerIdentity(isListener: isListener, scopeSuffix: row.listenerScopeSuffix)
             Spacer(minLength: 6)
             headerTrailing
         }
@@ -356,7 +310,7 @@ private struct PortRowCard: View, Equatable {
                 Button(action: onToggle) { headerContent }
                     .buttonStyle(.plain)
 
-                expandableCardDrawer(isExpanded: expanded, radius: 9, padding: 9) {
+                expandableCardDrawer(isExpanded: expanded, radius: 9, padding: 9, freezeOnCollapse: true) {
                     expandedDetails
                 }
             }
@@ -396,21 +350,17 @@ private struct PortRowCard: View, Equatable {
     }
 
     @inline(never)
-    private var processDetails: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 6) {
-            if !commandLine.isEmpty {
-                detailLine(L("启动命令"), value: commandLine, copyKey: "cmd")
-            }
-            detailLine(L("工作目录"), value: directory.isEmpty ? L("无法读取") : directory, copyKey: directory.isEmpty ? nil : "cwd")
-            detailLine(L("可执行文件"), value: row.path.isEmpty ? L("无法读取") : row.path, copyKey: row.path.isEmpty ? nil : "path")
-        })
-    }
-
-    @inline(never)
     private var expandedDetails: AnyView {
         AnyView(VStack(alignment: .leading, spacing: 6) {
             endpointDetails
-            processDetails
+            activityCompactProcessDetails(
+                commandLine: commandLine,
+                directory: directory,
+                path: row.path,
+                copiedField: copiedField,
+                reduced: reduced,
+                onCopy: onCopy
+            )
             actionBar(browserURL: PortsModel.browserURL(for: row))
         })
     }
@@ -420,26 +370,10 @@ private struct PortRowCard: View, Equatable {
     }
 }
 
-struct HexagonShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let cx = rect.midX, cy = rect.midY
-        let r = min(rect.width, rect.height) * 0.48
-        var path = Path()
-        for i in 0..<6 {
-            let angle = CGFloat(i) * (.pi / 3) - .pi / 2
-            let pt = CGPoint(x: cx + cos(angle) * r, y: cy + sin(angle) * r)
-            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
-        }
-        path.closeSubpath()
-        return path
-    }
-}
-
 // MARK: - Window-Mode Port Table Row & Inspector
 
 private struct WindowPortRow: View, Equatable {
     let row: PortRow
-    let model: PortsModel
     let selected: Bool
     let hoverTracker: ScrollRowHoverTracker
     let onSelect: () -> Void
@@ -451,14 +385,10 @@ private struct WindowPortRow: View, Equatable {
         lhs.row == rhs.row && lhs.selected == rhs.selected
     }
 
-    private var transportColor: Color {
-        row.transport.hasPrefix("UDP") ? .purple : .blue
-    }
-
     @inline(never)
     private var nameColumn: AnyView {
         AnyView(HStack(spacing: 8) {
-            PortRowIcon(model: model, row: row)
+            PortRowIcon(name: row.name, path: row.path)
                 .equatable()
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.name)
@@ -505,18 +435,17 @@ private struct WindowPortRow: View, Equatable {
     @inline(never)
     var body: AnyView {
         let isListener = PortsModel.isListener(row)
-        let scopeSuffix = isListener ? " · " + PortScanner.bindScope(for: row.localAddress) : ""
         return AnyView(Button(action: onSelect) {
             HStack(spacing: 10) {
                 nameColumn
-                stateColumn(isListener: isListener, scopeSuffix: scopeSuffix)
-                StatusPill(text: row.transport, color: transportColor)
+                stateColumn(isListener: isListener, scopeSuffix: row.listenerScopeSuffix)
+                StatusPill(text: row.transport, color: row.transportColor)
                     .frame(width: 48, alignment: .center)
                 portBadge
             }
             .padding(.horizontal, 8)
             .frame(height: 38)
-            .background(windowRowBackground(selected: selected, hovered: hovered))
+            .background(WindowRowBackground(selected: selected, hovered: hovered))
             .animation(PanelMotion.micro(reduced: reduced), value: hovered)
             .contentShape(Rectangle())
         }
@@ -561,68 +490,42 @@ private struct WindowPortTable: View {
     }
 
     @inline(never)
-    private func tableScrollView() -> AnyView {
-        AnyView(ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(model.visibleRows) { row in
-                        WindowPortRow(
-                            row: row,
-                            model: model,
-                            selected: model.selection == row.id,
-                            hoverTracker: hoverTracker,
-                            onSelect: {
-                                withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                    model.select(row)
-                                }
-                            }
-                        )
-                        .equatable()
-                        .id(row.id)
+    private func tableRows() -> AnyView {
+        AnyView(LazyVStack(alignment: .leading, spacing: 2) {
+            ForEach(model.visibleRows) { row in
+                WindowPortRow(
+                    row: row,
+                    selected: model.selection == row.id,
+                    hoverTracker: hoverTracker,
+                    onSelect: {
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            model.select(row)
+                        }
                     }
-                }
-                .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
-                .animation(PanelMotion.reorder(reduced: reduced), value: model.sortRevision)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .trackScrollActivity(hoverTracker)
+                )
+                .equatable()
+                .id(row.id)
             }
-            .onChange(of: model.selection) { _, next in
-                guard let next else { return }
-                withAnimation(PanelMotion.quick(reduced: reduced)) {
-                    proxy.scrollTo(next)
-                }
-            }
-        })
+        }
+        .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
+        .animation(PanelMotion.reorder(reduced: reduced), value: model.sortRevision))
     }
 
     @inline(never)
     var body: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 0) {
-            headerRow
-            Divider().opacity(0.30)
-
-            ZStack(alignment: .top) {
-                if model.visibleRows.isEmpty {
-                    emptyPortState(model: model, reduced: reduced)
-                        .id(model.emptyKind)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(PanelMotion.card(reduced: reduced))
-                } else {
-                    tableScrollView()
-                        .onAppear {
-                            hoverTracker.onScrollingChanged = { [weak model] scrolling in
-                                model?.setScrolling(scrolling)
-                            }
-                        }
-                        .transition(.opacity)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .animation(PanelMotion.standard(reduced: reduced), value: model.visibleRows.isEmpty)
-            .animation(PanelMotion.quick(reduced: reduced), value: model.emptyKind)
-        })
+        AnyView(activityWindowTableContainer(
+            header: headerRow,
+            isEmpty: model.visibleRows.isEmpty,
+            emptyTransition: PanelMotion.card(reduced: reduced),
+            emptyAnimation: PanelMotion.standard(reduced: reduced),
+            selection: model.selection,
+            reduced: reduced,
+            hoverTracker: hoverTracker,
+            onScrollingChanged: { [weak model] scrolling in model?.setScrolling(scrolling) },
+            empty: { AnyView(emptyPortState(model: model, reduced: reduced).id(model.emptyKind)) },
+            content: { tableRows() }
+        )
+        .animation(PanelMotion.quick(reduced: reduced), value: model.emptyKind))
     }
 
     private func sortableHeader(_ title: String, column: PortSortColumn, alignment: Alignment) -> WindowSortableColumnHeader {
@@ -633,9 +536,7 @@ private struct WindowPortTable: View {
             alignment: alignment,
             reduced: reduced
         ) {
-            withAnimation(PanelMotion.tactile(reduced: reduced)) {
-                model.toggleSort(column)
-            }
+            model.toggleSort(column)
         }
     }
 }
@@ -688,9 +589,8 @@ private struct WindowPortInspector: View {
     @inline(never)
     private func inspectorSubtitle(for row: PortRow) -> AnyView {
         let isListener = PortsModel.isListener(row)
-        let transportColor: Color = row.transport.hasPrefix("UDP") ? .purple : .blue
         return AnyView(HStack(spacing: 5) {
-            StatusPill(text: row.transport, color: transportColor)
+            StatusPill(text: row.transport, color: row.transportColor)
             Text(":\(row.localPort)")
                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.primary)
@@ -704,37 +604,22 @@ private struct WindowPortInspector: View {
     }
 
     @inline(never)
-    private func inspectorTitleRow(for row: PortRow) -> AnyView {
-        AnyView(HStack(alignment: .top, spacing: 10) {
-            processIconView(model.icon(for: row))
-                .scaleEffect(1.3)
-                .frame(width: 24, height: 24)
-                .padding(.top, 1)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(row.name)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                inspectorSubtitle(for: row)
-            }
-
-            Spacer(minLength: 4)
-
-            activityInspectorClearSelection(reduced: reduced) { model.selection = nil }
-        })
-    }
-
-    @inline(never)
     private func inspectorHeader(for row: PortRow) -> AnyView {
         AnyView(VStack(alignment: .leading, spacing: 11) {
-            inspectorTitleRow(for: row)
+            activityInspectorTitleRow(
+                icon: model.icon(for: row),
+                title: row.name,
+                subtitleSpacing: 3,
+                reduced: reduced,
+                onClearSelection: { model.selection = nil }
+            ) {
+                inspectorSubtitle(for: row)
+            }
             activityInspectorMetricRow([
                 ("PID", String(row.pid), .primary),
                 (L("内存占用"), model.processRSS > 0 ? MetricFormat.display("mem.used", Double(model.processRSS)) : "—", .primary)
             ], spacing: 8)
-        }
-        .padding(14))
+        })
     }
 
     @inline(never)
@@ -754,10 +639,7 @@ private struct WindowPortInspector: View {
                 commandLine: model.commandLine, directory: model.directory, path: row.path,
                 copiedField: model.copiedField, reduced: reduced, onCopy: { model.copy($0, field: $1) }
             )
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .stabilizeVerticalScroll())
+        })
     }
 
     @inline(never)
@@ -779,19 +661,15 @@ private struct WindowPortInspector: View {
                 Spacer(minLength: 4)
                 activityInspectorEndAction(isProtected: isProtected, busy: busy) { model.requestEnd(row) }
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10))
+        })
     }
 
     @inline(never)
     private func selectedInspector(for row: PortRow) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 0) {
-            inspectorHeader(for: row)
-            Divider().opacity(0.35)
-            ScrollView { inspectorBody(for: row) }
-            Divider().opacity(0.35)
-            inspectorFooter(for: row)
-        })
+        activityInspectorScaffold(
+            header: inspectorHeader(for: row),
+            body: inspectorBody(for: row),
+            footer: inspectorFooter(for: row)
+        )
     }
 }
