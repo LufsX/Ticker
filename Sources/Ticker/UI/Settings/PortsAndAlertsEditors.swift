@@ -33,27 +33,13 @@ struct ExcludedPortsEditor: View {
             } else {
                 FlowChipRow {
                     ForEach(ports, id: \.self) { port in
-                        portChip(port)
+                        RemovableChipPill(title: ":\(port)") { removePort(port) }
                     }
                 }
             }
 
             addPortBar
         })
-    }
-
-    @inline(never)
-    private func portChip(_ port: Int) -> AnyView {
-        AnyView(erasedHStack(spacing: 4) {
-            Text(":\(port)")
-                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-            Button { removePort(port) } label: {
-                settingsSymbol("xmark", font: .system(size: 8.5, weight: .bold), style: .secondary)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(horizontal: 8, vertical: 4)
-        .background(CapsuleSurface(fill: Color.primary.opacity(0.06), stroke: Color.primary.opacity(0.10))))
     }
 
     @inline(never)
@@ -92,43 +78,11 @@ struct AlertsEditor: View {
 
     private func remove(at i: Int) {
         var copy = rules
-        var ids = resolvedIDs(for: copy.count)
-        guard copy.indices.contains(i) else { return }
+        var ids = rowIDs
+        guard StableRowList.remove(&copy, ids: &ids, at: i) != nil else { return }
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
-            copy.remove(at: i)
-            ids.remove(at: i)
             rowIDs = ids
             value = copy
-        }
-    }
-
-    @inline(never)
-    private func discreteValueLabel(metric: String, raw: String) -> String? {
-        let key = raw.lowercased()
-        switch metric {
-        case "mem.pressure":
-            switch key {
-            case "normal": return L("正常")
-            case "warning": return L("警告")
-            case "critical": return L("严重")
-            default: return raw
-            }
-        case "battery.state":
-            switch key {
-            case "battery": return L("使用电池")
-            case "charging": return L("充电中")
-            case "ac": return L("电源供电")
-            default: return raw
-            }
-        case "thermal.state":
-            switch key {
-            case "nominal": return L("正常")
-            case "fair": return L("轻度")
-            case "serious": return L("严重")
-            case "critical": return L("临界")
-            default: return raw
-            }
-        default: return nil
         }
     }
 
@@ -136,30 +90,20 @@ struct AlertsEditor: View {
     private func summary(for row: Entry) -> String {
         let metric = row["metric"] as? String ?? "cpu.usage"
         let op = row["op"] as? String ?? ">"
-        let rawVal = row["value"]
-        let valStr: String
-        if let text = rawVal as? String, let mapped = discreteValueLabel(metric: metric, raw: text) {
-            valStr = mapped
-        } else if let num = (rawVal as? NSNumber)?.doubleValue {
-            let unit = ThresholdUnit.forMetric(metric)
-            let numText = cleanNumberString(num / unit.scale)
-            valStr = unit.label.isEmpty ? numText : "\(numText) \(unit.label)"
-        } else {
-            let unit = ThresholdUnit.forMetric(metric)
-            valStr = "\(rawVal ?? "")\(unit.label.isEmpty ? "" : " " + unit.label)"
-        }
+        let valStr = DiscreteMetricSpec.formatValue(metric: metric, rawValue: row["value"], longLabels: true)
         let duration = Int((row["for"] as? Double ?? 0).rounded())
         return L10n.alertSummary(metricName: MetricFormat.label(metric).name, op: op, value: valStr, durationSeconds: duration)
     }
 
     @inline(never)
     private func addRule(to list: [Entry]) {
-        var ids = resolvedIDs(for: list.count)
-        ids.append(UUID())
+        var copy = list
+        var ids = rowIDs
+        let entry: Entry = ["metric": "cpu.usage", "op": ">", "value": 90.0, "for": 30.0, "action": "notify"]
+        StableRowList.append(&copy, ids: &ids, item: entry)
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
             rowIDs = ids
-            let entry: Entry = ["metric": "cpu.usage", "op": ">", "value": 90.0, "for": 30.0, "action": "notify"]
-            value = list + [entry]
+            value = copy
         }
     }
 
@@ -167,13 +111,10 @@ struct AlertsEditor: View {
     private func setAlertMetric(at i: Int, from metric: String, to next: String) {
         mutate(at: i) { entry in
             entry["metric"] = next
-            if next == "mem.pressure" { entry["op"] = "=="; entry["value"] = "critical" }
-            else if next == "battery.state" { entry["op"] = "=="; entry["value"] = "battery" }
-            else if next == "thermal.state" { entry["op"] = ">="; entry["value"] = "serious" }
-            else if metric != next {
-                let spec = ThresholdUnit.defaultRange(for: next)
-                entry["op"] = spec.direction == .below ? "<" : ">"
-                entry["value"] = spec.high
+            if DiscreteMetricSpec.spec(for: next) != nil || metric != next {
+                let cond = DiscreteMetricSpec.defaultCondition(for: next, forRunner: false)
+                entry["op"] = cond.op
+                entry["value"] = cond.value
             }
         }
     }
@@ -212,22 +153,12 @@ struct AlertsEditor: View {
 
     @inline(never)
     private func discreteValuePicker(at i: Int, metric: String, current: String?) -> AnyView? {
-        let spec: (label: String, fallback: String, segmented: Bool, options: [(String, String)])
-        switch metric {
-        case "mem.pressure":
-            spec = (L("等级"), "critical", true, [("normal", L("正常")), ("warning", L("警告")), ("critical", L("严重"))])
-        case "battery.state":
-            spec = (L("状态"), "battery", true, [("battery", L("电池")), ("charging", L("充电")), ("ac", L("电源"))])
-        case "thermal.state":
-            spec = (L("温控"), "serious", false, [("nominal", L("正常")), ("fair", L("轻度")), ("serious", L("严重")), ("critical", L("临界"))])
-        default:
-            return nil
-        }
-        let picker = Picker(spec.label, selection: Binding(
-            get: { current?.lowercased() ?? spec.fallback },
+        guard let spec = DiscreteMetricSpec.spec(for: metric) else { return nil }
+        let picker = Picker(spec.pickerLabel, selection: Binding(
+            get: { current?.lowercased() ?? spec.alertDefault },
             set: { next in mutate(at: i) { $0["value"] = next } }
         )) {
-            ForEach(spec.options, id: \.0) { tag, title in Text(title).tag(tag) }
+            ForEach(spec.shortChoices, id: \.0) { tag, title in Text(title).tag(tag) }
         }
         .labelsHidden()
         return spec.segmented
@@ -275,13 +206,7 @@ struct AlertsEditor: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .lineLimit(2)
             Spacer()
-            Button(role: .destructive) { remove(at: i) } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.red.opacity(0.8))
-            }
-            .buttonStyle(.plain)
-            .help(L("删除规则"))
+            EditorIconButton(systemName: "trash", help: L("删除规则"), destructive: true) { remove(at: i) }
         })
     }
 

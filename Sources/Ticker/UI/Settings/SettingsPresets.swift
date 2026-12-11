@@ -127,4 +127,16 @@ enum SamplingPreset: String, CaseIterable, Identifiable {
         case .responsive: return ("0.5", "1", "0.5", "3", "1", "1")
         }
     }
+
+    var keyValuePairs: [(String, String)] {
+        let p = intervals
+        return [
+            ("sampling.active", p.active),
+            ("sampling.onBattery", p.onBattery),
+            ("sampling.panelOpen", p.panelOpen),
+            ("sampling.idle", p.idle),
+            ("sampling.processes", p.processes),
+            ("ports.refresh", p.ports),
+        ]
+    }
 }

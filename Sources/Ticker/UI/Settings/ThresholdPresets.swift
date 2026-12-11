@@ -68,6 +68,124 @@ struct ThresholdUnit {
     }
 }
 
+// MARK: - Discrete Metric Metadata & Unified Threshold Rule Parsing
+
+struct DiscreteMetricSpec {
+    let pickerLabel: String
+    let defaultOp: String
+    let alertDefault: String
+    let runnerDefault: String
+    let segmented: Bool
+    let choices: [(value: String, short: String, long: String)]
+
+    var shortChoices: [(String, String)] { choices.map { ($0.value, $0.short) } }
+
+    func label(for raw: String, long: Bool) -> String {
+        let key = raw.lowercased()
+        if let hit = choices.first(where: { $0.value == key }) { return long ? hit.long : hit.short }
+        return raw
+    }
+
+    static func spec(for metric: String) -> DiscreteMetricSpec? {
+        switch metric {
+        case "mem.pressure":
+            return DiscreteMetricSpec(
+                pickerLabel: L("等级"), defaultOp: "==", alertDefault: "critical", runnerDefault: "critical", segmented: true,
+                choices: [("normal", L("正常"), L("正常")), ("warning", L("警告"), L("警告")), ("critical", L("严重"), L("严重"))]
+            )
+        case "battery.state":
+            return DiscreteMetricSpec(
+                pickerLabel: L("状态"), defaultOp: "==", alertDefault: "battery", runnerDefault: "charging", segmented: true,
+                choices: [("battery", L("电池"), L("使用电池")), ("charging", L("充电"), L("充电中")), ("ac", L("电源"), L("电源供电"))]
+            )
+        case "thermal.state":
+            return DiscreteMetricSpec(
+                pickerLabel: L("温控"), defaultOp: ">=", alertDefault: "serious", runnerDefault: "serious", segmented: false,
+                choices: [("nominal", L("正常"), L("正常")), ("fair", L("轻度"), L("轻度")), ("serious", L("严重"), L("严重")), ("critical", L("临界"), L("临界"))]
+            )
+        default:
+            return nil
+        }
+    }
+
+    static func formatValue(metric: String, rawValue: Any?, longLabels: Bool) -> String {
+        if let text = rawValue as? String, let spec = spec(for: metric) {
+            return spec.label(for: text, long: longLabels)
+        }
+        let unit = ThresholdUnit.forMetric(metric)
+        if let num = (rawValue as? NSNumber)?.doubleValue {
+            let text = cleanNumberString(num / unit.scale)
+            return unit.label.isEmpty ? text : "\(text) \(unit.label)"
+        }
+        let fallback = rawValue.map { "\($0)" } ?? ""
+        return unit.label.isEmpty || fallback.isEmpty ? fallback : "\(fallback) \(unit.label)"
+    }
+
+    static func defaultCondition(for metric: String, forRunner: Bool) -> (op: String, value: Any) {
+        if let spec = spec(for: metric) {
+            return (spec.defaultOp, forRunner ? spec.runnerDefault : spec.alertDefault)
+        }
+        let range = ThresholdUnit.defaultRange(for: metric)
+        return forRunner
+            ? (range.direction == .below ? "<=" : ">=", range.low)
+            : (range.direction == .below ? "<" : ">", range.high)
+    }
+}
+
+struct ThresholdDraftRule {
+    var enabled: Bool
+    var direction: Config.Menu.Threshold.Direction
+    var mode: Config.Menu.Threshold.BlendMode
+    var baseColor: String?
+    var stops: [Config.Menu.Threshold.Stop]
+
+    static func parse(_ entry: [String: Any]) -> ThresholdDraftRule {
+        let enabled = (entry["enabled"] as? Bool) ?? true
+        let direction = Config.Menu.Threshold.Direction(rawValue: (entry["direction"] as? String)?.lowercased() ?? "") ?? .above
+        let mode = Config.Menu.Threshold.BlendMode(rawValue: (entry["mode"] as? String)?.lowercased() ?? "") ?? .step
+        if let rawStops = entry["stops"] as? [[String: Any]], !rawStops.isEmpty {
+            let stops = rawStops.compactMap { s -> Config.Menu.Threshold.Stop? in
+                guard let v = (s["value"] as? NSNumber)?.doubleValue, v.isFinite else { return nil }
+                return Config.Menu.Threshold.Stop(value: v, color: s["color"] as? String)
+            }
+            return ThresholdDraftRule(enabled: enabled, direction: direction, mode: mode, baseColor: entry["baseColor"] as? String, stops: stops)
+        }
+        let colors = entry["colors"] as? [Any] ?? []
+        let c0 = colors.count > 0 ? colors[0] as? String : nil
+        let c1 = colors.count > 1 ? colors[1] as? String : nil
+        let c2 = colors.count > 2 ? colors[2] as? String : nil
+        let warn = (entry["warn"] as? NSNumber)?.doubleValue ?? 60
+        let crit = (entry["crit"] as? NSNumber)?.doubleValue ?? 85
+        return ThresholdDraftRule(
+            enabled: enabled, direction: direction, mode: mode,
+            baseColor: c0 ?? entry["baseColor"] as? String,
+            stops: [.init(value: warn, color: c1), .init(value: crit, color: c2)]
+        )
+    }
+
+    func toConfigThreshold() -> Config.Menu.Threshold {
+        Config.Menu.Threshold(
+            enabled: enabled, direction: direction.rawValue, mode: mode.rawValue,
+            baseColor: baseColor, stops: stops
+        )
+    }
+
+    func write(into entry: inout [String: Any]) {
+        entry.removeValue(forKey: "warn")
+        entry.removeValue(forKey: "crit")
+        entry.removeValue(forKey: "colors")
+        entry["enabled"] = enabled ? nil : false
+        entry["direction"] = direction == .below ? "below" : nil
+        entry["mode"] = mode == .smooth ? "smooth" : nil
+        entry["baseColor"] = baseColor.flatMap { $0.isEmpty ? nil : $0 }
+        entry["stops"] = stops.map { s -> [String: Any] in
+            var obj: [String: Any] = ["value": s.value]
+            if let c = s.color, !c.isEmpty { obj["color"] = c }
+            return obj
+        }
+    }
+}
+
 enum ThresholdScheme: String, CaseIterable, Identifiable {
     case classic
     case trafficSmooth

@@ -20,7 +20,7 @@ extension SettingsView {
             return sectionCard(title: L("语言"), icon: "globe", subtitle: L("界面显示语言，保存后立即生效")) {
                 ChoiceChipStrip(
                     choices: AppLanguage.allCases.map { ($0.rawValue, $0.nativeTitle) },
-                    selection: stringBinding("language", default: "system")
+                    selection: draft.stringBinding("language", default: "system")
                 )
             }
         case 2:
@@ -29,7 +29,7 @@ extension SettingsView {
             }
         case 3:
             return sectionCard(title: L("全局快捷键"), icon: "command") {
-                HotkeyRecorderControl(spec: stringBinding("hotkey"), onRecordingChanged: onRecordingHotkey)
+                HotkeyRecorderControl(spec: draft.stringBinding("hotkey"), onRecordingChanged: onRecordingHotkey)
             }
         case 4:
             return sectionCard(title: L("配置文件"), icon: "doc.text", subtitle: ConfigFile.url.path) {
@@ -59,7 +59,7 @@ extension SettingsView {
                         }
                     }
 
-                    Divider().opacity(0.45)
+                    SettingsDivider()
 
                     ResetDefaultsRow(draft: draft, onReset: resetDraftToDefaults)
                 }
@@ -67,10 +67,10 @@ extension SettingsView {
         default:
             return sectionCard(title: L("关于 Ticker"), icon: "info.circle") {
                 AboutAndUpdatesView(
-                    autoCheck: boolBinding("updates.autoCheck"),
-                    autoInstall: boolBinding("updates.autoInstall"),
-                    channel: stringBinding("updates.channel", default: "stable"),
-                    mirror: stringBinding("updates.mirror", default: "direct")
+                    autoCheck: draft.boolBinding("updates.autoCheck"),
+                    autoInstall: draft.boolBinding("updates.autoInstall"),
+                    channel: draft.stringBinding("updates.channel", default: "stable"),
+                    mirror: draft.stringBinding("updates.mirror", default: "direct")
                 )
             }
         }

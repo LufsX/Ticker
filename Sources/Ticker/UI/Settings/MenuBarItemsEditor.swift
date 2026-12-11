@@ -1,165 +1,6 @@
 import AppKit
 import SwiftUI
 
-func syncStableUUIDs(_ current: [UUID], count: Int) -> [UUID] {
-    if current.count == count { return current }
-    if current.count > count { return Array(current.prefix(count)) }
-    return current + (0..<(count - current.count)).map { _ in UUID() }
-}
-
-struct EditorIconButton: View {
-    let systemName: String
-    let help: String
-    var disabled = false
-    var destructive = false
-    let action: () -> Void
-
-    @inline(never)
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 10.5))
-                .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : (destructive ? Color.red.opacity(0.8) : Color.secondary))
-                .frame(width: 20, height: 20)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .help(help)
-    }
-}
-
-struct SettingsDivider: View {
-    var opacity: Double = 0.45
-
-    @inline(never)
-    var body: some View {
-        Divider().opacity(opacity)
-    }
-}
-
-struct SettingsSwitch: View {
-    @Binding var isOn: Bool
-    var mini: Bool = true
-    var accessibilityLabel: String? = nil
-
-    @inline(never)
-    var body: AnyView {
-        let toggle = Toggle("", isOn: $isOn)
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(mini ? .mini : .small)
-        if let accessibilityLabel {
-            return AnyView(toggle.accessibilityLabel(accessibilityLabel))
-        }
-        return AnyView(toggle)
-    }
-}
-
-struct SettingsChevron: View {
-    let expanded: Bool
-    var size: CGFloat = 10
-    var color: Color? = nil
-    var width: CGFloat? = nil
-    var height: CGFloat? = nil
-
-    @inline(never)
-    var body: some View {
-        Image(systemName: "chevron.right")
-            .font(.system(size: size, weight: .semibold))
-            .foregroundStyle(color ?? (expanded ? Color.accentColor : Color.secondary))
-            .rotationEffect(.degrees(expanded ? 90 : 0))
-            .frame(width: width, height: height)
-    }
-}
-
-struct SettingsDragHandle: View {
-    let help: String
-    var size: CGFloat = 10.5
-
-    @inline(never)
-    var body: some View {
-        settingsSymbol("line.3.horizontal", font: .system(size: size), style: .tertiary)
-            .help(help)
-    }
-}
-
-struct SettingsInspectorButton: View {
-    let expanded: Bool
-    let help: String
-    let action: () -> Void
-
-    @inline(never)
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "slider.horizontal.3")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(expanded ? Color.accentColor : Color.secondary)
-                .frame(width: 22, height: 22)
-                .background(expanded ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-        }
-        .buttonStyle(.plain)
-        .help(help)
-    }
-}
-
-struct SettingsFieldLabel: View {
-    let title: String
-    let width: CGFloat
-    var size: CGFloat = 11
-    var weight: Font.Weight = .regular
-
-    @inline(never)
-    var body: some View {
-        settingsText(title, font: .system(size: size, weight: weight), style: .secondary)
-            .frame(width: width, alignment: .leading)
-    }
-}
-
-struct SettingsNumberField: View {
-    let placeholder: String
-    @Binding var text: String
-    var width: CGFloat = 48
-
-    @inline(never)
-    var body: some View {
-        TextField(placeholder, text: $text)
-            .textFieldStyle(.roundedBorder)
-            .frame(width: width)
-            .monospacedDigit()
-    }
-}
-
-struct MetricOperatorPicker: View {
-    @Binding var selection: String
-
-    @inline(never)
-    var body: some View {
-        Picker(L("条件"), selection: $selection) {
-            ForEach([">", ">=", "==", "!=", "<=", "<"], id: \.self) { Text($0).tag($0) }
-        }
-        .labelsHidden()
-        .frame(width: 62)
-    }
-}
-
-struct SettingsDurationControls: View {
-    @Binding var value: Double
-    let fieldWidth: CGFloat
-    let hint: String
-    var hintFont: Font = .caption2
-    var spacing: CGFloat = 5
-
-    @inline(never)
-    var body: some View {
-        erasedHStack(spacing: spacing) {
-            DoubleTextField(placeholder: "0", value: $value, width: fieldWidth)
-            Stepper("", value: $value, in: 0...3600, step: 5).labelsHidden()
-            settingsText(hint, font: hintFont, style: .tertiary)
-        }
-    }
-}
-
 // MARK: - Menu Bar Items Editor (Drag Reorder + Expandable Style Inspector)
 
 struct MenuBarItemsEditor: View {
@@ -171,7 +12,6 @@ struct MenuBarItemsEditor: View {
     @State private var hoveredID: UUID?
     @State private var dropTargetID: UUID?
     @Environment(\.accessibilityReduceMotion) var reduced
-    @Environment(\.scrollRowHoverTracker) private var scrollTracker
 
     typealias Entry = [String: Any]
     private static let candidateMetrics: [String] = [
@@ -181,18 +21,6 @@ struct MenuBarItemsEditor: View {
     ]
     private static var quickMetrics: [String] {
         candidateMetrics.prefix(10).filter { ConfigFile.isKnownMetric($0) }
-    }
-
-    private func nextUnusedMetric(excluding existing: Set<String>) -> String {
-        if let hit = Self.candidateMetrics.first(where: { !existing.contains($0) && ConfigFile.isKnownMetric($0) }) {
-            return hit
-        }
-        for group in TickerMeta.metricGroups(includeCores: false) {
-            if let hit = group.keys.first(where: { !existing.contains($0) && ConfigFile.isKnownMetric($0) }) {
-                return hit
-            }
-        }
-        return "cpu.usage"
     }
 
     var rows: [Entry] { value as? [Entry] ?? [] }
@@ -225,12 +53,8 @@ struct MenuBarItemsEditor: View {
 
     private func moveItem(from source: Int, to destination: Int) {
         var copy = rows
-        var ids = resolvedIDs(for: copy.count)
-        guard copy.indices.contains(source), copy.indices.contains(destination), source != destination else { return }
-        let moved = copy.remove(at: source)
-        let movedID = ids.remove(at: source)
-        copy.insert(moved, at: destination)
-        ids.insert(movedID, at: destination)
+        var ids = rowIDs
+        guard StableRowList.move(&copy, ids: &ids, from: source, to: destination) else { return }
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
             rowIDs = ids
             write(copy)
@@ -239,13 +63,10 @@ struct MenuBarItemsEditor: View {
 
     private func removeItem(at index: Int) {
         var copy = rows
-        var ids = resolvedIDs(for: copy.count)
-        guard copy.indices.contains(index) else { return }
-        let removedID = ids[index]
+        var ids = rowIDs
+        guard let removed = StableRowList.remove(&copy, ids: &ids, at: index) else { return }
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
-            copy.remove(at: index)
-            ids.remove(at: index)
-            if expandedID == removedID { expandedID = nil }
+            if expandedID == removed.id { expandedID = nil }
             rowIDs = ids
             write(copy)
         }
@@ -253,12 +74,9 @@ struct MenuBarItemsEditor: View {
 
     private func duplicateItem(at index: Int) {
         var copy = rows
-        var ids = resolvedIDs(for: copy.count)
-        guard copy.indices.contains(index) else { return }
-        let newID = UUID()
+        var ids = rowIDs
+        guard let newID = StableRowList.duplicate(&copy, ids: &ids, at: index) else { return }
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
-            copy.insert(copy[index], at: index + 1)
-            ids.insert(newID, at: index + 1)
             rowIDs = ids
             expandedID = newID
             write(copy)
@@ -266,12 +84,12 @@ struct MenuBarItemsEditor: View {
     }
 
     private func addMetric(_ key: String) {
-        var ids = resolvedIDs(for: rows.count)
-        let newID = UUID()
-        ids.append(newID)
+        var copy = rows
+        var ids = rowIDs
+        let newID = StableRowList.append(&copy, ids: &ids, item: ["metric": key])
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
             rowIDs = ids
-            write(rows + [["metric": key]])
+            write(copy)
             expandedID = newID
         }
     }
@@ -318,18 +136,20 @@ struct MenuBarItemsEditor: View {
             } else {
                 ForEach(currentRows.indices, id: \.self) { i in
                     let rowID = ids[i]
-                    itemCard(i, id: rowID, row: currentRows[i], total: currentRows.count)
+                    let key = currentRows[i]["metric"] as? String ?? ""
+                    let name = MetricFormat.label(key).name
+                    itemCard(i, id: rowID, key: key, name: name, row: currentRows[i], total: currentRows.count)
                         .id(rowID)
-                        .zIndex(expandedID == rowID || dropTargetID == rowID ? 2 : 0)
                         .transition(PanelMotion.card(reduced: reduced))
-                        .draggable(rowID.uuidString) {
-                            settingsDragPill(MetricFormat.label(currentRows[i]["metric"] as? String ?? "").name)
-                        }
-                        .dropDestination(for: String.self) { payloads, _ in
-                            handleDrop(payloads, onto: rowID)
-                        } isTargeted: { targeted in
-                            dropTargetID = targeted ? rowID : (dropTargetID == rowID ? nil : dropTargetID)
-                        }
+                        .settingsReorderable(
+                            id: rowID,
+                            payload: rowID.uuidString,
+                            dragTitle: name,
+                            elevated: expandedID == rowID,
+                            dropTarget: $dropTargetID,
+                            allPayloads: { resolvedIDs(for: rows.count).map(\.uuidString) },
+                            onMove: moveItem
+                        )
 
                     if canPairNetwork(at: i, in: currentRows) {
                         networkPairConnector(at: i, rows: currentRows)
@@ -344,23 +164,11 @@ struct MenuBarItemsEditor: View {
     }
 
     @inline(never)
-    private func handleDrop(_ payloads: [String], onto rowID: UUID) -> Bool {
-        dropTargetID = nil
-        let currentIDs = resolvedIDs(for: rows.count)
-        guard let payload = payloads.first,
-              let sourceID = UUID(uuidString: payload),
-              let source = currentIDs.firstIndex(of: sourceID),
-              let dest = currentIDs.firstIndex(of: rowID) else { return false }
-        moveItem(from: source, to: dest)
-        return true
-    }
-
-    @inline(never)
     private func addMetricBar(existingMetrics: Set<String>) -> AnyView {
         let suggested = Array(Self.quickMetrics.filter { !existingMetrics.contains($0) }.prefix(4))
         return AnyView(erasedHStack(spacing: 6) {
             ActionButton(title: L("添加项目"), icon: "plus.circle.fill", prominent: true) {
-                addMetric(nextUnusedMetric(excluding: existingMetrics))
+                addMetric(nextAvailableMetric(preferred: Self.candidateMetrics, excluding: existingMetrics, fallback: "cpu.usage"))
             }
 
             if !suggested.isEmpty {
@@ -467,27 +275,15 @@ struct MenuBarItemsEditor: View {
     }
 
     @inline(never)
-    private func itemCard(_ i: Int, id rowID: UUID, row: Entry, total: Int) -> CardBox {
-        let key = row["metric"] as? String ?? ""
+    private func itemCard(_ i: Int, id rowID: UUID, key: String, name: String, row: Entry, total: Int) -> CardBox {
         let expanded = expandedID == rowID
-        let isHovered = hoveredID == rowID && !expanded
-
-        return CardBox(
-            erasedRadius: 9,
-            fill: expanded
-                ? Color(nsColor: .controlBackgroundColor).opacity(0.92)
-                : Color(nsColor: .controlBackgroundColor).opacity(isHovered ? 0.76 : 0.6),
-            stroke: dropTargetID == rowID
-                ? Color.accentColor
-                : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(isHovered ? 0.15 : 0.085)),
-            lineWidth: dropTargetID == rowID ? 1.5 : 0.75,
-            content: AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 0) {
-                itemCardHeader(i, id: rowID, key: key, row: row, expanded: expanded, total: total)
-                expandableCardDrawer(isExpanded: expanded) {
-                    itemInspector(i, row: row)
-                }
-            })
-            .animation(PanelMotion.micro(reduced: reduced), value: isHovered))
+        return makeExpandableSettingsCard(
+            expanded: expanded,
+            hovered: hoveredID == rowID && !expanded,
+            dropTargeted: dropTargetID == rowID,
+            reduced: reduced,
+            header: itemCardHeader(i, id: rowID, key: key, name: name, row: row, expanded: expanded, total: total),
+            drawer: { itemInspector(i, row: row) }
         )
     }
 
@@ -517,24 +313,18 @@ struct MenuBarItemsEditor: View {
     }
 
     @inline(never)
-    private func itemCardHeader(_ i: Int, id rowID: UUID, key: String, row: Entry, expanded: Bool, total: Int) -> AnyView {
+    private func itemCardHeader(_ i: Int, id rowID: UUID, key: String, name: String, row: Entry, expanded: Bool, total: Int) -> AnyView {
         let pills = itemCardPills(key: key, row: row)
         return AnyView(AnyView(erasedHStack(spacing: 7) {
             SettingsDragHandle(help: L("拖拽调整顺序"))
             Circle()
                 .fill(TickerMeta.metricColor(for: key))
                 .frame(width: 7, height: 7)
-            itemCardTitleButton(id: rowID, name: MetricFormat.label(key).name, pills: pills, expanded: expanded)
+            itemCardTitleButton(id: rowID, name: name, pills: pills, expanded: expanded)
             itemCardActions(i, id: rowID, expanded: expanded, total: total)
         })
         .padding(horizontal: 9, vertical: 7)
-        .onHover { over in
-            guard scrollTracker?.isScrolling != true else {
-                if hoveredID == rowID { hoveredID = nil }
-                return
-            }
-            hoveredID = over ? rowID : (hoveredID == rowID ? nil : hoveredID)
-        })
+        .settingsScrollHover(rowID, hovered: $hoveredID))
     }
 
     @inline(never)
@@ -559,8 +349,7 @@ struct MenuBarItemsEditor: View {
     @inline(never)
     private func itemCardActions(_ i: Int, id rowID: UUID, expanded: Bool, total: Int) -> AnyView {
         AnyView(erasedHStack(spacing: 3) {
-            EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveItem(from: i, to: i - 1) }
-            EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == total) { moveItem(from: i, to: i + 1) }
+            ReorderStepButtons(index: i, total: total, onMove: moveItem)
             EditorIconButton(systemName: "doc.on.doc", help: L("复制项目")) { duplicateItem(at: i) }
             EditorIconButton(systemName: "trash", help: L("移除项目"), destructive: true) { removeItem(at: i) }
             SettingsInspectorButton(

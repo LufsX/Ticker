@@ -126,9 +126,6 @@ final class SettingsDraft {
         pendingFocus = FocusRequest(id: nextFocusID, category: category, cardIndex: cardIndex)
     }
 
-    // Only this draft's unpublished imports are disposable. Saved assets may be referenced by backups.
-    @ObservationIgnored private var pendingRunners = Set<String>()
-
     // Domain-scoped revision tokens so editing one section never invalidates sibling cards.
     private(set) var generalRev = 0
     private(set) var panelRev = 0
@@ -147,9 +144,33 @@ final class SettingsDraft {
     var runtimeIssue: String?
     var message = ""
     var savedBanner = false
-    private(set) var loadRevision = 0
     var repair = false
     var loaded = false
+
+    private enum Domain: Int, CaseIterable {
+        case general, panel, sampling, ports, alerts
+        case menuPresets, menuRunner, menuLayout, menuItems, menuThresholds
+
+        static func of(_ key: String) -> Domain {
+            if key.hasPrefix("menubar.runner.") { return .menuRunner }
+            if key == "menubar.thresholds" { return .menuThresholds }
+            if key == "menubar.items" { return .menuItems }
+            if key == "menubar.presets" { return .menuPresets }
+            if key.hasPrefix("menubar.") { return .menuLayout }
+            if key.hasPrefix("panel.") { return .panel }
+            if key.hasPrefix("sampling.") { return .sampling }
+            if key.hasPrefix("ports.") { return .ports }
+            if key == "alerts" { return .alerts }
+            return .general
+        }
+
+        var affectsMenuPreview: Bool {
+            switch self {
+            case .menuRunner, .menuThresholds, .menuItems, .menuLayout: return true
+            default: return false
+            }
+        }
+    }
 
     private static func valuesEqual(_ lhs: Any?, _ rhs: Any?) -> Bool {
         if lhs == nil && rhs == nil { return true }
@@ -158,89 +179,59 @@ final class SettingsDraft {
     }
 
     private func touchDomain(for key: String) {
-        if key.hasPrefix("menubar.runner.") { _ = menuRunnerRev; return }
-        if key == "menubar.thresholds" { _ = menuThresholdsRev; return }
-        if key == "menubar.items" { _ = menuItemsRev; return }
-        if key == "menubar.presets" { _ = menuPresetsRev; return }
-        if key.hasPrefix("menubar.") { _ = menuLayoutRev; return }
-        if key.hasPrefix("panel.") { _ = panelRev; return }
-        if key.hasPrefix("sampling.") { _ = samplingRev; return }
-        if key.hasPrefix("ports.") { _ = portsRev; return }
-        if key == "alerts" { _ = alertsRev; return }
-        _ = generalRev
+        switch Domain.of(key) {
+        case .general: _ = generalRev
+        case .panel: _ = panelRev
+        case .sampling: _ = samplingRev
+        case .ports: _ = portsRev
+        case .alerts: _ = alertsRev
+        case .menuPresets: _ = menuPresetsRev
+        case .menuRunner: _ = menuRunnerRev
+        case .menuLayout: _ = menuLayoutRev
+        case .menuItems: _ = menuItemsRev
+        case .menuThresholds: _ = menuThresholdsRev
+        }
+    }
+
+    private func bump(_ domain: Domain) {
+        switch domain {
+        case .general: generalRev &+= 1
+        case .panel: panelRev &+= 1
+        case .sampling: samplingRev &+= 1
+        case .ports: portsRev &+= 1
+        case .alerts: alertsRev &+= 1
+        case .menuPresets: menuPresetsRev &+= 1
+        case .menuRunner: menuRunnerRev &+= 1
+        case .menuLayout: menuLayoutRev &+= 1
+        case .menuItems: menuItemsRev &+= 1
+        case .menuThresholds: menuThresholdsRev &+= 1
+        }
     }
 
     private func bumpAllDomains() {
-        generalRev &+= 1
-        panelRev &+= 1
-        samplingRev &+= 1
-        portsRev &+= 1
-        alertsRev &+= 1
-        menuPresetsRev &+= 1
-        menuRunnerRev &+= 1
-        menuLayoutRev &+= 1
-        menuItemsRev &+= 1
-        menuThresholdsRev &+= 1
+        for domain in Domain.allCases { bump(domain) }
         menuPreviewRev &+= 1
     }
 
     private func commitChanges(for changedKeys: [String]) {
+        var domainMask: UInt16 = 0
         var touchedMenuPreview = false
-        var bumpGeneral = false, bumpPanel = false, bumpSampling = false, bumpPorts = false, bumpAlerts = false
-        var bumpPresets = false, bumpRunner = false, bumpLayout = false, bumpItems = false, bumpThresholds = false
-
         for key in changedKeys {
-            if Self.valuesEqual(storage[key], original[key]) {
-                dirtyKeys.remove(key)
-            } else {
-                dirtyKeys.insert(key)
-            }
-
-            if key.hasPrefix("menubar.runner.") {
-                bumpRunner = true
-                touchedMenuPreview = true
-            } else if key == "menubar.thresholds" {
-                bumpThresholds = true
-                touchedMenuPreview = true
-            } else if key == "menubar.items" {
-                bumpItems = true
-                touchedMenuPreview = true
-            } else if key == "menubar.presets" {
-                bumpPresets = true
-            } else if key.hasPrefix("menubar.") {
-                bumpLayout = true
-                touchedMenuPreview = true
-                if key == "menubar.layout" { bumpItems = true }
-            } else if key.hasPrefix("panel.") {
-                bumpPanel = true
-            } else if key.hasPrefix("sampling.") {
-                bumpSampling = true
-            } else if key.hasPrefix("ports.") {
-                bumpPorts = true
-                if key == "ports.refresh" { bumpSampling = true }
-            } else if key == "alerts" {
-                bumpAlerts = true
-            } else {
-                bumpGeneral = true
-            }
+            if Self.valuesEqual(storage[key], original[key]) { dirtyKeys.remove(key) }
+            else { dirtyKeys.insert(key) }
+            let domain = Domain.of(key)
+            domainMask |= 1 << domain.rawValue
+            if domain.affectsMenuPreview { touchedMenuPreview = true }
+            if key == "menubar.layout" { domainMask |= 1 << Domain.menuItems.rawValue }
+            else if key == "ports.refresh" { domainMask |= 1 << Domain.sampling.rawValue }
         }
-
         if touchedMenuPreview { cachedPreviewMenu = nil }
 
         let nextDirty = !dirtyKeys.isEmpty
         if dirty != nextDirty { dirty = nextDirty }
         if savedBanner && nextDirty { savedBanner = false }
 
-        if bumpGeneral { generalRev &+= 1 }
-        if bumpPanel { panelRev &+= 1 }
-        if bumpSampling { samplingRev &+= 1 }
-        if bumpPorts { portsRev &+= 1 }
-        if bumpAlerts { alertsRev &+= 1 }
-        if bumpPresets { menuPresetsRev &+= 1 }
-        if bumpRunner { menuRunnerRev &+= 1 }
-        if bumpLayout { menuLayoutRev &+= 1 }
-        if bumpItems { menuItemsRev &+= 1 }
-        if bumpThresholds { menuThresholdsRev &+= 1 }
+        for domain in Domain.allCases where (domainMask & (1 << domain.rawValue)) != 0 { bump(domain) }
         if touchedMenuPreview { menuPreviewRev &+= 1 }
     }
 
@@ -253,36 +244,26 @@ final class SettingsDraft {
         storage[key]
     }
 
-    func setValue(_ value: Any?, forKey key: String) {
+    private func applyStorageUpdate(_ value: Any?, forKey key: String) -> Bool {
         let prev = storage[key]
         if let value {
-            guard !Self.valuesEqual(prev, value) else { return }
+            guard !Self.valuesEqual(prev, value) else { return false }
             storage[key] = value
-        } else {
-            guard prev != nil else { return }
-            storage.removeValue(forKey: key)
+            return true
         }
-        commitChanges(for: [key])
+        guard prev != nil else { return false }
+        storage.removeValue(forKey: key)
+        return true
+    }
+
+    func setValue(_ value: Any?, forKey key: String) {
+        if applyStorageUpdate(value, forKey: key) { commitChanges(for: [key]) }
     }
 
     func setValues(_ updates: [String: Any?]) {
         guard !updates.isEmpty else { return }
-        var changed: [String] = []
-        changed.reserveCapacity(updates.count)
-        for (key, maybeValue) in updates {
-            let prev = storage[key]
-            if let value = maybeValue {
-                if !Self.valuesEqual(prev, value) {
-                    storage[key] = value
-                    changed.append(key)
-                }
-            } else if prev != nil {
-                storage.removeValue(forKey: key)
-                changed.append(key)
-            }
-        }
-        guard !changed.isEmpty else { return }
-        commitChanges(for: changed)
+        let changed = updates.compactMap { applyStorageUpdate($0.value, forKey: $0.key) ? $0.key : nil }
+        if !changed.isEmpty { commitChanges(for: changed) }
     }
 
     func stringBinding(_ key: String, default fallback: String = "") -> Binding<String> {
@@ -305,12 +286,7 @@ final class SettingsDraft {
                 guard let text = self.value(forKey: key) as? String, let v = Double(text), v.isFinite else { return fallback }
                 return v
             },
-            set: {
-                let scaled = $0 * 100
-                let rounded = scaled.isFinite ? scaled.rounded() / 100 : $0
-                let formatted = Int(exactly: rounded).map(String.init) ?? String(rounded)
-                self.setValue(formatted, forKey: key)
-            }
+            set: { self.setValue(cleanNumberString($0, decimals: 2), forKey: key) }
         )
     }
 
@@ -326,15 +302,6 @@ final class SettingsDraft {
             get: { self.value(forKey: key) ?? fallback },
             set: { self.setValue($0, forKey: key) }
         )
-    }
-
-    func useImportedRunner(_ name: String, template: Bool) {
-        selectRunnerAsset(name, template: template)
-        pendingRunners.insert(name)
-    }
-
-    func registerPendingRunner(_ name: String) {
-        pendingRunners.insert(name)
     }
 
     func selectRunnerAsset(_ name: String, template: Bool) {
@@ -372,14 +339,8 @@ final class SettingsDraft {
         return doc["theme"] as? String ?? "system"
     }
 
-    func releaseSavedValues() {
-        guard loaded, !dirty else { return }
-        baseline = nil
-        document = [:]
-        original = [:]
-        storage = [:]
+    private func resetCaches() {
         dirtyKeys.removeAll()
-        pendingRunners.removeAll()
         cachedPreviewMenu = nil
         cachedStatesRev = -1
         cachedStates = nil
@@ -389,6 +350,15 @@ final class SettingsDraft {
         cachedThresholds = [:]
         dirty = false
         savedBanner = false
+    }
+
+    func releaseSavedValues() {
+        guard loaded, !dirty else { return }
+        baseline = nil
+        document = [:]
+        original = [:]
+        storage = [:]
+        resetCaches()
         loaded = false
         bumpAllDomains()
     }
@@ -441,19 +411,8 @@ final class SettingsDraft {
         baseline = disk
         original = fields
         storage = fields
-        dirtyKeys.removeAll()
-        pendingRunners.removeAll()
-        cachedPreviewMenu = nil
-        cachedStatesRev = -1
-        cachedStates = nil
-        cachedItemsRev = -1
-        cachedItems = []
-        cachedThresholdsRev = -1
-        cachedThresholds = [:]
-        dirty = false
-        savedBanner = false
+        resetCaches()
         loaded = true
-        loadRevision &+= 1
         bumpAllDomains()
     }
 
@@ -511,36 +470,35 @@ final class SettingsDraft {
         let list = storage["menubar.presets"] as? [[String: Any]] ?? []
         guard list.indices.contains(index) else { return }
         let entry = list[index]
+        let hasFont = entry["font"] is [String: Any]
+        let hasRunner = entry["runner"] is [String: Any]
+        let lookup = entry as NSDictionary
         var updates: [String: Any?] = [:]
-        if let layout = entry["layout"] as? String { updates["menubar.layout"] = layout }
-        if let font = entry["font"] as? [String: Any] {
-            if let name = font["name"] as? String { updates["menubar.font.name"] = name }
-            if let size = (font["size"] as? NSNumber)?.doubleValue { updates["menubar.font.size"] = cleanNumberString(size) }
-            if let weight = font["weight"] as? String { updates["menubar.font.weight"] = weight }
-            else { updates["menubar.font.weight"] = nil }
-        }
-        if let sep = entry["separator"] as? String { updates["menubar.separator"] = sep }
-        if let lp = (entry["leftPadding"] as? NSNumber)?.intValue { updates["menubar.leftPadding"] = String(lp) }
-        if let rp = (entry["rightPadding"] as? NSNumber)?.intValue { updates["menubar.rightPadding"] = String(rp) }
-        if let sp = (entry["itemSpacing"] as? NSNumber)?.intValue { updates["menubar.itemSpacing"] = String(sp) }
-        if let h = entry["hideWhenIdle"] as? Bool { updates["menubar.hideWhenIdle"] = h ? "true" : "false" }
-        if let items = entry["items"] as? [[String: Any]] { updates["menubar.items"] = items }
-        if let runner = entry["runner"] as? [String: Any] {
-            for spec in "b:enabled b:pauseBelowMin b:template s:style s:metric s:position s:customPath s:defaultAnimation s:activeState s:color n:minValue n:maxValue n:minSpeed n:maxSpeed".split(separator: " ") {
-                let k = String(spec.dropFirst(2))
-                let raw = runner[k]
-                let encoded: String?
-                switch spec.first {
-                case "b": encoded = (raw as? Bool).map { $0 ? "true" : "false" }
-                case "s": encoded = (raw as? String).flatMap { $0.isEmpty ? nil : $0 }
-                default:  encoded = (raw as? NSNumber).map { cleanNumberString($0.doubleValue) }
+
+        for field in Self.allFields where field.id.hasPrefix("menubar.") {
+            let subKey = String(field.id.dropFirst("menubar.".count))
+            if subKey == "thresholds" || subKey == "presets" { continue }
+            let isRunner = subKey.hasPrefix("runner.")
+            if isRunner && !hasRunner { continue }
+            if subKey.hasPrefix("font.") && !hasFont { continue }
+
+            let raw = lookup.value(forKeyPath: subKey)
+            if isRunner {
+                let encoded: Any?
+                switch field.kind {
+                case .toggle, .optionalToggle: encoded = (raw as? Bool).map { $0 ? "true" : "false" }
+                case .text, .optionalText: encoded = (raw as? String).flatMap { $0.isEmpty ? nil : $0 }
+                case .number, .optionalNumber: encoded = (raw as? NSNumber).map { cleanNumberString($0.doubleValue) }
+                case .collection: encoded = (raw as? [[String: Any]]).flatMap { $0.isEmpty ? nil : $0 }
                 }
-                updates["menubar.runner." + k] = encoded
-            }
-            if let states = runner["states"] as? [[String: Any]], !states.isEmpty {
-                updates["menubar.runner.states"] = states
-            } else {
-                updates["menubar.runner.states"] = nil
+                updates.updateValue(encoded, forKey: field.id)
+            } else if let raw, !(raw is NSNull) {
+                let encoded: Any? = (field.kind == .number || field.kind == .optionalNumber)
+                    ? (raw as? NSNumber).map { cleanNumberString($0.doubleValue) }
+                    : Self.encodeField(field.kind, value: raw)
+                if let encoded { updates.updateValue(encoded, forKey: field.id) }
+            } else if field.id == "menubar.font.weight" {
+                updates.updateValue(nil, forKey: field.id)
             }
         }
         previewRunnerState = nil
@@ -556,66 +514,17 @@ final class SettingsDraft {
 
     @inline(never)
     func applySamplingPreset(_ preset: SamplingPreset) {
-        let p = preset.intervals
-        setValues([
-            "sampling.active": p.active,
-            "sampling.onBattery": p.onBattery,
-            "sampling.panelOpen": p.panelOpen,
-            "sampling.idle": p.idle,
-            "sampling.processes": p.processes,
-            "ports.refresh": p.ports,
-        ])
+        setValues(Dictionary(uniqueKeysWithValues: preset.keyValuePairs.map { ($0.0, $0.1 as Any?) }))
     }
 
     @inline(never)
     func matchesSamplingPreset(_ preset: SamplingPreset) -> Bool {
         _ = samplingRev
         _ = portsRev
-        let p = preset.intervals
-        let pairs = [
-            ("sampling.active", p.active),
-            ("sampling.onBattery", p.onBattery),
-            ("sampling.panelOpen", p.panelOpen),
-            ("sampling.idle", p.idle),
-            ("sampling.processes", p.processes),
-            ("ports.refresh", p.ports),
-        ]
-        return pairs.allSatisfy { key, target in
+        return preset.keyValuePairs.allSatisfy { key, target in
             guard let cur = Double(storage[key] as? String ?? ""), let exp = Double(target) else { return false }
             return abs(cur - exp) < 0.001
         }
-    }
-
-    /// Direct in-memory conversion for threshold dictionaries (avoids JSONSerialization + JSONDecoder on every edit).
-    @inline(never)
-    private static func parseThresholds(_ rawRules: [String: [String: Any]]) -> [String: Config.Menu.Threshold] {
-        var out: [String: Config.Menu.Threshold] = [:]
-        out.reserveCapacity(rawRules.count)
-        for (metric, entry) in rawRules {
-            let enabled = entry["enabled"] as? Bool
-            let direction = entry["direction"] as? String
-            let mode = entry["mode"] as? String
-            let baseColor = entry["baseColor"] as? String
-            if let rawStops = entry["stops"] as? [[String: Any]], !rawStops.isEmpty {
-                let stops = rawStops.compactMap { s -> Config.Menu.Threshold.Stop? in
-                    guard let v = (s["value"] as? NSNumber)?.doubleValue, v.isFinite else { return nil }
-                    return Config.Menu.Threshold.Stop(value: v, color: s["color"] as? String)
-                }
-                out[metric] = Config.Menu.Threshold(
-                    enabled: enabled, direction: direction, mode: mode, baseColor: baseColor, stops: stops
-                )
-            } else {
-                let warn = (entry["warn"] as? NSNumber)?.doubleValue ?? 60
-                let crit = (entry["crit"] as? NSNumber)?.doubleValue ?? 85
-                let rawColors = entry["colors"] as? [Any] ?? []
-                let colors: [String?] = rawColors.map { $0 as? String }
-                out[metric] = Config.Menu.Threshold(
-                    warn: warn, crit: crit, colors: colors,
-                    enabled: enabled, direction: direction, mode: mode, baseColor: baseColor, stops: nil
-                )
-            }
-        }
-        return out
     }
 
     /// Builds a resilient `Config.Menu` from in-progress edits for real-time preview.
@@ -689,7 +598,7 @@ final class SettingsDraft {
         if cachedThresholdsRev != menuThresholdsRev {
             cachedThresholdsRev = menuThresholdsRev
             if let rawRules = storage["menubar.thresholds"] as? [String: [String: Any]] {
-                cachedThresholds = Self.parseThresholds(rawRules)
+                cachedThresholds = rawRules.mapValues { ThresholdDraftRule.parse($0).toConfigThreshold() }
             } else {
                 cachedThresholds = [:]
             }
@@ -760,14 +669,12 @@ final class SettingsDraft {
                 data = try ConfigFile.encodeDocument(object)
             }
             try ConfigFile.save(data, replacing: baseline, migratingLegacyValues: false)
-            pendingRunners.removeAll()
             baseline = data
             original = storage
             load()
             savedBanner = true
             return true
         } catch let error as ConfigFile.Displaced {
-            pendingRunners.removeAll()
             load()
             message = [error.localizedDescription, message].filter { !$0.isEmpty }.joined(separator: " ")
             savedBanner = true

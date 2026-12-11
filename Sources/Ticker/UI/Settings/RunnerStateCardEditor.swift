@@ -9,36 +9,19 @@ extension RunnerSettingsSection {
         let name = row["name"] as? String ?? ""
         let isEnabled = (row["enabled"] as? Bool) ?? true
         let expanded = ui.expandedStateID == rowID
-        let isHovered = ui.hoveredStateID == rowID && !expanded
         let isPreviewing = !name.isEmpty && draft.previewRunnerState == name
         let dimmed = !store.activeState.isEmpty && store.activeState != name && !expanded
 
-        return CardBox(
-            erasedRadius: 9,
-            fill: expanded
-                ? Color(nsColor: .controlBackgroundColor).opacity(0.95)
-                : Color(nsColor: .controlBackgroundColor).opacity(isHovered ? 0.76 : 0.58),
-            stroke: ui.dropTargetID == rowID
-                ? Color.accentColor
-                : (expanded ? Color.accentColor.opacity(0.42) : Color.primary.opacity(isHovered ? 0.15 : 0.085)),
-            lineWidth: ui.dropTargetID == rowID ? 1.5 : 0.75,
-            content: AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 0) {
-                stateCardHeader(
-                    index: i,
-                    id: rowID,
-                    row: row,
-                    name: name,
-                    isEnabled: isEnabled,
-                    expanded: expanded,
-                    isPreviewing: isPreviewing
-                )
-                expandableCardDrawer(isExpanded: expanded) {
-                    stateDrawer(index: i, row: row, total: total)
-                }
-            })
-            .opacity(dimmed ? 0.65 : 1)
-            .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
-            .animation(PanelMotion.micro(reduced: reduced), value: isPreviewing))
+        return makeExpandableSettingsCard(
+            expanded: expanded,
+            hovered: ui.hoveredStateID == rowID && !expanded,
+            dropTargeted: ui.dropTargetID == rowID,
+            reduced: reduced,
+            header: stateCardHeader(
+                index: i, id: rowID, row: row, name: name,
+                isEnabled: isEnabled, expanded: expanded, isPreviewing: isPreviewing, dimmed: dimmed
+            ),
+            drawer: { stateDrawer(index: i, row: row, total: total) }
         )
     }
 
@@ -50,8 +33,10 @@ extension RunnerSettingsSection {
         name: String,
         isEnabled: Bool,
         expanded: Bool,
-        isPreviewing: Bool
+        isPreviewing: Bool,
+        dimmed: Bool
     ) -> AnyView {
+        @Bindable var ui = ui
         let effStyle = store.effectiveStyle(for: row)
         let effPath = store.effectiveCustomPath(for: row)
         let effAnim = store.effectiveAnimation(for: row)
@@ -68,13 +53,9 @@ extension RunnerSettingsSection {
             stateCardControls(index: i, id: rowID, name: name, isEnabled: isEnabled, expanded: expanded, isPreviewing: isPreviewing)
         })
         .padding(horizontal: 9, vertical: 7.5)
-        .onHover { over in
-            guard scrollTracker?.isScrolling != true else {
-                if ui.hoveredStateID == rowID { ui.hoveredStateID = nil }
-                return
-            }
-            ui.hoveredStateID = over ? rowID : (ui.hoveredStateID == rowID ? nil : ui.hoveredStateID)
-        })
+        .opacity(dimmed ? 0.65 : 1)
+        .animation(PanelMotion.micro(reduced: reduced), value: isPreviewing)
+        .settingsScrollHover(rowID, hovered: $ui.hoveredStateID))
     }
 
     @inline(never)
@@ -170,7 +151,7 @@ extension RunnerSettingsSection {
         } else if let lo = (row["minSpeed"] as? NSNumber)?.doubleValue,
                   let hi = (row["maxSpeed"] as? NSNumber)?.doubleValue,
                   abs(lo - hi) < 0.01 {
-            parts.append("\(cleanFps(lo)) fps")
+            parts.append("\(cleanNumberString(lo, decimals: 1)) fps")
         }
         return parts.joined(separator: " · ")
     }
@@ -212,24 +193,48 @@ extension RunnerSettingsSection {
         }
     }
 
+    @inline(__always)
+    private func stateFieldRow<Content: View>(_ title: String, spacing: CGFloat = 6, @ViewBuilder content: () -> Content) -> AnyView {
+        makeStateFieldRow(title, spacing: spacing, content: AnyView(content()))
+    }
+
+    @inline(never)
+    private func makeStateFieldRow(_ title: String, spacing: CGFloat, content: AnyView) -> AnyView {
+        AnyView(erasedHStack(spacing: spacing) {
+            SettingsFieldLabel(title: title, width: 48)
+            content
+        })
+    }
+
+    private func optionalBoolChoiceBinding(
+        at i: Int,
+        row: RunnerDraftStore.Entry,
+        key: String,
+        nilTag: String,
+        animate: Bool = false
+    ) -> Binding<String> {
+        Binding(
+            get: { (row[key] as? Bool).map { $0 ? "true" : "false" } ?? nilTag },
+            set: { picked in
+                let apply = {
+                    store.mutateState(at: i) { entry in
+                        entry[key] = picked == "true" ? true : (picked == "false" ? false : nil)
+                    }
+                }
+                if animate { withAnimation(PanelMotion.snappy(reduced: reduced), apply) } else { apply() }
+            }
+        )
+    }
+
     @inline(never)
     private func setStateMetric(at i: Int, from metric: String, to next: String) {
         withAnimation(PanelMotion.quick(reduced: reduced)) {
             store.mutateState(at: i) { entry in
                 entry["metric"] = next
-                if next == "mem.pressure" {
-                    entry["op"] = "=="
-                    entry["value"] = "critical"
-                } else if next == "battery.state" {
-                    entry["op"] = "=="
-                    entry["value"] = "charging"
-                } else if next == "thermal.state" {
-                    entry["op"] = ">="
-                    entry["value"] = "serious"
-                } else if metric != next {
-                    let spec = ThresholdUnit.defaultRange(for: next)
-                    entry["op"] = spec.direction == .below ? "<=" : ">="
-                    entry["value"] = spec.low
+                if DiscreteMetricSpec.spec(for: next) != nil || metric != next {
+                    let cond = DiscreteMetricSpec.defaultCondition(for: next, forRunner: true)
+                    entry["op"] = cond.op
+                    entry["value"] = cond.value
                 }
             }
         }
@@ -241,8 +246,7 @@ extension RunnerSettingsSection {
         let metric = row["metric"] as? String ?? "cpu.usage"
 
         return AnyView(erasedVStack(alignment: .leading, spacing: 7) {
-            erasedHStack(spacing: 6) {
-                SettingsFieldLabel(title: L("状态名"), width: 48)
+            stateFieldRow(L("状态名")) {
                 TextField(L("任意状态名称，如 高负载 / 摸鱼"), text: Binding(
                     get: { row["name"] as? String ?? "" },
                     set: { store.renameState(at: i, to: $0) }
@@ -251,8 +255,7 @@ extension RunnerSettingsSection {
                 .font(.system(size: 11.5))
             }
 
-            erasedHStack(spacing: 6) {
-                SettingsFieldLabel(title: L("触发"), width: 48)
+            stateFieldRow(L("触发")) {
                 ChoiceChipStrip(
                     choices: [("metric", L("指标")), ("idle", L("空闲")), ("alert", L("告警")), ("manual", L("手动"))],
                     selection: Binding(get: { trigger }, set: { setStateTrigger(at: i, to: $0) }),
@@ -277,11 +280,11 @@ extension RunnerSettingsSection {
     }
 
     @inline(never)
-    private func discreteStateChips(index i: Int, row: RunnerDraftStore.Entry, choices: [(String, String)], fallback: String) -> ChoiceChipStrip {
+    private func discreteStateChips(index i: Int, row: RunnerDraftStore.Entry, spec: DiscreteMetricSpec) -> ChoiceChipStrip {
         ChoiceChipStrip(
-            choices: choices,
+            choices: spec.shortChoices,
             selection: Binding(
-                get: { (row["value"] as? String)?.lowercased() ?? fallback },
+                get: { (row["value"] as? String)?.lowercased() ?? spec.runnerDefault },
                 set: { v in store.mutateState(at: i) { $0["value"] = v } }
             ),
             compact: true,
@@ -291,29 +294,18 @@ extension RunnerSettingsSection {
 
     @inline(never)
     private func metricConditionBlock(index i: Int, metric: String, row: RunnerDraftStore.Entry) -> AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 7) {
-            metricConditionPrimaryRow(index: i, metric: metric, row: row)
+        let discreteSpec = DiscreteMetricSpec.spec(for: metric)
+        return AnyView(erasedVStack(alignment: .leading, spacing: 7) {
+            metricConditionPrimaryRow(index: i, metric: metric, row: row, discreteSpec: discreteSpec)
 
-            if metric == "thermal.state" {
-                erasedHStack(spacing: 5) {
-                    SettingsFieldLabel(title: L("状态"), width: 48)
-                    discreteStateChips(
-                        index: i,
-                        row: row,
-                        choices: [
-                            ("nominal", L("正常")),
-                            ("fair", L("轻度")),
-                            ("serious", L("严重")),
-                            ("critical", L("临界")),
-                        ],
-                        fallback: "serious"
-                    )
+            if let discreteSpec, !discreteSpec.segmented {
+                stateFieldRow(L("状态"), spacing: 5) {
+                    discreteStateChips(index: i, row: row, spec: discreteSpec)
                     Spacer(minLength: 0)
                 }
             }
 
-            erasedHStack(spacing: 5) {
-                SettingsFieldLabel(title: L("持续"), width: 48)
+            stateFieldRow(L("持续"), spacing: 5) {
                 SettingsDurationControls(
                     value: Binding(
                         get: { (row["for"] as? NSNumber)?.doubleValue ?? 0 },
@@ -330,7 +322,7 @@ extension RunnerSettingsSection {
     }
 
     @inline(never)
-    private func metricConditionPrimaryRow(index i: Int, metric: String, row: RunnerDraftStore.Entry) -> AnyView {
+    private func metricConditionPrimaryRow(index i: Int, metric: String, row: RunnerDraftStore.Entry, discreteSpec: DiscreteMetricSpec?) -> AnyView {
         AnyView(erasedHStack(spacing: 5) {
             CategorizedMetricPicker(label: L("指标"), selection: Binding(
                 get: { metric },
@@ -344,21 +336,11 @@ extension RunnerSettingsSection {
                 set: { op in store.mutateState(at: i) { $0["op"] = op } }
             ))
 
-            if metric == "mem.pressure" {
-                discreteStateChips(
-                    index: i,
-                    row: row,
-                    choices: [("normal", L("正常")), ("warning", L("警告")), ("critical", L("严重"))],
-                    fallback: "critical"
-                )
-            } else if metric == "battery.state" {
-                discreteStateChips(
-                    index: i,
-                    row: row,
-                    choices: [("battery", L("电池")), ("charging", L("充电")), ("ac", L("电源"))],
-                    fallback: "charging"
-                )
-            } else if metric != "thermal.state" {
+            if let discreteSpec {
+                if discreteSpec.segmented {
+                    discreteStateChips(index: i, row: row, spec: discreteSpec)
+                }
+            } else {
                 let unit = ThresholdUnit.forMetric(metric)
                 DoubleTextField(
                     placeholder: L("值"),
@@ -402,27 +384,10 @@ extension RunnerSettingsSection {
     }
 
     @inline(never)
-    private func setStateTemplate(at i: Int, to picked: String) {
-        withAnimation(PanelMotion.snappy(reduced: reduced)) {
-            store.mutateState(at: i) { entry in
-                switch picked {
-                case "true": entry["template"] = true
-                case "false": entry["template"] = false
-                default: entry.removeValue(forKey: "template")
-                }
-            }
-        }
-    }
-
-    @inline(never)
     private func setStateColorMode(at i: Int, currentMode: String, to picked: String) {
         withAnimation(PanelMotion.snappy(reduced: reduced)) {
-            store.mutateState(at: i) { entry in
-                switch picked {
-                case "inherit": entry.removeValue(forKey: "color")
-                case "system": entry["color"] = "system"
-                default: if currentMode != "custom" { entry["color"] = "#FF9F0A" }
-                }
+            RunnerColorMode.apply(picked: picked, currentMode: currentMode, defaultTag: "inherit", fallbackHex: "#FF9F0A") { next in
+                store.mutateState(at: i) { $0["color"] = next }
             }
         }
     }
@@ -440,7 +405,7 @@ extension RunnerSettingsSection {
         let effStyle = store.effectiveStyle(for: row)
         let effPack = effStyle == RunnerStyle.custom.rawValue ? MenuBarRunner.loadPetManifest(path: effPath) : nil
         let rawColor = row["color"] as? String
-        let colorMode = rawColor == nil ? "inherit" : (rawColor?.lowercased() == "system" ? "system" : "custom")
+        let colorMode = RunnerColorMode.mode(for: rawColor, defaultTag: "inherit")
 
         return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             ChoiceChipStrip(
@@ -504,10 +469,9 @@ extension RunnerSettingsSection {
     private func stateTintAndColorRow(index i: Int, row: RunnerDraftStore.Entry, effStyle: String, colorMode: String) -> AnyView {
         AnyView(erasedHStack(spacing: 6) {
             if effStyle == RunnerStyle.custom.rawValue {
-                let tmpl = (row["template"] as? Bool).map { $0 ? "true" : "false" } ?? "auto"
                 ChoiceChipStrip(
                     choices: [("auto", L("自动着色")), ("true", L("单色")), ("false", L("原色"))],
-                    selection: Binding(get: { tmpl }, set: { setStateTemplate(at: i, to: $0) }),
+                    selection: optionalBoolChoiceBinding(at: i, row: row, key: "template", nilTag: "auto", animate: true),
                     compact: true,
                     animate: true
                 )
@@ -600,7 +564,6 @@ extension RunnerSettingsSection {
     @inline(never)
     private func stateMetricSpeedBlock(index i: Int, row: RunnerDraftStore.Entry, effMetric: String) -> AnyView {
         let scale = MenuBarRunner.metricScale(for: effMetric)
-        let pauseTag = (row["pauseBelowMin"] as? Bool).map { $0 ? "true" : "false" } ?? "inherit"
         return AnyView(erasedVStack(alignment: .leading, spacing: 7) {
             metricSpeedFields(
                 selection: Binding(
@@ -615,24 +578,20 @@ extension RunnerSettingsSection {
                 ),
                 scale: scale
             ) { key, uiScale in
-                dictNumBinding(index: i, key: key, uiScale: uiScale)
+                scaledNumberBinding(
+                    uiScale: uiScale,
+                    get: {
+                        guard store.states.indices.contains(i),
+                              let n = (store.states[i][key] as? NSNumber)?.doubleValue, n.isFinite else { return nil }
+                        return n
+                    },
+                    set: { raw in store.mutateState(at: i) { $0[key] = raw } }
+                )
             }
-            erasedHStack(spacing: 6) {
-                SettingsFieldLabel(title: L("低于起步"), width: 48)
+            stateFieldRow(L("低于起步")) {
                 ChoiceChipStrip(
                     choices: [("inherit", L("默认")), ("true", L("暂停")), ("false", L("继续播放"))],
-                    selection: Binding(
-                        get: { pauseTag },
-                        set: { picked in
-                            store.mutateState(at: i) { entry in
-                                switch picked {
-                                case "true": entry["pauseBelowMin"] = true
-                                case "false": entry["pauseBelowMin"] = false
-                                default: entry.removeValue(forKey: "pauseBelowMin")
-                                }
-                            }
-                        }
-                    ),
+                    selection: optionalBoolChoiceBinding(at: i, row: row, key: "pauseBelowMin", nilTag: "inherit"),
                     compact: true,
                     animate: true
                 )

@@ -5,6 +5,7 @@ extension RunnerSettingsSection {
 
     @inline(never)
     var statesTab: AnyView {
+        @Bindable var ui = ui
         let rows = store.states
         let ids = resolvedRowIDs(for: rows.count)
         let pack = store.basePetPack
@@ -52,22 +53,16 @@ extension RunnerSettingsSection {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(pairedRows, id: \.0) { id, idx in
                             stateCard(index: idx, id: id, row: rows[idx], total: rows.count)
-                                .zIndex(ui.expandedStateID == id || ui.dropTargetID == id ? 2 : 0)
                                 .transition(PanelMotion.card(reduced: reduced))
-                                .draggable(id.uuidString) {
-                                    settingsDragPill(rows[idx]["name"] as? String ?? "")
-                                }
-                                .dropDestination(for: String.self) { payloads, _ in
-                                    ui.dropTargetID = nil
-                                    guard let payload = payloads.first,
-                                          let sourceID = UUID(uuidString: payload),
-                                          let src = resolvedRowIDs(for: store.states.count).firstIndex(of: sourceID),
-                                          let dst = resolvedRowIDs(for: store.states.count).firstIndex(of: id) else { return false }
-                                    moveState(from: src, to: dst)
-                                    return true
-                                } isTargeted: { targeted in
-                                    ui.dropTargetID = targeted ? id : (ui.dropTargetID == id ? nil : ui.dropTargetID)
-                                }
+                                .settingsReorderable(
+                                    id: id,
+                                    payload: id.uuidString,
+                                    dragTitle: rows[idx]["name"] as? String ?? "",
+                                    elevated: ui.expandedStateID == id,
+                                    dropTarget: $ui.dropTargetID,
+                                    allPayloads: { resolvedRowIDs(for: store.states.count).map(\.uuidString) },
+                                    onMove: moveState
+                                )
                         }
                     }
                 }
@@ -127,12 +122,9 @@ extension RunnerSettingsSection {
     @inline(never)
     private func quickAddBar(pack: PetPackManifest?) -> AnyView {
         AnyView(HStack(spacing: 5) {
-            Button {
+            ActionButton(title: L("添加状态"), icon: "plus.circle.fill", prominent: true) {
                 appendState(preset: .highCPU)
-            } label: {
-                Label(L("添加状态"), systemImage: "plus.circle.fill")
             }
-            .buttonStyle(TickerButtonStyle(prominent: true))
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
@@ -141,12 +133,9 @@ extension RunnerSettingsSection {
                     quickPresetChip(L("+ 空闲休眠"), preset: .idleSleep)
                     quickPresetChip(L("+ 手动状态"), preset: .manual)
                     if let pack, !store.states.isEmpty {
-                        Button {
+                        ActionButton(title: L("推荐状态"), icon: "sparkles", mini: true) {
                             generateRecommended(for: pack)
-                        } label: {
-                            Label(L("推荐状态"), systemImage: "sparkles")
                         }
-                        .buttonStyle(TickerButtonStyle(mini: true))
                         .help(L("补充当前宠物包的推荐状态规则"))
                     }
                 }
@@ -206,14 +195,14 @@ extension RunnerSettingsSection {
             entry["trigger"] = "manual"
             if let a = packAnim(["thinking", "attention"]) { entry["animation"] = a }
         }
-        var ids = resolvedRowIDs(for: store.states.count)
-        let newID = UUID()
-        ids.append(newID)
+        var copy = store.states
+        var ids = ui.rowIDs
+        let newID = StableRowList.append(&copy, ids: &ids, item: entry)
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
             ui.rowIDs = ids
             ui.defaultExpanded = false
             ui.expandedStateID = newID
-            store.writeStates(store.states + [entry])
+            store.writeStates(copy)
         }
     }
 
@@ -232,12 +221,8 @@ extension RunnerSettingsSection {
 
     func moveState(from src: Int, to dst: Int) {
         var copy = store.states
-        var ids = resolvedRowIDs(for: copy.count)
-        guard copy.indices.contains(src), copy.indices.contains(dst), src != dst else { return }
-        let moved = copy.remove(at: src)
-        let movedID = ids.remove(at: src)
-        copy.insert(moved, at: dst)
-        ids.insert(movedID, at: dst)
+        var ids = ui.rowIDs
+        guard StableRowList.move(&copy, ids: &ids, from: src, to: dst) else { return }
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
             ui.rowIDs = ids
             store.writeStates(copy)
@@ -246,14 +231,11 @@ extension RunnerSettingsSection {
 
     func duplicateState(at index: Int) {
         var copy = store.states
-        var ids = resolvedRowIDs(for: copy.count)
-        guard copy.indices.contains(index) else { return }
-        var dup = copy[index]
-        dup["name"] = store.uniqueStateName(dup["name"] as? String ?? L("状态"))
-        let newID = UUID()
+        var ids = ui.rowIDs
+        guard let newID = StableRowList.duplicate(&copy, ids: &ids, at: index, transform: { dup in
+            dup["name"] = store.uniqueStateName(dup["name"] as? String ?? L("状态"))
+        }) else { return }
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
-            copy.insert(dup, at: index + 1)
-            ids.insert(newID, at: index + 1)
             ui.rowIDs = ids
             ui.expandedStateID = newID
             store.writeStates(copy)
@@ -262,14 +244,11 @@ extension RunnerSettingsSection {
 
     func removeState(at index: Int) {
         var copy = store.states
-        var ids = resolvedRowIDs(for: copy.count)
-        guard copy.indices.contains(index) else { return }
-        let removedName = copy[index]["name"] as? String
-        let removedID = ids[index]
+        var ids = ui.rowIDs
+        guard let removed = StableRowList.remove(&copy, ids: &ids, at: index) else { return }
+        let removedName = removed.item["name"] as? String
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
-            copy.remove(at: index)
-            ids.remove(at: index)
-            if ui.expandedStateID == removedID { ui.expandedStateID = nil }
+            if ui.expandedStateID == removed.id { ui.expandedStateID = nil }
             if let removedName, draft.previewRunnerState == removedName { draft.previewRunnerState = nil }
             if let removedName, store.activeState == removedName { store.setActiveState("") }
             ui.rowIDs = ids

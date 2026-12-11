@@ -8,32 +8,22 @@ extension RunnerSettingsSection {
     var defaultFallbackCard: CardBox {
         let iconDesc = iconSummary(style: store.style, path: store.customPath, animation: store.defaultAnimation.isEmpty ? nil : store.defaultAnimation)
         let speedDesc = store.isBaseFixedSpeed
-            ? L("固定 %@ fps", cleanFps(store.baseFixedFps))
+            ? L("固定 %@ fps", cleanNumberString(store.baseFixedFps, decimals: 1))
             : L("随 %@ 变速", MetricFormat.label(store.metric).caption)
-        let subtitle = "\(iconDesc) · \(speedDesc)"
-
-        return CardBox(
-            erasedRadius: 9,
-            fill: ui.defaultExpanded
-                ? Color(nsColor: .controlBackgroundColor).opacity(0.95)
-                : Color.accentColor.opacity(ui.defaultHovered ? 0.085 : 0.045),
-            stroke: ui.defaultExpanded
-                ? Color.accentColor.opacity(0.48)
-                : Color.accentColor.opacity(ui.defaultHovered ? 0.36 : 0.22),
-            lineWidth: 0.9,
-            content: AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 0) {
-                defaultFallbackHeader(subtitle: subtitle)
-                expandableCardDrawer(isExpanded: ui.defaultExpanded) {
-                    defaultDrawer
-                }
-            })
-            .animation(PanelMotion.micro(reduced: reduced), value: ui.defaultHovered))
+        return makeExpandableSettingsCard(
+            expanded: ui.defaultExpanded,
+            hovered: ui.defaultHovered,
+            tone: .accent,
+            reduced: reduced,
+            header: defaultFallbackHeader(subtitle: "\(iconDesc) · \(speedDesc)"),
+            drawer: { defaultDrawer }
         )
     }
 
     @inline(never)
     private func defaultFallbackHeader(subtitle: String) -> AnyView {
-        AnyView(Button {
+        @Bindable var ui = ui
+        return AnyView(Button {
             withAnimation(PanelMotion.snappy(reduced: reduced)) {
                 ui.expandedStateID = nil
                 ui.defaultExpanded.toggle()
@@ -63,13 +53,7 @@ extension RunnerSettingsSection {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { over in
-            guard scrollTracker?.isScrolling != true else {
-                if ui.defaultHovered { ui.defaultHovered = false }
-                return
-            }
-            ui.defaultHovered = over
-        })
+        .settingsScrollHover(isHovered: $ui.defaultHovered))
     }
 
     @inline(never)
@@ -188,7 +172,7 @@ extension RunnerSettingsSection {
                     metricSpeedFields(
                         selection: Binding(get: { store.metric }, set: { store.setBaseMetric($0) }), scale: scale
                     ) { key, uiScale in
-                        baseNumBinding("menubar.runner.\(key)", uiScale: uiScale)
+                        scaledNumberBinding(uiScale: uiScale, get: { store.baseNumber(key) }, set: { store.setBaseNumber(key, rawValue: $0) })
                     }
                     SwitchRow(
                         title: L("低于起步时暂停"),
@@ -210,7 +194,7 @@ extension RunnerSettingsSection {
         AnyView(erasedVStack(alignment: .leading, spacing: 4) {
             erasedHStack(spacing: 8) {
                 SmoothSlider(value: binding, range: 0.5...15, step: 0.5)
-                Text("\(cleanFps(binding.wrappedValue)) fps")
+                Text("\(cleanNumberString(binding.wrappedValue, decimals: 1)) fps")
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .frame(width: 48, alignment: .trailing)
             }
@@ -218,11 +202,6 @@ extension RunnerSettingsSection {
                 settingsText(subtitle, font: .caption2, style: .secondary)
             }
         })
-    }
-
-    @inline(__always)
-    func editorGroup<Content: View>(title: String, icon: String, @ViewBuilder content: () -> Content) -> CardBox {
-        makeEditorGroup(title: title, icon: icon, body: AnyView(content()))
     }
 
     @inline(never)
@@ -252,18 +231,17 @@ extension RunnerSettingsSection {
         let spacing: CGFloat = 5
 
         return AnyView(AnyView(ZStack(alignment: .leading) {
-            GeometryReader { geo in
-                let slotWidth = max(1, (geo.size.width - spacing * CGFloat(items.count - 1)) / CGFloat(items.count))
-                RoundedCardSurface(
+            SlidingTrackHighlight(
+                count: items.count,
+                selectedIndex: selectedIndex,
+                spacing: spacing,
+                surface: AnyView(RoundedCardSurface(
                     radius: 8,
                     fill: Color.accentColor.opacity(0.13),
                     stroke: Color.accentColor.opacity(0.55),
                     lineWidth: 1.25
-                )
-                .frame(width: slotWidth, height: geo.size.height)
-                .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
-                .animation(PanelMotion.tactile(reduced: reduced), value: selectedIndex)
-            }
+                ))
+            )
 
             erasedHStack(spacing: spacing) {
                 ForEach(items) { item in
@@ -494,16 +472,16 @@ extension RunnerSettingsSection {
                 title: L("阈值"), lowLabel: L("起步"), highLabel: L("满速"),
                 lowText: numberBinding("minValue", scale.uiScale),
                 highText: numberBinding("maxValue", scale.uiScale),
-                lowPlaceholder: formatScaled(scale.defaultMin, uiScale: scale.uiScale),
-                highPlaceholder: formatScaled(scale.defaultMax, uiScale: scale.uiScale),
+                lowPlaceholder: cleanNumberString(scale.defaultMin / scale.uiScale, decimals: 2),
+                highPlaceholder: cleanNumberString(scale.defaultMax / scale.uiScale, decimals: 2),
                 unit: scale.uiUnit
             )
             dualNumberRow(
                 title: L("速度"), lowLabel: L("最慢"), highLabel: L("最快"),
                 lowText: numberBinding("minSpeed", 1),
                 highText: numberBinding("maxSpeed", 1),
-                lowPlaceholder: cleanFps(MenuBarRunner.defaultMinSpeed),
-                highPlaceholder: cleanFps(MenuBarRunner.defaultMaxSpeed),
+                lowPlaceholder: cleanNumberString(MenuBarRunner.defaultMinSpeed, decimals: 1),
+                highPlaceholder: cleanNumberString(MenuBarRunner.defaultMaxSpeed, decimals: 1),
                 unit: "fps"
             )
         })

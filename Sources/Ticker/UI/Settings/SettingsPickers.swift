@@ -321,42 +321,37 @@ struct FlowChipRow: Layout {
         cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
-        if cache.sizes.count != subviews.count {
-            cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        }
-        let maxWidth = proposal.width ?? .infinity
-        var x: CGFloat = 0
-        var y: CGFloat = 0
+    private func layoutRows(
+        maxWidth: CGFloat,
+        origin: CGPoint = .zero,
+        sizes: [CGSize],
+        place: ((Int, CGPoint, CGSize) -> Void)? = nil
+    ) -> CGSize {
+        var x = origin.x
+        var y = origin.y
         var rowHeight: CGFloat = 0
-        for size in cache.sizes {
-            if x > 0 && x + size.width > maxWidth {
-                x = 0
+        for (i, size) in sizes.enumerated() {
+            if x > origin.x && x + size.width > origin.x + maxWidth {
+                x = origin.x
                 y += rowHeight + spacing
                 rowHeight = 0
             }
+            place?(i, CGPoint(x: x, y: y), size)
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
-        return CGSize(width: maxWidth.isFinite ? maxWidth : x, height: y + rowHeight)
+        return CGSize(width: maxWidth.isFinite ? maxWidth : x - origin.x, height: (y - origin.y) + rowHeight)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        if cache.sizes.count != subviews.count { updateCache(&cache, subviews: subviews) }
+        return layoutRows(maxWidth: proposal.width ?? .infinity, sizes: cache.sizes)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-        if cache.sizes.count != subviews.count {
-            cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        }
-        var x = bounds.minX
-        var y = bounds.minY
-        var rowHeight: CGFloat = 0
-        for (view, size) in zip(subviews, cache.sizes) {
-            if x > bounds.minX && x + size.width > bounds.maxX {
-                x = bounds.minX
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
+        if cache.sizes.count != subviews.count { updateCache(&cache, subviews: subviews) }
+        _ = layoutRows(maxWidth: bounds.width, origin: bounds.origin, sizes: cache.sizes) { i, point, size in
+            subviews[i].place(at: point, proposal: ProposedViewSize(size))
         }
     }
 }

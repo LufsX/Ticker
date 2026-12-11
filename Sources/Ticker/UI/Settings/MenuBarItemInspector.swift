@@ -92,23 +92,23 @@ extension MenuBarItemsEditor {
     }
 
     @inline(never)
+    private func choiceFormRow(_ title: String, width: CGFloat, choices: [(String, String)], selection: Binding<String>) -> AnyView {
+        AnyView(FormRow(title, width: width) {
+            ChoiceChipStrip(choices: choices, selection: selection, compact: true, animate: true)
+            Spacer(minLength: 0)
+        })
+    }
+
+    @inline(never)
     private func inspectorLayoutSection(_ i: Int, key: String, row: Entry, labelWidth: CGFloat) -> AnyView {
         let customLayout = (row["layout"] as? String)?.lowercased()
-        let itemIsStacked = customLayout == "stacked" ? true : (customLayout == "single" ? false : isStacked)
+        let itemIsStacked = resolvedStacked(for: row)
 
         return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
-            FormRow(L("布局样式"), width: labelWidth) {
-                ChoiceChipStrip(
-                    choices: [("", L("跟随全局")), ("single", L("单行")), ("stacked", L("双行"))],
-                    selection: Binding(
-                        get: { (customLayout == "single" || customLayout == "stacked") ? (customLayout ?? "") : "" },
-                        set: { picked in mutate(at: i) { $0["layout"] = picked.isEmpty ? nil : picked } }
-                    ),
-                    compact: true,
-                    animate: true
-                )
-                Spacer(minLength: 0)
-            }
+            choiceFormRow(L("布局样式"), width: labelWidth, choices: [("", L("跟随全局")), ("single", L("单行")), ("stacked", L("双行"))], selection: Binding(
+                get: { (customLayout == "single" || customLayout == "stacked") ? (customLayout ?? "") : "" },
+                set: { picked in mutate(at: i) { $0["layout"] = picked.isEmpty ? nil : picked } }
+            ))
 
             StagedDisclosure(isExpanded: itemIsStacked) {
                 stackedLayoutDetails(at: i, key: key, row: row, labelWidth: labelWidth)
@@ -123,18 +123,10 @@ extension MenuBarItemsEditor {
         let currentlyPaired = pairLead.map { isNetworkPaired(at: $0, in: rows) } ?? false
         return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             if let pairLead {
-                FormRow(L("网速排布"), width: labelWidth) {
-                    ChoiceChipStrip(
-                        choices: [("paired", L("合并两行")), ("split", L("拆成两列"))],
-                        selection: Binding(
-                            get: { currentlyPaired ? "paired" : "split" },
-                            set: { picked in setNetworkPair(picked == "paired", at: pairLead) }
-                        ),
-                        compact: true,
-                        animate: true
-                    )
-                    Spacer(minLength: 0)
-                }
+                choiceFormRow(L("网速排布"), width: labelWidth, choices: [("paired", L("合并两行")), ("split", L("拆成两列"))], selection: Binding(
+                    get: { currentlyPaired ? "paired" : "split" },
+                    set: { setNetworkPair($0 == "paired", at: pairLead) }
+                ))
             }
             FormRow(L("底部标签"), width: labelWidth) {
                 if row["label"] != nil {
@@ -234,24 +226,16 @@ extension MenuBarItemsEditor {
     private func inspectorGraphSection(_ i: Int, row: Entry, labelWidth: CGFloat) -> AnyView {
         let graph = Self.resolvedGraph(for: row)
         return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
-            FormRow(L("微图表"), width: labelWidth) {
-                ChoiceChipStrip(
-                    choices: MenuBarGraph.allCases.map { ($0.rawValue, $0.title) },
-                    selection: Binding(
-                        get: { graph.rawValue },
-                        set: { raw in
-                            let option = MenuBarGraph(rawValue: raw) ?? .none
-                            mutate(at: i) { entry in
-                                entry["graph"] = option == .none ? nil : option.rawValue
-                                entry["sparkline"] = option == .sparkline
-                            }
-                        }
-                    ),
-                    compact: true,
-                    animate: true
-                )
-                Spacer(minLength: 0)
-            }
+            choiceFormRow(L("微图表"), width: labelWidth, choices: MenuBarGraph.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
+                get: { graph.rawValue },
+                set: { raw in
+                    let option = MenuBarGraph(rawValue: raw) ?? .none
+                    mutate(at: i) { entry in
+                        entry["graph"] = option == .none ? nil : option.rawValue
+                        entry["sparkline"] = option == .sparkline
+                    }
+                }
+            ))
 
             StagedDisclosure(isExpanded: graph != .none) {
                 graphOptionsDisclosure(at: i, graph: graph, row: row, labelWidth: labelWidth)
@@ -261,25 +245,16 @@ extension MenuBarItemsEditor {
 
     @inline(never)
     private func graphOptionsDisclosure(at i: Int, graph: MenuBarGraph, row: Entry, labelWidth: CGFloat) -> AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 7) {
-            FormRow(L("图表着色"), width: labelWidth) {
-                let isGradient = (row["gradient"] as? Bool) == true
-                ChoiceChipStrip(
-                    choices: [("mono", L("单色")), ("gradient", L("渐变"))],
-                    selection: Binding(
-                        get: { isGradient ? "gradient" : "mono" },
-                        set: { picked in
-                            mutate(at: i) { entry in
-                                if picked == "gradient" { entry["gradient"] = true }
-                                else { entry.removeValue(forKey: "gradient") }
-                            }
-                        }
-                    ),
-                    compact: true,
-                    animate: true
-                )
-                Spacer(minLength: 0)
-            }
+        let isGradient = (row["gradient"] as? Bool) == true
+        return AnyView(erasedVStack(alignment: .leading, spacing: 7) {
+            choiceFormRow(L("图表着色"), width: labelWidth, choices: [("mono", L("单色")), ("gradient", L("渐变"))], selection: Binding(
+                get: { isGradient ? "gradient" : "mono" },
+                set: { picked in
+                    mutate(at: i) { entry in
+                        entry["gradient"] = picked == "gradient" ? true : nil
+                    }
+                }
+            ))
 
             if graph == .sparkline {
                 FormRow(L("曲线宽度"), width: labelWidth) {

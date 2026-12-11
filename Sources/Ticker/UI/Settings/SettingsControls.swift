@@ -128,19 +128,18 @@ struct LoginItemSetting: View {
                     settingsText(L("开机自动运行，切换即生效"), font: .caption, style: .secondary)
                 }
                 Spacer(minLength: 8)
-                Toggle("", isOn: Binding(get: { isRegistered }, set: setRegistered))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .accessibilityLabel(L("登录时启动"))
+                SettingsSwitch(
+                    isOn: Binding(get: { isRegistered }, set: setRegistered),
+                    mini: false,
+                    accessibilityLabel: L("登录时启动")
+                )
             }
 
             if status == .requiresApproval {
                 erasedHStack(spacing: 8) {
                     settingsText(L("需在系统设置中允许"), font: .caption, style: .secondary)
                     Spacer()
-                    Button(L("打开登录项"), action: SMAppService.openSystemSettingsLoginItems)
-                        .buttonStyle(TickerButtonStyle(mini: true))
+                    ActionButton(title: L("打开登录项"), mini: true, action: SMAppService.openSystemSettingsLoginItems)
                 }
                 .transition(.opacity)
             }
@@ -186,7 +185,7 @@ struct TestNotificationControl: View {
     var body: AnyView {
         return AnyView(erasedVStack(alignment: .leading, spacing: 6) {
             erasedHStack(spacing: 8) {
-                Button {
+                ActionButton(title: sending ? L("发送中…") : L("发送测试通知"), icon: "paperplane") {
                     guard !sending else { return }
                     sending = true
                     Task {
@@ -194,10 +193,7 @@ struct TestNotificationControl: View {
                         sending = false
                         feedback = (res.ok, res.message)
                     }
-                } label: {
-                    Label(sending ? L("发送中…") : L("发送测试通知"), systemImage: "paperplane")
                 }
-                .buttonStyle(TickerButtonStyle())
                 .disabled(sending)
 
                 if let feedback {
@@ -248,13 +244,10 @@ struct SavedMenuPresetsSection: View {
                             savePreset()
                             if presetName.isEmpty { showSaveField = false }
                         }
-                    Button {
+                    ActionButton(title: L("保存"), icon: "bookmark.fill", prominent: true) {
                         savePreset()
                         if presetName.isEmpty { showSaveField = false }
-                    } label: {
-                        Label(L("保存"), systemImage: "bookmark.fill")
                     }
-                    .buttonStyle(TickerButtonStyle(prominent: true))
                     .disabled(trimmed.isEmpty)
                     ActionButton(title: L("取消")) {
                         presetName = ""
@@ -263,14 +256,11 @@ struct SavedMenuPresetsSection: View {
                 }
             } else {
                 HStack {
-                    Button {
+                    ActionButton(title: L("存为预设"), icon: "bookmark.fill") {
                         withAnimation(PanelMotion.quick(reduced: reduced)) {
                             showSaveField = true
                         }
-                    } label: {
-                        Label(L("存为预设"), systemImage: "bookmark.fill")
                     }
-                    .buttonStyle(TickerButtonStyle())
                     Spacer(minLength: 0)
                 }
             }
@@ -347,8 +337,8 @@ func presentModalPanel(_ panel: NSSavePanel, onOK: @escaping () -> Void) {
 }
 
 @inline(never)
-private func _expandableCardDrawer(isExpanded: Bool, radius: CGFloat, padding: CGFloat, content: @escaping () -> AnyView) -> StagedDisclosure {
-    StagedDisclosure(isExpanded: isExpanded) {
+private func _expandableCardDrawer(isExpanded: Bool, radius: CGFloat, padding: CGFloat, freezeOnCollapse: Bool = false, content: @escaping () -> AnyView) -> StagedDisclosure {
+    StagedDisclosure(isExpanded: isExpanded, freezeOnCollapse: freezeOnCollapse) {
         erasedVStack(alignment: .leading, spacing: 0) {
             Divider().opacity(0.45).padding(.horizontal, 9)
             content()
@@ -370,9 +360,10 @@ func expandableCardDrawer<Content: View>(
     isExpanded: Bool,
     radius: CGFloat = 9,
     padding: CGFloat = 10,
+    freezeOnCollapse: Bool = false,
     @ViewBuilder content: @escaping () -> Content
 ) -> StagedDisclosure {
-    _expandableCardDrawer(isExpanded: isExpanded, radius: radius, padding: padding) {
+    _expandableCardDrawer(isExpanded: isExpanded, radius: radius, padding: padding, freezeOnCollapse: freezeOnCollapse) {
         AnyView(content())
     }
 }
@@ -386,6 +377,374 @@ func settingsDragPill(_ title: String, icon: String = "line.3.horizontal") -> An
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
             .scaleEffect(0.84)
     )
+}
+
+// MARK: - Shared Settings Editor Primitives
+
+func syncStableUUIDs(_ current: [UUID], count: Int) -> [UUID] {
+    if current.count == count { return current }
+    if current.count > count { return Array(current.prefix(count)) }
+    return current + (0..<(count - current.count)).map { _ in UUID() }
+}
+
+func nextAvailableMetric(
+    preferred: [String],
+    excluding: Set<String>,
+    prefer current: String? = nil,
+    fallback: String
+) -> String {
+    if let current, !excluding.contains(current), ConfigFile.isKnownMetric(current) { return current }
+    if let hit = preferred.first(where: { !excluding.contains($0) && ConfigFile.isKnownMetric($0) }) { return hit }
+    for group in TickerMeta.metricGroups(includeCores: false) {
+        if let hit = group.keys.first(where: { !excluding.contains($0) && ConfigFile.isKnownMetric($0) }) { return hit }
+    }
+    return current ?? fallback
+}
+
+enum StableRowList {
+    @discardableResult
+    static func move<T>(_ items: inout [T], ids: inout [UUID], from source: Int, to destination: Int) -> Bool {
+        ids = syncStableUUIDs(ids, count: items.count)
+        guard items.indices.contains(source), items.indices.contains(destination), source != destination else { return false }
+        items.insert(items.remove(at: source), at: destination)
+        ids.insert(ids.remove(at: source), at: destination)
+        return true
+    }
+
+    @discardableResult
+    static func remove<T>(_ items: inout [T], ids: inout [UUID], at index: Int) -> (item: T, id: UUID)? {
+        ids = syncStableUUIDs(ids, count: items.count)
+        guard items.indices.contains(index) else { return nil }
+        return (items.remove(at: index), ids.remove(at: index))
+    }
+
+    @discardableResult
+    static func duplicate<T>(_ items: inout [T], ids: inout [UUID], at index: Int, transform: ((inout T) -> Void)? = nil) -> UUID? {
+        ids = syncStableUUIDs(ids, count: items.count)
+        guard items.indices.contains(index) else { return nil }
+        var copy = items[index]
+        transform?(&copy)
+        let newID = UUID()
+        items.insert(copy, at: index + 1)
+        ids.insert(newID, at: index + 1)
+        return newID
+    }
+
+    @discardableResult
+    static func append<T>(_ items: inout [T], ids: inout [UUID], item: T) -> UUID {
+        ids = syncStableUUIDs(ids, count: items.count)
+        let newID = UUID()
+        items.append(item)
+        ids.append(newID)
+        return newID
+    }
+}
+
+struct EditorIconButton: View {
+    let systemName: String
+    let help: String
+    var disabled = false
+    var destructive = false
+    let action: () -> Void
+
+    @inline(never)
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 10.5))
+                .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : (destructive ? Color.red.opacity(0.8) : Color.secondary))
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(help)
+    }
+}
+
+struct ReorderStepButtons: View {
+    let index: Int
+    let total: Int
+    let onMove: (Int, Int) -> Void
+
+    @inline(never)
+    @ViewBuilder var body: some View {
+        EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: index == 0) { onMove(index, index - 1) }
+        EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: index + 1 == total) { onMove(index, index + 1) }
+    }
+}
+
+struct SettingsDivider: View {
+    var opacity: Double = 0.45
+
+    @inline(never)
+    var body: some View {
+        Divider().opacity(opacity)
+    }
+}
+
+struct SettingsSwitch: View {
+    @Binding var isOn: Bool
+    var mini: Bool = true
+    var accessibilityLabel: String? = nil
+
+    @inline(never)
+    var body: AnyView {
+        let toggle = Toggle("", isOn: $isOn)
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(mini ? .mini : .small)
+        if let accessibilityLabel {
+            return AnyView(toggle.accessibilityLabel(accessibilityLabel))
+        }
+        return AnyView(toggle)
+    }
+}
+
+struct SettingsChevron: View {
+    let expanded: Bool
+    var size: CGFloat = 10
+    var color: Color? = nil
+    var width: CGFloat? = nil
+    var height: CGFloat? = nil
+
+    @inline(never)
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(color ?? (expanded ? Color.accentColor : Color.secondary))
+            .rotationEffect(.degrees(expanded ? 90 : 0))
+            .frame(width: width, height: height)
+    }
+}
+
+struct SettingsDragHandle: View {
+    let help: String
+    var size: CGFloat = 10.5
+
+    @inline(never)
+    var body: some View {
+        settingsSymbol("line.3.horizontal", font: .system(size: size), style: .tertiary)
+            .help(help)
+    }
+}
+
+struct SettingsInspectorButton: View {
+    let expanded: Bool
+    let help: String
+    let action: () -> Void
+
+    @inline(never)
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(expanded ? Color.accentColor : Color.secondary)
+                .frame(width: 22, height: 22)
+                .background(expanded ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+}
+
+struct SettingsFieldLabel: View {
+    let title: String
+    let width: CGFloat
+    var size: CGFloat = 11
+    var weight: Font.Weight = .regular
+
+    @inline(never)
+    var body: some View {
+        settingsText(title, font: .system(size: size, weight: weight), style: .secondary)
+            .frame(width: width, alignment: .leading)
+    }
+}
+
+struct SettingsNumberField: View {
+    let placeholder: String
+    @Binding var text: String
+    var width: CGFloat = 48
+
+    @inline(never)
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .textFieldStyle(.roundedBorder)
+            .frame(width: width)
+            .monospacedDigit()
+    }
+}
+
+struct MetricOperatorPicker: View {
+    @Binding var selection: String
+
+    @inline(never)
+    var body: some View {
+        Picker(L("条件"), selection: $selection) {
+            ForEach([">", ">=", "==", "!=", "<=", "<"], id: \.self) { Text($0).tag($0) }
+        }
+        .labelsHidden()
+        .frame(width: 62)
+    }
+}
+
+struct SettingsDurationControls: View {
+    @Binding var value: Double
+    let fieldWidth: CGFloat
+    let hint: String
+    var hintFont: Font = .caption2
+    var spacing: CGFloat = 5
+
+    @inline(never)
+    var body: some View {
+        erasedHStack(spacing: spacing) {
+            DoubleTextField(placeholder: "0", value: $value, width: fieldWidth)
+            Stepper("", value: $value, in: 0...3600, step: 5).labelsHidden()
+            settingsText(hint, font: hintFont, style: .tertiary)
+        }
+    }
+}
+
+struct RemovableChipPill: View {
+    let title: String
+    var accented: Bool = false
+    var onRemove: (() -> Void)? = nil
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(erasedHStack(spacing: 4) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+            if let onRemove {
+                Button(action: onRemove) {
+                    settingsSymbol("xmark", font: .system(size: 8.5, weight: .bold), style: .secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(horizontal: accented ? 9 : 8, vertical: 4)
+        .background(CapsuleSurface(
+            fill: accented ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.06),
+            stroke: accented ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.10)
+        )))
+    }
+}
+
+struct SlidingTrackHighlight: View {
+    let count: Int
+    let selectedIndex: Int
+    let spacing: CGFloat
+    let surface: AnyView
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(GeometryReader { geo in
+            let slots = max(1, count)
+            let slotWidth = max(1, (geo.size.width - spacing * CGFloat(slots - 1)) / CGFloat(slots))
+            surface
+                .frame(width: slotWidth, height: geo.size.height)
+                .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
+                .animation(PanelMotion.tactile(reduced: reduced), value: selectedIndex)
+        })
+    }
+}
+
+enum ExpandableCardTone { case standard, muted, accent }
+
+@inline(never)
+func makeExpandableSettingsCard(
+    expanded: Bool,
+    hovered: Bool = false,
+    dropTargeted: Bool = false,
+    tone: ExpandableCardTone = .standard,
+    radius: CGFloat = 9,
+    drawerPadding: CGFloat = 10,
+    reduced: Bool = false,
+    header: AnyView,
+    drawer: (() -> AnyView)? = nil
+) -> CardBox {
+    let ctrl = Color(nsColor: .controlBackgroundColor)
+    let fill: Color
+    let stroke: Color
+    switch tone {
+    case .accent:
+        fill = expanded ? ctrl.opacity(0.95) : Color.accentColor.opacity(hovered ? 0.085 : 0.045)
+        stroke = dropTargeted ? Color.accentColor : Color.accentColor.opacity(expanded ? 0.48 : (hovered ? 0.36 : 0.22))
+    case .muted:
+        fill = expanded ? ctrl.opacity(0.92) : ctrl.opacity(0.30)
+        stroke = dropTargeted ? Color.accentColor : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.04))
+    case .standard:
+        fill = expanded ? ctrl.opacity(0.92) : ctrl.opacity(hovered ? 0.76 : 0.60)
+        stroke = dropTargeted ? Color.accentColor : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.15 : 0.085))
+    }
+    let lineWidth: CGFloat = dropTargeted ? 1.5 : (tone == .accent ? 0.9 : 0.75)
+    return CardBox(
+        erasedRadius: radius,
+        fill: fill,
+        stroke: stroke,
+        lineWidth: lineWidth,
+        content: AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+            header
+            if let drawer {
+                _expandableCardDrawer(isExpanded: expanded, radius: radius, padding: drawerPadding, content: drawer)
+            }
+        })
+        .animation(PanelMotion.micro(reduced: reduced), value: hovered))
+    )
+}
+
+private struct SettingsScrollHoverModifier: ViewModifier {
+    let onChange: (Bool) -> Void
+    @Environment(\.scrollRowHoverTracker) private var scrollTracker
+
+    func body(content: Content) -> some View {
+        content.onHover { over in
+            onChange(scrollTracker?.isScrolling == true ? false : over)
+        }
+    }
+}
+
+extension View {
+    func settingsScrollHover<ID: Equatable>(_ id: ID, hovered: Binding<ID?>) -> some View {
+        modifier(SettingsScrollHoverModifier { over in
+            if over { hovered.wrappedValue = id }
+            else if hovered.wrappedValue == id { hovered.wrappedValue = nil }
+        })
+    }
+
+    func settingsScrollHover(isHovered: Binding<Bool>) -> some View {
+        modifier(SettingsScrollHoverModifier { over in
+            if isHovered.wrappedValue != over { isHovered.wrappedValue = over }
+        })
+    }
+
+    func settingsReorderable<ID: Equatable>(
+        id: ID,
+        payload: String,
+        dragTitle: String,
+        dragIcon: String = "line.3.horizontal",
+        elevated: Bool,
+        dropTarget: Binding<ID?>,
+        allPayloads: @escaping () -> [String],
+        onMove: @escaping (Int, Int) -> Void
+    ) -> some View {
+        self
+            .zIndex(elevated || dropTarget.wrappedValue == id ? 2 : 0)
+            .draggable(payload) { settingsDragPill(dragTitle, icon: dragIcon) }
+            .dropDestination(for: String.self) { payloads, _ in
+                dropTarget.wrappedValue = nil
+                let list = allPayloads()
+                guard let first = payloads.first,
+                      let src = list.firstIndex(of: first),
+                      let dst = list.firstIndex(of: payload) else { return false }
+                onMove(src, dst)
+                return true
+            } isTargeted: { targeted in
+                if targeted { dropTarget.wrappedValue = id }
+                else if dropTarget.wrappedValue == id { dropTarget.wrappedValue = nil }
+            }
+    }
 }
 
 

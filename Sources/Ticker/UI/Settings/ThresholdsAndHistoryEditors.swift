@@ -31,7 +31,7 @@ struct HistoryCacheRow: View {
                     settingsText(L("本地缓存 %@", formattedSize), font: .caption, style: .secondary)
                         .monospacedDigit()
                     Spacer()
-                    Button(L("清除缓存")) {
+                    ActionButton(title: L("清除缓存"), mini: true, destructive: true) {
                         guard !clearing else { return }
                         clearing = true
                         failure = nil
@@ -52,7 +52,6 @@ struct HistoryCacheRow: View {
                         }
                     }
                     .disabled(clearing)
-                    .buttonStyle(TickerButtonStyle(destructive: true, mini: true))
                 }
             }
             if let failure {
@@ -126,18 +125,11 @@ struct CurveWindowsEditor: View {
         erasedVStack(alignment: .leading, spacing: 8) {
             AnyView(FlowChipRow {
                 ForEach(windows, id: \.self) { sec in
-                    erasedHStack(spacing: 4) {
-                        Text(label(for: sec))
-                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                        if windows.count > 1 {
-                            Button { remove(sec) } label: {
-                                settingsSymbol("xmark", font: .system(size: 8.5, weight: .bold), style: .secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(horizontal: 9, vertical: 4)
-                    .background(CapsuleSurface(fill: Color.accentColor.opacity(0.13), stroke: Color.accentColor.opacity(0.32)))
+                    RemovableChipPill(
+                        title: label(for: sec),
+                        accented: true,
+                        onRemove: windows.count > 1 ? { remove(sec) } : nil
+                    )
                 }
             })
 
@@ -145,8 +137,7 @@ struct CurveWindowsEditor: View {
                 AnyView(FlowChipRow(spacing: 5) {
                     settingsText(L("快速添加"), font: .caption, style: .secondary).padding(.vertical, 2)
                     ForEach(remainingPresets, id: \.self) { sec in
-                        Button("+ \(label(for: sec))") { add(sec) }
-                            .buttonStyle(TickerButtonStyle(mini: true))
+                        ActionButton(title: "+ \(label(for: sec))", mini: true) { add(sec) }
                     }
                 })
             }
@@ -156,8 +147,7 @@ struct CurveWindowsEditor: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 195)
                     .onSubmit(commitCustom)
-                Button(L("添加"), action: commitCustom)
-                    .buttonStyle(TickerButtonStyle())
+                ActionButton(title: L("添加"), action: commitCustom)
                     .disabled(parsedCustom.map { windows.contains($0) } ?? true)
             })
         }

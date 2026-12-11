@@ -9,16 +9,8 @@ struct ThresholdsEditor: View {
     @State private var expandedMetric: String?
     @State private var hoveredMetric: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.scrollRowHoverTracker) private var scrollTracker
 
     private typealias Entry = [String: Any]
-    private typealias Rule = (
-        enabled: Bool,
-        direction: Config.Menu.Threshold.Direction,
-        mode: Config.Menu.Threshold.BlendMode,
-        baseColor: String?,
-        stops: [(value: Double, color: String?)]
-    )
     private static let stopPalette = ["#34C759", "#FFD60A", "#FF9F0A", "#FF453A", "#BF5AF2", "#0A84FF", "#5AC8FA", "#FFFFFF"]
     private static let preferredMetrics: [String] = [
         "temp.cpu", "cpu.usage", "mem.pct", "gpu.usage", "temp.gpu",
@@ -29,23 +21,12 @@ struct ThresholdsEditor: View {
     private var rules: [String: Entry] { value as? [String: Entry] ?? [:] }
     private func write(_ next: [String: Entry]) { value = next }
 
-    private func nextAvailableMetric(in existing: [String: Entry], prefer current: String? = nil) -> String {
-        if let current, existing[current] == nil, ConfigFile.isKnownMetric(current) {
-            return current
-        }
-        if let hit = Self.preferredMetrics.first(where: { existing[$0] == nil && ConfigFile.isKnownMetric($0) }) {
-            return hit
-        }
-        for group in TickerMeta.metricGroups(includeCores: false) {
-            if let hit = group.keys.first(where: { existing[$0] == nil && ConfigFile.isKnownMetric($0) }) {
-                return hit
-            }
-        }
-        return current ?? "temp.cpu"
+    private func nextMetric(in existing: [String: Entry], prefer current: String? = nil) -> String {
+        nextAvailableMetric(preferred: Self.preferredMetrics, excluding: Set(existing.keys), prefer: current, fallback: "temp.cpu")
     }
 
     private func syncNewMetric(with existing: [String: Entry]) {
-        let next = nextAvailableMetric(in: existing, prefer: newMetric)
+        let next = nextMetric(in: existing, prefer: newMetric)
         if next != newMetric { newMetric = next }
     }
 
@@ -57,51 +38,17 @@ struct ThresholdsEditor: View {
         write(copy)
     }
 
-    private func parsedRule(_ rule: Entry) -> Rule {
-        let enabled = (rule["enabled"] as? Bool) ?? true
-        let direction = Config.Menu.Threshold.Direction(rawValue: (rule["direction"] as? String)?.lowercased() ?? "") ?? .above
-        let mode = Config.Menu.Threshold.BlendMode(rawValue: (rule["mode"] as? String)?.lowercased() ?? "") ?? .step
-
-        if let rawStops = rule["stops"] as? [[String: Any]], !rawStops.isEmpty {
-            let stops: [(Double, String?)] = rawStops.map { s in
-                let v = (s["value"] as? NSNumber)?.doubleValue ?? 0
-                let c = s["color"] as? String
-                return (v, c)
-            }
-            return (enabled, direction, mode, rule["baseColor"] as? String, stops)
-        }
-
-        let colors = rule["colors"] as? [Any] ?? []
-        let c0 = colors.count > 0 ? colors[0] as? String : nil
-        let c1 = colors.count > 1 ? colors[1] as? String : nil
-        let c2 = colors.count > 2 ? colors[2] as? String : nil
-        let warn = (rule["warn"] as? NSNumber)?.doubleValue ?? 60
-        let crit = (rule["crit"] as? NSNumber)?.doubleValue ?? 85
-        return (enabled, direction, mode, c0, [(warn, c1), (crit, c2)])
-    }
-
     @inline(never)
-    private func editRule(_ metric: String, _ edit: (inout Rule) -> Void) {
+    private func editRule(_ metric: String, _ edit: (inout ThresholdDraftRule) -> Void) {
         updateRule(metric) { entry in
-            var rule = parsedRule(entry)
+            var rule = ThresholdDraftRule.parse(entry)
             edit(&rule)
-            entry.removeValue(forKey: "warn")
-            entry.removeValue(forKey: "crit")
-            entry.removeValue(forKey: "colors")
-            entry["enabled"] = rule.enabled ? nil : false
-            entry["direction"] = rule.direction == .below ? "below" : nil
-            entry["mode"] = rule.mode == .smooth ? "smooth" : nil
-            entry["baseColor"] = rule.baseColor.flatMap { $0.isEmpty ? nil : $0 }
-            entry["stops"] = rule.stops.map { s -> [String: Any] in
-                var obj: [String: Any] = ["value": s.value]
-                if let c = s.color, !c.isEmpty { obj["color"] = c }
-                return obj
-            }
+            rule.write(into: &entry)
         }
     }
 
     @inline(never)
-    private func editStop(_ metric: String, at index: Int, _ edit: (inout (value: Double, color: String?)) -> Void) {
+    private func editStop(_ metric: String, at index: Int, _ edit: (inout Config.Menu.Threshold.Stop) -> Void) {
         editRule(metric) { rule in
             if rule.stops.indices.contains(index) { edit(&rule.stops[index]) }
         }
@@ -143,7 +90,7 @@ struct ThresholdsEditor: View {
                     edited[added] = ThresholdUnit.defaultRule(for: added)
                     write(edited)
                     expandedMetric = added
-                    newMetric = nextAvailableMetric(in: edited)
+                    newMetric = nextMetric(in: edited)
                 }
             }
             .disabled(current[newMetric] != nil)
@@ -152,7 +99,7 @@ struct ThresholdsEditor: View {
 
     @inline(never)
     private func thresholdCard(metric: String, rule: Entry) -> CardBox {
-        let parsed = parsedRule(rule)
+        let parsed = ThresholdDraftRule.parse(rule)
         let unit = ThresholdUnit.forMetric(metric)
         let expanded = expandedMetric == metric
         let isHovered = hoveredMetric == metric && !expanded
@@ -162,44 +109,29 @@ struct ThresholdsEditor: View {
         let orderedStops = parsed.stops.sorted { parsed.direction == .above ? $0.value < $1.value : $0.value > $1.value }
         let outOfOrder = zip(parsed.stops, orderedStops).contains { $0.value != $1.value }
 
-        return CardBox(
-            erasedRadius: 9,
-            fill: expanded
-                ? Color(nsColor: .controlBackgroundColor).opacity(0.88)
-                : Color(nsColor: .controlBackgroundColor).opacity(isHovered ? 0.74 : 0.55),
-            stroke: expanded
-                ? Color.accentColor.opacity(0.38)
-                : Color.primary.opacity(isHovered ? 0.15 : 0.08),
-            content: AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 0) {
-                thresholdCardHeader(
-                    metric: metric,
-                    parsed: parsed,
-                    summary: summary,
-                    orderedStops: orderedStops,
-                    expanded: expanded,
-                    isHovered: isHovered
+        return makeExpandableSettingsCard(
+            expanded: expanded,
+            hovered: isHovered,
+            reduced: reduced,
+            header: thresholdCardHeader(
+                metric: metric, parsed: parsed, summary: summary,
+                orderedStops: orderedStops, expanded: expanded, isHovered: isHovered
+            ),
+            drawer: {
+                thresholdDrawer(
+                    metric: metric, parsed: parsed, orderedStops: orderedStops,
+                    outOfOrder: outOfOrder, unit: unit
                 )
-
-                expandableCardDrawer(isExpanded: expanded, radius: 9, padding: 10) {
-                    thresholdDrawer(
-                        metric: metric,
-                        parsed: parsed,
-                        orderedStops: orderedStops,
-                        outOfOrder: outOfOrder,
-                        unit: unit
-                    )
-                }
-            })
-            .animation(PanelMotion.micro(reduced: reduced), value: isHovered))
+            }
         )
     }
 
     @inline(never)
     private func thresholdCardHeader(
         metric: String,
-        parsed: Rule,
+        parsed: ThresholdDraftRule,
         summary: String,
-        orderedStops: [(value: Double, color: String?)],
+        orderedStops: [Config.Menu.Threshold.Stop],
         expanded: Bool,
         isHovered: Bool
     ) -> AnyView {
@@ -229,21 +161,15 @@ struct ThresholdsEditor: View {
             }
         })
         .padding(horizontal: 9, vertical: 8)
-        .onHover { over in
-            guard scrollTracker?.isScrolling != true else {
-                if hoveredMetric == metric { hoveredMetric = nil }
-                return
-            }
-            hoveredMetric = over ? metric : (hoveredMetric == metric ? nil : hoveredMetric)
-        })
+        .settingsScrollHover(metric, hovered: $hoveredMetric))
     }
 
     @inline(never)
     private func thresholdHeaderButton(
         metric: String,
-        parsed: Rule,
+        parsed: ThresholdDraftRule,
         summary: String,
-        orderedStops: [(value: Double, color: String?)],
+        orderedStops: [Config.Menu.Threshold.Stop],
         expanded: Bool,
         isHovered: Bool
     ) -> AnyView {
@@ -288,8 +214,8 @@ struct ThresholdsEditor: View {
     @inline(never)
     private func thresholdDrawer(
         metric: String,
-        parsed: Rule,
-        orderedStops: [(value: Double, color: String?)],
+        parsed: ThresholdDraftRule,
+        orderedStops: [Config.Menu.Threshold.Stop],
         outOfOrder: Bool,
         unit: ThresholdUnit
     ) -> AnyView {
@@ -412,7 +338,7 @@ struct ThresholdsEditor: View {
                 let rounded = ((rawNext / unit.scale * 10).rounded() / 10) * unit.scale
                 let suggested = allowsNegative ? rounded : max(0, rounded)
                 let color = Self.stopPalette[nextStops.count % Self.stopPalette.count]
-                rule.stops.append((suggested, color))
+                rule.stops.append(.init(value: suggested, color: color))
             }
         }
     }
@@ -420,7 +346,7 @@ struct ThresholdsEditor: View {
     @inline(never)
     private func stopsSection(
         metric: String,
-        parsed: Rule,
+        parsed: ThresholdDraftRule,
         opSymbol: String,
         unit: ThresholdUnit,
         outOfOrder: Bool
@@ -464,7 +390,7 @@ struct ThresholdsEditor: View {
     private func stopRow(
         metric: String,
         index: Int,
-        stop: (value: Double, color: String?),
+        stop: Config.Menu.Threshold.Stop,
         opSymbol: String,
         unit: ThresholdUnit,
         canRemove: Bool

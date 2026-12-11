@@ -90,17 +90,6 @@ struct PanelCardsEditor: View {
     }
 
     @inline(never)
-    private func handleDrop(_ payloads: [String], onto id: String) -> Bool {
-        dropTargetID = nil
-        let current = orderedCards
-        guard let sourceID = payloads.first,
-              let source = current.firstIndex(of: sourceID),
-              let dest = current.firstIndex(of: id) else { return false }
-        moveCard(from: source, to: dest)
-        return true
-    }
-
-    @inline(never)
     var body: AnyView {
         let list = orderedCards
         let hiddenMetrics = hiddenMetricsSet
@@ -110,15 +99,16 @@ struct PanelCardsEditor: View {
                 let meta = TickerMeta.card(id)
                 let expanded = expandedID == id && !PanelCardCatalog.parameters(for: id).isEmpty
                 panelCardRow(id: id, index: i, total: list.count, meta: meta, hiddenMetrics: hiddenMetrics)
-                    .zIndex(expanded || dropTargetID == id ? 2 : 0)
-                    .draggable(id) {
-                        settingsDragPill(meta.title, icon: meta.icon)
-                    }
-                    .dropDestination(for: String.self) { payloads, _ in
-                        handleDrop(payloads, onto: id)
-                    } isTargeted: { targeted in
-                        dropTargetID = targeted ? id : (dropTargetID == id ? nil : dropTargetID)
-                    }
+                    .settingsReorderable(
+                        id: id,
+                        payload: id,
+                        dragTitle: meta.title,
+                        dragIcon: meta.icon,
+                        elevated: expanded,
+                        dropTarget: $dropTargetID,
+                        allPayloads: { orderedCards },
+                        onMove: moveCard
+                    )
             }
         })
     }
@@ -130,39 +120,32 @@ struct PanelCardsEditor: View {
         let hiddenCount = params.filter { hiddenMetrics.contains($0.id) }.count
         let expanded = expandedID == id && !params.isEmpty
 
-        return CardBox(
-            erasedRadius: 8,
-            fill: expanded
-                ? Color(nsColor: .controlBackgroundColor).opacity(0.92)
-                : Color(nsColor: .controlBackgroundColor).opacity(visible ? 0.65 : 0.30),
-            stroke: dropTargetID == id
-                ? Color.accentColor
-                : (expanded ? Color.accentColor.opacity(0.4) : Color.primary.opacity(visible ? 0.08 : 0.04)),
-            lineWidth: dropTargetID == id ? 1.5 : 0.75,
-            content: AnyView(erasedVStack(alignment: .leading, spacing: 0) {
-                panelCardHeader(
-                    id: id,
-                    index: i,
-                    total: total,
-                    meta: meta,
-                    visible: visible,
-                    hasParams: !params.isEmpty,
+        return makeExpandableSettingsCard(
+            expanded: expanded,
+            dropTargeted: dropTargetID == id,
+            tone: visible ? .standard : .muted,
+            radius: 8,
+            drawerPadding: 9,
+            reduced: reduced,
+            header: panelCardHeader(
+                id: id,
+                index: i,
+                total: total,
+                meta: meta,
+                visible: visible,
+                hasParams: !params.isEmpty,
+                hiddenCount: hiddenCount,
+                expanded: expanded
+            ),
+            drawer: params.isEmpty ? nil : {
+                parameterDrawer(
+                    cardID: id,
+                    params: params,
+                    hiddenMetrics: hiddenMetrics,
                     hiddenCount: hiddenCount,
-                    expanded: expanded
+                    cardVisible: visible
                 )
-
-                if !params.isEmpty {
-                    expandableCardDrawer(isExpanded: expanded, radius: 8, padding: 9) {
-                        parameterDrawer(
-                            cardID: id,
-                            params: params,
-                            hiddenMetrics: hiddenMetrics,
-                            hiddenCount: hiddenCount,
-                            cardVisible: visible
-                        )
-                    }
-                }
-            })
+            }
         )
     }
 
@@ -224,8 +207,7 @@ struct PanelCardsEditor: View {
     @inline(never)
     private func panelCardActions(id: String, index i: Int, total: Int, hasParams: Bool, expanded: Bool) -> AnyView {
         AnyView(erasedHStack(spacing: 2) {
-            EditorIconButton(systemName: "chevron.up", help: L("上移"), disabled: i == 0) { moveCard(from: i, to: i - 1) }
-            EditorIconButton(systemName: "chevron.down", help: L("下移"), disabled: i + 1 == total) { moveCard(from: i, to: i + 1) }
+            ReorderStepButtons(index: i, total: total, onMove: moveCard)
             if hasParams {
                 SettingsInspectorButton(
                     expanded: expanded,

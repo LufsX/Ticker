@@ -79,17 +79,17 @@ extension SettingsView {
         case 2:
             return sectionCard(title: L("概览卡片"), icon: "rectangle.grid.1x2", subtitle: L("拖拽排序，点击卡片可展开单独控制每个参数显隐")) {
                 PanelCardsEditor(
-                    cardsValue: anyBinding("panel.cards", fallback: Config.Panel().cards),
-                    hiddenValue: anyBinding("panel.hiddenCards", fallback: [String]()),
-                    hiddenMetricsValue: anyBinding("panel.hiddenMetrics", fallback: [String]())
+                    cardsValue: draft.anyBinding("panel.cards", fallback: Config.Panel().cards),
+                    hiddenValue: draft.anyBinding("panel.hiddenCards", fallback: [String]()),
+                    hiddenMetricsValue: draft.anyBinding("panel.hiddenMetrics", fallback: [String]())
                 )
             }
         default:
             return sectionCard(title: L("历史记录"), icon: "clock.arrow.circlepath") {
                 erasedVStack(alignment: .leading, spacing: 10) {
-                    CurveWindowsEditor(value: anyBinding("panel.curveWindow", fallback: [60, 300, 3600]))
+                    CurveWindowsEditor(value: draft.anyBinding("panel.curveWindow", fallback: [60, 300, 3600]))
                     SettingsDivider()
-                    switchRow(L("重启后保留历史"), detail: L("本地定期缓存，最长 %d 天", HistoryWindows.maximum / 86400), isOn: boolBinding("panel.persistHistory"))
+                    SwitchRow(title: L("重启后保留历史"), detail: L("本地定期缓存，最长 %d 天", HistoryWindows.maximum / 86400), isOn: draft.boolBinding("panel.persistHistory"))
                     HistoryCacheRow(clear: onClearHistoryCache)
                 }
             }
@@ -98,13 +98,13 @@ extension SettingsView {
 
     @inline(never)
     private var panelAutoCloseContent: AnyView {
-        let idleSec = doubleBinding("panel.autoCloseIdleSeconds", default: 60)
+        let idleSec = draft.doubleBinding("panel.autoCloseIdleSeconds", default: 60)
         let idleEnabled = idleSec.wrappedValue > 0
         return AnyView(erasedVStack(alignment: .leading, spacing: 10) {
             toggleRow(L("点击外部关闭"), detail: L("关闭后弹窗不会因点击外部收起"), key: "panel.closeOnClickOutside")
             SettingsDivider()
             erasedVStack(alignment: .leading, spacing: 0) {
-                switchRow(L("闲置自动关闭"), detail: L("无操作超时自动收起"), isOn: Binding(
+                SwitchRow(title: L("闲置自动关闭"), detail: L("无操作超时自动收起"), isOn: Binding(
                     get: { idleEnabled },
                     set: { enabled in
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
@@ -131,7 +131,7 @@ extension SettingsView {
             )
             erasedHStack(spacing: 6) {
                 settingsText(L("自定义"), font: .caption, style: .secondary)
-                SettingsNumberField(placeholder: "60", text: stringBinding("panel.autoCloseIdleSeconds", default: "60"), width: 62)
+                SettingsNumberField(placeholder: "60", text: draft.stringBinding("panel.autoCloseIdleSeconds", default: "60"), width: 62)
                 Stepper("", value: idleSec, in: 5...3600, step: 15)
                     .labelsHidden()
                 settingsText(L("秒"), font: .caption, style: .secondary)
@@ -150,7 +150,7 @@ extension SettingsView {
         minDisplay: Double,
         choices: [(String, String)]
     ) -> AnyView {
-        let binding = doubleBinding(key, default: defaultValue)
+        let binding = draft.doubleBinding(key, default: defaultValue)
         let displayed = Int(max(minDisplay, binding.wrappedValue).rounded())
         return AnyView(erasedVStack(alignment: .leading, spacing: 6) {
             erasedHStack(spacing: 8) {

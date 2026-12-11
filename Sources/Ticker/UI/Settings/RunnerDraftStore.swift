@@ -10,114 +10,70 @@ struct RunnerDraftStore {
     let draft: SettingsDraft
     typealias Entry = [String: Any]
 
-    var enabled: Bool { (draft.value(forKey: "menubar.runner.enabled") as? String) == "true" }
-    var style: String { draft.value(forKey: "menubar.runner.style") as? String ?? "cat" }
-    var customPath: String? {
-        let raw = draft.value(forKey: "menubar.runner.customPath") as? String
-        return (raw?.isEmpty == false) ? raw : nil
+    private static let prefix = "menubar.runner."
+    private func key(_ name: String) -> String { Self.prefix + name }
+    private func str(_ name: String) -> String? { draft.value(forKey: key(name)) as? String }
+    private func nonEmptyStr(_ name: String) -> String? { str(name).flatMap { $0.isEmpty ? nil : $0 } }
+    private func set(_ name: String, _ value: Any?) { draft.setValue(value, forKey: key(name)) }
+    private func setMany(_ pairs: [String: Any?]) {
+        draft.setValues(Dictionary(uniqueKeysWithValues: pairs.map { (key($0.key), $0.value) }))
     }
-    var defaultAnimation: String { draft.value(forKey: "menubar.runner.defaultAnimation") as? String ?? "" }
-    var activeState: String { draft.value(forKey: "menubar.runner.activeState") as? String ?? "" }
-    var metric: String { draft.value(forKey: "menubar.runner.metric") as? String ?? "cpu.usage" }
-    var position: String { draft.value(forKey: "menubar.runner.position") as? String ?? "leading" }
-    var pauseBelowMin: Bool { (draft.value(forKey: "menubar.runner.pauseBelowMin") as? String) == "true" }
-    var rawColor: String? { draft.value(forKey: "menubar.runner.color") as? String }
-    var templateOverride: Bool? {
-        guard let str = draft.value(forKey: "menubar.runner.template") as? String else { return nil }
-        return str == "true"
-    }
-    var states: [Entry] { draft.value(forKey: "menubar.runner.states") as? [Entry] ?? [] }
+
+    var enabled: Bool { str("enabled") == "true" }
+    var style: String { str("style") ?? "cat" }
+    var customPath: String? { nonEmptyStr("customPath") }
+    var defaultAnimation: String { str("defaultAnimation") ?? "" }
+    var activeState: String { str("activeState") ?? "" }
+    var metric: String { str("metric") ?? "cpu.usage" }
+    var position: String { str("position") ?? "leading" }
+    var pauseBelowMin: Bool { str("pauseBelowMin") == "true" }
+    var rawColor: String? { str("color") }
+    var templateOverride: Bool? { str("template").map { $0 == "true" } }
+    var states: [Entry] { draft.value(forKey: key("states")) as? [Entry] ?? [] }
     var basePetPack: PetPackManifest? {
         style == RunnerStyle.custom.rawValue ? MenuBarRunner.loadPetManifest(path: customPath) : nil
     }
 
-    func setEnabled(_ on: Bool) {
-        draft.setValue(on ? "true" : "false", forKey: "menubar.runner.enabled")
-    }
-
-    func setActiveState(_ state: String) {
-        draft.setValue(state.isEmpty ? nil : state, forKey: "menubar.runner.activeState")
-    }
-
-    func setPosition(_ pos: String) {
-        draft.setValue(pos, forKey: "menubar.runner.position")
-    }
-
-    func setBaseStyle(_ newStyle: String) {
-        draft.setValue(newStyle, forKey: "menubar.runner.style")
-    }
-
-    func setBaseAsset(_ storedPath: String, template: Bool) {
-        draft.selectRunnerAsset(storedPath, template: template)
-    }
-
-    func setBaseAnimation(_ anim: String) {
-        draft.setValue(anim.isEmpty ? nil : anim, forKey: "menubar.runner.defaultAnimation")
-    }
-
-    func setBaseTemplate(_ value: Bool?) {
-        draft.setValue(value.map { $0 ? "true" : "false" }, forKey: "menubar.runner.template")
-    }
-
-    func setBaseColor(_ value: String?) {
-        let next = (value?.isEmpty == false) ? value : nil
-        draft.setValue(next, forKey: "menubar.runner.color")
-    }
+    func setEnabled(_ on: Bool) { set("enabled", on ? "true" : "false") }
+    func setActiveState(_ state: String) { set("activeState", state.isEmpty ? nil : state) }
+    func setPosition(_ pos: String) { set("position", pos) }
+    func setBaseStyle(_ newStyle: String) { set("style", newStyle) }
+    func setBaseAsset(_ storedPath: String, template: Bool) { draft.selectRunnerAsset(storedPath, template: template) }
+    func setBaseAnimation(_ anim: String) { set("defaultAnimation", anim.isEmpty ? nil : anim) }
+    func setBaseTemplate(_ value: Bool?) { set("template", value.map { $0 ? "true" : "false" }) }
+    func setBaseColor(_ value: String?) { set("color", value?.isEmpty == false ? value : nil) }
+    func setBasePauseBelowMin(_ on: Bool) { set("pauseBelowMin", on ? "true" : "false") }
+    func writeStates(_ nextStates: [Entry]) { set("states", nextStates.isEmpty ? nil : nextStates) }
 
     func setBaseMetric(_ newMetric: String) {
-        draft.setValues([
-            "menubar.runner.metric": newMetric,
-            "menubar.runner.minValue": nil,
-            "menubar.runner.maxValue": nil,
-        ])
+        setMany(["metric": newMetric, "minValue": nil, "maxValue": nil])
     }
 
-    func setBaseNumber(_ key: String, rawValue: Double?) {
-        let encoded = rawValue.flatMap { $0.isFinite ? (Int(exactly: $0).map(String.init) ?? String($0)) : nil }
-        draft.setValue(encoded, forKey: key)
+    func setBaseNumber(_ name: String, rawValue: Double?) {
+        set(name, rawValue.flatMap { $0.isFinite ? cleanNumberString($0) : nil })
     }
 
-    func baseNumber(_ key: String) -> Double? {
-        guard let str = draft.value(forKey: key) as? String, let v = Double(str), v.isFinite else { return nil }
+    func baseNumber(_ name: String) -> Double? {
+        guard let text = str(name), let v = Double(text), v.isFinite else { return nil }
         return v
     }
 
     var isBaseFixedSpeed: Bool {
-        guard let lo = baseNumber("menubar.runner.minSpeed"),
-              let hi = baseNumber("menubar.runner.maxSpeed") else { return false }
+        guard let lo = baseNumber("minSpeed"), let hi = baseNumber("maxSpeed") else { return false }
         return abs(lo - hi) < 0.01
     }
 
     var baseFixedFps: Double {
-        let raw = baseNumber("menubar.runner.minSpeed") ?? MenuBarRunner.defaultMinSpeed
-        return min(15, max(0.5, raw))
+        min(15, max(0.5, baseNumber("minSpeed") ?? MenuBarRunner.defaultMinSpeed))
     }
 
     func setBaseFixedSpeed(_ fps: Double) {
-        let r = (fps * 2).rounded() / 2
-        let text = Int(exactly: r).map(String.init) ?? String(r)
-        draft.setValues([
-            "menubar.runner.minSpeed": text,
-            "menubar.runner.maxSpeed": text,
-            "menubar.runner.pauseBelowMin": "false",
-        ])
+        let text = cleanNumberString((fps * 2).rounded() / 2, decimals: 1)
+        setMany(["minSpeed": text, "maxSpeed": text, "pauseBelowMin": "false"])
     }
 
     func setBaseVariableSpeed() {
-        if isBaseFixedSpeed {
-            draft.setValues([
-                "menubar.runner.minSpeed": nil,
-                "menubar.runner.maxSpeed": nil,
-            ])
-        }
-    }
-
-    func setBasePauseBelowMin(_ on: Bool) {
-        draft.setValue(on ? "true" : "false", forKey: "menubar.runner.pauseBelowMin")
-    }
-
-    func writeStates(_ nextStates: [Entry]) {
-        draft.setValue(nextStates.isEmpty ? nil : nextStates, forKey: "menubar.runner.states")
+        if isBaseFixedSpeed { setMany(["minSpeed": nil, "maxSpeed": nil]) }
     }
 
     func mutateState(at index: Int, _ body: (inout Entry) -> Void) {
@@ -132,11 +88,11 @@ struct RunnerDraftStore {
         guard copy.indices.contains(index) else { return }
         let oldName = copy[index]["name"] as? String ?? ""
         copy[index]["name"] = newName
-        var updates: [String: Any?] = ["menubar.runner.states": copy]
-        if !oldName.isEmpty && (draft.rawValue(forKey: "menubar.runner.activeState") as? String) == oldName {
-            updates["menubar.runner.activeState"] = newName
+        var updates: [String: Any?] = ["states": copy]
+        if !oldName.isEmpty && (draft.rawValue(forKey: key("activeState")) as? String) == oldName {
+            updates["activeState"] = newName
         }
-        draft.setValues(updates)
+        setMany(updates)
         if !oldName.isEmpty && draft.previewRunnerState == oldName {
             draft.previewRunnerState = newName
         }
@@ -177,6 +133,21 @@ struct RunnerDraftStore {
     static func trigger(of row: Entry) -> String {
         ((row["trigger"] as? String)?.lowercased()).flatMap { $0.isEmpty ? nil : $0 }
             ?? ((row["metric"] as? String)?.isEmpty == false ? "metric" : "manual")
+    }
+}
+
+enum RunnerColorMode {
+    static func mode(for raw: String?, defaultTag: String) -> String {
+        guard let raw else { return defaultTag }
+        return raw.lowercased() == "system" ? "system" : "custom"
+    }
+
+    static func apply(picked: String, currentMode: String, defaultTag: String, fallbackHex: String, write: (String?) -> Void) {
+        switch picked {
+        case defaultTag: write(nil)
+        case "system": write("system")
+        default: if currentMode != "custom" { write(fallbackHex) }
+        }
     }
 }
 

@@ -90,26 +90,6 @@ struct SettingsView: View {
         _mountPreview = State(initialValue: initialCategory == .menu)
     }
 
-    func stringBinding(_ key: String, default fallback: String = "") -> Binding<String> {
-        draft.stringBinding(key, default: fallback)
-    }
-
-    func boolBinding(_ key: String) -> Binding<Bool> {
-        draft.boolBinding(key)
-    }
-
-    func doubleBinding(_ key: String, default fallback: Double) -> Binding<Double> {
-        draft.doubleBinding(key, default: fallback)
-    }
-
-    func intBinding(_ key: String, default fallback: Int) -> Binding<Int> {
-        draft.intBinding(key, default: fallback)
-    }
-
-    func anyBinding(_ key: String, fallback: Any) -> Binding<Any> {
-        draft.anyBinding(key, fallback: fallback)
-    }
-
     @inline(never)
     var body: AnyView {
         return AnyView(Group {
@@ -118,7 +98,7 @@ struct SettingsView: View {
             } else {
                 erasedVStack(spacing: 0) {
                     mainStage
-                    Divider().opacity(0.6)
+                    SettingsDivider(opacity: 0.6)
                     SettingsFooterBar(
                         draft: draft,
                         confirmReload: $confirmReload,
@@ -145,10 +125,7 @@ struct SettingsView: View {
                 return
             }
             if category != request.category {
-                let all = SettingsCategory.allCases
-                let oldIdx = all.firstIndex(of: category) ?? 0
-                let newIdx = all.firstIndex(of: request.category) ?? 0
-                categoryDirection = newIdx >= oldIdx ? 1 : -1
+                categoryDirection = request.category.order >= category.order ? 1 : -1
                 withAnimation(PanelMotion.tactile(reduced: reduced)) {
                     category = request.category
                 }
@@ -162,17 +139,17 @@ struct SettingsView: View {
     @inline(never)
     private var windowLayout: AnyView {
         AnyView(erasedHStack(spacing: 0) {
-            SettingsWindowSidebar(category: $category, categoryDirection: $categoryDirection)
+            SettingsCategorySelector(style: .sidebar, category: $category, categoryDirection: $categoryDirection)
                 .frame(width: 184)
                 .frame(maxHeight: .infinity, alignment: .top)
-            Divider().opacity(0.38)
+            SettingsDivider(opacity: 0.38)
             erasedVStack(spacing: 0) {
                 if draft.repair {
                     repairView.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     settingsContentStage(constrainedWidth: 640, horizontalPadding: 24, verticalPadding: 14, verticalTransition: true)
                 }
-                Divider().opacity(0.45)
+                SettingsDivider()
                 SettingsFooterBar(
                     draft: draft,
                     confirmReload: $confirmReload,
@@ -189,9 +166,9 @@ struct SettingsView: View {
             return AnyView(repairView.frame(maxWidth: .infinity, maxHeight: .infinity))
         }
         return AnyView(erasedVStack(spacing: 0) {
-            SettingsCategoryBar(category: $category, categoryDirection: $categoryDirection)
+            SettingsCategorySelector(style: .bar, category: $category, categoryDirection: $categoryDirection)
                 .zIndex(2)
-            Divider().opacity(0.5)
+            SettingsDivider(opacity: 0.5)
                 .zIndex(2)
             settingsContentStage(constrainedWidth: nil, horizontalPadding: 12, verticalPadding: 12, verticalTransition: false)
         })
@@ -257,7 +234,7 @@ struct SettingsView: View {
                     .frame(maxWidth: constrainedWidth ?? .infinity)
                     .padding(horizontal: horizontalPadding, vertical: 8)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    Divider().opacity(0.45)
+                    SettingsDivider()
                 })
                 .background(
                     Color(nsColor: .windowBackgroundColor)
@@ -274,6 +251,7 @@ struct SettingsView: View {
                 .offset(y: showPreview || reduced ? 0 : -12)
                 .allowsHitTesting(showPreview)
                 .accessibilityHidden(!showPreview)
+                .transition(reduced ? .opacity : .opacity.combined(with: .offset(y: -12)))
                 .animation(PanelMotion.stage(reduced: reduced), value: showPreview)
             }
         }
@@ -281,7 +259,11 @@ struct SettingsView: View {
         .onChange(of: showPreview, initial: true) { _, visible in
             previewSamples.isMenuTabActive = visible
             if visible {
-                mountPreview = true
+                if !mountPreview {
+                    withAnimation(PanelMotion.stage(reduced: reduced)) {
+                        mountPreview = true
+                    }
+                }
             } else {
                 previewSamples.frame = ([:], [:])
             }
@@ -353,24 +335,20 @@ private struct SettingsFooterBar: View {
         return AnyView(erasedHStack(spacing: 8) {
             statusIndicator(errorText: errorText)
             Spacer(minLength: 6)
-            Button(L("还原")) {
+            ActionButton(title: L("还原")) {
                 if draft.dirty {
                     confirmReload = true
                 } else {
                     withAnimation(PanelMotion.standard(reduced: reduced)) { draft.load() }
                 }
             }
-            .buttonStyle(TickerButtonStyle())
             .disabled(!draft.loaded)
 
-            Button {
+            ActionButton(title: draft.repair ? L("恢复默认") : L("保存"), prominent: true) {
                 withAnimation(PanelMotion.standard(reduced: reduced)) {
                     if draft.save() { onSaved() }
                 }
-            } label: {
-                Text(draft.repair ? L("恢复默认") : L("保存"))
             }
-            .buttonStyle(TickerButtonStyle(prominent: true))
             .keyboardShortcut("s")
             .disabled(!draft.dirty && !draft.repair)
         }
@@ -425,7 +403,10 @@ private func makeSettingsSectionCard(title: String, icon: String, subtitle: Stri
     }
 }
 
-private struct SettingsWindowSidebar: View {
+private struct SettingsCategorySelector: View {
+    enum Style { case sidebar, bar }
+
+    let style: Style
     @Binding var category: SettingsCategory
     @Binding var categoryDirection: Int
     @State private var hoveredCategory: SettingsCategory?
@@ -434,102 +415,83 @@ private struct SettingsWindowSidebar: View {
 
     @inline(never)
     var body: AnyView {
-        return AnyView(erasedVStack(alignment: .leading, spacing: 3) {
-            ForEach(SettingsCategory.allCases) { item in
-                let selected = category == item
-                let isHovered = hoveredCategory == item && !selected
-                let titleColor: Color = selected ? .primary : (isHovered ? .primary.opacity(0.9) : .secondary)
-                Button {
-                    let all = SettingsCategory.allCases
-                    let oldIdx = all.firstIndex(of: category) ?? 0
-                    let newIdx = all.firstIndex(of: item) ?? 0
-                    categoryDirection = newIdx >= oldIdx ? 1 : -1
-                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
-                        category = item
-                    }
-                } label: {
-                    AnyView(erasedHStack(spacing: 9) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
-                            .frame(width: 18, alignment: .center)
-                        Text(item.title)
-                            .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(titleColor)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                    })
-                    .padding(horizontal: 10, vertical: 7.5)
-                    .background {
-                        if selected {
-                            RoundedCardSurface(radius: 7.5, fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.28), lineWidth: 0.6)
-                                .matchedGeometryEffect(id: "settings-sidebar-pill", in: categoryNamespace)
-                        } else if isHovered {
-                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                .fill(Color.primary.opacity(0.05))
-                        }
-                    }
-                    .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { over in hoveredCategory = over ? item : (hoveredCategory == item ? nil : hoveredCategory) }
+        if style == .sidebar {
+            return AnyView(erasedVStack(alignment: .leading, spacing: 3) {
+                ForEach(SettingsCategory.allCases) { itemButton(for: $0) }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .padding(horizontal: 10, vertical: 12)
+            .animation(PanelMotion.tactile(reduced: reduced), value: category))
         }
-        .padding(horizontal: 10, vertical: 12)
-        .animation(PanelMotion.tactile(reduced: reduced), value: category))
-    }
-}
-
-private struct SettingsCategoryBar: View {
-    @Binding var category: SettingsCategory
-    @Binding var categoryDirection: Int
-    @State private var hoveredCategory: SettingsCategory?
-    @Namespace private var categoryNamespace
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    @inline(never)
-    var body: AnyView {
         return AnyView(erasedHStack(spacing: 3) {
-            ForEach(SettingsCategory.allCases) { item in
-                let selected = category == item
-                let isHovered = hoveredCategory == item && !selected
-                Button {
-                    let all = SettingsCategory.allCases
-                    let oldIdx = all.firstIndex(of: category) ?? 0
-                    let newIdx = all.firstIndex(of: item) ?? 0
-                    categoryDirection = newIdx >= oldIdx ? 1 : -1
-                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
-                        category = item
-                    }
-                } label: {
-                    AnyView(erasedHStack(spacing: 3.5) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                        Text(item.title)
-                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    })
-                    .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
-                    .frame(maxWidth: .infinity)
-                    .padding(horizontal: 4, vertical: 5.5)
-                    .background {
-                        if selected {
-                            CapsuleSurface(fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.35))
-                                .matchedGeometryEffect(id: "settings-cat-pill", in: categoryNamespace)
-                        } else if isHovered {
-                            Capsule(style: .continuous).fill(Color.primary.opacity(0.055))
-                        }
-                    }
-                    .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { over in hoveredCategory = over ? item : (hoveredCategory == item ? nil : hoveredCategory) }
-            }
+            ForEach(SettingsCategory.allCases) { itemButton(for: $0) }
         }
         .padding(horizontal: 10, vertical: 7))
+    }
+
+    @inline(never)
+    private func itemButton(for item: SettingsCategory) -> AnyView {
+        let selected = category == item
+        let isHovered = hoveredCategory == item && !selected
+        let isSidebar = style == .sidebar
+        return AnyView(Button {
+            categoryDirection = item.order >= category.order ? 1 : -1
+            withAnimation(PanelMotion.tactile(reduced: reduced)) { category = item }
+        } label: {
+            itemLabel(item, selected: selected, isHovered: isHovered, isSidebar: isSidebar)
+                .padding(horizontal: isSidebar ? 10 : 4, vertical: isSidebar ? 7.5 : 5.5)
+                .background { itemBackground(selected: selected, isHovered: isHovered, isSidebar: isSidebar) }
+                .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { over in hoveredCategory = over ? item : (hoveredCategory == item ? nil : hoveredCategory) })
+    }
+
+    @inline(never)
+    private func itemLabel(_ item: SettingsCategory, selected: Bool, isHovered: Bool, isSidebar: Bool) -> AnyView {
+        if isSidebar {
+            let titleColor: Color = selected ? .primary : (isHovered ? .primary.opacity(0.9) : .secondary)
+            return AnyView(erasedHStack(spacing: 9) {
+                Image(systemName: item.icon)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+                    .frame(width: 18, alignment: .center)
+                Text(item.title)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(titleColor)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            })
+        }
+        return AnyView(erasedHStack(spacing: 3.5) {
+            Image(systemName: item.icon)
+                .font(.system(size: 10, weight: selected ? .semibold : .regular))
+            Text(item.title)
+                .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+        .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+        .frame(maxWidth: .infinity))
+    }
+
+    @ViewBuilder
+    private func itemBackground(selected: Bool, isHovered: Bool, isSidebar: Bool) -> some View {
+        if isSidebar {
+            if selected {
+                RoundedCardSurface(radius: 7.5, fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.28), lineWidth: 0.6)
+                    .matchedGeometryEffect(id: "settings-sidebar-pill", in: categoryNamespace)
+            } else if isHovered {
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(Color.primary.opacity(0.05))
+            }
+        } else {
+            if selected {
+                CapsuleSurface(fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.35))
+                    .matchedGeometryEffect(id: "settings-cat-pill", in: categoryNamespace)
+            } else if isHovered {
+                Capsule(style: .continuous).fill(Color.primary.opacity(0.055))
+            }
+        }
     }
 }

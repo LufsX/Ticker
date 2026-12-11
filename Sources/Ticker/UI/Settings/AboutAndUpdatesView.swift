@@ -215,22 +215,18 @@ struct AboutAndUpdatesView: View {
 
     @inline(never)
     private var headerActionControl: AnyView {
+        let title: String
         switch updater.state {
-        case .idle, .upToDate, .failed:
-            return AnyView(ActionButton(title: L("检查更新"), icon: "arrow.triangle.2.circlepath") {
-                updater.check(channel: selectedChannel, mirror: selectedMirror)
-            })
-        case .available, .readyToRelaunch:
-            return AnyView(ActionButton(title: L("重新检查"), icon: "arrow.triangle.2.circlepath") {
-                updater.check(channel: selectedChannel, mirror: selectedMirror)
-            })
+        case .idle, .upToDate, .failed: title = L("检查更新")
+        case .available, .readyToRelaunch: title = L("重新检查")
         case .checking, .downloading:
-            return AnyView(ActionButton(title: L("取消"), icon: "xmark") {
-                updater.cancel()
-            })
+            return AnyView(ActionButton(title: L("取消"), icon: "xmark") { updater.cancel() })
         case .installing:
             return AnyView(EmptyView())
         }
+        return AnyView(ActionButton(title: title, icon: "arrow.triangle.2.circlepath") {
+            updater.check(channel: selectedChannel, mirror: selectedMirror)
+        })
     }
 
     @inline(never)

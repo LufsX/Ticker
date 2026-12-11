@@ -27,13 +27,13 @@ extension SettingsView {
             return sectionCard(title: L("硬件与状态栏"), icon: "timer", subtitle: L("0.25–60 秒，间隔越长越省电")) {
                 erasedVStack(alignment: .leading, spacing: 9) {
                     samplingRow(L("接电活跃"), detail: L("接通电源且正在使用"), key: "sampling.active", fallback: 1)
-                    Divider().opacity(0.45)
+                    SettingsDivider()
                     samplingRow(L("电池供电"), detail: L("未接电源时自动降频"), key: "sampling.onBattery", fallback: 2)
-                    Divider().opacity(0.45)
+                    SettingsDivider()
                     samplingRow(L("面板展开"), detail: L("弹窗可见时"), key: "sampling.panelOpen", fallback: 1)
-                    Divider().opacity(0.45)
+                    SettingsDivider()
                     samplingRow(L("空闲降频"), detail: L("60 秒无操作后"), key: "sampling.idle", fallback: 5)
-                    Divider().opacity(0.45)
+                    SettingsDivider()
                     toggleRow(
                         L("后台指标降频"),
                         detail: L("面板收起时降低未显示指标的采样频率以省电，关闭可保留更细历史"),
@@ -49,7 +49,7 @@ extension SettingsView {
                         detail: L("接通电源时锁屏或息屏仍采集数据，适合长时间任务监控"),
                         key: "sampling.recordWhileLockedOnAC"
                     )
-                    Divider().opacity(0.45)
+                    SettingsDivider()
                     toggleRow(
                         L("电池供电时继续记录"),
                         detail: L("未接电源时锁屏或息屏仍采集数据，可能略微增加待机耗电"),
@@ -66,7 +66,7 @@ extension SettingsView {
                         key: "sampling.processes",
                         fallback: Config.Sampling.defaultProcessInterval
                     )
-                    Divider().opacity(0.45)
+                    SettingsDivider()
                     samplingRow(
                         L("端口列表"),
                         detail: L("监听与连接扫描频率"),
@@ -84,9 +84,9 @@ extension SettingsView {
         _ title: String, detail: String, key: String, fallback: Double,
         intervals: ClosedRange<Double> = Config.Sampling.intervals
     ) -> AnyView {
-        let fallbackText = Int(exactly: fallback).map { String($0) } ?? String(fallback)
-        let text = stringBinding(key, default: fallbackText)
-        let num = doubleBinding(key, default: fallback)
+        let fallbackText = cleanNumberString(fallback, decimals: 2)
+        let text = draft.stringBinding(key, default: fallbackText)
+        let num = draft.doubleBinding(key, default: fallback)
         return AnyView(erasedHStack(spacing: 8) {
             erasedVStack(alignment: .leading, spacing: 1.5) {
                 Text(title).font(.system(size: 12, weight: .medium))
@@ -121,10 +121,10 @@ extension SettingsView {
         case 0:
             return sectionCard(title: L("活动默认项"), icon: "waveform.path.ecg", subtitle: L("打开活动页时的默认视图，页内仍可随时切换")) {
                 erasedVStack(alignment: .leading, spacing: 9) {
-                    activityOptions(L("默认子页"), selection: stringBinding("ports.defaultSubPage", default: "ports"),
+                    activityOptions(L("默认子页"), selection: draft.stringBinding("ports.defaultSubPage", default: "ports"),
                                     choices: ActivitySubPage.allCases.map { ($0.rawValue, $0.title) })
-                    Divider().opacity(0.45)
-                    activityOptions(L("进程排序"), selection: stringBinding("ports.processSort", default: "cpu"),
+                    SettingsDivider()
+                    activityOptions(L("进程排序"), selection: draft.stringBinding("ports.processSort", default: "cpu"),
                                     choices: ProcessSort.allCases.map { ($0.rawValue, $0.title) })
                     toggleRow(L("默认合并同名进程"), detail: L("同名多实例合并为一行"), key: "ports.groupProcesses")
                     erasedVStack(alignment: .leading, spacing: 6) {
@@ -132,7 +132,7 @@ extension SettingsView {
                             Text(L("进程显示数量")).font(.system(size: 12, weight: .medium))
                             settingsText(L("列表中最多显示的进程数，选不限制可查看全部"), font: .caption, style: .secondary)
                         }
-                        let limit = intBinding("ports.processLimit", default: 40)
+                        let limit = draft.intBinding("ports.processLimit", default: 40)
                         let presets: [(String, String)] = [("20", "20"), ("40", "40"), ("80", "80"), ("150", "150"), ("0", L("不限制"))]
                         erasedHStack(spacing: 4) {
                             ChoiceChipStrip(
@@ -158,8 +158,8 @@ extension SettingsView {
                     toggleRow(L("监听与绑定"), key: "ports.showListening")
                     toggleRow(L("已建立连接"), key: "ports.showEstablished")
                     toggleRow(L("仅开发服务"), detail: L("保留开发服务与自定义端口，过滤系统及临时回环端口"), key: "ports.devOnly")
-                    Divider().opacity(0.45)
-                    activityOptions(L("协议类型"), selection: stringBinding("ports.transport", default: "all"),
+                    SettingsDivider()
+                    activityOptions(L("协议类型"), selection: draft.stringBinding("ports.transport", default: "all"),
                                     choices: [("all", L("全部")), ("tcp", L("仅 TCP")), ("udp", L("仅 UDP"))])
                 }
             }
@@ -172,17 +172,13 @@ extension SettingsView {
             }
         default:
             return sectionCard(title: L("排除端口"), icon: "eye.slash", subtitle: L("始终隐藏的本地端口号")) {
-                ExcludedPortsEditor(value: anyBinding("ports.excludePorts", fallback: [22]))
+                ExcludedPortsEditor(value: draft.anyBinding("ports.excludePorts", fallback: [22]))
             }
         }
     }
 
     func toggleRow(_ title: String, detail: String? = nil, key: String) -> SwitchRow {
-        SwitchRow(title: title, detail: detail, isOn: boolBinding(key))
-    }
-
-    func switchRow(_ title: String, detail: String? = nil, isOn: Binding<Bool>) -> SwitchRow {
-        SwitchRow(title: title, detail: detail, isOn: isOn)
+        SwitchRow(title: title, detail: detail, isOn: draft.boolBinding(key))
     }
 
     // MARK: Alerts Tab
@@ -192,7 +188,7 @@ extension SettingsView {
         switch index {
         case 0:
             return sectionCard(title: L("告警规则"), icon: "bell.badge", subtitle: L("越过阈值并持续达标时发送通知，支持冷却与恢复提醒")) {
-                AlertsEditor(value: anyBinding("alerts", fallback: []))
+                AlertsEditor(value: draft.anyBinding("alerts", fallback: []))
             }
         default:
             return sectionCard(title: L("通知测试"), icon: "paperplane.fill", subtitle: L("验证系统通知权限与横幅展示")) {

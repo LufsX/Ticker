@@ -35,7 +35,6 @@ struct RunnerSettingsSection: View {
 
     @State var ui = RunnerEditorUI()
     @Environment(\.accessibilityReduceMotion) var reduced
-    @Environment(\.scrollRowHoverTracker) var scrollTracker
 
     var store: RunnerDraftStore { RunnerDraftStore(draft: draft) }
 
@@ -76,8 +75,8 @@ struct RunnerSettingsSection: View {
         .task(id: countRequest, priority: .utility) {
             await loadLibraryCount(request: countRequest)
         }
-        .onChange(of: libraryRequest) { _, request in
-            if request == nil {
+        .onChange(of: enabled) { _, on in
+            if !on {
                 ui.library = []
                 ui.loadedLibraryRevision = nil
             }
@@ -173,14 +172,12 @@ struct RunnerSettingsSection: View {
         let selectedIndex = items.firstIndex(of: ui.tab) ?? 0
         let spacing: CGFloat = 3
         return AnyView(ZStack(alignment: .leading) {
-            GeometryReader { geo in
-                let slotWidth = max(1, (geo.size.width - spacing * CGFloat(items.count - 1)) / CGFloat(items.count))
-                SegmentSurface(radius: 6, selected: true)
-                    .shadow(color: .black.opacity(0.07), radius: 1.5, y: 0.5)
-                    .frame(width: slotWidth, height: geo.size.height)
-                    .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
-                    .animation(PanelMotion.tactile(reduced: reduced), value: selectedIndex)
-            }
+            SlidingTrackHighlight(
+                count: items.count,
+                selectedIndex: selectedIndex,
+                spacing: spacing,
+                surface: AnyView(SegmentSurface(radius: 6, selected: true).shadow(color: .black.opacity(0.07), radius: 1.5, y: 0.5))
+            )
 
             erasedHStack(spacing: spacing) {
                 ForEach(items) { item in
@@ -446,10 +443,7 @@ struct RunnerSettingsSection: View {
 
     @inline(never)
     private var appearanceColorSection: AnyView {
-        let colorMode: String = {
-            guard let raw = store.rawColor else { return "threshold" }
-            return raw.lowercased() == "system" ? "system" : "custom"
-        }()
+        let colorMode = RunnerColorMode.mode(for: store.rawColor, defaultTag: "threshold")
         return AnyView(erasedVStack(alignment: .leading, spacing: 6) {
             FormRow(L("默认颜色"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
@@ -458,10 +452,8 @@ struct RunnerSettingsSection: View {
                         get: { colorMode },
                         set: { picked in
                             withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                                switch picked {
-                                case "threshold": store.setBaseColor(nil)
-                                case "system": store.setBaseColor("system")
-                                default: if colorMode != "custom" { store.setBaseColor("#0A84FF") }
+                                RunnerColorMode.apply(picked: picked, currentMode: colorMode, defaultTag: "threshold", fallbackHex: "#0A84FF") {
+                                    store.setBaseColor($0)
                                 }
                             }
                         }
@@ -503,46 +495,15 @@ struct RunnerSettingsSection: View {
 
     // MARK: - Helpers & Import
 
-    func baseNumBinding(_ key: String, uiScale: Double) -> Binding<String> {
+    func scaledNumberBinding(uiScale: Double, get: @escaping () -> Double?, set: @escaping (Double?) -> Void) -> Binding<String> {
         Binding(
-            get: {
-                guard let raw = store.baseNumber(key) else { return "" }
-                return formatScaled(raw, uiScale: uiScale)
-            },
+            get: { get().map { cleanNumberString($0 / uiScale, decimals: 2) } ?? "" },
             set: { text in
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.isEmpty { store.setBaseNumber(key, rawValue: nil) }
-                else if let v = Double(trimmed), v.isFinite { store.setBaseNumber(key, rawValue: v * uiScale) }
+                if trimmed.isEmpty { set(nil) }
+                else if let v = Double(trimmed), v.isFinite { set(v * uiScale) }
             }
         )
-    }
-
-    func dictNumBinding(index i: Int, key: String, uiScale: Double) -> Binding<String> {
-        Binding(
-            get: {
-                guard store.states.indices.contains(i),
-                      let n = (store.states[i][key] as? NSNumber)?.doubleValue, n.isFinite else { return "" }
-                return formatScaled(n, uiScale: uiScale)
-            },
-            set: { text in
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                store.mutateState(at: i) { entry in
-                    if trimmed.isEmpty { entry.removeValue(forKey: key) }
-                    else if let v = Double(trimmed), v.isFinite { entry[key] = v * uiScale }
-                }
-            }
-        )
-    }
-
-    func formatScaled(_ raw: Double, uiScale: Double) -> String {
-        let v = raw / uiScale
-        let rounded = (v * 100).rounded() / 100
-        return Int(exactly: rounded).map(String.init) ?? String(rounded.isFinite ? rounded : v)
-    }
-
-    func cleanFps(_ v: Double) -> String {
-        let r = (v * 10).rounded() / 10
-        return Int(exactly: r).map(String.init) ?? String(r)
     }
 
     func conditionSummary(for row: RunnerDraftStore.Entry) -> String {
@@ -553,28 +514,8 @@ struct RunnerSettingsSection: View {
         default:
             let metric = row["metric"] as? String ?? "cpu.usage"
             let op = row["op"] as? String ?? ">="
-            let caption = MetricFormat.label(metric).caption
-            let valStr: String
-            if metric == "mem.pressure", let s = (row["value"] as? String)?.lowercased() {
-                valStr = s == "normal" ? L("正常") : s == "warning" ? L("警告") : s == "critical" ? L("严重") : s
-            } else if metric == "battery.state", let s = (row["value"] as? String)?.lowercased() {
-                valStr = s == "battery" ? L("电池") : s == "charging" ? L("充电") : s == "ac" ? L("电源") : s
-            } else if metric == "thermal.state", let s = (row["value"] as? String)?.lowercased() {
-                switch s {
-                case "nominal": valStr = L("正常")
-                case "fair": valStr = L("轻度")
-                case "serious": valStr = L("严重")
-                case "critical": valStr = L("临界")
-                default: valStr = s
-                }
-            } else if let n = (row["value"] as? NSNumber)?.doubleValue {
-                let unit = ThresholdUnit.forMetric(metric)
-                let num = cleanNumberString(n / unit.scale)
-                valStr = unit.label.isEmpty ? num : "\(num) \(unit.label)"
-            } else {
-                valStr = String(describing: row["value"] ?? "")
-            }
-            return "\(caption) \(op) \(valStr)"
+            let valStr = DiscreteMetricSpec.formatValue(metric: metric, rawValue: row["value"], longLabels: false)
+            return "\(MetricFormat.label(metric).caption) \(op) \(valStr)"
         }
     }
 
@@ -643,7 +584,6 @@ struct RunnerSettingsSection: View {
                 case .success(let imported):
                     withAnimation(PanelMotion.snappy(reduced: reduced)) {
                         if let stateIndex {
-                            draft.registerPendingRunner(imported.storedPath)
                             store.mutateState(at: stateIndex) { entry in
                                 entry["style"] = RunnerStyle.custom.rawValue
                                 entry["customPath"] = imported.storedPath
@@ -651,7 +591,7 @@ struct RunnerSettingsSection: View {
                                 entry["template"] = imported.asset.isMonochrome
                             }
                         } else {
-                            draft.useImportedRunner(imported.storedPath, template: imported.asset.isMonochrome)
+                            draft.selectRunnerAsset(imported.storedPath, template: imported.asset.isMonochrome)
                         }
                         ui.libraryRevision &+= 1
                         ui.importError = nil
