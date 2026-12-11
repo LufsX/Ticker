@@ -229,8 +229,7 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
         }
 
         override func draw(_ dirtyRect: NSRect) {
-            renderer?.draw(segments, scale: window?.backingScaleFactor ?? 2, runnerFrame: runnerHost.frameIndex,
-                           runnerRGB: runnerRGB, dirtyRect: dirtyRect, includeRunner: false)
+            renderer?.draw(segments, scale: window?.backingScaleFactor ?? 2, dirtyRect: dirtyRect)
         }
     }
 

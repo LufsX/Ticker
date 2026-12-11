@@ -79,6 +79,10 @@ final class MetricsStore {
         }
     }
 
+    static func monotonicNow() -> Double {
+        Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+    }
+
     static var historyURL: URL {
         ConfigFile.url.deletingLastPathComponent().appendingPathComponent("history.bin")
     }
@@ -277,8 +281,7 @@ final class MetricsStore {
 
     func snapshot(trendKeys: [String]? = nil, window: Int = 60) -> PanelSnapshot {
         if window > 60 {
-            let now = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
-            ensureDiskHistoryLoaded(monotonicNow: now)
+            ensureDiskHistoryLoaded(monotonicNow: Self.monotonicNow())
         }
         lock.lock()
         defer { lock.unlock() }
@@ -366,8 +369,7 @@ final class MetricsStore {
 
     func historySnapshot(for requested: String, window: Int) -> HistorySnapshot {
         let wallNow = Date().timeIntervalSince1970
-        let monoNow = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
-        ensureDiskHistoryLoaded(monotonicNow: monoNow)
+        ensureDiskHistoryLoaded(monotonicNow: Self.monotonicNow())
         lock.lock()
         defer { lock.unlock() }
         let now = timestamp.isFinite ? timestamp : 0

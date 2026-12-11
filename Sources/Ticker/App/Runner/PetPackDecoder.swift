@@ -138,14 +138,16 @@ extension PetPack {
         }
         guard let firstRef = anim.frames.first, anim.frameW > 0, anim.frameH > 0, anim.cols > 0,
               let src = CGImageSourceCreateWithURL(sheetURL as CFURL, MenuBarRunner.uncachedSourceOptions),
-              let sheet = CGImageSourceCreateImageAtIndex(src, 0, MenuBarRunner.uncachedSourceOptions) else { return nil }
-        let col = firstRef.i % anim.cols
-        let row = firstRef.i / anim.cols
-        guard firstRef.i >= 0, col < sheet.width / anim.frameW, row < sheet.height / anim.frameH,
-              let cropped = sheet.cropping(to: CGRect(x: col * anim.frameW, y: row * anim.frameH, width: anim.frameW, height: anim.frameH)) else {
-            return nil
-        }
+              let sheet = CGImageSourceCreateImageAtIndex(src, 0, MenuBarRunner.uncachedSourceOptions),
+              let cropped = cropCell(sheet, index: firstRef.i, anim: anim) else { return nil }
         return (cropped, manifest.isPixelArt)
+    }
+
+    private static func cropCell(_ sheet: CGImage, index: Int, anim: PetPackManifest.Animation) -> CGImage? {
+        let col = index % anim.cols
+        let row = index / anim.cols
+        guard index >= 0, col < sheet.width / anim.frameW, row < sheet.height / anim.frameH else { return nil }
+        return sheet.cropping(to: CGRect(x: col * anim.frameW, y: row * anim.frameH, width: anim.frameW, height: anim.frameH))
     }
 
     @inline(never)
@@ -176,9 +178,7 @@ extension PetPack {
 
     private struct CachedSheet {
         let path: String
-        let mtimeSec: Int
-        let mtimeNsec: Int
-        let size: off_t
+        let stamp: FileStatStamp
         let image: CGImage
     }
     private static let sheetCacheLock = NSLock()
@@ -200,13 +200,12 @@ extension PetPack {
         let path = sheetURL.path
         var st = stat()
         guard stat(path, &st) == 0 else { return nil }
+        let stamp = FileStatStamp(st)
         var generation = 0
         if allowCache {
             sheetCacheLock.lock()
             generation = sheetCacheGeneration
-            if let hit = lastDecodedSheet,
-               hit.path == path, hit.mtimeSec == st.st_mtimespec.tv_sec,
-               hit.mtimeNsec == st.st_mtimespec.tv_nsec, hit.size == st.st_size {
+            if let hit = lastDecodedSheet, hit.path == path, hit.stamp == stamp {
                 let img = hit.image
                 sheetCacheLock.unlock()
                 return img
@@ -224,8 +223,7 @@ extension PetPack {
         if allowCache, image.width <= (1024 * 1024) / image.height {
             sheetCacheLock.lock()
             if generation == sheetCacheGeneration, !Task.isCancelled {
-                lastDecodedSheet = CachedSheet(path: path, mtimeSec: st.st_mtimespec.tv_sec,
-                                               mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size, image: image)
+                lastDecodedSheet = CachedSheet(path: path, stamp: stamp, image: image)
             }
             sheetCacheLock.unlock()
         }
@@ -309,11 +307,7 @@ extension PetPack {
             } else {
                 var built: CGImage?
                 autoreleasepool {
-                    let col = ref.i % anim.cols
-                    let row = ref.i / anim.cols
-                    guard ref.i >= 0, col < sheet.width / anim.frameW, row < sheet.height / anim.frameH else { return }
-                    let crop = CGRect(x: col * anim.frameW, y: row * anim.frameH, width: anim.frameW, height: anim.frameH)
-                    guard let cropped = sheet.cropping(to: crop) else { return }
+                    guard let cropped = cropCell(sheet, index: ref.i, anim: anim) else { return }
                     ctx.clear(outputRect)
                     ctx.draw(cropped, in: drawRect)
                     built = ctx.makeImage()

@@ -45,19 +45,18 @@ struct StoragePowerProvider {
     }
 
     @inline(never)
-    private static func cfInt32(_ ref: CFTypeRef?) -> Int32? {
+    private static func cfInt64(_ ref: CFTypeRef?) -> Int64? {
         guard let ref, CFGetTypeID(ref) == CFNumberGetTypeID() else { return nil }
         var out: Int64 = 0
-        guard CFNumberGetValue(unsafeDowncast(ref, to: CFNumber.self), .sInt64Type, &out) else { return nil }
-        return Int32(truncatingIfNeeded: out)
+        return CFNumberGetValue(unsafeDowncast(ref, to: CFNumber.self), .sInt64Type, &out) ? out : nil
     }
 
-    @inline(never)
+    private static func cfInt32(_ ref: CFTypeRef?) -> Int32? {
+        cfInt64(ref).map(Int32.init(truncatingIfNeeded:))
+    }
+
     private static func cfUInt64(_ ref: CFTypeRef?) -> UInt64? {
-        guard let ref, CFGetTypeID(ref) == CFNumberGetTypeID() else { return nil }
-        var out: Int64 = 0
-        guard CFNumberGetValue(unsafeDowncast(ref, to: CFNumber.self), .sInt64Type, &out) else { return nil }
-        return UInt64(bitPattern: out)
+        cfInt64(ref).map(UInt64.init(bitPattern:))
     }
 
     @inline(never)

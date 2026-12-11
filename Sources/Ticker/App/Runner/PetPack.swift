@@ -83,29 +83,10 @@ final class PetPackManifest {
     }
 
     @inline(never)
-    static func strictBool(_ v: Any?) -> Bool? {
-        guard let num = v as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else { return nil }
-        return num.boolValue
-    }
-
-    @inline(never)
-    static func strictInt(_ v: Any?) -> Int? {
-        guard let num = v as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
-        return Int(exactly: num.doubleValue)
-    }
-
-    @inline(never)
-    static func strictDouble(_ v: Any?) -> Double? {
-        guard let num = v as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
-        let d = num.doubleValue
-        return d.isFinite ? d : nil
-    }
-
-    @inline(never)
     private static func parseBox(_ v: Any?) -> Box? {
         guard let d = v as? [String: Any],
-              let x = strictDouble(d["x"]), let y = strictDouble(d["y"]),
-              let w = strictDouble(d["w"]), let h = strictDouble(d["h"]) else { return nil }
+              let x = JSONValue.double(d["x"]), let y = JSONValue.double(d["y"]),
+              let w = JSONValue.double(d["w"]), let h = JSONValue.double(d["h"]) else { return nil }
         return Box(x: x, y: y, w: w, h: h)
     }
 
@@ -115,10 +96,10 @@ final class PetPackManifest {
             throw CocoaError(.coderReadCorrupt)
         }
 
-        guard let schema = strictInt(root["schema"]),
+        guard let schema = JSONValue.int(root["schema"]),
               let id = root["id"] as? String,
               let canvasObj = root["canvas"] as? [String: Any],
-              let cw = strictDouble(canvasObj["w"]), let ch = strictDouble(canvasObj["h"]),
+              let cw = JSONValue.double(canvasObj["w"]), let ch = JSONValue.double(canvasObj["h"]),
               let contentBox = parseBox(root["contentBox"]),
               let rawAnims = root["animations"] as? [String: Any],
               let rawStates = root["states"] as? [String: Any] else {
@@ -130,9 +111,9 @@ final class PetPackManifest {
         for (k, v) in rawAnims {
             guard let d = v as? [String: Any],
                   let sheet = d["sheet"] as? String,
-                  let fw = strictInt(d["frameW"]),
-                  let fh = strictInt(d["frameH"]),
-                  let cols = strictInt(d["cols"]),
+                  let fw = JSONValue.int(d["frameW"]),
+                  let fh = JSONValue.int(d["frameH"]),
+                  let cols = JSONValue.int(d["cols"]),
                   let rawFrames = d["frames"] as? [Any] else {
                 throw CocoaError(.coderReadCorrupt)
             }
@@ -147,15 +128,15 @@ final class PetPackManifest {
             frames.reserveCapacity(rawFrames.count)
             for item in rawFrames {
                 guard let fd = item as? [String: Any],
-                      let fi = strictInt(fd["i"]),
-                      let fms = strictInt(fd["ms"]) else {
+                      let fi = JSONValue.int(fd["i"]),
+                      let fms = JSONValue.int(fd["ms"]) else {
                     throw CocoaError(.coderReadCorrupt)
                 }
                 frames.append(FrameRef(i: fi, ms: fms))
             }
             let loopVal: Bool?
             if let lv = d["loop"], !(lv is NSNull) {
-                guard let b = strictBool(lv) else { throw CocoaError(.coderReadCorrupt) }
+                guard let b = JSONValue.bool(lv) else { throw CocoaError(.coderReadCorrupt) }
                 loopVal = b
             } else {
                 loopVal = nil
@@ -179,7 +160,7 @@ final class PetPackManifest {
         var anchor: Anchor?
         if let av = root["anchor"], !(av is NSNull) {
             guard let ad = av as? [String: Any] else { throw CocoaError(.coderReadCorrupt) }
-            anchor = Anchor(x: strictDouble(ad["x"]), baseline: strictDouble(ad["baseline"]))
+            anchor = Anchor(x: JSONValue.double(ad["x"]), baseline: JSONValue.double(ad["baseline"]))
         }
 
         var tiers: [String: [Tier]]?
@@ -193,7 +174,7 @@ final class PetPackManifest {
                     guard let obj = item as? [String: Any], let anim = obj["anim"] as? String else {
                         throw CocoaError(.coderReadCorrupt)
                     }
-                    tList.append(Tier(min: strictInt(obj["min"]), anim: anim))
+                    tList.append(Tier(min: JSONValue.int(obj["min"]), anim: anim))
                 }
                 map[tk] = tList
             }
@@ -221,8 +202,8 @@ final class PetPackManifest {
             author: root["author"] as? String,
             license: root["license"] as? String,
             source: root["source"] as? String,
-            pixelArt: strictBool(root["pixelArt"]),
-            scale: strictDouble(root["scale"]),
+            pixelArt: JSONValue.bool(root["pixelArt"]),
+            scale: JSONValue.double(root["scale"]),
             canvas: Size(w: cw, h: ch),
             anchor: anchor,
             contentBox: contentBox,
@@ -237,46 +218,34 @@ final class PetPackManifest {
     @inline(never)
     func toJSONObject() -> [String: Any] {
         func boxObj(_ b: Box) -> [String: Any] { ["x": b.x, "y": b.y, "w": b.w, "h": b.h] }
-        var out: [String: Any] = [
-            "schema": schema,
-            "id": id,
-            "canvas": ["w": canvas.w, "h": canvas.h],
-            "contentBox": boxObj(contentBox),
-            "states": states
-        ]
-        if let name { out["name"] = name }
-        if let author { out["author"] = author }
-        if let license { out["license"] = license }
-        if let source { out["source"] = source }
-        if let pixelArt { out["pixelArt"] = pixelArt }
-        if let scale { out["scale"] = scale }
-        if let anchor {
-            var a: [String: Any] = [:]
-            if let x = anchor.x { a["x"] = x }
-            if let b = anchor.baseline { a["baseline"] = b }
-            out["anchor"] = a
+        let animObj: [String: Any] = animations.mapValues { anim in
+            ConfigFile.jsonFields(
+                ("sheet", anim.sheet),
+                ("frameW", anim.frameW),
+                ("frameH", anim.frameH),
+                ("cols", anim.cols),
+                ("frames", anim.frames.map { ["i": $0.i, "ms": $0.ms] }),
+                ("box", anim.box.map(boxObj)),
+                ("loop", anim.loop)
+            )
         }
-        var animObj: [String: Any] = [:]
-        for (k, anim) in animations {
-            var d: [String: Any] = [
-                "sheet": anim.sheet,
-                "frameW": anim.frameW,
-                "frameH": anim.frameH,
-                "cols": anim.cols,
-                "frames": anim.frames.map { ["i": $0.i, "ms": $0.ms] }
-            ]
-            if let box = anim.box { d["box"] = boxObj(box) }
-            if let loop = anim.loop { d["loop"] = loop }
-            animObj[k] = d
-        }
-        out["animations"] = animObj
-        if let reactions { out["reactions"] = reactions }
-        if let roam {
-            var r: [String: Any] = ["anim": roam.anim]
-            if let f = roam.faces { r["faces"] = f }
-            out["roam"] = r
-        }
-        return out
+        return ConfigFile.jsonFields(
+            ("schema", schema),
+            ("id", id),
+            ("canvas", ["w": canvas.w, "h": canvas.h]),
+            ("contentBox", boxObj(contentBox)),
+            ("states", states),
+            ("name", name),
+            ("author", author),
+            ("license", license),
+            ("source", source),
+            ("pixelArt", pixelArt),
+            ("scale", scale),
+            ("anchor", anchor.map { ConfigFile.jsonFields(("x", $0.x), ("baseline", $0.baseline)) }),
+            ("animations", animObj),
+            ("reactions", reactions),
+            ("roam", roam.map { ConfigFile.jsonFields(("anim", $0.anim), ("faces", $0.faces)) })
+        )
     }
 }
 
@@ -303,11 +272,24 @@ enum PetPack {
             || fm.fileExists(atPath: url.appendingPathComponent("theme.json").path)
     }
 
+    /// Resolves a pet pack directory at `url` or one subdirectory deep (skipping `__MACOSX`).
+    static func resolveDirectory(at url: URL) -> URL? {
+        if isPetPackDirectory(url) { return url }
+        guard let subEntries = try? FileManager.default.contentsOfDirectory(
+            at: url, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+        ) else { return nil }
+        for sub in subEntries where sub.lastPathComponent != "__MACOSX" {
+            if (try? sub.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+               isPetPackDirectory(sub) {
+                return sub
+            }
+        }
+        return nil
+    }
+
     private struct ManifestCacheEntry {
         let filePath: String
-        let mtimeSec: Int
-        let mtimeNsec: Int
-        let size: off_t
+        let stamp: FileStatStamp
         let checkedAt: TimeInterval
         let manifest: PetPackManifest?
         var logicalWidth: CGFloat?
@@ -364,21 +346,18 @@ enum PetPack {
             manifestCacheLock.lock()
             if manifestCache.count >= 32 { manifestCache.removeAll(keepingCapacity: true) }
             manifestCache[dirKey] = ManifestCacheEntry(
-                filePath: "", mtimeSec: 0, mtimeNsec: 0, size: 0,
+                filePath: "", stamp: FileStatStamp(),
                 checkedAt: now, manifest: nil, logicalWidth: nil
             )
             manifestCacheLock.unlock()
             return nil
         }
         let filePath = activeURL.path
+        let stamp = FileStatStamp(st)
         manifestCacheLock.lock()
-        if let hit = manifestCache[dirKey],
-           hit.filePath == filePath,
-           hit.mtimeSec == st.st_mtimespec.tv_sec,
-           hit.mtimeNsec == st.st_mtimespec.tv_nsec,
-           hit.size == st.st_size {
+        if let hit = manifestCache[dirKey], hit.filePath == filePath, hit.stamp == stamp {
             manifestCache[dirKey] = ManifestCacheEntry(
-                filePath: hit.filePath, mtimeSec: hit.mtimeSec, mtimeNsec: hit.mtimeNsec, size: hit.size,
+                filePath: hit.filePath, stamp: hit.stamp,
                 checkedAt: now, manifest: hit.manifest, logicalWidth: hit.logicalWidth
             )
             manifestCacheLock.unlock()
@@ -387,7 +366,7 @@ enum PetPack {
         manifestCacheLock.unlock()
 
         var decoded: PetPackManifest?
-        if st.st_size <= maxPackJSONBytes,
+        if stamp.size <= maxPackJSONBytes,
            let data = try? Data(contentsOf: activeURL), data.count <= maxPackJSONBytes {
             if isPack {
                 if let manifest = try? PetPackManifest.decode(from: data),
@@ -402,9 +381,7 @@ enum PetPack {
         if manifestCache.count >= 32 { manifestCache.removeAll(keepingCapacity: true) }
         manifestCache[dirKey] = ManifestCacheEntry(
             filePath: filePath,
-            mtimeSec: st.st_mtimespec.tv_sec,
-            mtimeNsec: st.st_mtimespec.tv_nsec,
-            size: st.st_size,
+            stamp: stamp,
             checkedAt: now,
             manifest: decoded,
             logicalWidth: nil

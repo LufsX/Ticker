@@ -256,7 +256,8 @@ final class MenuBarRenderer {
             else if unit == "GHz" { example = "8.88" }
             else if unit == "mW" || unit == "MHz" || key.hasPrefix("fan.") { example = "8888" }
             else { example = "888" }
-            let rate = ["net.up", "net.down", "disk.io", "disk.read", "disk.write"].contains(key)
+            let kind = MetricFormat.formatKind(for: key)
+            let rate = kind == .netRate || kind == .byteRate
             let implicit = rate && !item.displayTemplate.contains("{u}") && !item.displayTemplate.contains("/s")
             var sample = item.displayTemplate.replacingOccurrences(of: "{u}", with: unit)
             for token in ["{v}", "{min}", "{max}"] {
@@ -372,7 +373,7 @@ final class MenuBarRenderer {
     private var paletteGradCache: [(UInt32, UInt32, UInt32, Int, CGGradient)] = []
     private var washGradCache: [(UInt32, Bool, CGGradient)] = []
 
-    private static func cgColor(_ rgb: UInt32, alpha: CGFloat = 1) -> CGColor {
+    static func cgColor(_ rgb: UInt32, alpha: CGFloat = 1) -> CGColor {
         CGColor(srgbRed: CGFloat(rgb >> 16) / 255,
                 green: CGFloat((rgb >> 8) & 255) / 255,
                 blue: CGFloat(rgb & 255) / 255,
@@ -446,7 +447,7 @@ final class MenuBarRenderer {
         return grad
     }
 
-    private static func setFillRGB(_ rgb: UInt32?, in context: CGContext, labelColor: CGColor, alpha: CGFloat = 1) {
+    private static func setRGB(_ rgb: UInt32?, in context: CGContext, labelColor: CGColor, alpha: CGFloat = 1, stroke: Bool = false) {
         if let rgb {
             var comps: (CGFloat, CGFloat, CGFloat, CGFloat) = (
                 CGFloat(rgb >> 16) / 255,
@@ -454,33 +455,20 @@ final class MenuBarRenderer {
                 CGFloat(rgb & 255) / 255,
                 alpha
             )
-            context.setFillColorSpace(Self.srgbSpace)
             withUnsafePointer(to: &comps) {
-                $0.withMemoryRebound(to: CGFloat.self, capacity: 4) { context.setFillColor($0) }
+                $0.withMemoryRebound(to: CGFloat.self, capacity: 4) { ptr in
+                    if stroke {
+                        context.setStrokeColorSpace(Self.srgbSpace)
+                        context.setStrokeColor(ptr)
+                    } else {
+                        context.setFillColorSpace(Self.srgbSpace)
+                        context.setFillColor(ptr)
+                    }
+                }
             }
-        } else if alpha < 1, let faded = labelColor.copy(alpha: labelColor.alpha * alpha) {
-            context.setFillColor(faded)
         } else {
-            context.setFillColor(labelColor)
-        }
-    }
-
-    private static func setStrokeRGB(_ rgb: UInt32?, in context: CGContext, labelColor: CGColor, alpha: CGFloat = 1) {
-        if let rgb {
-            var comps: (CGFloat, CGFloat, CGFloat, CGFloat) = (
-                CGFloat(rgb >> 16) / 255,
-                CGFloat((rgb >> 8) & 255) / 255,
-                CGFloat(rgb & 255) / 255,
-                alpha
-            )
-            context.setStrokeColorSpace(Self.srgbSpace)
-            withUnsafePointer(to: &comps) {
-                $0.withMemoryRebound(to: CGFloat.self, capacity: 4) { context.setStrokeColor($0) }
-            }
-        } else if alpha < 1, let faded = labelColor.copy(alpha: labelColor.alpha * alpha) {
-            context.setStrokeColor(faded)
-        } else {
-            context.setStrokeColor(labelColor)
+            let color = (alpha < 1 ? labelColor.copy(alpha: labelColor.alpha * alpha) : nil) ?? labelColor
+            if stroke { context.setStrokeColor(color) } else { context.setFillColor(color) }
         }
     }
 
@@ -505,23 +493,9 @@ final class MenuBarRenderer {
         }
     }
 
-    func draw(_ segments: [MenuBarSegment], scale: CGFloat, runnerFrame: Int = 0, runnerRGB: UInt32? = nil,
-              dirtyRect: CGRect? = nil, includeRunner: Bool = true, isDark: Bool? = nil) {
+    func draw(_ segments: [MenuBarSegment], scale: CGFloat, dirtyRect: CGRect? = nil, isDark: Bool? = nil) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let labelCGColor = NSColor.labelColor.cgColor
-        let bounds = runnerBounds
-        if includeRunner, let resolved = resolvedRunner, dirtyRect?.intersects(bounds) != false {
-            let color = runnerRGB.map {
-                NSColor(srgbRed: CGFloat($0 >> 16) / 255, green: CGFloat(($0 >> 8) & 255) / 255, blue: CGFloat($0 & 255) / 255, alpha: 1)
-            } ?? .labelColor
-            let drawBounds = activeRunnerDrawBounds
-            MenuBarRunner.draw(resolved: resolved, asset: runnerAsset, frame: runnerFrame, in: context, origin: drawBounds.origin, color: color)
-            if let dirtyRect {
-                let onlyRunner = runnerPosition == .leading ? dirtyRect.maxX <= bounds.maxX + runnerGap
-                    : dirtyRect.minX >= bounds.minX - runnerGap
-                if onlyRunner { return }
-            }
-        }
         context.textMatrix = .identity
         func drawText(_ string: String, font: NSFont, rgb: UInt32?, x: CGFloat, midY: CGFloat, room: CGFloat, leading: Bool = false, isStatic: Bool = false) {
             guard !string.isEmpty else { return }
@@ -529,7 +503,7 @@ final class MenuBarRenderer {
             let fit = min(1, room / max(1, run.width))
             let left = leading ? x : x + ((room - run.width * fit) / 2).rounded()
             let baseline = ((midY - (font.ascender + font.descender) / 2) * scale).rounded() / scale
-            Self.setFillRGB(rgb, in: context, labelColor: labelCGColor)
+            Self.setRGB(rgb, in: context, labelColor: labelCGColor)
             if fit < 1 {
                 context.saveGState()
                 context.translateBy(x: left, y: baseline)
@@ -548,7 +522,7 @@ final class MenuBarRenderer {
             if index > 0 {
                 if dirtyRect == nil || (x + gap >= dirtyRect!.minX && x <= dirtyRect!.maxX) {
                     if separator == "|" {
-                        Self.setFillRGB(nil, in: context, labelColor: labelCGColor, alpha: 0.75)
+                        Self.setRGB(nil, in: context, labelColor: labelCGColor, alpha: 0.75)
                         context.fill(CGRect(x: x + floor(gap / 2), y: 3, width: 1 / scale, height: 16))
                     } else { drawText(separator, font: labelFont, rgb: nil, x: x, midY: 11, room: gap, isStatic: true) }
                 }
@@ -615,7 +589,7 @@ final class MenuBarRenderer {
                             context.clip()
                             context.drawLinearGradient(lineGrad, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
                         } else {
-                            Self.setStrokeRGB(segment.rgb, in: context, labelColor: labelCGColor)
+                            Self.setRGB(segment.rgb, in: context, labelColor: labelCGColor, stroke: true)
                             context.strokePath()
                         }
                         context.restoreGState()
@@ -627,7 +601,7 @@ final class MenuBarRenderer {
                         if useGradient {
                             Self.setInterpolatedColor(palette: segment.palette, fraction: lastFrac, alpha: 1, in: context, stroke: false)
                         } else {
-                            Self.setFillRGB(segment.rgb, in: context, labelColor: labelCGColor)
+                            Self.setRGB(segment.rgb, in: context, labelColor: labelCGColor)
                         }
                         context.fillEllipse(in: dotRect)
                         context.restoreGState()
@@ -637,7 +611,7 @@ final class MenuBarRenderer {
                     let barH: CGFloat = paired ? 7.5 : (col.caption != nil ? 11.0 : 13.5)
                     let radius = barW / 2
                     let rect = CGRect(x: graphX + 2.5, y: midY - barH / 2, width: barW, height: barH)
-                    Self.setFillRGB(useGradient ? nil : segment.rgb, in: context, labelColor: labelCGColor, alpha: 0.20)
+                    Self.setRGB(useGradient ? nil : segment.rgb, in: context, labelColor: labelCGColor, alpha: 0.20)
                     context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
                     context.fillPath()
                     let frac = CGFloat(min(100, max(0, segment.level))) / 100
@@ -653,7 +627,7 @@ final class MenuBarRenderer {
                                                        end: CGPoint(x: rect.midX, y: rect.maxY), options: [])
                             context.restoreGState()
                         } else {
-                            Self.setFillRGB(segment.rgb, in: context, labelColor: labelCGColor)
+                            Self.setRGB(segment.rgb, in: context, labelColor: labelCGColor)
                             context.addPath(pill)
                             context.fillPath()
                         }
@@ -667,7 +641,7 @@ final class MenuBarRenderer {
                     context.saveGState()
                     context.setLineWidth(lineW)
                     context.setLineCap(.round)
-                    Self.setStrokeRGB(useGradient ? nil : segment.rgb, in: context, labelColor: labelCGColor, alpha: 0.20)
+                    Self.setRGB(useGradient ? nil : segment.rgb, in: context, labelColor: labelCGColor, alpha: 0.20, stroke: true)
                     context.addArc(center: center, radius: arcR, startAngle: 0, endAngle: .pi * 2, clockwise: false)
                     context.strokePath()
                     let frac = CGFloat(min(100, max(0, segment.level))) / 100
@@ -687,7 +661,7 @@ final class MenuBarRenderer {
                                 context.strokePath()
                             }
                         } else {
-                            Self.setStrokeRGB(segment.rgb, in: context, labelColor: labelCGColor)
+                            Self.setRGB(segment.rgb, in: context, labelColor: labelCGColor, stroke: true)
                             context.addArc(center: center, radius: arcR,
                                            startAngle: start, endAngle: start - .pi * 2 * frac, clockwise: true)
                             context.strokePath()

@@ -120,12 +120,18 @@ enum CLI {
 
     @inline(never)
     private static func printJSON(_ object: Any) {
-        if let data = try? JSONSerialization.data(
-            withJSONObject: object,
-            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        ) {
+        if let data = try? ConfigFile.encodeJSON(object) {
             writeLine(String(decoding: data, as: UTF8.self), flush: true)
         }
+    }
+
+    private static func postOpenPanel(_ page: String) {
+        DistributedNotificationCenter.default().postNotificationName(
+            openPanelNotification,
+            object: nil,
+            userInfo: ["page": page],
+            deliverImmediately: true
+        )
     }
 
     @inline(never)
@@ -143,12 +149,7 @@ enum CLI {
         else if args.contains("--open-processes") { page = "processes" }
         else if args.contains("--open-panel") { page = "overview" }
         else { page = "dashboard" }
-        DistributedNotificationCenter.default().postNotificationName(
-            openPanelNotification,
-            object: nil,
-            userInfo: ["page": page],
-            deliverImmediately: true
-        )
+        postOpenPanel(page)
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.06))
         return true
     }
@@ -335,12 +336,7 @@ enum CLI {
             die("Usage: Ticker --open [overview|dashboard|ports|processes|history|settings]", code: 2)
         }
         if hasRunningApp() {
-            DistributedNotificationCenter.default().postNotificationName(
-                openPanelNotification,
-                object: nil,
-                userInfo: ["page": page],
-                deliverImmediately: true
-            )
+            postOpenPanel(page)
             return
         }
         guard Bundle.main.bundleURL.pathExtension == "app" else {
@@ -657,29 +653,6 @@ enum CLI {
         }
         if title.isEmpty { title = "Ticker" }
 
-        if hasRunningApp() {
-            var userInfo: [String: Any] = [
-                "title": title,
-                "body": body,
-                "subtitle": subtitle,
-                "sound": sound,
-                "attachIcon": attachIcon
-            ]
-            if !action.isEmpty { userInfo["action"] = action }
-            if !icon.isEmpty { userInfo["icon"] = icon }
-            DistributedNotificationCenter.default().postNotificationName(
-                AlertNotifications.cliNotifyName,
-                object: nil,
-                userInfo: userInfo,
-                deliverImmediately: true
-            )
-            return
-        }
-
-        guard Bundle.main.bundleURL.pathExtension == "app" else {
-            die("error: Ticker.app is not running; launch Ticker.app or invoke Ticker.app/Contents/MacOS/Ticker --notify ...")
-        }
-
         let event = AlertEvent(
             title: title,
             body: body,
@@ -689,6 +662,21 @@ enum CLI {
             icon: icon.isEmpty ? nil : icon,
             attachIcon: attachIcon
         )
+
+        if hasRunningApp() {
+            DistributedNotificationCenter.default().postNotificationName(
+                AlertNotifications.cliNotifyName,
+                object: nil,
+                userInfo: event.cliUserInfo(),
+                deliverImmediately: true
+            )
+            return
+        }
+
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            die("error: Ticker.app is not running; launch Ticker.app or invoke Ticker.app/Contents/MacOS/Ticker --notify ...")
+        }
+
         let result = AlertNotifications.sendSynchronously(event, timeout: 3.0)
         if !result.ok {
             die("error: \(result.message)")

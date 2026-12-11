@@ -135,7 +135,7 @@ final class Sampler {
             self.refreshFastSamplingDemand()
             self.lastHistoryPush = -.infinity
             let snapshot = self.store.historySnapshot(for: metric, window: window)
-            self.lastHistoryPush = self.monotonicNow()
+            self.lastHistoryPush = MetricsStore.monotonicNow()
             self.flush(MainDelivery(selectedHistory: { deliver(snapshot) }))
         }
     }
@@ -202,7 +202,7 @@ final class Sampler {
     func clearPersistedHistory() async throws {
         try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
             queue.async(execute: DispatchWorkItem {
-                let now = self.monotonicNow()
+                let now = MetricsStore.monotonicNow()
                 do {
                     try self.store.clearDiskHistory(at: now)
                     self.lastHistorySave = now
@@ -213,9 +213,6 @@ final class Sampler {
         }
     }
 
-    private func monotonicNow() -> Double {
-        Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
-    }
     private var idle = false
     private var nextIdleCheck = -Double.infinity
     private var rules = Rules()
@@ -291,6 +288,13 @@ final class Sampler {
     private var previewInDashboard = false
     private var deliverPreviewFrame: ((Int) -> Void)?
 
+    private func clearRunnerPreview() {
+        deliveryLock.withLock { pendingDelivery.previewFrame = nil }
+        previewPlayback = nil
+        previewOwner = nil
+        deliverPreviewFrame = nil
+    }
+
     func setRunnerPreview(_ playback: RunnerPreviewPlayback?, owner: ObjectIdentifier, restart: Bool, inDashboard: Bool = false, deliver: @escaping (Int) -> Void) {
         queue.async {
             if playback == nil {
@@ -357,6 +361,23 @@ final class Sampler {
         queue.asyncAfter(deadline: .now() + 0.08, execute: work)
     }
 
+    private func makeFSWatcher(
+        path: String,
+        mask: DispatchSource.FileSystemEvent,
+        handler: @escaping (DispatchSource.FileSystemEvent) -> Void
+    ) -> DispatchSourceFileSystemObject? {
+        let fd = open(path, O_EVTONLY)
+        guard fd >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: mask, queue: queue)
+        source.setEventHandler { [weak source] in
+            guard let source else { return }
+            handler(source.data)
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        return source
+    }
+
     private func ensureConfigWatchers() {
         guard !stopped else { return }
         let filePath = ConfigFile.url.path
@@ -372,25 +393,15 @@ final class Sampler {
         let watchingAncestor = watchDir != targetDir
         if configDirSource == nil || configDirWatchedPath != dirPath {
             cancelConfigDirWatcher()
-            let fd = open(dirPath, O_EVTONLY)
-            if fd >= 0 {
-                let source = DispatchSource.makeFileSystemObjectSource(
-                    fileDescriptor: fd,
-                    eventMask: [.write, .delete, .rename, .revoke],
-                    queue: queue
-                )
-                source.setEventHandler { [weak self, weak source] in
-                    guard let self, let source else { return }
-                    let flags = source.data
-                    let lost = flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke)
-                    if lost || watchingAncestor || self.file.hasDiskChange {
-                        self.scheduleConfigReload(rearmFile: false, rearmDir: lost)
-                    }
+            if let source = makeFSWatcher(path: dirPath, mask: [.write, .delete, .rename, .revoke], handler: { [weak self] flags in
+                guard let self else { return }
+                let lost = flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke)
+                if lost || watchingAncestor || self.file.hasDiskChange {
+                    self.scheduleConfigReload(rearmFile: false, rearmDir: lost)
                 }
-                source.setCancelHandler { close(fd) }
+            }) {
                 configDirSource = source
                 configDirWatchedPath = dirPath
-                source.resume()
             }
         }
 
@@ -398,23 +409,13 @@ final class Sampler {
         if stat(filePath, &st) == 0 {
             if configFileSource == nil || configFileInode != st.st_ino {
                 cancelConfigFileWatcher()
-                let fd = open(filePath, O_EVTONLY)
-                if fd >= 0 {
-                    let source = DispatchSource.makeFileSystemObjectSource(
-                        fileDescriptor: fd,
-                        eventMask: [.write, .delete, .rename, .extend, .attrib, .revoke],
-                        queue: queue
-                    )
-                    source.setEventHandler { [weak self, weak source] in
-                        guard let self, let source else { return }
-                        let flags = source.data
-                        let lost = flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke)
-                        self.scheduleConfigReload(rearmFile: lost, rearmDir: false)
-                    }
-                    source.setCancelHandler { close(fd) }
+                if let source = makeFSWatcher(path: filePath, mask: [.write, .delete, .rename, .extend, .attrib, .revoke], handler: { [weak self] flags in
+                    guard let self else { return }
+                    let lost = flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke)
+                    self.scheduleConfigReload(rearmFile: lost, rearmDir: false)
+                }) {
                     configFileSource = source
                     configFileInode = st.st_ino
-                    source.resume()
                 }
             }
         } else {
@@ -450,10 +451,29 @@ final class Sampler {
         return lastProcessScan + (needsProcessDelta ? min(1, refresh) : refresh)
     }
 
+    private func reconcileActivityScanners(hadProcesses: Bool, wasScanningPorts: Bool, wasScanningProcesses: Bool) {
+        if !wantsPorts {
+            rescanUntil = 0
+            portScanner = nil
+        }
+        if hadProcesses && !wantsProcesses {
+            lastProcessScan = -.infinity
+            processScanner.reset()
+        }
+        guard !effectivelyPaused else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !wasScanningPorts && portsScanActive {
+            scanPorts(now: now)
+        }
+        if !wasScanningProcesses && processesScanActive {
+            processScanner.reset()
+            scanProcesses(now: now)
+        }
+    }
+
     func setDashboardDemand(_ next: DashboardDemand) {
         queue.async {
             guard next != self.dashboard else { return }
-            let hadPorts = self.wantsPorts
             let hadProcesses = self.wantsProcesses
             let wasScanningPorts = self.portsScanActive
             let wasScanningProcesses = self.processesScanActive
@@ -479,32 +499,17 @@ final class Sampler {
             }
             self.refreshFastSamplingDemand()
             if self.previewInDashboard && !next.settings {
-                self.deliveryLock.withLock { self.pendingDelivery.previewFrame = nil }
-                self.previewPlayback = nil
-                self.previewOwner = nil
-                self.deliverPreviewFrame = nil
+                self.clearRunnerPreview()
             }
-            if hadPorts && !self.wantsPorts {
-                self.rescanUntil = 0
-                self.portScanner = nil
-            }
-            if hadProcesses && !self.wantsProcesses {
-                self.lastProcessScan = -.infinity
-                self.processScanner.reset()
-            }
+            self.reconcileActivityScanners(
+                hadProcesses: hadProcesses,
+                wasScanningPorts: wasScanningPorts,
+                wasScanningProcesses: wasScanningProcesses
+            )
             self.evictColdHistoryIfIdle()
-            if !self.effectivelyPaused {
-                if !wasScanningPorts && self.portsScanActive {
-                    self.scanPorts(now: ProcessInfo.processInfo.systemUptime)
-                }
-                if !wasScanningProcesses && self.processesScanActive {
-                    self.processScanner.reset()
-                    self.scanProcesses(now: ProcessInfo.processInfo.systemUptime)
-                }
-                if self.interval > 0 { self.scheduleNextTick() }
-            }
+            if !self.effectivelyPaused, self.interval > 0 { self.scheduleNextTick() }
             if refreshHistory {
-                self.lastDashHistoryPush = self.monotonicNow()
+                self.lastDashHistoryPush = MetricsStore.monotonicNow()
                 let snapshot = self.store.historySnapshot(for: next.historyMetric, window: next.historyWindow)
                 self.flush(MainDelivery(dashHistory: snapshot))
             }
@@ -536,10 +541,7 @@ final class Sampler {
             }
             self.refreshFastSamplingDemand()
             if !self.settingsOpen && !self.previewInDashboard {
-                self.deliveryLock.withLock { self.pendingDelivery.previewFrame = nil }
-                self.previewPlayback = nil
-                self.previewOwner = nil
-                self.deliverPreviewFrame = nil
+                self.clearRunnerPreview()
             }
             self.activitySubPage = subPage
             self.deliveryLock.withLock {
@@ -557,22 +559,11 @@ final class Sampler {
             if previous != next {
                 self.portsRefreshPaused = false
                 self.processesRefreshPaused = false
-                if !self.wantsPorts {
-                    self.rescanUntil = 0
-                    self.portScanner = nil
-                }
-                if hadProcesses && !self.wantsProcesses {
-                    self.lastProcessScan = -.infinity
-                    self.processScanner.reset()
-                }
-                if !self.effectivelyPaused {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    if !wasScanningPorts && self.portsScanActive { self.scanPorts(now: now) }
-                    if !wasScanningProcesses && self.processesScanActive {
-                        self.processScanner.reset()
-                        self.scanProcesses(now: now)
-                    }
-                }
+                self.reconcileActivityScanners(
+                    hadProcesses: hadProcesses,
+                    wasScanningPorts: wasScanningPorts,
+                    wasScanningProcesses: wasScanningProcesses
+                )
             }
             if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
             self.evictColdHistoryIfIdle()
@@ -669,7 +660,7 @@ final class Sampler {
             self.lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
             self.timer.setEventHandler { [weak self] in self?.fire() }
             self.timer.schedule(deadline: .now())
-            let now = self.monotonicNow()
+            let now = MetricsStore.monotonicNow()
             self.refreshPowerSource(now: now)
             _ = self.file.reload()
             self.ensureConfigWatchers()
@@ -691,7 +682,7 @@ final class Sampler {
             self.cancelConfigWatchers()
             self.timer.cancel()
             if self.persistHistory && (self.hasUnsavedHistory || self.store.needsHistoryCheckpoint || self.store.hasRecentOrWALData) {
-                self.saveHistory(at: self.monotonicNow(), fullCheckpoint: true)
+                self.saveHistory(at: MetricsStore.monotonicNow(), fullCheckpoint: true)
             }
         }
     }
@@ -701,13 +692,13 @@ final class Sampler {
             let wasInactive = self.isScreenInactive
             if value {
                 if reason == "sleep" && self.persistHistory && self.hasUnsavedHistory {
-                    self.saveHistory(at: self.monotonicNow())
+                    self.saveHistory(at: MetricsStore.monotonicNow())
                 }
                 self.conditions.insert(reason)
             } else {
                 self.conditions.remove(reason)
             }
-            self.refreshPowerSource(now: self.monotonicNow())
+            self.refreshPowerSource(now: MetricsStore.monotonicNow())
             self.syncPauseState()
             // Refresh the menu bar immediately when unlocking after background locked recording.
             if wasInactive && !self.isScreenInactive && !self.effectivelyPaused {
@@ -720,7 +711,7 @@ final class Sampler {
     func notifyPowerSourceChanged() {
         queue.async {
             let previous = self.onBattery
-            self.refreshPowerSource(now: self.monotonicNow())
+            self.refreshPowerSource(now: MetricsStore.monotonicNow())
             let changedSource = self.onBattery != previous
             if changedSource { self.providers.invalidateStorage() }
             if changedSource || self.isScreenInactive {
@@ -743,7 +734,7 @@ final class Sampler {
         effectivelyPaused = nextPaused
         if nextPaused {
             if persistHistory && hasUnsavedHistory {
-                saveHistory(at: monotonicNow())
+                saveHistory(at: MetricsStore.monotonicNow())
             }
             providers.reset()
             timer.schedule(deadline: .distantFuture)
@@ -769,7 +760,7 @@ final class Sampler {
         if persistHistory && !wasPersisting {
             lastHistorySave = -Double.infinity
         } else if !persistHistory && wasPersisting {
-            store.ensureDiskHistoryLoaded(monotonicNow: monotonicNow())
+            store.ensureDiskHistoryLoaded(monotonicNow: MetricsStore.monotonicNow())
         }
         let runner = config.menubar.runner
         runnerConfig = runner
@@ -831,7 +822,7 @@ final class Sampler {
     private func evictColdHistoryIfIdle() {
         guard persistHistory, !needsLiveColdHistory, store.isHistoryHydrated else { return }
         if hasUnsavedHistory || store.needsHistoryCheckpoint {
-            saveHistory(at: monotonicNow())
+            saveHistory(at: MetricsStore.monotonicNow())
         } else {
             store.evictColdHistory()
         }
@@ -1065,8 +1056,29 @@ final class Sampler {
         metric == "disk.free" || metric == "disk.purgeable"
     }
 
+    private func fetchHistoryPair(
+        open: Bool,
+        paused: Bool,
+        metric: String,
+        overlay overlayMetric: String?,
+        window: Int,
+        now: Double,
+        lastPush: inout Double
+    ) -> (history: HistorySnapshot?, overlay: HistorySnapshot?, deliverOverlay: Bool) {
+        guard open, !paused,
+              now - lastPush >= Self.historyRefreshCadence(for: window) - 0.05 else {
+            return (nil, nil, false)
+        }
+        lastPush = now
+        let history = store.historySnapshot(for: metric, window: window)
+        if let overlayMetric, !overlayMetric.isEmpty {
+            return (history, store.historySnapshot(for: overlayMetric, window: window), true)
+        }
+        return (history, nil, false)
+    }
+
     private func sample(uptime: Double, into delivery: inout MainDelivery) {
-        let now = monotonicNow()
+        let now = MetricsStore.monotonicNow()
         if now - lastPowerCheck >= (hasPowerNotification ? 60 : 5) {
             refreshPowerSource(now: now)
             if shouldPause() {
@@ -1139,25 +1151,10 @@ final class Sampler {
         if screenInactive {
             return
         }
-        let history: HistorySnapshot?
-        let historyOverlay: HistorySnapshot?
-        let deliverHistoryOverlay: Bool
-        if historyOpen, !historyPaused,
-           now - lastHistoryPush >= Self.historyRefreshCadence(for: historyWindow) - 0.05 {
-            lastHistoryPush = now
-            history = store.historySnapshot(for: historyMetric, window: historyWindow)
-            if let overlayMetric = historyOverlayMetric, !overlayMetric.isEmpty {
-                historyOverlay = store.historySnapshot(for: overlayMetric, window: historyWindow)
-                deliverHistoryOverlay = true
-            } else {
-                historyOverlay = nil
-                deliverHistoryOverlay = false
-            }
-        } else {
-            history = nil
-            historyOverlay = nil
-            deliverHistoryOverlay = false
-        }
+        let panelHistory = fetchHistoryPair(
+            open: historyOpen, paused: historyPaused, metric: historyMetric,
+            overlay: historyOverlayMetric, window: historyWindow, now: now, lastPush: &lastHistoryPush
+        )
         let snapshot = panelOpen ? store.snapshot(trendKeys: overviewTrendKeys) : nil
         let dashSnapshot: PanelSnapshot?
         if dashboard.overview {
@@ -1174,25 +1171,10 @@ final class Sampler {
         } else {
             dashSnapshot = nil
         }
-        let dashHistory: HistorySnapshot?
-        let dashHistoryOverlay: HistorySnapshot?
-        let deliverDashHistoryOverlay: Bool
-        if dashboard.history, !dashboard.historyPaused,
-           now - lastDashHistoryPush >= Self.historyRefreshCadence(for: dashboard.historyWindow) - 0.05 {
-            lastDashHistoryPush = now
-            dashHistory = store.historySnapshot(for: dashboard.historyMetric, window: dashboard.historyWindow)
-            if let overlayMetric = dashboard.historyOverlayMetric, !overlayMetric.isEmpty {
-                dashHistoryOverlay = store.historySnapshot(for: overlayMetric, window: dashboard.historyWindow)
-                deliverDashHistoryOverlay = true
-            } else {
-                dashHistoryOverlay = nil
-                deliverDashHistoryOverlay = false
-            }
-        } else {
-            dashHistory = nil
-            dashHistoryOverlay = nil
-            deliverDashHistoryOverlay = false
-        }
+        let dashHistoryPair = fetchHistoryPair(
+            open: dashboard.history, paused: dashboard.historyPaused, metric: dashboard.historyMetric,
+            overlay: dashboard.historyOverlayMetric, window: dashboard.historyWindow, now: now, lastPush: &lastDashHistoryPush
+        )
         let isIdle = idle
         let activeRunner: ResolvedRunner? = runnerConfig.enabled ? resolvedRunner : nil
         let sampling = file.config.sampling
@@ -1210,14 +1192,14 @@ final class Sampler {
             ? store.menuTrends(keys: trendKeys, reusing: snapshot?.recent ?? [:]) : [:]
         let needsSample = menuDue || panelOpen || historyOpen || portsOpen || settingsOpen || dashboard.isOpen
         if needsSample {
-            delivery.sample = (values, trends, isIdle, activeRunner, menuDue, snapshot, history)
+            delivery.sample = (values, trends, isIdle, activeRunner, menuDue, snapshot, panelHistory.history)
         }
-        delivery.deliverHistoryOverlay = deliverHistoryOverlay
-        delivery.historyOverlay = historyOverlay
+        delivery.deliverHistoryOverlay = panelHistory.deliverOverlay
+        delivery.historyOverlay = panelHistory.overlay
         delivery.dashSnapshot = dashSnapshot
-        delivery.dashHistory = dashHistory
-        delivery.deliverDashHistoryOverlay = deliverDashHistoryOverlay
-        delivery.dashHistoryOverlay = dashHistoryOverlay
+        delivery.dashHistory = dashHistoryPair.history
+        delivery.deliverDashHistoryOverlay = dashHistoryPair.deliverOverlay
+        delivery.dashHistoryOverlay = dashHistoryPair.overlay
     }
 
     private func scheduleNextTick(refreshCadence: Bool = true, now knownNow: Double? = nil) {

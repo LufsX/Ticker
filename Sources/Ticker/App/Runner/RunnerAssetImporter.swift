@@ -3,6 +3,17 @@ import Foundation
 import ImageIO
 
 extension MenuBarRunner {
+    static func createDirectoryTransactionally(at destination: URL, _ populate: () throws -> Void) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: destination, withIntermediateDirectories: false)
+        do {
+            try populate()
+        } catch {
+            try? fm.removeItem(at: destination)
+            throw error
+        }
+    }
+
     static func importSources(_ urls: [URL]) throws -> (storedPath: String, asset: CustomAsset) {
         guard let source = urls.first else { throw ImportProblem(message: L("未选择可导入的动画或图片文件。")) }
         let fm = FileManager.default
@@ -43,17 +54,13 @@ extension MenuBarRunner {
             }
             if !importedPetPack {
                 guard !files.isEmpty else { throw ImportProblem(message: L("未找到支持的图片文件。")) }
-                try fm.createDirectory(at: destination, withIntermediateDirectories: false)
-                do {
+                try createDirectoryTransactionally(at: destination) {
                     if let metadataDirectory { copyMetadataIfPresent(from: metadataDirectory, to: destination) }
                     for (index, i) in stridedIndices(count: files.count, limit: maxCustomFrames).enumerated() {
                         let file = files[i]
                         let target = destination.appendingPathComponent(String(format: "frame-%03d", index)).appendingPathExtension(file.pathExtension)
                         try fm.copyItem(at: file, to: target)
                     }
-                } catch {
-                    try? fm.removeItem(at: destination)
-                    throw error
                 }
             }
         } else {
@@ -148,17 +155,8 @@ extension MenuBarRunner {
         let fallbackName = cleanDisplayName(from: url)
 
         if isDir.boolValue {
-            if PetPack.isPetPackDirectory(url) {
-                return PetPack.decodeAnimation(at: url, animation: animation, thumbnailOnly: thumbnailOnly)
-            }
-            // Also check one level deep for unpacked external pet pack folders or direct ZIP reads.
-            if let subEntries = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
-                for sub in subEntries where sub.lastPathComponent != "__MACOSX" {
-                    if (try? sub.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
-                       PetPack.isPetPackDirectory(sub) {
-                        return PetPack.decodeAnimation(at: sub, animation: animation, thumbnailOnly: thumbnailOnly)
-                    }
-                }
+            if let packDir = PetPack.resolveDirectory(at: url) {
+                return PetPack.decodeAnimation(at: packDir, animation: animation, thumbnailOnly: thumbnailOnly)
             }
             let meta = loadMetadata(in: url)
             let files = collectImageFiles(in: url)

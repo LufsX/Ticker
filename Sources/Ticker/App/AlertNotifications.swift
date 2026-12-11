@@ -1,8 +1,6 @@
 import AppKit
 import CoreGraphics
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 @preconcurrency import UserNotifications
 
 enum AlertNotifications {
@@ -290,7 +288,7 @@ enum AlertNotifications {
                 action: event.action,
                 runner: runner
             ) else { return false }
-            return writePNG(pngImage, to: tempURL)
+            return MenuBarRunner.writePNG(pngImage, to: tempURL)
         }
         guard wrote else { return nil }
         do {
@@ -391,28 +389,14 @@ enum AlertNotifications {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return nil }
 
-        if isDir.boolValue {
-            if PetPack.isPetPackDirectory(url),
-               let decoded = PetPack.decodeNotificationImage(at: url, animation: action) {
-                let mono = MenuBarRunner.detectMonochrome(decoded.image)
-                return compositeImage(decoded.image, pixelArt: decoded.pixelArt, monochrome: mono, size: size)
-            }
-            // Nested pet pack directory or frame folder fallback
-            if let sub = (try? FileManager.default.contentsOfDirectory(
-                at: url, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
-            ))?.first(where: { PetPack.isPetPackDirectory($0) }),
-               let decoded = PetPack.decodeNotificationImage(at: sub, animation: action) {
-                let mono = MenuBarRunner.detectMonochrome(decoded.image)
-                return compositeImage(decoded.image, pixelArt: decoded.pixelArt, monochrome: mono, size: size)
-            }
-            if let custom = MenuBarRunner.loadCustom(path: url.path, animation: action, thumbnailOnly: true),
-               let frame = custom.frames.first {
-                return compositeImage(frame, pixelArt: false, monochrome: custom.isMonochrome, size: size)
-            }
-            return nil
+        if isDir.boolValue,
+           let packDir = PetPack.resolveDirectory(at: url),
+           let decoded = PetPack.decodeNotificationImage(at: packDir, animation: action) {
+            let mono = MenuBarRunner.detectMonochrome(decoded.image)
+            return compositeImage(decoded.image, pixelArt: decoded.pixelArt, monochrome: mono, size: size)
         }
 
-        if url.pathExtension.lowercased() == "zip" {
+        if isDir.boolValue || url.pathExtension.lowercased() == "zip" {
             if let custom = MenuBarRunner.loadCustom(path: url.path, animation: action, thumbnailOnly: true),
                let frame = custom.frames.first {
                 return compositeImage(frame, pixelArt: false, monochrome: custom.isMonochrome, size: size)
@@ -500,13 +484,5 @@ enum AlertNotifications {
             ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: size, y: size), options: [])
         }
         ctx.restoreGState()
-    }
-
-    private static func writePNG(_ image: CGImage, to url: URL) -> Bool {
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-            return false
-        }
-        CGImageDestinationAddImage(dest, image, nil)
-        return CGImageDestinationFinalize(dest)
     }
 }

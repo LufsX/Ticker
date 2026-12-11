@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// Draw inside a child view so updating readings never triggers menu bar relayout,
 /// render animated runner frames on a dedicated CALayer so frame steps never redraw text,
@@ -78,9 +79,7 @@ private final class StatusDrawingView: NSView {
             var damage = dirtyRect
             damage.origin.x -= leftPadding
             damage.origin.y -= originY
-            renderer?.draw(segments, scale: scale, runnerFrame: runnerHost.frameIndex, runnerRGB: runnerRGB,
-                           dirtyRect: damage,
-                           includeRunner: false, isDark: isDark)
+            renderer?.draw(segments, scale: scale, dirtyRect: damage, isDark: isDark)
         }
     }
 }
@@ -215,10 +214,7 @@ final class StatusItem: NSObject {
                 let stateParent = NSMenuItem(title: L("图标状态"), action: nil, keyEquivalent: "")
                 let stateSub = NSMenu()
                 let pinned = runnerConfig.activeState?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let autoEntry = stateSub.addItem(withTitle: L("自动切换"), action: #selector(selectRunnerState(_:)), keyEquivalent: "")
-                autoEntry.target = self
-                autoEntry.representedObject = ""
-                autoEntry.state = pinned.isEmpty ? .on : .off
+                addChoice(to: stateSub, title: L("自动切换"), action: #selector(selectRunnerState(_:)), value: "", checked: pinned.isEmpty)
 
                 var manualRules: [Config.Menu.Runner.StateRule] = []
                 var autoRules: [Config.Menu.Runner.StateRule] = []
@@ -231,20 +227,14 @@ final class StatusItem: NSObject {
                     stateSub.addItem(.separator())
                     stateSub.addItem(.sectionHeader(title: L("手动状态")))
                     for rule in manualRules {
-                        let entry = stateSub.addItem(withTitle: rule.name, action: #selector(selectRunnerState(_:)), keyEquivalent: "")
-                        entry.target = self
-                        entry.representedObject = rule.name
-                        entry.state = pinned == rule.name ? .on : .off
+                        addChoice(to: stateSub, title: rule.name, action: #selector(selectRunnerState(_:)), value: rule.name, checked: pinned == rule.name)
                     }
                 }
                 if !autoRules.isEmpty {
                     stateSub.addItem(.separator())
                     stateSub.addItem(.sectionHeader(title: L("固定为已有状态")))
                     for rule in autoRules {
-                        let entry = stateSub.addItem(withTitle: rule.name, action: #selector(selectRunnerState(_:)), keyEquivalent: "")
-                        entry.target = self
-                        entry.representedObject = rule.name
-                        entry.state = pinned == rule.name ? .on : .off
+                        addChoice(to: stateSub, title: rule.name, action: #selector(selectRunnerState(_:)), value: rule.name, checked: pinned == rule.name)
                     }
                 }
                 let extraPackStates = packStates.filter { !listed.contains($0) }
@@ -254,10 +244,7 @@ final class StatusItem: NSObject {
                     for state in extraPackStates {
                         let label = PetPack.stateLabel(state)
                         let title = label == state ? state : "\(label) (\(state))"
-                        let entry = stateSub.addItem(withTitle: title, action: #selector(selectRunnerState(_:)), keyEquivalent: "")
-                        entry.target = self
-                        entry.representedObject = state
-                        entry.state = pinned == state ? .on : .off
+                        addChoice(to: stateSub, title: title, action: #selector(selectRunnerState(_:)), value: state, checked: pinned == state)
                     }
                 }
                 stateParent.submenu = stateSub
@@ -269,18 +256,12 @@ final class StatusItem: NSObject {
         let presetSub = NSMenu()
         if !savedPresets.isEmpty {
             for saved in savedPresets {
-                let entry = presetSub.addItem(withTitle: saved.name, action: #selector(selectSavedPreset(_:)), keyEquivalent: "")
-                entry.target = self
-                entry.representedObject = saved.name
-                entry.state = matchesSavedPreset(saved) ? .on : .off
+                addChoice(to: presetSub, title: saved.name, action: #selector(selectSavedPreset(_:)), value: saved.name, checked: matchesSavedPreset(saved))
             }
             presetSub.addItem(.separator())
         }
         for preset in MenuBarPreset.allCases {
-            let entry = presetSub.addItem(withTitle: preset.title, action: #selector(selectPreset(_:)), keyEquivalent: "")
-            entry.target = self
-            entry.representedObject = preset.rawValue
-            entry.state = matchesBuiltinPreset(preset) ? .on : .off
+            addChoice(to: presetSub, title: preset.title, action: #selector(selectPreset(_:)), value: preset.rawValue, checked: matchesBuiltinPreset(preset))
         }
         presetParent.submenu = presetSub
         menu.addItem(presetParent)
@@ -288,10 +269,7 @@ final class StatusItem: NSObject {
         let themeParent = NSMenuItem(title: L("外观"), action: nil, keyEquivalent: "")
         let themeSub = NSMenu()
         for (tag, title) in [("system", L("跟随系统")), ("light", L("浅色")), ("dark", L("深色"))] {
-            let entry = themeSub.addItem(withTitle: title, action: #selector(selectTheme(_:)), keyEquivalent: "")
-            entry.target = self
-            entry.representedObject = tag
-            entry.state = activeTheme == tag ? .on : .off
+            addChoice(to: themeSub, title: title, action: #selector(selectTheme(_:)), value: tag, checked: activeTheme == tag)
         }
         themeParent.submenu = themeSub
         menu.addItem(themeParent)
@@ -309,6 +287,13 @@ final class StatusItem: NSObject {
 
     private func add(_ title: String, _ action: Selector, key: String = "") {
         menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
+    }
+
+    private func addChoice(to submenu: NSMenu, title: String, action: Selector, value: Any?, checked: Bool = false) {
+        let entry = submenu.addItem(withTitle: title, action: action, keyEquivalent: "")
+        entry.target = self
+        entry.representedObject = value
+        entry.state = checked ? .on : .off
     }
 
     private func matchesSavedPreset(_ preset: Config.Menu.SavedPreset) -> Bool {
@@ -336,17 +321,11 @@ final class StatusItem: NSObject {
         let sub = NSMenu()
         if isMuted {
             let label = L("取消静音（剩余 %@）", L10n.duration(max(1, remaining)))
-            let entry = sub.addItem(withTitle: label, action: #selector(selectMuteAlerts(_:)), keyEquivalent: "")
-            entry.target = self
-            entry.representedObject = nil
+            addChoice(to: sub, title: label, action: #selector(selectMuteAlerts(_:)), value: nil)
             muteParent.state = .on
         } else {
-            let m30 = sub.addItem(withTitle: L("静音 30 分钟"), action: #selector(selectMuteAlerts(_:)), keyEquivalent: "")
-            m30.target = self
-            m30.representedObject = NSNumber(value: 1800.0)
-            let m60 = sub.addItem(withTitle: L("静音 1 小时"), action: #selector(selectMuteAlerts(_:)), keyEquivalent: "")
-            m60.target = self
-            m60.representedObject = NSNumber(value: 3600.0)
+            addChoice(to: sub, title: L("静音 30 分钟"), action: #selector(selectMuteAlerts(_:)), value: NSNumber(value: 1800.0))
+            addChoice(to: sub, title: L("静音 1 小时"), action: #selector(selectMuteAlerts(_:)), value: NSNumber(value: 3600.0))
             muteParent.state = .off
         }
         muteParent.submenu = sub
@@ -365,6 +344,11 @@ final class StatusItem: NSObject {
         NSAppearance(named: isDarkTheme(theme) ? .darkAqua : .aqua)
     }
 
+    static func resolvedTheme(_ theme: String) -> (appearance: NSAppearance?, colorScheme: ColorScheme) {
+        let dark = isDarkTheme(theme)
+        return (NSAppearance(named: dark ? .darkAqua : .aqua), dark ? .dark : .light)
+    }
+
     func configure(_ config: Config.Menu, theme: String = "system") {
         let themeChanged = activeTheme != theme
         if isConfigured && currentMenuConfig == config {
@@ -378,18 +362,9 @@ final class StatusItem: NSObject {
         isConfigured = true
         dsl = MenuDSL(config)
         hideWhenIdle = config.hideWhenIdle
-        let nextPresets = config.presets ?? []
-        let menuChanged = runnerEnabled != config.runner.enabled
-            || runnerConfig.activeState != config.runner.activeState
-            || runnerConfig.states != config.runner.states
-            || runnerConfig.customPath != config.runner.customPath
-            || runnerConfig.style != config.runner.style
-            || savedPresets != nextPresets
-            || currentMenuConfig != config
-            || themeChanged
         runnerEnabled = config.runner.enabled
         runnerConfig = config.runner
-        savedPresets = nextPresets
+        savedPresets = config.presets ?? []
         currentMenuConfig = config
         resolvedRunner = config.runner.enabled
             ? RunnerStateEvaluator.resolvePinned(config: config.runner, stateName: config.runner.activeState)
@@ -399,7 +374,7 @@ final class StatusItem: NSObject {
         drawing.renderer = MenuBarRenderer(config)
         applySpacing(config)
         environment = nil
-        if menuChanged { rebuildMenu() }
+        rebuildMenu()
         refresh()
     }
 

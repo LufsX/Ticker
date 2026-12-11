@@ -1,5 +1,26 @@
 import Foundation
 
+enum JSONValue {
+    @inline(never)
+    static func bool(_ raw: Any?) -> Bool? {
+        guard let num = raw as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else { return nil }
+        return num.boolValue
+    }
+
+    @inline(never)
+    static func double(_ raw: Any?, finiteOnly: Bool = true) -> Double? {
+        guard let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+        let value = num.doubleValue
+        return (!finiteOnly || value.isFinite) ? value : nil
+    }
+
+    @inline(never)
+    static func int(_ raw: Any?) -> Int? {
+        guard let value = double(raw, finiteOnly: false) else { return nil }
+        return Int(exactly: value)
+    }
+}
+
 enum RuleValue: Equatable {
     case number(Double), text(String)
 
@@ -11,20 +32,13 @@ enum RuleValue: Equatable {
     }
 
     static func parse(_ raw: Any?, path: String) throws -> RuleValue {
-        if let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
-            return .number(num.doubleValue)
-        }
-        if let s = raw as? String {
-            return .text(s)
-        }
+        if let d = JSONValue.double(raw, finiteOnly: false) { return .number(d) }
+        if let s = raw as? String { return .text(s) }
         throw ConfigFile.Problem(message: "\(path) — invalid value")
     }
 
     static func parseResilient(_ raw: Any?) -> RuleValue? {
-        if let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
-            let d = num.doubleValue
-            return d.isFinite ? .number(d) : nil
-        }
+        if let d = JSONValue.double(raw) { return .number(d) }
         if let s = raw as? String {
             if let d = Double(s), d.isFinite { return .number(d) }
             return .text(s)
@@ -202,9 +216,9 @@ struct Config: Sendable {
             var stops: [Stop]? = nil
 
             init(
-                warn: Double,
-                crit: Double,
-                colors: [String?],
+                warn: Double? = nil,
+                crit: Double? = nil,
+                colors: [String?]? = nil,
                 enabled: Bool? = nil,
                 direction: String? = nil,
                 mode: String? = nil,
@@ -214,20 +228,6 @@ struct Config: Sendable {
                 self.warn = warn
                 self.crit = crit
                 self.colors = colors
-                self.enabled = enabled
-                self.direction = direction
-                self.mode = mode
-                self.baseColor = baseColor
-                self.stops = stops
-            }
-
-            init(
-                enabled: Bool? = nil,
-                direction: String? = nil,
-                mode: String? = nil,
-                baseColor: String? = nil,
-                stops: [Stop]
-            ) {
                 self.enabled = enabled
                 self.direction = direction
                 self.mode = mode
@@ -349,7 +349,7 @@ struct Config: Sendable {
                 }
             }
 
-            private final class Box: Equatable, @unchecked Sendable {
+            private struct Fields: Equatable {
                 var enabled = false
                 var style = "cat"
                 var metric = "cpu.usage"
@@ -365,48 +365,36 @@ struct Config: Sendable {
                 var states: [StateRule]? = nil
                 var template: Bool? = nil
                 var color: String? = nil
+            }
 
-                init() {}
-                init(copying o: Box) {
-                    enabled = o.enabled; style = o.style; metric = o.metric; position = o.position
-                    minValue = o.minValue; maxValue = o.maxValue; minSpeed = o.minSpeed; maxSpeed = o.maxSpeed
-                    pauseBelowMin = o.pauseBelowMin; customPath = o.customPath; defaultAnimation = o.defaultAnimation
-                    activeState = o.activeState; states = o.states; template = o.template; color = o.color
-                }
-
-                static func == (l: Box, r: Box) -> Bool {
-                    if l === r { return true }
-                    return l.enabled == r.enabled && l.style == r.style && l.metric == r.metric
-                        && l.position == r.position && l.minValue == r.minValue && l.maxValue == r.maxValue
-                        && l.minSpeed == r.minSpeed && l.maxSpeed == r.maxSpeed && l.pauseBelowMin == r.pauseBelowMin
-                        && l.customPath == r.customPath && l.defaultAnimation == r.defaultAnimation
-                        && l.activeState == r.activeState && l.states == r.states
-                        && l.template == r.template && l.color == r.color
-                }
+            private final class Box: Equatable, @unchecked Sendable {
+                var f: Fields
+                init(_ f: Fields = Fields()) { self.f = f }
+                static func == (l: Box, r: Box) -> Bool { l === r || l.f == r.f }
             }
 
             private var box = Box()
             @inline(never)
             private mutating func uniq() -> Box {
-                if !isKnownUniquelyReferenced(&box) { box = Box(copying: box) }
+                if !isKnownUniquelyReferenced(&box) { box = Box(box.f) }
                 return box
             }
 
-            var enabled: Bool { get { box.enabled } set { uniq().enabled = newValue } }
-            var style: String { get { box.style } set { uniq().style = newValue } }
-            var metric: String { get { box.metric } set { uniq().metric = newValue } }
-            var position: String { get { box.position } set { uniq().position = newValue } }
-            var minValue: Double? { get { box.minValue } set { uniq().minValue = newValue } }
-            var maxValue: Double? { get { box.maxValue } set { uniq().maxValue = newValue } }
-            var minSpeed: Double? { get { box.minSpeed } set { uniq().minSpeed = newValue } }
-            var maxSpeed: Double? { get { box.maxSpeed } set { uniq().maxSpeed = newValue } }
-            var pauseBelowMin: Bool? { get { box.pauseBelowMin } set { uniq().pauseBelowMin = newValue } }
-            var customPath: String? { get { box.customPath } set { uniq().customPath = newValue } }
-            var defaultAnimation: String? { get { box.defaultAnimation } set { uniq().defaultAnimation = newValue } }
-            var activeState: String? { get { box.activeState } set { uniq().activeState = newValue } }
-            var states: [StateRule]? { get { box.states } set { uniq().states = newValue } }
-            var template: Bool? { get { box.template } set { uniq().template = newValue } }
-            var color: String? { get { box.color } set { uniq().color = newValue } }
+            var enabled: Bool { get { box.f.enabled } set { uniq().f.enabled = newValue } }
+            var style: String { get { box.f.style } set { uniq().f.style = newValue } }
+            var metric: String { get { box.f.metric } set { uniq().f.metric = newValue } }
+            var position: String { get { box.f.position } set { uniq().f.position = newValue } }
+            var minValue: Double? { get { box.f.minValue } set { uniq().f.minValue = newValue } }
+            var maxValue: Double? { get { box.f.maxValue } set { uniq().f.maxValue = newValue } }
+            var minSpeed: Double? { get { box.f.minSpeed } set { uniq().f.minSpeed = newValue } }
+            var maxSpeed: Double? { get { box.f.maxSpeed } set { uniq().f.maxSpeed = newValue } }
+            var pauseBelowMin: Bool? { get { box.f.pauseBelowMin } set { uniq().f.pauseBelowMin = newValue } }
+            var customPath: String? { get { box.f.customPath } set { uniq().f.customPath = newValue } }
+            var defaultAnimation: String? { get { box.f.defaultAnimation } set { uniq().f.defaultAnimation = newValue } }
+            var activeState: String? { get { box.f.activeState } set { uniq().f.activeState = newValue } }
+            var states: [StateRule]? { get { box.f.states } set { uniq().f.states = newValue } }
+            var template: Bool? { get { box.f.template } set { uniq().f.template = newValue } }
+            var color: String? { get { box.f.color } set { uniq().f.color = newValue } }
 
             init() {}
 
@@ -469,7 +457,7 @@ struct Config: Sendable {
             }
         }
 
-        private final class Box: Equatable, @unchecked Sendable {
+        private struct Fields: Equatable {
             var layout = "stacked"
             var font = Font(), separator = " | ", hideWhenIdle = false
             var leftPadding = 1, rightPadding = 1, itemSpacing = 1
@@ -477,28 +465,18 @@ struct Config: Sendable {
             var thresholds = ["cpu.usage": Threshold(warn: 60, crit: 85, colors: [nil, "#FF9F0A", "#FF453A"])]
             var runner = Runner()
             var presets: [SavedPreset]? = nil
+        }
 
-            init() {}
-            init(copying o: Box) {
-                layout = o.layout; font = o.font; separator = o.separator; hideWhenIdle = o.hideWhenIdle
-                leftPadding = o.leftPadding; rightPadding = o.rightPadding; itemSpacing = o.itemSpacing
-                items = o.items; thresholds = o.thresholds; runner = o.runner; presets = o.presets
-            }
-
-            static func == (l: Box, r: Box) -> Bool {
-                if l === r { return true }
-                return l.layout == r.layout && l.font == r.font && l.separator == r.separator
-                    && l.hideWhenIdle == r.hideWhenIdle && l.leftPadding == r.leftPadding
-                    && l.rightPadding == r.rightPadding && l.itemSpacing == r.itemSpacing
-                    && l.items == r.items && l.thresholds == r.thresholds
-                    && l.runner == r.runner && l.presets == r.presets
-            }
+        private final class Box: Equatable, @unchecked Sendable {
+            var f: Fields
+            init(_ f: Fields = Fields()) { self.f = f }
+            static func == (l: Box, r: Box) -> Bool { l === r || l.f == r.f }
         }
 
         private var box = Box()
         @inline(never)
         private mutating func uniq() -> Box {
-            if !isKnownUniquelyReferenced(&box) { box = Box(copying: box) }
+            if !isKnownUniquelyReferenced(&box) { box = Box(box.f) }
             return box
         }
 
@@ -516,22 +494,24 @@ struct Config: Sendable {
             runner: Runner = Runner(),
             presets: [SavedPreset]? = nil
         ) {
-            box.layout = layout; box.font = font; box.separator = separator; box.hideWhenIdle = hideWhenIdle
-            box.leftPadding = leftPadding; box.rightPadding = rightPadding; box.itemSpacing = itemSpacing
-            box.items = items; box.thresholds = thresholds; box.runner = runner; box.presets = presets
+            box = Box(Fields(
+                layout: layout, font: font, separator: separator, hideWhenIdle: hideWhenIdle,
+                leftPadding: leftPadding, rightPadding: rightPadding, itemSpacing: itemSpacing,
+                items: items, thresholds: thresholds, runner: runner, presets: presets
+            ))
         }
 
-        var layout: String { get { box.layout } set { uniq().layout = newValue } }
-        var font: Font { get { box.font } set { uniq().font = newValue } }
-        var separator: String { get { box.separator } set { uniq().separator = newValue } }
-        var hideWhenIdle: Bool { get { box.hideWhenIdle } set { uniq().hideWhenIdle = newValue } }
-        var leftPadding: Int { get { box.leftPadding } set { uniq().leftPadding = newValue } }
-        var rightPadding: Int { get { box.rightPadding } set { uniq().rightPadding = newValue } }
-        var itemSpacing: Int { get { box.itemSpacing } set { uniq().itemSpacing = newValue } }
-        var items: [Item] { get { box.items } set { uniq().items = newValue } }
-        var thresholds: [String: Threshold] { get { box.thresholds } set { uniq().thresholds = newValue } }
-        var runner: Runner { get { box.runner } set { uniq().runner = newValue } }
-        var presets: [SavedPreset]? { get { box.presets } set { uniq().presets = newValue } }
+        var layout: String { get { box.f.layout } set { uniq().f.layout = newValue } }
+        var font: Font { get { box.f.font } set { uniq().f.font = newValue } }
+        var separator: String { get { box.f.separator } set { uniq().f.separator = newValue } }
+        var hideWhenIdle: Bool { get { box.f.hideWhenIdle } set { uniq().f.hideWhenIdle = newValue } }
+        var leftPadding: Int { get { box.f.leftPadding } set { uniq().f.leftPadding = newValue } }
+        var rightPadding: Int { get { box.f.rightPadding } set { uniq().f.rightPadding = newValue } }
+        var itemSpacing: Int { get { box.f.itemSpacing } set { uniq().f.itemSpacing = newValue } }
+        var items: [Item] { get { box.f.items } set { uniq().f.items = newValue } }
+        var thresholds: [String: Threshold] { get { box.f.thresholds } set { uniq().f.thresholds = newValue } }
+        var runner: Runner { get { box.f.runner } set { uniq().f.runner = newValue } }
+        var presets: [SavedPreset]? { get { box.f.presets } set { uniq().f.presets = newValue } }
     }
     struct Panel {
         var width = 320.0, height = 540.0
@@ -566,41 +546,39 @@ struct Config: Sendable {
         var mirror = "direct"
     }
 
-    private final class Storage: @unchecked Sendable {
+    private struct Fields {
         var version = 1, sampling = Sampling(), menubar = Menu(), panel = Panel(), ports = Ports(), updates = Updates()
         var alerts = [
             Alert(metric: "cpu.usage", op: ">", value: .number(90), duration: 30, action: "notify"),
             Alert(metric: "mem.pressure", op: "==", value: .text("critical"), duration: nil, action: "notify")
         ]
         var hotkey = "ctrl+opt+t", theme = "system", language = "system"
+    }
 
-        init() {}
-        init(copying o: Storage) {
-            version = o.version; sampling = o.sampling; menubar = o.menubar; panel = o.panel
-            ports = o.ports; updates = o.updates; alerts = o.alerts
-            hotkey = o.hotkey; theme = o.theme; language = o.language
-        }
+    private final class Storage: @unchecked Sendable {
+        var f: Fields
+        init(_ f: Fields = Fields()) { self.f = f }
     }
 
     private var storage = Storage()
     @inline(never)
     private mutating func uniq() -> Storage {
-        if !isKnownUniquelyReferenced(&storage) { storage = Storage(copying: storage) }
+        if !isKnownUniquelyReferenced(&storage) { storage = Storage(storage.f) }
         return storage
     }
 
     init() {}
 
-    var version: Int { get { storage.version } set { uniq().version = newValue } }
-    var sampling: Sampling { get { storage.sampling } set { uniq().sampling = newValue } }
-    var menubar: Menu { get { storage.menubar } set { uniq().menubar = newValue } }
-    var panel: Panel { get { storage.panel } set { uniq().panel = newValue } }
-    var ports: Ports { get { storage.ports } set { uniq().ports = newValue } }
-    var updates: Updates { get { storage.updates } set { uniq().updates = newValue } }
-    var alerts: [Alert] { get { storage.alerts } set { uniq().alerts = newValue } }
-    var hotkey: String { get { storage.hotkey } set { uniq().hotkey = newValue } }
-    var theme: String { get { storage.theme } set { uniq().theme = newValue } }
-    var language: String { get { storage.language } set { uniq().language = newValue } }
+    var version: Int { get { storage.f.version } set { uniq().f.version = newValue } }
+    var sampling: Sampling { get { storage.f.sampling } set { uniq().f.sampling = newValue } }
+    var menubar: Menu { get { storage.f.menubar } set { uniq().f.menubar = newValue } }
+    var panel: Panel { get { storage.f.panel } set { uniq().f.panel = newValue } }
+    var ports: Ports { get { storage.f.ports } set { uniq().f.ports = newValue } }
+    var updates: Updates { get { storage.f.updates } set { uniq().f.updates = newValue } }
+    var alerts: [Alert] { get { storage.f.alerts } set { uniq().f.alerts = newValue } }
+    var hotkey: String { get { storage.f.hotkey } set { uniq().f.hotkey = newValue } }
+    var theme: String { get { storage.f.theme } set { uniq().f.theme = newValue } }
+    var language: String { get { storage.f.language } set { uniq().f.language = newValue } }
 }
 
 extension Config {
@@ -645,10 +623,8 @@ extension Config {
         @inline(never)
         func optBool(_ k: String) throws -> Bool? {
             guard let v = value(k) else { return nil }
-            guard let num = v as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else {
-                try Self.fail(fullPath(k), "expected boolean")
-            }
-            return num.boolValue
+            guard let b = JSONValue.bool(v) else { try Self.fail(fullPath(k), "expected boolean") }
+            return b
         }
         @inline(never)
         func reqBool(_ k: String) throws -> Bool {
@@ -658,10 +634,8 @@ extension Config {
         @inline(never)
         func optDouble(_ k: String) throws -> Double? {
             guard let v = value(k) else { return nil }
-            guard let num = v as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else {
-                try Self.fail(fullPath(k), "expected number")
-            }
-            return num.doubleValue
+            guard let d = JSONValue.double(v, finiteOnly: false) else { try Self.fail(fullPath(k), "expected number") }
+            return d
         }
         @inline(never)
         func reqDouble(_ k: String) throws -> Double {
@@ -735,8 +709,7 @@ extension Config {
             var out: [Int] = []
             out.reserveCapacity(arr.count)
             for elem in arr {
-                guard let num = elem as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID(),
-                      let i = Int(exactly: num.doubleValue) else { try Self.fail(full, "expected integer array") }
+                guard let i = JSONValue.int(elem) else { try Self.fail(full, "expected integer array") }
                 out.append(i)
             }
             return out
@@ -877,16 +850,16 @@ extension Config {
                     return Menu.Threshold.Stop(value: try sr.reqDouble("value"), color: try sr.optStr("color"))
                 }
             }
-            var th = Menu.Threshold(enabled: try tr.optBool("enabled"),
-                                    direction: try tr.optStr("direction"),
-                                    mode: try tr.optStr("mode"),
-                                    baseColor: try tr.optStr("baseColor"),
-                                    stops: [])
-            th.stops = stops
-            th.warn = try tr.optDouble("warn")
-            th.crit = try tr.optDouble("crit")
-            th.colors = colors
-            thresholds[metric] = th
+            thresholds[metric] = Menu.Threshold(
+                warn: try tr.optDouble("warn"),
+                crit: try tr.optDouble("crit"),
+                colors: colors,
+                enabled: try tr.optBool("enabled"),
+                direction: try tr.optStr("direction"),
+                mode: try tr.optStr("mode"),
+                baseColor: try tr.optStr("baseColor"),
+                stops: stops
+            )
         }
 
         var presets: [Menu.SavedPreset]?

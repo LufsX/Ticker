@@ -281,8 +281,6 @@ enum MenuBarRunner {
     static let maxCustomWidthPt: CGFloat = 54
     static let minCustomWidthPt: CGFloat = 14
 
-    static let supportedMetrics = ["cpu.usage", "gpu.usage", "mem.pct", "net.down"]
-
     static func metricScale(for metric: String) -> RunnerMetricScale {
         switch metric {
         case "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage", "gpu.renderer", "gpu.tiler", "mem.pct", "battery.pct", "battery.health":
@@ -526,8 +524,7 @@ final class RunnerSpriteLayerHost {
                 frames = asset!.frames
             } else {
                 // Built-in vector styles render alpha masks once per (style, scale); color/appearance changes are O(1).
-                frames = MenuBarRunner.renderFrames(resolved: resolved, asset: nil, scale: scale,
-                                                    appearance: appearance, rgb: 0xFFFFFF)
+                frames = MenuBarRunner.renderFrames(style: RunnerStyle(rawValue: resolved.style) ?? .cat, scale: scale)
             }
             if template {
                 layer.contents = nil
@@ -544,12 +541,7 @@ final class RunnerSpriteLayerHost {
             if framesChanged || tintKey != nextTint {
                 tintKey = nextTint
                 if let rgb {
-                    layer.backgroundColor = CGColor(
-                        srgbRed: CGFloat(rgb >> 16) / 255,
-                        green: CGFloat((rgb >> 8) & 255) / 255,
-                        blue: CGFloat(rgb & 255) / 255,
-                        alpha: 1
-                    )
+                    layer.backgroundColor = MenuBarRenderer.cgColor(rgb)
                 } else {
                     var resolvedColor: CGColor?
                     appearance.performAsCurrentDrawingAppearance {

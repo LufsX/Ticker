@@ -1,6 +1,8 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 extension MenuBarRunner {
     static func makeRGBContext(width: Int, height: Int) -> CGContext? {
@@ -10,12 +12,12 @@ extension MenuBarRunner {
         )
     }
 
-    /// 2-byte/px Gray+Alpha context for monochrome menu bar frames (50% less pixel memory than RGBA).
-    static func makeGrayAlphaContext(width: Int, height: Int) -> CGContext? {
-        CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 2,
-            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )
+    static func writePNG(_ image: CGImage, to url: URL) -> Bool {
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            return false
+        }
+        CGImageDestinationAddImage(dest, image, nil)
+        return CGImageDestinationFinalize(dest)
     }
 
     /// Downscales any frame to 2x Retina menu bar height (44 px), clamped to max width 108 px,
@@ -68,74 +70,25 @@ extension MenuBarRunner {
         return Double(colorful) / Double(visible) < 0.02
     }
 
-    static func renderFrames(resolved: ResolvedRunner, asset: CustomAsset?, scale: CGFloat,
-                             appearance: NSAppearance, rgb: UInt32?) -> [CGImage] {
-        let style = RunnerStyle(rawValue: resolved.style) ?? .cat
-        if style == .custom, let asset, !asset.frames.isEmpty, !(resolved.template ?? asset.isMonochrome) {
-            return asset.frames
-        }
+    static func renderFrames(style: RunnerStyle, scale: CGFloat) -> [CGImage] {
+        let effective = style == .custom ? .cat : style
         let backingScale = max(1, scale)
-        let hasCustom = style == .custom && asset != nil && !(asset?.frames.isEmpty ?? true)
-        let count = hasCustom ? asset!.frames.count : (style == .custom ? RunnerStyle.cat.builtinFrameCount : style.builtinFrameCount)
-        let logicalW = hasCustom ? asset!.width : width
-        let logicalH = hasCustom ? customHeight : height
-        let pxW = max(1, Int((logicalW * backingScale).rounded()))
-        let pxH = max(1, Int((logicalH * backingScale).rounded()))
+        let count = effective.builtinFrameCount
+        let pxW = max(1, Int((width * backingScale).rounded()))
+        let pxH = max(1, Int((height * backingScale).rounded()))
         var out: [CGImage] = []
-        var composited: [ObjectIdentifier: CGImage] = [:]
         out.reserveCapacity(count)
-        appearance.performAsCurrentDrawingAppearance {
-            let nsColor = rgb.map {
-                NSColor(srgbRed: CGFloat($0 >> 16) / 255, green: CGFloat(($0 >> 8) & 255) / 255, blue: CGFloat($0 & 255) / 255, alpha: 1)
-            } ?? NSColor.labelColor
-            for f in 0..<count {
-                let sourceID = hasCustom ? asset.map { ObjectIdentifier($0.frames[f]) } : nil
-                if let sourceID, let previous = composited[sourceID] {
-                    out.append(previous)
-                    continue
-                }
-                guard let ctx = (rgb == nil ? makeGrayAlphaContext(width: pxW, height: pxH) : makeRGBContext(width: pxW, height: pxH)) else { continue }
-                let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
-                NSGraphicsContext.saveGraphicsState()
-                NSGraphicsContext.current = nsCtx
-                ctx.scaleBy(x: backingScale, y: backingScale)
-                draw(resolved: resolved, asset: asset, frame: f, in: ctx, origin: .zero, color: nsColor)
-                NSGraphicsContext.restoreGraphicsState()
-                if let img = ctx.makeImage() {
-                    out.append(img)
-                    if let sourceID { composited[sourceID] = img }
-                }
-            }
+        for f in 0..<count {
+            guard let ctx = makeRGBContext(width: pxW, height: pxH) else { continue }
+            let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = nsCtx
+            ctx.scaleBy(x: backingScale, y: backingScale)
+            draw(style: effective, frame: f, in: ctx, origin: .zero, color: .white)
+            NSGraphicsContext.restoreGraphicsState()
+            if let img = ctx.makeImage() { out.append(img) }
         }
         return out
-    }
-
-    // MARK: - Drawing (Built-in Vector + Custom Imported Frames)
-
-    static func draw(resolved: ResolvedRunner, asset: CustomAsset?, frame: Int, in context: CGContext, origin: CGPoint, color: NSColor) {
-        let style = RunnerStyle(rawValue: resolved.style) ?? .cat
-        if style == .custom {
-            if let asset, !asset.frames.isEmpty {
-                let image = asset.frames[abs(frame) % asset.frames.count]
-                let rect = CGRect(x: origin.x, y: origin.y, width: asset.width, height: customHeight)
-                let useTemplate = resolved.template ?? asset.isMonochrome
-                context.saveGState()
-                defer { context.restoreGState() }
-                if useTemplate {
-                    context.clip(to: rect, mask: image)
-                    color.setFill()
-                    context.fill(rect)
-                } else {
-                    context.interpolationQuality = .high
-                    context.draw(image, in: rect)
-                }
-                return
-            }
-            // Fallback to cat silhouette if custom asset is missing
-            draw(style: .cat, frame: frame, in: context, origin: origin, color: color)
-            return
-        }
-        draw(style: style, frame: frame, in: context, origin: origin, color: color)
     }
 
     // MARK: - Cached Procedural Sprite Frames (24x18 design box, bottom-left origin)

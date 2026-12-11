@@ -250,7 +250,6 @@ struct MetricRing {
         return MetricPoint(timestamp: ts, value: val, min: Double(b.low), max: Double(b.high), segment: seg)
     }
 
-    private static let empty = MetricRing(capacity: 0, seconds: 1)
     static let emptyLongTerm = MetricRing(capacity: 0, seconds: Double(HistoryWindows.longTermBucketSeconds))
     static let emptyExtended = MetricRing(capacity: 0, seconds: Double(HistoryWindows.extendedBucketSeconds))
 

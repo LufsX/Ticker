@@ -1,35 +1,7 @@
 import Darwin
 import Foundation
 
-enum TerminateError: Error, LocalizedError, Equatable {
-    case protected
-    case notFound
-    case permissionDenied
-    case posix(Int32)
-
-    init(posixCode: Int32) {
-        switch posixCode {
-        case EPERM: self = .protected
-        case ESRCH: self = .notFound
-        case EACCES: self = .permissionDenied
-        default: self = .posix(posixCode)
-        }
-    }
-
-    var errorDescription: String? {
-        let code: Int32
-        switch self {
-        case .protected: code = EPERM
-        case .notFound: code = ESRCH
-        case .permissionDenied: code = EACCES
-        case .posix(let raw): code = raw
-        }
-        return NSError(domain: NSPOSIXErrorDomain, code: Int(code)).localizedDescription
-    }
-}
-
 enum Killer {
-    typealias TerminateError = Ticker.TerminateError
     private static var lock = os_unfair_lock()
     private static var protectedCache: [ProcessRow.ID: Bool] = [:]
     private static var cacheUpdatedAt = 0.0
@@ -72,12 +44,15 @@ enum Killer {
         rootPID: Int32,
         rootStart: UInt64,
         force: Bool
-    ) -> Result<Int, TerminateError> {
+    ) -> Result<Int, NSError> {
+        func posixError(_ code: Int32) -> NSError {
+            NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
         if rootPID <= 1 || rootPID == getpid() {
-            return .failure(.protected)
+            return .failure(posixError(EPERM))
         }
         if ticker_process_alive(rootPID, rootStart) && ticker_process_protected(rootPID, rootStart) {
-            return .failure(.protected)
+            return .failure(posixError(EPERM))
         }
 
         var signaled = 0
@@ -97,18 +72,7 @@ enum Killer {
             // Protected, unowned, or already-exited descendants are skipped unless nothing succeeded.
         }
         if signaled > 0 { return .success(signaled) }
-        if let lastError { return .failure(TerminateError(posixCode: lastError)) }
-        return .failure(.notFound)
-    }
-
-    static func terminateTree(
-        rootPID: Int32,
-        rootStart: UInt64,
-        allRows: [ProcessRow],
-        force: Bool
-    ) -> Result<Int, TerminateError> {
-        let targets = collectTreeTargets(rootPID: rootPID, rootStart: rootStart, allRows: allRows)
-        return terminateTargets(targets, rootPID: rootPID, rootStart: rootStart, force: force)
+        return .failure(posixError(lastError ?? ESRCH))
     }
 
     static func isAlive(pid: Int32, start: UInt64) -> Bool {

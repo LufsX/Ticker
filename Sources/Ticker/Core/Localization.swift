@@ -14,6 +14,18 @@ enum AppLanguage: String, CaseIterable, Identifiable {
         case zhHans
         case zhHant
         case en
+
+        var code: String {
+            switch self {
+            case .zhHans: return "zh-Hans"
+            case .zhHant: return "zh-Hant"
+            case .en: return "en"
+            }
+        }
+
+        func localized(from names: [String: String]) -> String? {
+            names[code] ?? names["en"]
+        }
     }
 
     var resolved: Resolved {
@@ -173,10 +185,6 @@ final class L10n: ObservableObject {
         var h: UInt32 = 0x811c9dc5
         for b in buf { h = (h ^ UInt32(b)) &* 0x01000193 }
         return h
-    }
-
-    static func format(_ key: String, _ args: [CVarArg]) -> String {
-        String(format: string(key), arguments: args)
     }
 
     static func formatCString(_ key: UnsafePointer<CChar>, _ args: [CVarArg]) -> String {

@@ -737,12 +737,6 @@ extension MetricsStore {
         }
     }
 
-    @discardableResult
-    func loadFromDisk(monotonicNow: Double) -> Bool {
-        lock.withLock { if series.isEmpty { diskHistoryDeferred = true } }
-        return hydrateFromDisk(monotonicNow: monotonicNow)
-    }
-
     // Save, clear and record are ordered by the sampler queue.
     func clearDiskHistory(at now: Double) throws {
         for url in [Self.historyURL, Self.historyWalURL] {

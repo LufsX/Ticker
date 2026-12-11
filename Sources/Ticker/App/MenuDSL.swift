@@ -169,7 +169,7 @@ struct MenuDSL {
             case .sparkline:
                 if target.level != 0 { target.level = 0; changed = true }
                 if width > 0 {
-                    MenuDSL.fillSpark(into: &sparkScratch, key: key, current: value, values: values, points: points, width: width)
+                    MenuDSL.fillSpark(into: &sparkScratch, key: key, kind: formatKind, current: value, values: values, points: points, width: width)
                     if target.heights != sparkScratch {
                         target.heights.removeAll(keepingCapacity: true)
                         target.heights.append(contentsOf: sparkScratch)
@@ -181,7 +181,7 @@ struct MenuDSL {
                 }
             case .bar, .ring:
                 if !target.heights.isEmpty { target.heights.removeAll(keepingCapacity: true); changed = true }
-                let nextLevel = MenuDSL.normalizedLevel(key: key, value: value, values: values)
+                let nextLevel = MenuDSL.normalizedLevel(key: key, kind: formatKind, value: value, values: values)
                 if target.level != nextLevel {
                     target.level = nextLevel
                     changed = true
@@ -193,29 +193,17 @@ struct MenuDSL {
 
     private static let totalMemory = Double(ProcessInfo.processInfo.physicalMemory)
 
-    private static func isPercentageMetric(_ key: String) -> Bool {
-        key == "cpu.usage" || key == "cpu.usage.s" || key == "cpu.usage.p" || key == "cpu.usage.e"
-            || key == "cpu.user" || key == "cpu.system"
-            || key == "gpu.usage" || key == "gpu.renderer" || key == "gpu.tiler"
-            || key == "mem.pct" || key == "battery.pct"
-            || key == "battery.health" || key.hasPrefix("cpu.core.")
-    }
-
-    private static func isThroughputMetric(_ key: String) -> Bool {
-        key == "net.up" || key == "net.down" || key == "disk.io" || key == "disk.read" || key == "disk.write"
-    }
-
     private static func isHigherBetterMetric(_ key: String) -> Bool {
         key == "battery.pct" || key == "battery.health" || key == "disk.free" || key == "disk.physicalFree"
     }
 
-    private static func gradientPalette(key: String, threshold: CompiledThreshold?) -> [UInt32] {
+    private static func gradientPalette(key: String, kind: MetricFormat.FormatKind, threshold: CompiledThreshold?) -> [UInt32] {
         if let custom = threshold?.chartPalette, custom.count == 3 {
             return custom
         }
         if isHigherBetterMetric(key) {
             return [0xFF453A, 0xFF9F0A, 0x34C759]
-        } else if isThroughputMetric(key) {
+        } else if kind == .netRate || kind == .byteRate {
             return [0x5AC8FA, 0x0A84FF, 0xBF5AF2]
         } else {
             return [0x34C759, 0xFF9F0A, 0xFF453A]
@@ -231,12 +219,12 @@ struct MenuDSL {
         return (r << 16) | (g << 8) | b
     }
 
-    private static func normalizedLevel(key: String, value: Double, values: [String: Double]) -> Int {
+    private static func normalizedLevel(key: String, kind: MetricFormat.FormatKind, value: Double, values: [String: Double]) -> Int {
         guard value.isFinite else { return 0 }
         let fraction: Double
-        if isPercentageMetric(key) {
+        if kind == .percent || kind == .batteryHealth {
             fraction = value / 100
-        } else if key == "net.up" || key == "net.down" {
+        } else if kind == .netRate {
             // Perceptual log10 scale: 0 -> 0%, 1 KB/s -> ~10%, 1 MB/s -> ~55%, 100 MB/s -> 100%.
             let mag = abs(value)
             if mag < 100 {
@@ -246,7 +234,7 @@ struct MenuDSL {
             } else {
                 fraction = 0.10 + 0.90 * ((log10(mag) - 3.0) / 5.0)
             }
-        } else if key == "disk.io" || key == "disk.read" || key == "disk.write" {
+        } else if kind == .byteRate {
             // Perceptual log10 scale: 100 KB/s -> ~10%, 50 MB/s -> ~60%, 2 GB/s -> 100%.
             let mag = abs(value)
             if mag < 10_000 {
@@ -256,7 +244,7 @@ struct MenuDSL {
             } else {
                 fraction = 0.10 + 0.90 * ((log10(mag) - 5.0) / 4.3)
             }
-        } else if key.hasPrefix("temp.") || key == "battery.temp" {
+        } else if kind == .temp || kind == .batteryTemp {
             let lo = key == "battery.temp" ? 20.0 : 30.0
             let hi = key == "battery.temp" ? 50.0 : 95.0
             fraction = (value - lo) / (hi - lo)
@@ -306,8 +294,7 @@ struct MenuDSL {
     private static var logged = Set<String>() // Menu configuration is main-thread confined.
 
     private static func parseHex(_ hex: String?) -> UInt32? {
-        guard let hex, hex.count == 7, hex.first == "#", hex.dropFirst().allSatisfy({ $0.isHexDigit }) else { return nil }
-        return UInt32(hex.dropFirst(), radix: 16)
+        hex.flatMap(ConfigFile.parseHexColor)
     }
 
     init(_ config: Config.Menu) {
@@ -348,18 +335,19 @@ struct MenuDSL {
             }
             if !literal.isEmpty { parts.append(.literal(literal)) }
             let threshold = compiled[key]
-            let rate = ["net.down", "net.up", "disk.io", "disk.read", "disk.write"].contains(key)
+            let formatKind = MetricFormat.formatKind(for: key)
+            let rate = formatKind == .netRate || formatKind == .byteRate
             let graph = spec.resolvedGraph
             let w = spec.sparkWidth ?? 24
             let useGradient = spec.gradient == true
-            return Item(key: key, formatKind: MetricFormat.formatKind(for: key), parts: parts, explicitUnit: template.contains("{u}"),
+            return Item(key: key, formatKind: formatKind, parts: parts, explicitUnit: template.contains("{u}"),
                         implicitRateUnit: rate && !template.contains("{u}") && !template.contains("/s"),
                         needsRange: template.contains("{min}") || template.contains("{max}"),
                         stacked: spec.resolvedStacked(defaultLayout: config.layout),
                         graph: graph,
                         width: graph == .sparkline ? Int(min(256, max(2, w.isFinite ? w.rounded() : 24))) : 0,
                         gradient: useGradient,
-                        palette: useGradient ? Self.gradientPalette(key: key, threshold: threshold) : [],
+                        palette: useGradient ? Self.gradientPalette(key: key, kind: formatKind, threshold: threshold) : [],
                         threshold: threshold, unit: spec.unit)
         }
     }
@@ -424,7 +412,7 @@ struct MenuDSL {
     }
 
     /// Do not connect across a sleep/resume. Quantize to 0...20 drawing coordinates with metric-aware scaling.
-    private static func fillSpark(into out: inout [Int], key: String, current: Double, values: [String: Double], points: [MetricPoint], width: Int) {
+    private static func fillSpark(into out: inout [Int], key: String, kind: MetricFormat.FormatKind, current: Double, values: [String: Double], points: [MetricPoint], width: Int) {
         out.removeAll(keepingCapacity: true)
         guard let last = points.last else { return }
         var start = points.count - 1
@@ -440,20 +428,20 @@ struct MenuDSL {
 
         let loBound: Double
         let hiBound: Double
-        if isPercentageMetric(key) {
+        if kind == .percent || kind == .batteryHealth {
             loBound = 0
             hiBound = 100
-        } else if isThroughputMetric(key) || key == "power.total" || key == "battery.inputPower"
+        } else if kind == .netRate || kind == .byteRate || key == "power.total" || key == "battery.inputPower"
                     || key == "battery.systemLoad" || key == "cpu.power" || key == "gpu.power" || key == "ane.power" {
             // Zero-anchored baseline with sensible floor so idle traffic/power rests calmly at the bottom.
             loBound = 0
             let floorMax: Double
-            if key == "net.up" || key == "net.down" { floorMax = 200_000 }        // 200 KB/s
-            else if key.hasPrefix("disk.") { floorMax = 1_000_000 }               // 1 MB/s
+            if kind == .netRate { floorMax = 200_000 }                            // 200 KB/s
+            else if kind == .byteRate { floorMax = 1_000_000 }                    // 1 MB/s
             else if key == "cpu.power" || key == "gpu.power" || key == "ane.power" { floorMax = 2_000 } // 2 W
             else { floorMax = 5.0 }                                               // 5 W
             hiBound = max(floorMax, rawHi * 1.12)
-        } else if key.hasPrefix("temp.") || key == "battery.temp" {
+        } else if kind == .temp || kind == .batteryTemp {
             let minSpan = 8.0
             let span = rawHi - rawLo
             if span < minSpan {

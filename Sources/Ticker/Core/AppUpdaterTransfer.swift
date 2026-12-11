@@ -14,7 +14,7 @@ extension AppUpdater {
 
     nonisolated static func orderedCandidates(for mirror: UpdateMirror) -> [UpdateMirror] {
         guard mirror == .auto else { return mirror.downloadChain }
-        let defaults: [UpdateMirror] = [.direct, .ghproxy, .ghfast, .etc]
+        let defaults = UpdateMirror.auto.downloadChain
         let preferred = preferredMirrorLock.withLock { preferredAutoMirror }
         guard let preferred, defaults.contains(preferred) else { return defaults }
         return [preferred] + defaults.filter { $0 != preferred }

@@ -37,6 +37,36 @@ struct AlertEvent {
         self.target = target
         self.isRecovery = isRecovery
     }
+
+    init?(cliUserInfo info: [AnyHashable: Any]) {
+        let title = (info["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let body = (info["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let subtitle = (info["subtitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !title.isEmpty || !body.isEmpty else { return nil }
+        let action = (info["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let icon = (info["icon"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.init(
+            title: title.isEmpty ? "Ticker" : title,
+            body: body,
+            subtitle: subtitle,
+            sound: (info["sound"] as? Bool) ?? true,
+            action: (action?.isEmpty == false) ? action : nil,
+            icon: (icon?.isEmpty == false) ? icon : nil,
+            attachIcon: (info["attachIcon"] as? Bool) ?? true
+        )
+    }
+
+    func cliUserInfo() -> [String: Any] {
+        ConfigFile.jsonFields(
+            ("title", title),
+            ("body", body),
+            ("subtitle", subtitle),
+            ("sound", sound),
+            ("attachIcon", attachIcon),
+            ("action", action),
+            ("icon", icon)
+        )
+    }
 }
 
 struct Rules {
@@ -63,16 +93,47 @@ struct Rules {
         case gt, lt, gte, lte, eq, neq, invalid
     }
 
+    @inline(never)
+    static func numericValue(forText text: String, metric: String) -> Double? {
+        let low = text.lowercased()
+        switch metric {
+        case "mem.pressure":
+            switch low {
+            case "normal": return 1
+            case "warning": return 2
+            case "critical": return 4
+            default: return nil
+            }
+        case "battery.state":
+            switch low {
+            case "battery": return 0
+            case "charging": return 1
+            case "ac": return 2
+            default: return nil
+            }
+        case "thermal.state":
+            switch low {
+            case "nominal": return 0
+            case "fair": return 1
+            case "serious": return 2
+            case "critical": return 3
+            default: return nil
+            }
+        default:
+            return nil
+        }
+    }
+
     private struct CompiledRule {
         let isNotify: Bool
         let isPressureText: Bool
         let op: Op
         let threshold: Double
 
-        init(_ rule: Config.Alert) {
-            isNotify = rule.action == "notify"
+        init(metric: String, op rawOp: String, value: RuleValue, isNotify: Bool = true) {
+            self.isNotify = isNotify
             let parsedOp: Op
-            switch rule.op {
+            switch rawOp {
             case ">": parsedOp = .gt
             case "<": parsedOp = .lt
             case ">=": parsedOp = .gte
@@ -81,44 +142,25 @@ struct Rules {
             case "!=": parsedOp = .neq
             default: parsedOp = .invalid
             }
-            switch rule.value {
+            switch value {
             case .number(let number):
                 op = parsedOp
                 threshold = number
                 isPressureText = false
             case .text(let text):
-                let low = text.lowercased()
-                if rule.metric == "mem.pressure" {
-                    isPressureText = true
-                    switch low {
-                    case "normal": op = parsedOp; threshold = 1
-                    case "warning": op = parsedOp; threshold = 2
-                    case "critical": op = parsedOp; threshold = 4
-                    default: op = .invalid; threshold = .nan
-                    }
-                } else if rule.metric == "battery.state" {
-                    isPressureText = false
-                    switch low {
-                    case "battery": op = parsedOp; threshold = 0
-                    case "charging": op = parsedOp; threshold = 1
-                    case "ac": op = parsedOp; threshold = 2
-                    default: op = .invalid; threshold = .nan
-                    }
-                } else if rule.metric == "thermal.state" {
-                    isPressureText = false
-                    switch low {
-                    case "nominal": op = parsedOp; threshold = 0
-                    case "fair": op = parsedOp; threshold = 1
-                    case "serious": op = parsedOp; threshold = 2
-                    case "critical": op = parsedOp; threshold = 3
-                    default: op = .invalid; threshold = .nan
-                    }
+                isPressureText = metric == "mem.pressure"
+                if let resolved = Rules.numericValue(forText: text, metric: metric) {
+                    op = parsedOp
+                    threshold = resolved
                 } else {
-                    isPressureText = false
                     op = .invalid
                     threshold = .nan
                 }
             }
+        }
+
+        init(_ rule: Config.Alert) {
+            self.init(metric: rule.metric, op: rule.op, value: rule.value, isNotify: rule.action == "notify")
         }
 
         @inline(__always)
@@ -290,47 +332,7 @@ struct Rules {
     }
 
     static func matchesMetric(metric: String, op: String, value: RuleValue, sample: Double) -> Bool {
-        let threshold: Double
-        switch value {
-        case .number(let number): threshold = number
-        case .text(let text):
-            let low = text.lowercased()
-            if metric == "mem.pressure" {
-                guard sample == 1 || sample == 2 || sample == 4 else { return false }
-                switch low {
-                case "normal": threshold = 1
-                case "warning": threshold = 2
-                case "critical": threshold = 4
-                default: return false
-                }
-            } else if metric == "battery.state" {
-                switch low {
-                case "battery": threshold = 0
-                case "charging": threshold = 1
-                case "ac": threshold = 2
-                default: return false
-                }
-            } else if metric == "thermal.state" {
-                switch low {
-                case "nominal": threshold = 0
-                case "fair": threshold = 1
-                case "serious": threshold = 2
-                case "critical": threshold = 3
-                default: return false
-                }
-            } else {
-                return false
-            }
-        }
-        switch op {
-        case ">": return sample > threshold
-        case "<": return sample < threshold
-        case ">=": return sample >= threshold
-        case "<=": return sample <= threshold
-        case "==": return sample == threshold
-        case "!=": return sample != threshold
-        default: return false
-        }
+        CompiledRule(metric: metric, op: op, value: value).matches(sample)
     }
 }
 

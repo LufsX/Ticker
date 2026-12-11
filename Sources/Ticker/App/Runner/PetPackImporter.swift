@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import ImageIO
-import UniformTypeIdentifiers
 
 extension PetPack {
     // MARK: - Import (dsh-Go pack.json & Codex pet.json)
@@ -14,6 +13,15 @@ extension PetPack {
     @inline(never)
     private static func require(_ ok: Bool, _ key: UnsafePointer<CChar>) throws {
         if !ok { try fail(L(key)) }
+    }
+
+    @inline(never)
+    private static func validateAssetByteBudget(size: Int, name: String, totalBytes: inout Int) throws {
+        if size <= 0 || size > maxSheetBytes {
+            try fail(L("动画资源 %@ 体积超过 8 MB 限制。", name))
+        }
+        totalBytes += size
+        try require(totalBytes <= maxTotalSheetBytes, "宠物包资源总大小超过 48 MB 限制。")
     }
 
     private static let manifestImporters: [(name: String, run: (Data, URL, URL) throws -> Void)] = [
@@ -113,16 +121,12 @@ extension PetPack {
         let fileMap = try indexFlatFiles(in: packDir)
         let referencedSheets = try validateManifest(manifest, files: fileMap)
 
-        try fm.createDirectory(at: destination, withIntermediateDirectories: false)
-        do {
+        try MenuBarRunner.createDirectoryTransactionally(at: destination) {
             try data.write(to: destination.appendingPathComponent("pack.json"), options: .atomic)
             for sheetName in referencedSheets {
                 guard let src = fileMap[sheetName] else { continue }
                 try fm.copyItem(at: src, to: destination.appendingPathComponent(sheetName))
             }
-        } catch {
-            try? fm.removeItem(at: destination)
-            throw error
         }
     }
 
@@ -163,11 +167,7 @@ extension PetPack {
                     try fail(L("宠物包缺少图集文件：%@", anim.sheet))
                 }
                 let size = (try? sheetURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                if size <= 0 || size > maxSheetBytes {
-                    try fail(L("动画资源 %@ 体积超过 8 MB 限制。", anim.sheet))
-                }
-                totalSheetBytes += size
-                try require(totalSheetBytes <= maxTotalSheetBytes, "宠物包资源总大小超过 48 MB 限制。")
+                try validateAssetByteBudget(size: size, name: anim.sheet, totalBytes: &totalSheetBytes)
                 guard let src = CGImageSourceCreateWithURL(sheetURL as CFURL, MenuBarRunner.uncachedSourceOptions) else {
                     try fail(L("无法读取图集 PNG：%@", anim.sheet))
                 }
@@ -203,9 +203,6 @@ extension PetPack {
 
     // MARK: - Codex pet.json Compatibility (§7 of dsh-Go pets guide)
 
-    private static func strictInt(_ value: Any?) -> Int? { PetPackManifest.strictInt(value) }
-    private static func strictDouble(_ value: Any?) -> Double? { PetPackManifest.strictDouble(value) }
-
     @inline(never)
     private static func splitColonItems(_ spec: String) -> [[String]] {
         spec.split(separator: " ").map { $0.split(separator: ":").map(String.init) }
@@ -222,7 +219,7 @@ extension PetPack {
         }
         let version: Int
         if let rawV = codex["spriteVersionNumber"], !(rawV is NSNull) {
-            guard let parsed = strictInt(rawV) else {
+            guard let parsed = JSONValue.int(rawV) else {
                 try fail(L("%@ 解析失败：%@", "pet.json", "spriteVersionNumber"))
             }
             version = parsed
@@ -245,8 +242,8 @@ extension PetPack {
         let gridW: Int, gridH: Int, cols: Int, rows: Int
         if let rawFrame = codex["frame"], !(rawFrame is NSNull) {
             guard let f = rawFrame as? [String: Any],
-                  let fw = strictInt(f["width"]), let fh = strictInt(f["height"]),
-                  let fc = strictInt(f["columns"]), let fr = strictInt(f["rows"]) else {
+                  let fw = JSONValue.int(f["width"]), let fh = JSONValue.int(f["height"]),
+                  let fc = JSONValue.int(f["columns"]), let fr = JSONValue.int(f["rows"]) else {
                 try fail(L("Codex 宠物网格尺寸与图集不匹配。"))
             }
             try require(version == 1 || (fw == 192 && fh == 208 && fc == 8 && fr == 11), "Codex v2 宠物包不支持自定义网格尺寸。")
@@ -283,9 +280,9 @@ extension PetPack {
                 guard let ov = val as? [String: Any], let rawList = ov["frames"] as? [Any], !rawList.isEmpty else {
                     try fail(L("Codex 动画 %@ 配置无效。", key))
                 }
-                let indices = rawList.compactMap(strictInt)
+                let indices = rawList.compactMap(JSONValue.int)
                 let rawFPS = ov["fps"]
-                let fps = rawFPS == nil || rawFPS is NSNull ? 8.0 : (strictDouble(rawFPS) ?? -1)
+                let fps = rawFPS == nil || rawFPS is NSNull ? 8.0 : (JSONValue.double(rawFPS) ?? -1)
                 guard indices.count == rawList.count, fps > 0, fps <= 60,
                       let ms = Int(exactly: (1000 / fps).rounded()) else {
                     try fail(L("Codex 动画 %@ 配置无效。", key))
@@ -348,26 +345,15 @@ extension PetPack {
             roam: .init(anim: "running-right", faces: "right")
         )
 
-        try fm.createDirectory(at: destination, withIntermediateDirectories: false)
-        do {
+        try MenuBarRunner.createDirectoryTransactionally(at: destination) {
             let destSheet = destination.appendingPathComponent(targetSheetName)
             if sourceSheetName.lowercased().hasSuffix(".webp") {
-                guard let dest = CGImageDestinationCreateWithURL(destSheet as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-                    try fail(L("无法写入转换后的 PNG 图集。"))
-                }
-                CGImageDestinationAddImage(dest, cgSheet, nil)
-                try require(CGImageDestinationFinalize(dest), "无法写入转换后的 PNG 图集。")
+                try require(MenuBarRunner.writePNG(cgSheet, to: destSheet), "无法写入转换后的 PNG 图集。")
             } else {
                 try fm.copyItem(at: sheetURL, to: destSheet)
             }
-            let packData = try JSONSerialization.data(
-                withJSONObject: manifest.toJSONObject(),
-                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            )
+            let packData = try ConfigFile.encodeJSON(manifest.toJSONObject())
             try packData.write(to: destination.appendingPathComponent("pack.json"), options: .atomic)
-        } catch {
-            try? fm.removeItem(at: destination)
-            throw error
         }
     }
 
@@ -390,7 +376,7 @@ extension PetPack {
     @inline(never)
     static func parseClawdThemeManifest(from data: Data, in directory: URL) -> PetPackManifest? {
         guard let theme = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        if let rawV = theme["schemaVersion"], strictInt(rawV) != 1 { return nil }
+        if let rawV = theme["schemaVersion"], JSONValue.int(rawV) != 1 { return nil }
 
         var animations: [String: PetPackManifest.Animation] = [:]
         var states: [String: [String]] = [:]
@@ -463,21 +449,21 @@ extension PetPack {
         }
         let fallbackID = directory.lastPathComponent
         let viewBox = theme["viewBox"] as? [String: Any]
-        let cw = strictDouble(viewBox?["width"]).flatMap { $0 > 0 ? $0 : nil } ?? 32
-        let ch = strictDouble(viewBox?["height"]).flatMap { $0 > 0 ? $0 : nil } ?? 32
+        let cw = JSONValue.double(viewBox?["width"]).flatMap { $0 > 0 ? $0 : nil } ?? 32
+        let ch = JSONValue.double(viewBox?["height"]).flatMap { $0 > 0 ? $0 : nil } ?? 32
         let layout = theme["layout"] as? [String: Any]
         let cb = layout?["contentBox"] as? [String: Any]
         let box: PetPackManifest.Box
         if let cb,
-           let bw = strictDouble(cb["width"] ?? cb["w"]),
-           let bh = strictDouble(cb["height"] ?? cb["h"]),
+           let bw = JSONValue.double(cb["width"] ?? cb["w"]),
+           let bh = JSONValue.double(cb["height"] ?? cb["h"]),
            bw > 0, bh > 0 {
-            box = PetPackManifest.Box(x: strictDouble(cb["x"]) ?? 0, y: strictDouble(cb["y"]) ?? 0, w: bw, h: bh)
+            box = PetPackManifest.Box(x: JSONValue.double(cb["x"]) ?? 0, y: JSONValue.double(cb["y"]) ?? 0, w: bw, h: bh)
         } else {
             box = PetPackManifest.Box(x: 0, y: 0, w: cw, h: ch)
         }
         let anchor: PetPackManifest.Anchor? = layout.map {
-            PetPackManifest.Anchor(x: strictDouble($0["centerX"]), baseline: strictDouble($0["baselineY"]))
+            PetPackManifest.Anchor(x: JSONValue.double($0["centerX"]), baseline: JSONValue.double($0["baselineY"]))
         }
         return PetPackManifest(
             schema: 1,
@@ -516,27 +502,18 @@ extension PetPack {
             let vals = try src.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             try require(vals.isSymbolicLink != true, "宠物包不允许包含符号链接。")
             guard vals.isRegularFile == true else { continue }
-            let size = vals.fileSize ?? 0
-            if size <= 0 || size > maxSheetBytes {
-                try fail(L("动画资源 %@ 体积超过 8 MB 限制。", src.lastPathComponent))
-            }
-            totalBytes += size
-            try require(totalBytes <= maxTotalSheetBytes, "宠物包资源总大小超过 48 MB 限制。")
+            try validateAssetByteBudget(size: vals.fileSize ?? 0, name: src.lastPathComponent, totalBytes: &totalBytes)
             referencedFiles.append((src, anim.sheet))
         }
         try require(!referencedFiles.isEmpty, "未找到可用的主题动画文件。")
 
-        try fm.createDirectory(at: destination, withIntermediateDirectories: false)
-        do {
+        try MenuBarRunner.createDirectoryTransactionally(at: destination) {
             try data.write(to: destination.appendingPathComponent("theme.json"), options: .atomic)
             for item in referencedFiles {
                 let dst = destination.appendingPathComponent(item.rel)
                 try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try fm.copyItem(at: item.src, to: dst)
             }
-        } catch {
-            try? fm.removeItem(at: destination)
-            throw error
         }
     }
 }

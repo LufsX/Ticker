@@ -24,13 +24,7 @@ extension MenuBarRunner {
         var isPetPack: Bool { animationCount > 0 }
 
         var displayName: String {
-            let key: String
-            switch L10n.resolved {
-            case .zhHans: key = "zh-Hans"
-            case .zhHant: key = "zh-Hant"
-            case .en: key = "en"
-            }
-            return displayNames[key] ?? displayNames["en"] ?? fallbackName
+            L10n.resolved.localized(from: displayNames) ?? fallbackName
         }
     }
 
@@ -61,9 +55,7 @@ extension MenuBarRunner {
     struct CacheKey: Hashable {
         let path: String
         let animation: String
-        let mtimeSec: Int
-        let mtimeNsec: Int
-        let size: off_t
+        let stamp: FileStatStamp
         let maxWidth: Int
     }
 
@@ -229,15 +221,14 @@ extension MenuBarRunner {
         var st = stat()
         guard stat(resolvedPath, &st) == 0 else {
             // Cache missing-file results with the same 2s TTL so broken custom paths don't stat() every tick.
-            let missingKey = CacheKey(path: resolvedPath, animation: animKey, mtimeSec: -1, mtimeNsec: -1, size: -1, maxWidth: maxW)
+            let missingKey = CacheKey(path: resolvedPath, animation: animKey, stamp: .missing, maxWidth: maxW)
             cacheLock.lock()
             cache.removeAll { $0.key.path == resolvedPath && $0.key.animation == animKey && $0.key.maxWidth == maxW && $0.thumbnailOnly == thumbnailOnly }
             cache.append(CacheEntry(key: missingKey, thumbnailOnly: thumbnailOnly, checkedAt: now, asset: nil))
             cacheLock.unlock()
             return nil
         }
-        let key = CacheKey(path: resolvedPath, animation: animKey, mtimeSec: st.st_mtimespec.tv_sec,
-                           mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size, maxWidth: maxW)
+        let key = CacheKey(path: resolvedPath, animation: animKey, stamp: FileStatStamp(st), maxWidth: maxW)
         cacheLock.lock()
         if let idx = cache.firstIndex(where: { $0.key == key && $0.thumbnailOnly == thumbnailOnly }) {
             var hit = cache.remove(at: idx)
@@ -286,23 +277,19 @@ extension MenuBarRunner {
 
     static func trimCache(clearThumbnails: Bool = false, relieveMemory: Bool = false) {
         cacheLock.lock()
-        var evicted = false
         if clearThumbnails {
-            let before = cache.count
             cache.removeAll { $0.thumbnailOnly || $0.key.maxWidth > 0 }
-            if cache.count != before { evicted = true }
         }
         var fullCount = cache.count(where: { !$0.thumbnailOnly })
         while fullCount > 1, let oldest = cache.firstIndex(where: { !$0.thumbnailOnly }) {
             cache.remove(at: oldest)
             fullCount -= 1
-            evicted = true
         }
         cacheLock.unlock()
         if clearThumbnails {
             PetPack.clearManifestCache()
         }
-        if clearThumbnails || relieveMemory || evicted {
+        if relieveMemory {
             malloc_zone_pressure_relief(nil, 0)
         }
     }
@@ -365,14 +352,9 @@ extension MenuBarRunner {
         if let cached = cachedCustom(path: storedPath, thumbnailOnly: true) { return cached.displayName }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return nil }
-        if isDir.boolValue, let meta = loadMetadata(in: url), let names = meta.displayName {
-            let key: String
-            switch L10n.resolved {
-            case .zhHans: key = "zh-Hans"
-            case .zhHant: key = "zh-Hant"
-            case .en: key = "en"
-            }
-            if let localized = names[key] ?? names["en"], !localized.isEmpty { return localized }
+        if isDir.boolValue, let meta = loadMetadata(in: url), let names = meta.displayName,
+           let localized = L10n.resolved.localized(from: names), !localized.isEmpty {
+            return localized
         }
         return cleanDisplayName(from: url)
     }
@@ -391,7 +373,6 @@ extension MenuBarRunner {
         }
         defer {
             PetPack.clearSheetDecodeCache()
-            malloc_zone_pressure_relief(nil, 0)
         }
         return dated.sorted { $0.0 > $1.0 }.compactMap { _, url in
             guard !Task.isCancelled else { return nil }

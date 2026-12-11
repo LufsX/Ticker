@@ -1,5 +1,25 @@
 import Foundation
 
+struct FileStatStamp: Hashable {
+    let mtimeSec: Int
+    let mtimeNsec: Int
+    let size: off_t
+
+    init(mtimeSec: Int = 0, mtimeNsec: Int = 0, size: off_t = 0) {
+        self.mtimeSec = mtimeSec
+        self.mtimeNsec = mtimeNsec
+        self.size = size
+    }
+
+    init(_ st: stat) {
+        self.mtimeSec = st.st_mtimespec.tv_sec
+        self.mtimeNsec = st.st_mtimespec.tv_nsec
+        self.size = st.st_size
+    }
+
+    static let missing = FileStatStamp(mtimeSec: -1, mtimeNsec: -1, size: -1)
+}
+
 final class ConfigFile {
     static let url: URL = {
         if let path = ProcessInfo.processInfo.environment["TICKER_CONFIG"] { return URL(fileURLWithPath: path) }
@@ -7,7 +27,7 @@ final class ConfigFile {
     }()
     private static let urlPathCString: [CChar] = Array(url.path.utf8CString)
     private struct Stamp: Equatable {
-        let inode: ino_t, size: off_t, seconds: Int, nanos: Int
+        let inode: ino_t, file: FileStatStamp
     }
     private var modified: Stamp?
     private(set) var config = Config()
@@ -26,11 +46,16 @@ final class ConfigFile {
     }
 
     @inline(never)
-    static func encodeDocument(_ document: [String: Any]) throws -> Data {
+    static func encodeJSON(_ object: Any) throws -> Data {
         try JSONSerialization.data(
-            withJSONObject: document,
+            withJSONObject: object,
             options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         )
+    }
+
+    @inline(never)
+    static func encodeDocument(_ document: [String: Any]) throws -> Data {
+        try encodeJSON(document)
     }
 
     @inline(never)
@@ -111,14 +136,23 @@ final class ConfigFile {
         var errorDescription: String? { message }
     }
 
-    static func isValidHexColor(_ s: String) -> Bool {
-        let utf8 = s.utf8
-        guard utf8.count == 7, utf8.first == UInt8(ascii: "#") else { return false }
+    static func parseHexColor(_ raw: String) -> UInt32? {
+        let utf8 = raw.utf8
+        guard utf8.count == 7, utf8.first == UInt8(ascii: "#") else { return nil }
+        var value: UInt32 = 0
         for b in utf8.dropFirst() {
-            let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
-            if !ok { return false }
+            let digit: UInt32
+            if b >= 48 && b <= 57 { digit = UInt32(b - 48) }
+            else if b >= 65 && b <= 70 { digit = UInt32(b - 55) }
+            else if b >= 97 && b <= 102 { digit = UInt32(b - 87) }
+            else { return nil }
+            value = (value << 4) | digit
         }
-        return true
+        return value
+    }
+
+    static func isValidHexColor(_ s: String) -> Bool {
+        parseHexColor(s) != nil
     }
 
     private static func inWordSet(_ word: String, _ spaceSeparated: StaticString) -> Bool {
@@ -127,13 +161,7 @@ final class ConfigFile {
 
     @inline(never)
     private static func isValidRuleText(_ text: String, for metric: String) -> Bool {
-        let value = text.lowercased()
-        switch metric {
-        case "mem.pressure": return inWordSet(value, "normal warning critical")
-        case "battery.state": return inWordSet(value, "battery charging ac")
-        case "thermal.state": return inWordSet(value, "nominal fair serious critical")
-        default: return false
-        }
+        Rules.numericValue(forText: text, metric: metric) != nil
     }
 
     static func decode(_ data: Data, migratingLegacyValues: Bool = true) throws -> Config {
@@ -235,15 +263,19 @@ final class ConfigFile {
                 try check(col.lowercased() == "system" || isValidHexColor(col), "动态图标颜色须为 system 或 #RRGGBB 十六进制色值。")
             }
         }
+        @inline(never)
+        func checkRunnerRange(metric: String, min: Double?, max: Double?) throws {
+            let scale = MenuBarRunner.metricScale(for: metric)
+            let lo = min ?? scale.defaultMin
+            let hi = max ?? scale.defaultMax
+            try check(lo.isFinite && hi.isFinite && lo != hi, "动态图标的起步与满速阈值须为不相等的有效数字。")
+        }
         let m = c.menubar
         try checkMenuBasics(m.layout, m.font, m.leftPadding, m.rightPadding, m.itemSpacing)
         try check(RunnerStyle(rawValue: m.runner.style) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
         try check(RunnerPosition(rawValue: m.runner.position) != nil, "动态图标位置须为 leading 或 trailing。")
         try check(isKnownMetric(m.runner.metric), "动态图标驱动指标无效。")
-        let runnerScale = MenuBarRunner.metricScale(for: m.runner.metric)
-        let rMin = m.runner.minValue ?? runnerScale.defaultMin
-        let rMax = m.runner.maxValue ?? runnerScale.defaultMax
-        try check(rMin.isFinite && rMax.isFinite && rMin != rMax, "动态图标的起步与满速阈值须为不相等的有效数字。")
+        try checkRunnerRange(metric: m.runner.metric, min: m.runner.minValue, max: m.runner.maxValue)
         try checkRunnerSpeedAndColor(m.runner.minSpeed, m.runner.maxSpeed, m.runner.color)
         for state in m.runner.states ?? [] {
             let trimmedName = state.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -267,10 +299,12 @@ final class ConfigFile {
             }
             if state.minValue != nil || state.maxValue != nil {
                 let effectiveMetric = (state.speedMetric?.isEmpty == false) ? state.speedMetric! : m.runner.metric
-                let scale = MenuBarRunner.metricScale(for: effectiveMetric)
-                let lo = state.minValue ?? (effectiveMetric == m.runner.metric ? (m.runner.minValue ?? scale.defaultMin) : scale.defaultMin)
-                let hi = state.maxValue ?? (effectiveMetric == m.runner.metric ? (m.runner.maxValue ?? scale.defaultMax) : scale.defaultMax)
-                try check(lo.isFinite && hi.isFinite && lo != hi, "动态图标的起步与满速阈值须为不相等的有效数字。")
+                let sameMetric = effectiveMetric == m.runner.metric
+                try checkRunnerRange(
+                    metric: effectiveMetric,
+                    min: state.minValue ?? (sameMetric ? m.runner.minValue : nil),
+                    max: state.maxValue ?? (sameMetric ? m.runner.maxValue : nil)
+                )
             }
             try checkRunnerSpeedAndColor(state.minSpeed, state.maxSpeed, state.color)
         }
@@ -324,8 +358,6 @@ final class ConfigFile {
     static func isKnownMetric(_ metric: String) -> Bool {
         MetricFormat.hasCatalogKey(metric) || (metric.hasPrefix("cpu.core.") && (Int(metric.dropFirst(9)) ?? -1) >= 0)
     }
-
-    static let metrics = MetricFormat.labels.keys
 
     private static func logUnknownFields(_ object: [String: Any]) {
         @inline(never)
@@ -399,61 +431,68 @@ final class ConfigFile {
         if let error = writeError ?? coordinationError { throw error }
     }
 
+    private static func mutateMenu(in document: inout [String: Any], _ body: (inout [String: Any]) -> Void) {
+        var menu = document["menubar"] as? [String: Any] ?? [:]
+        body(&menu)
+        document["menubar"] = menu
+    }
+
+    private static func mutateRunner(in document: inout [String: Any], _ body: (inout [String: Any]) -> Void) {
+        mutateMenu(in: &document) { menu in
+            var runner = menu["runner"] as? [String: Any] ?? [:]
+            body(&runner)
+            menu["runner"] = runner
+        }
+    }
+
     @inline(never)
     @discardableResult
     static func mutateRunnerEnabled(_ target: Bool?, in document: inout [String: Any]) -> Bool {
-        var menu = document["menubar"] as? [String: Any] ?? [:]
-        var runner = menu["runner"] as? [String: Any] ?? [:]
-        let next = target ?? !(runner["enabled"] as? Bool ?? false)
-        runner["enabled"] = next
-        menu["runner"] = runner
-        document["menubar"] = menu
+        var next = false
+        mutateRunner(in: &document) { runner in
+            next = target ?? !(runner["enabled"] as? Bool ?? false)
+            runner["enabled"] = next
+        }
         return next
     }
 
     @inline(never)
     @discardableResult
     static func mutateRunnerActiveState(_ rawState: String?, in document: inout [String: Any]) -> String {
-        var menu = document["menubar"] as? [String: Any] ?? [:]
-        var runner = menu["runner"] as? [String: Any] ?? [:]
         let trimmed = rawState?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if trimmed.isEmpty || trimmed.lowercased() == "auto" {
-            runner.removeValue(forKey: "activeState")
-            menu["runner"] = runner
-            document["menubar"] = menu
-            return "auto"
+        let isAuto = trimmed.isEmpty || trimmed.lowercased() == "auto"
+        mutateRunner(in: &document) { runner in
+            if isAuto { runner.removeValue(forKey: "activeState") }
+            else { runner["activeState"] = trimmed }
         }
-        runner["activeState"] = trimmed
-        menu["runner"] = runner
-        document["menubar"] = menu
-        return trimmed
+        return isAuto ? "auto" : trimmed
     }
 
     @inline(never)
     static func applyBuiltinMenuPreset(_ preset: MenuBarPreset, in document: inout [String: Any]) {
-        var menu = document["menubar"] as? [String: Any] ?? [:]
-        let layout = preset.makeMenu()
-        var font = menu["font"] as? [String: Any] ?? [:]
-        font["name"] = layout.font.name
-        font["size"] = layout.font.size
-        font["weight"] = layout.font.weight
-        menu["font"] = font
-        menu["layout"] = layout.layout
-        menu["separator"] = layout.separator
-        menu["leftPadding"] = layout.leftPadding
-        menu["rightPadding"] = layout.rightPadding
-        menu["itemSpacing"] = layout.itemSpacing
-        menu["items"] = layout.items.map { $0.toDict() }
-        document["menubar"] = menu
+        mutateMenu(in: &document) { menu in
+            let layout = preset.makeMenu()
+            var font = menu["font"] as? [String: Any] ?? [:]
+            font["name"] = layout.font.name
+            font["size"] = layout.font.size
+            font["weight"] = layout.font.weight
+            menu["font"] = font
+            menu["layout"] = layout.layout
+            menu["separator"] = layout.separator
+            menu["leftPadding"] = layout.leftPadding
+            menu["rightPadding"] = layout.rightPadding
+            menu["itemSpacing"] = layout.itemSpacing
+            menu["items"] = layout.items.map { $0.toDict() }
+        }
     }
 
     @inline(never)
     static func applySavedMenuPreset(_ saved: Config.Menu.SavedPreset, in document: inout [String: Any]) {
-        var menu = document["menubar"] as? [String: Any] ?? [:]
-        for (key, value) in saved.toDict() where key != "name" {
-            menu[key] = value
+        mutateMenu(in: &document) { menu in
+            for (key, value) in saved.toDict() where key != "name" {
+                menu[key] = value
+            }
         }
-        document["menubar"] = menu
     }
 
     struct Displaced: LocalizedError {
@@ -485,7 +524,7 @@ final class ConfigFile {
     private static func diskStamp() -> Stamp? {
         var info = stat()
         guard stat(urlPathCString, &info) == 0 else { return nil }
-        return Stamp(inode: info.st_ino, size: info.st_size, seconds: info.st_mtimespec.tv_sec, nanos: info.st_mtimespec.tv_nsec)
+        return Stamp(inode: info.st_ino, file: FileStatStamp(info))
     }
 
     var hasDiskChange: Bool { modified != Self.diskStamp() }
