@@ -315,24 +315,29 @@ struct HistoryPlot: View {
             }
         }
 
-        private static func drawTailDot(_ ctx: GraphicsContext, at pt: CGPoint, outer: CGFloat, inner: CGFloat, color: Color, alpha: Double = 0.20) {
-            ctx.fill(Path(ellipseIn: CGRect(x: pt.x - outer, y: pt.y - outer, width: outer * 2, height: outer * 2)), with: .color(color.opacity(alpha)))
-            ctx.fill(Path(ellipseIn: CGRect(x: pt.x - inner, y: pt.y - inner, width: inner * 2, height: inner * 2)), with: .color(color))
-        }
-
-        private static func appendStepped(_ pts: [CGPoint], to stroke: inout Path, area: inout Path?, baseline: CGFloat) {
-            guard let first = pts.first, let last = pts.last else { return }
+        private static func appendStepped(
+            _ range: Range<Int>,
+            point: (Int) -> CGPoint,
+            to stroke: inout Path,
+            area: inout Path?,
+            baseline: CGFloat
+        ) {
+            guard range.count >= 2 else { return }
+            let first = point(range.lowerBound)
+            var prev = first
             stroke.move(to: first)
             area?.move(to: CGPoint(x: first.x, y: baseline))
             area?.addLine(to: first)
-            for i in 1..<pts.count {
-                let corner = CGPoint(x: pts[i].x, y: pts[i - 1].y)
+            for i in (range.lowerBound + 1)..<range.upperBound {
+                let curr = point(i)
+                let corner = CGPoint(x: curr.x, y: prev.y)
                 stroke.addLine(to: corner)
-                stroke.addLine(to: pts[i])
+                stroke.addLine(to: curr)
                 area?.addLine(to: corner)
-                area?.addLine(to: pts[i])
+                area?.addLine(to: curr)
+                prev = curr
             }
-            area?.addLine(to: CGPoint(x: last.x, y: baseline))
+            area?.addLine(to: CGPoint(x: prev.x, y: baseline))
             area?.closeSubpath()
         }
 
@@ -344,29 +349,21 @@ struct HistoryPlot: View {
             project: (MetricPoint) -> CGPoint
         ) -> (stroke: Path, area: Path, dots: Path) {
             var stroke = Path(), area = Path(), dots = Path()
-            var run: [CGPoint] = []
-            var seg: Int?
-            func flush() {
-                guard let first = run.first else { return }
-                if run.count == 1 {
-                    dots.addEllipse(in: CGRect(x: first.x - 2, y: first.y - 2, width: 4, height: 4))
+            func pointAt(_ index: Int) -> CGPoint { project(points[index]) }
+            ChartCurve.forEachSegment(in: points) { range in
+                if range.count == 1 {
+                    let pt = pointAt(range.lowerBound)
+                    dots.addEllipse(in: CGRect(x: pt.x - 2, y: pt.y - 2, width: 4, height: 4))
                 } else if discrete {
                     var optArea: Path? = baseline != nil ? area : nil
-                    appendStepped(run, to: &stroke, area: &optArea, baseline: baseline ?? 0)
+                    appendStepped(range, point: pointAt, to: &stroke, area: &optArea, baseline: baseline ?? 0)
                     if let updated = optArea { area = updated }
                 } else if let baseline {
-                    ChartCurve.append(run, baseline: baseline, stroke: &stroke, area: &area)
+                    ChartCurve.append(range, point: pointAt, baseline: baseline, stroke: &stroke, area: &area)
                 } else {
-                    ChartCurve.appendStroke(run, to: &stroke)
+                    ChartCurve.appendStroke(range, point: pointAt, to: &stroke)
                 }
-                run.removeAll(keepingCapacity: true)
             }
-            for rp in points {
-                if seg != nil && seg != rp.segment { flush() }
-                run.append(project(rp))
-                seg = rp.segment
-            }
-            flush()
             return (stroke, area, dots)
         }
 
@@ -449,70 +446,58 @@ struct HistoryPlot: View {
             var isolatedDots = Path()
             var isolatedBars = Path()
 
-            var segMean: [CGPoint] = []
-            var segmentStart = 0
-            var segHasSpread = false
-            var currentSegment: Int?
-
-            func bound(at index: Int, upper: Bool) -> CGPoint {
-                let reading = renderSamples[segmentStart + index]
-                let value = upper ? reading.max : reading.min
-                return CGPoint(x: segMean[index].x, y: geom.y(value, height: size.height, axis: axis))
+            func sampleX(_ index: Int) -> CGFloat {
+                geom.x(renderSamples[index].timestamp, width: size.width, end: snapshot.timestamp, span: effectiveSpan)
+            }
+            func meanPoint(_ index: Int) -> CGPoint {
+                CGPoint(x: sampleX(index), y: geom.y(renderSamples[index].value, height: size.height, axis: axis))
+            }
+            func boundPoint(_ index: Int, upper: Bool) -> CGPoint {
+                let reading = renderSamples[index]
+                return CGPoint(x: sampleX(index), y: geom.y(upper ? reading.max : reading.min, height: size.height, axis: axis))
             }
 
-            func flushSegment() {
-                guard let first = segMean.first else { return }
-                if segMean.count == 1 {
+            ChartCurve.forEachSegment(in: renderSamples) { range in
+                let segHasSpread = range.contains { renderSamples[$0].hasSpread }
+                if range.count == 1 {
+                    let i = range.lowerBound
+                    let pt = meanPoint(i)
                     if segHasSpread {
-                        isolatedBars.move(to: bound(at: 0, upper: true))
-                        isolatedBars.addLine(to: bound(at: 0, upper: false))
+                        let reading = renderSamples[i]
+                        isolatedBars.move(to: CGPoint(x: pt.x, y: geom.y(reading.max, height: size.height, axis: axis)))
+                        isolatedBars.addLine(to: CGPoint(x: pt.x, y: geom.y(reading.min, height: size.height, axis: axis)))
                     }
-                    isolatedDots.addEllipse(in: CGRect(x: first.x - 2.25, y: first.y - 2.25, width: 4.5, height: 4.5))
+                    isolatedDots.addEllipse(in: CGRect(x: pt.x - 2.25, y: pt.y - 2.25, width: 4.5, height: 4.5))
                 } else {
                     if segHasSpread && !isDiscrete {
-                        let high = bound(at: 0, upper: true)
+                        let high = boundPoint(range.lowerBound, upper: true)
                         envelopeFill.move(to: high)
                         envelopeEdges.move(to: high)
-                        for index in segMean.indices.dropFirst() {
-                            let point = bound(at: index, upper: true)
-                            envelopeFill.addLine(to: point)
-                            envelopeEdges.addLine(to: point)
+                        for index in (range.lowerBound + 1)..<range.upperBound {
+                            let pt = boundPoint(index, upper: true)
+                            envelopeFill.addLine(to: pt)
+                            envelopeEdges.addLine(to: pt)
                         }
-                        let low = bound(at: segMean.count - 1, upper: false)
+                        let lastIdx = range.upperBound - 1
+                        let low = boundPoint(lastIdx, upper: false)
                         envelopeFill.addLine(to: low)
                         envelopeEdges.move(to: low)
-                        for index in segMean.indices.dropLast().reversed() {
-                            let point = bound(at: index, upper: false)
-                            envelopeFill.addLine(to: point)
-                            envelopeEdges.addLine(to: point)
+                        for index in stride(from: lastIdx - 1, through: range.lowerBound, by: -1) {
+                            let pt = boundPoint(index, upper: false)
+                            envelopeFill.addLine(to: pt)
+                            envelopeEdges.addLine(to: pt)
                         }
                         envelopeFill.closeSubpath()
                     }
-
                     if isDiscrete {
                         var optArea: Path? = areaPath
-                        Self.appendStepped(segMean, to: &strokePath, area: &optArea, baseline: areaBaselineY)
+                        Self.appendStepped(range, point: meanPoint, to: &strokePath, area: &optArea, baseline: areaBaselineY)
                         if let updated = optArea { areaPath = updated }
                     } else {
-                        ChartCurve.append(segMean, baseline: areaBaselineY, stroke: &strokePath, area: &areaPath)
+                        ChartCurve.append(range, point: meanPoint, baseline: areaBaselineY, stroke: &strokePath, area: &areaPath)
                     }
                 }
-                segmentStart += segMean.count
-                segMean.removeAll(keepingCapacity: true)
-                segHasSpread = false
             }
-
-            for rp in renderSamples {
-                let x = geom.x(rp.timestamp, width: size.width, end: snapshot.timestamp, span: effectiveSpan)
-                let yVal = geom.y(rp.value, height: size.height, axis: axis)
-                if currentSegment != nil && currentSegment != rp.segment {
-                    flushSegment()
-                }
-                segMean.append(CGPoint(x: x, y: yVal))
-                if rp.hasSpread { segHasSpread = true }
-                currentSegment = rp.segment
-            }
-            flushSegment()
 
             let hasSecondary = !renderSecondary.isEmpty
             let hasOverlay = !renderOverlay.isEmpty
@@ -555,7 +540,7 @@ struct HistoryPlot: View {
                 context.stroke(sec.stroke, with: .color(secColor), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
                 if !sec.dots.isEmpty { context.fill(sec.dots, with: .color(secColor)) }
                 if let tail = renderSecondary.last {
-                    Self.drawTailDot(context, at: geom.position(tail, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan), outer: 3.5, inner: 2, color: secColor)
+                    context.drawHaloDot(at: geom.position(tail, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan), outer: 3.5, inner: 2, color: secColor, haloAlpha: 0.20)
                 }
             }
 
@@ -573,13 +558,13 @@ struct HistoryPlot: View {
                 clipped.stroke(ov.stroke, with: .color(overlayColor), style: StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round, dash: [5, 3]))
                 if !ov.dots.isEmpty { clipped.fill(ov.dots, with: .color(overlayColor)) }
                 if let tail = renderOverlay.last, tail.timestamp >= windowStart {
-                    Self.drawTailDot(clipped, at: geom.position(tail, size: size, axis: ovAxis, end: snapshot.timestamp, span: effectiveSpan), outer: 4, inner: 2.2, color: overlayColor, alpha: 0.22)
+                    clipped.drawHaloDot(at: geom.position(tail, size: size, axis: ovAxis, end: snapshot.timestamp, span: effectiveSpan), outer: 4, inner: 2.2, color: overlayColor, haloAlpha: 0.22)
                 }
             }
 
             // 6. Crisp latest-point indicator
             if let tail = renderSamples.last {
-                Self.drawTailDot(context, at: geom.position(tail, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan), outer: 4.5, inner: 2.4, color: tint)
+                context.drawHaloDot(at: geom.position(tail, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan), outer: 4.5, inner: 2.4, color: tint, haloAlpha: 0.20)
             }
 
             // 7. Frosted pill tag for the average reference line (anchored left, clear of the live tail)

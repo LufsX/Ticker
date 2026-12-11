@@ -71,7 +71,7 @@ final class HistoryModel: ObservableObject {
         let gaps = total
         var widest: CGFloat = 0
         for seconds in windows {
-            let width = HistoryTextMetrics.windowPillWidth(formattedDuration(seconds))
+            let width = HistoryTextMetrics.windowPillWidth(L10n.duration(seconds))
             total += width
             widest = max(widest, width)
         }
@@ -139,10 +139,6 @@ final class HistoryModel: ObservableObject {
         if metric != history.metric { metric = history.metric }
     }
 
-    func forceUpdate(_ history: HistorySnapshot) {
-        update(history, forced: true)
-    }
-
     func updateOverlay(_ history: HistorySnapshot?, forced: Bool = false) {
         guard let history else {
             if overlaySnapshot != nil {
@@ -172,10 +168,6 @@ final class HistoryModel: ObservableObject {
         }
         overlaySnapshot = history
     }
-}
-
-func formattedDuration(_ seconds: Int) -> String {
-    L10n.duration(seconds)
 }
 
 enum HistoryTextMetrics {
@@ -297,12 +289,7 @@ struct HistoryView: View {
                 }
             }
 
-            if let exportError {
-                IssueBanner(message: exportError, actionTitle: L("关闭")) {
-                    dismissExportError()
-                }
-                .transition(PanelMotion.badge(reduced: reduced))
-            }
+            exportErrorBanner()
 
             plotStage
         }
@@ -343,14 +330,7 @@ struct HistoryView: View {
                     .padding(.horizontal, 18)
                     .frame(height: 48)
                 Divider().opacity(0.32)
-                if let exportError {
-                    IssueBanner(message: exportError, actionTitle: L("关闭")) {
-                        dismissExportError()
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 10)
-                    .transition(PanelMotion.badge(reduced: reduced))
-                }
+                exportErrorBanner(hPad: 18, topPad: 10)
                 plotStage
                     .padding(horizontal: 18, vertical: 12)
             }
@@ -418,10 +398,14 @@ struct HistoryView: View {
         })
     }
 
-    private struct OverlayGroup: Identifiable {
-        let id: String
-        let title: String
-        let keys: [String]
+    @ViewBuilder
+    private func exportErrorBanner(hPad: CGFloat = 0, topPad: CGFloat = 0) -> some View {
+        if let exportError {
+            IssueBanner(message: exportError, actionTitle: L("关闭"), action: dismissExportError)
+                .padding(.horizontal, hPad)
+                .padding(.top, topPad)
+                .transition(PanelMotion.badge(reduced: reduced))
+        }
     }
 
     private static let overlaySuggestionTable = """
@@ -467,32 +451,14 @@ struct HistoryView: View {
         return []
     }
 
-    private func overlayMetricGroups() -> [OverlayGroup] {
-        let allowed = model.allowedKeySet
-        let primary = model.metric
-        var groups: [OverlayGroup] = []
-        var groupedKeys = Set<String>()
-        for g in TickerMeta.metricGroups(includeCores: false) {
-            var list: [String] = []
-            for key in g.keys where key != primary && !MetricsStore.isStaticMetadataKey(key) {
-                let included = allowed.isEmpty || allowed.contains(key) || key == model.overlayMetric
-                if included {
-                    groupedKeys.insert(key)
-                    list.append(key)
-                }
-            }
-            if !list.isEmpty {
-                groups.append(OverlayGroup(id: g.id, title: g.title, keys: list))
-            }
-        }
-        var extras: [String] = []
-        for key in allowed.sorted() where key != primary && !key.hasPrefix("cpu.core.") && !groupedKeys.contains(key) && !MetricsStore.isStaticMetadataKey(key) {
-            extras.append(key)
-        }
-        if !extras.isEmpty {
-            groups.append(OverlayGroup(id: "other", title: L("其他"), keys: extras))
-        }
-        return groups
+    private func overlayMetricGroups() -> [MetricGroup] {
+        TickerMeta.filteredMetricGroups(
+            includeCores: false,
+            allowedKeys: model.allowedKeySet.isEmpty ? nil : model.allowedKeySet,
+            alwaysInclude: model.overlayMetric,
+            excluding: model.metric,
+            excludeStaticMetadata: true
+        )
     }
 
     @ViewBuilder
@@ -813,43 +779,20 @@ private struct HistoryMetricSidebar: View, Equatable {
     }
 
     private func buildSections(trimmedQuery: String) -> [SectionModel] {
-        let baseGroups = TickerMeta.metricGroups(includeCores: true)
-        var sections: [SectionModel] = []
-        var groupedKeys = Set<String>()
-
-        for g in baseGroups {
+        TickerMeta.filteredMetricGroups(
+            includeCores: true,
+            allowedKeys: allowedKeys.isEmpty ? nil : allowedKeys,
+            alwaysInclude: selectedMetric.isEmpty ? nil : selectedMetric,
+            excludeStaticMetadata: true,
+            matching: { matches($0, trimmedQuery: trimmedQuery) }
+        ).map { g in
             var primaries: [String] = []
             var cores: [String] = []
             for key in g.keys {
-                guard !MetricsStore.isStaticMetadataKey(key) else { continue }
-                let included = allowedKeys.isEmpty || allowedKeys.contains(key) || key == selectedMetric
-                guard included else { continue }
-                groupedKeys.insert(key)
-                guard matches(key, trimmedQuery: trimmedQuery) else { continue }
-                if key.hasPrefix("cpu.core.") {
-                    cores.append(key)
-                } else {
-                    primaries.append(key)
-                }
+                if key.hasPrefix("cpu.core.") { cores.append(key) } else { primaries.append(key) }
             }
-            if !primaries.isEmpty || !cores.isEmpty {
-                sections.append(SectionModel(id: g.id, title: g.title, icon: g.icon, primaryKeys: primaries, coreKeys: cores))
-            }
+            return SectionModel(id: g.id, title: g.title, icon: g.icon, primaryKeys: primaries, coreKeys: cores)
         }
-
-        var extras: [String] = []
-        for key in allowedKeys.sorted() where !groupedKeys.contains(key) && !MetricsStore.isStaticMetadataKey(key) {
-            if matches(key, trimmedQuery: trimmedQuery) { extras.append(key) }
-        }
-        if !selectedMetric.isEmpty && !groupedKeys.contains(selectedMetric) && !extras.contains(selectedMetric)
-            && !MetricsStore.isStaticMetadataKey(selectedMetric)
-            && matches(selectedMetric, trimmedQuery: trimmedQuery) {
-            extras.append(selectedMetric)
-        }
-        if !extras.isEmpty {
-            sections.append(SectionModel(id: "other", title: L("其他"), icon: "ellipsis.circle", primaryKeys: extras, coreKeys: []))
-        }
-        return sections
     }
 
     private enum SidebarItem: Identifiable {
@@ -936,7 +879,6 @@ private struct HistoryMetricSidebar: View, Equatable {
                                         indented: indented,
                                         reduced: reduced,
                                         sidebarNamespace: sidebarNamespace,
-                                        hoverTracker: hoverTracker,
                                         onSelect: { selectedKey in
                                             withAnimation(PanelMotion.tactile(reduced: reduced)) {
                                                 onSelect(selectedKey)
@@ -1018,7 +960,6 @@ private struct HistorySidebarRow: View, Equatable {
     let indented: Bool
     let reduced: Bool
     let sidebarNamespace: Namespace.ID
-    let hoverTracker: ScrollRowHoverTracker
     let onSelect: (String) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1062,7 +1003,7 @@ private struct HistorySidebarRow: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onScrollRowHover(hoverTracker, id: key, isHovered: $hovered)
+        .onEnvironmentScrollHover(id: key, isHovered: $hovered)
     }
 }
 
@@ -1132,7 +1073,7 @@ private struct HistoryWindowBar: View, Equatable {
                         select(seconds)
                     }
                 } label: {
-                    Text(formattedDuration(seconds))
+                    Text(L10n.duration(seconds))
                         .font(.system(size: 10.5, weight: active ? .semibold : .medium))
                         .monospacedDigit()
                         .lineLimit(1)

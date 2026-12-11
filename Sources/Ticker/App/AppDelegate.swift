@@ -34,10 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cancelCloseMemoryRelief()
         let work = DispatchWorkItem { malloc_zone_pressure_relief(nil, 0) }
         closeMemoryRelief = work
-        DispatchQueue.main.async {
-            if !work.isCancelled { malloc_zone_pressure_relief(nil, 0) }
-        }
-        // AppKit and Core Animation can release more pages after the close animation.
+        // AppKit and Core Animation release closed-surface pages after the close animation finishes.
         sampler.queue.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
@@ -73,12 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.onRescanPorts = { [weak self] in self?.sampler.rescanPorts() }
             controller.onRescanProcesses = { [weak self] in self?.sampler.rescanProcesses() }
             controller.onSaved = { [weak self] in self?.sampler.reloadConfig() }
-            controller.onRecordingHotkey = { [weak self] _ in
-                guard let self else { return }
-                self.configureHotkey()
-                self.panel?.setIssue(self.issue)
-                self.dashboard?.setIssue(self.issue)
-            }
+            controller.onRecordingHotkey = { [weak self] _ in self?.syncHotkeyState() }
             controller.onDidClose = { [weak self] in
                 guard let self else { return }
                 self.dashboard = nil
@@ -113,11 +105,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = statusItem?.button else { return }
         showPanel(button, page: .ports, byKeyboard: false, activity: subPage)
     }
+    @MainActor private func configureUpdater() {
+        AppUpdater.shared.canAutoRelaunch = { [weak self] in self?.panel == nil && self?.dashboard == nil }
+        AppUpdater.shared.configure(config.updates)
+    }
+
+    @MainActor private func syncHotkeyState() {
+        configureHotkey()
+        panel?.setIssue(issue)
+        dashboard?.setIssue(issue)
+    }
+
     @MainActor private func openUpdates(refreshIfIdle: Bool) {
-        if !AppUpdater.isInitialized {
-            AppUpdater.shared.canAutoRelaunch = { [weak self] in self?.panel == nil && self?.dashboard == nil }
-            AppUpdater.shared.configure(config.updates)
-        }
+        if !AppUpdater.isInitialized { configureUpdater() }
         let focus: (SettingsCategory, Int?) = (.general, SettingsCategory.aboutCardIndex)
         if dashboard?.isVisible == true {
             openDashboard(page: .settings, settingsFocus: focus)
@@ -162,10 +162,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             controller.onOverviewTrendKeys = { [weak self, weak controller] keys in
                 guard let self else { return }
-                controller?.metrics.setRequiredTrendKeys(keys)
+                let generation = controller?.metrics.setRequiredTrendKeys(keys) ?? 0
                 self.sampler.setOverviewTrendKeys(keys)
-                if let controller, controller.showing(.metrics) {
-                    controller.metrics.deliver(self.sampler.store.snapshot(trendKeys: keys))
+                if let controller, controller.showing(.metrics), !keys.isEmpty {
+                    self.sampler.requestSnapshot(trendKeys: keys) { [weak controller] snap in
+                        guard let controller, controller.showing(.metrics) else { return }
+                        controller.metrics.backfillTrends(snap, generation: generation)
+                    }
                 }
             }
             controller.onActivitySubPage = { [weak self] subPage in
@@ -192,12 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.processes.onRescan = { [weak self] in self?.sampler.rescanProcesses() }
             controller.processes.onPausedChange = { [weak self] in self?.sampler.setProcessesPaused($0) }
             controller.onSaved = { [weak self] in self?.sampler.reloadConfig() }
-            controller.onRecordingHotkey = { [weak self] in
-                guard let self else { return }
-                self.configureHotkey()
-                self.panel?.setIssue(self.issue)
-                self.dashboard?.setIssue(self.issue)
-            }
+            controller.onRecordingHotkey = { [weak self] in self?.syncHotkeyState() }
             controller.isDashboardVisible = { [weak self] in
                 self?.dashboard?.isVisible == true
             }
@@ -350,8 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.configure(config.menubar, theme: config.theme)
             AlertNotifications.configure(runner: config.menubar.runner)
             if config.updates.autoCheck || AppUpdater.isInitialized {
-                AppUpdater.shared.canAutoRelaunch = { [weak self] in self?.panel == nil && self?.dashboard == nil }
-                AppUpdater.shared.configure(config.updates)
+                self.configureUpdater()
             }
             self.panel?.configure(config, issue: self.issue)
             self.dashboard?.configure(config, issue: self.issue)
@@ -445,24 +442,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }))
         observations.append((distributed, distributed.addObserver(forName: AlertNotifications.cliNotifyName, object: nil, queue: .main) { note in
-            guard let info = note.userInfo else { return }
-            let title = (info["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let body = (info["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let subtitle = (info["subtitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !title.isEmpty || !body.isEmpty else { return }
-            let sound = (info["sound"] as? Bool) ?? true
-            let action = (info["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let icon = (info["icon"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let attachIcon = (info["attachIcon"] as? Bool) ?? true
-            AlertNotifications.post(AlertEvent(
-                title: title.isEmpty ? "Ticker" : title,
-                body: body,
-                subtitle: subtitle,
-                sound: sound,
-                action: (action?.isEmpty == false) ? action : nil,
-                icon: (icon?.isEmpty == false) ? icon : nil,
-                attachIcon: attachIcon
-            ))
+            if let info = note.userInfo, let event = AlertEvent(cliUserInfo: info) {
+                AlertNotifications.post(event)
+            }
         }))
         observations.append((distributed, distributed.addObserver(forName: CLI.openPanelNotification, object: nil, queue: .main) { [weak self] note in
             let target = ((note.userInfo?["page"] as? String) ?? "").lowercased()
@@ -537,8 +519,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Ticker")
-        let prefs = appMenu.addItem(withTitle: L("设置…"), action: #selector(menuOpenSettings), keyEquivalent: ",")
+        let prefs = appMenu.addItem(withTitle: L("设置…"), action: #selector(menuSelectTab(_:)), keyEquivalent: ",")
         prefs.target = self
+        prefs.tag = 6
         let close = appMenu.addItem(withTitle: L("关闭窗口"), action: #selector(menuClosePanel), keyEquivalent: "w")
         close.target = self
         appMenu.addItem(.separator())
@@ -578,26 +561,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let dashEntry = menu.addItem(withTitle: L("打开监控面板…"), action: #selector(menuOpenDashboard), keyEquivalent: "0")
         dashEntry.target = self
         menu.addItem(.separator())
-        let entries: [(String, Selector, String)]
-        if dashboard?.isKeyWindow == true {
-            entries = [
-                (L("概览"), #selector(menuOpenMetrics), "1"),
-                (L("进程"), #selector(menuOpenPorts), "2"),
-                (L("端口"), #selector(menuOpenHistory), "3"),
-                (L("历史"), #selector(menuOpenTab4), "4"),
-                (L("设置"), #selector(menuOpenTab5), "5"),
-            ]
-        } else {
-            entries = [
-                (L("概览"), #selector(menuOpenMetrics), "1"),
-                (L("活动"), #selector(menuOpenPorts), "2"),
-                (L("历史"), #selector(menuOpenHistory), "3"),
-                (L("设置"), #selector(menuOpenTab4), "4"),
-            ]
-        }
-        for (title, action, key) in entries {
-            let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+        let titles = dashboard?.isKeyWindow == true
+            ? [L("概览"), L("进程"), L("端口"), L("历史"), L("设置")]
+            : [L("概览"), L("活动"), L("历史"), L("设置")]
+        for (index, title) in titles.enumerated() {
+            let tag = index + 1
+            let entry = menu.addItem(withTitle: title, action: #selector(menuSelectTab(_:)), keyEquivalent: String(tag))
             entry.target = self
+            entry.tag = tag
         }
     }
 
@@ -610,28 +581,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @MainActor @objc private func menuOpenDashboard() { openDashboard() }
-    @MainActor @objc private func menuOpenMetrics() {
-        if dashboard?.isKeyWindow == true { dashboard?.selectPage(.dashboard, viaKeyboard: true) }
-        else { open(.metrics, byKeyboard: true) }
-    }
-    @MainActor @objc private func menuOpenPorts() {
-        if dashboard?.isKeyWindow == true { dashboard?.selectPage(.processes, viaKeyboard: true) }
-        else { open(.ports, byKeyboard: true) }
-    }
-    @MainActor @objc private func menuOpenHistory() {
-        if dashboard?.isKeyWindow == true { dashboard?.selectPage(.ports, viaKeyboard: true) }
-        else { open(.history, byKeyboard: true) }
-    }
-    @MainActor @objc private func menuOpenTab4() {
-        if dashboard?.isKeyWindow == true { dashboard?.selectPage(.history, viaKeyboard: true) }
-        else { open(.settings, byKeyboard: true) }
-    }
-    @MainActor @objc private func menuOpenTab5() {
-        if dashboard?.isKeyWindow == true { dashboard?.selectPage(.settings, viaKeyboard: true) }
-    }
-    @MainActor @objc private func menuOpenSettings() {
-        if dashboard?.isKeyWindow == true { dashboard?.selectPage(.settings, viaKeyboard: true) }
-        else { open(.settings, byKeyboard: true) }
+    @MainActor @objc private func menuSelectTab(_ sender: NSMenuItem) {
+        let isDash = dashboard?.isKeyWindow == true
+        switch sender.tag {
+        case 1: if isDash { dashboard?.selectPage(.dashboard, viaKeyboard: true) } else { open(.metrics, byKeyboard: true) }
+        case 2: if isDash { dashboard?.selectPage(.processes, viaKeyboard: true) } else { open(.ports, byKeyboard: true) }
+        case 3: if isDash { dashboard?.selectPage(.ports, viaKeyboard: true) } else { open(.history, byKeyboard: true) }
+        case 4: if isDash { dashboard?.selectPage(.history, viaKeyboard: true) } else { open(.settings, byKeyboard: true) }
+        case 5: if isDash { dashboard?.selectPage(.settings, viaKeyboard: true) }
+        case 6: if isDash { dashboard?.selectPage(.settings, viaKeyboard: true) } else { open(.settings, byKeyboard: true) }
+        default: break
+        }
     }
     @MainActor @objc private func menuCopySystemBrief() {
         let topProcesses: [ProcessDisplayItem] = {

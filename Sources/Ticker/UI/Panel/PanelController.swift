@@ -82,15 +82,13 @@ final class PanelController: NSObject, NSPopoverDelegate {
         shell.height = config.panel.height
         shell.cards = selection
         shell.hiddenMetrics = Set(config.panel.hiddenMetrics)
-        let nextScheme: ColorScheme = StatusItem.isDarkTheme(config.theme) ? .dark : .light
-        let nextAppearance = StatusItem.resolvedThemeAppearance(for: config.theme)
         onOverviewTrendKeys?(metrics.activeTrendKeys(for: selection, hiddenMetrics: shell.hiddenMetrics))
         closeOnClickOutside = config.panel.closeOnClickOutside
         autoCloseIdleSeconds = config.panel.autoCloseIdleSeconds
         popover?.behavior = closeOnClickOutside ? .transient : .applicationDefined
         // Apply Ticker's explicit theme appearance with a smooth crossfade when already visible,
         // and never inherit a dark menu bar wallpaper when Light or System Light mode is active.
-        applyThemeAppearance(nextAppearance, colorScheme: nextScheme)
+        applyThemeAppearance(for: config.theme)
         history.configure(HistoryWindows.bounded(config.panel.curveWindow))
         ports.configure(config.ports)
         processes.configure(config.ports)
@@ -105,27 +103,29 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     func refreshSystemTheme() {
         guard activeTheme == "system" else { return }
-        let scheme: ColorScheme = StatusItem.isDarkTheme("system") ? .dark : .light
-        applyThemeAppearance(StatusItem.resolvedThemeAppearance(for: "system"), colorScheme: scheme)
+        applyThemeAppearance(for: "system")
     }
 
-    private func applyThemeAppearance(_ next: NSAppearance?, colorScheme: ColorScheme) {
+    private func applyThemeAppearance(for theme: String) {
+        let resolved = StatusItem.resolvedTheme(theme)
+        let next = resolved.appearance
+        func commit() {
+            popover?.appearance = next
+            host?.view.appearance = next
+            shell.colorScheme = resolved.colorScheme
+        }
         let previousName = popover?.appearance?.bestMatch(from: [.darkAqua, .aqua])
         let nextName = next?.bestMatch(from: [.darkAqua, .aqua])
         guard let activePopover = popover, activePopover.isShown, previousName != nextName,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               let contentView = activePopover.contentViewController?.view.window?.contentView,
               let rep = contentView.bitmapImageRepForCachingDisplay(in: contentView.bounds) else {
-            popover?.appearance = next
-            host?.view.appearance = next
-            shell.colorScheme = colorScheme
+            commit()
             return
         }
         contentView.cacheDisplay(in: contentView.bounds, to: rep)
         guard let snapshot = rep.cgImage else {
-            activePopover.appearance = next
-            host?.view.appearance = next
-            shell.colorScheme = colorScheme
+            commit()
             return
         }
         contentView.wantsLayer = true
@@ -137,9 +137,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         overlay.opacity = 1
         contentView.layer?.addSublayer(overlay)
 
-        activePopover.appearance = next
-        host?.view.appearance = next
-        shell.colorScheme = colorScheme
+        commit()
         contentView.layoutSubtreeIfNeeded()
 
         DispatchQueue.main.async {
@@ -306,10 +304,10 @@ final class PanelController: NSObject, NSPopoverDelegate {
         let activePopover = ensurePopover()
         ensureHost(for: activePopover)
         let showTheme = settings.dirty ? (settings.rawValue(forKey: "theme") as? String ?? activeTheme) : activeTheme
-        shell.colorScheme = StatusItem.isDarkTheme(showTheme) ? .dark : .light
-        let showAppearance = StatusItem.resolvedThemeAppearance(for: showTheme)
-        activePopover.appearance = showAppearance
-        host?.view.appearance = showAppearance
+        let resolved = StatusItem.resolvedTheme(showTheme)
+        shell.colorScheme = resolved.colorScheme
+        activePopover.appearance = resolved.appearance
+        host?.view.appearance = resolved.appearance
         activePopover.behavior = closeOnClickOutside ? .transient : .applicationDefined
         activePopover.contentSize = shell.preferredSize
         activePopover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -388,9 +386,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 self.onRecordingHotkey?()
             },
             onPreviewTheme: { [weak self] theme in
-                guard let self else { return }
-                let scheme: ColorScheme = StatusItem.isDarkTheme(theme) ? .dark : .light
-                self.applyThemeAppearance(StatusItem.resolvedThemeAppearance(for: theme), colorScheme: scheme)
+                self?.applyThemeAppearance(for: theme)
             },
             onClearHistoryCache: onClearHistoryCache,
             onSaved: { [weak self] in self?.onSaved?() }
@@ -463,47 +459,45 @@ final class PanelController: NSObject, NSPopoverDelegate {
         navigate(.ports, activity: .processes)
     }
 
-    private func releasePage(_ target: PanelPage) {
+    private func releasePage(_ target: PanelPage, includeSharedCaches: Bool = true) {
         switch target {
-        case .metrics: metrics.snapshot = nil
+        case .metrics:
+            metrics.resetBuffer()
+            metrics.snapshot = nil
         case .ports:
             ports.close()
             processes.close()
-            ProcessIconCache.shared.clear()
+            if includeSharedCaches { ProcessIconCache.shared.clear() }
         case .history:
             history.snapshot = nil
-            HistoryTextMetrics.clearCache()
+            if includeSharedCaches { HistoryTextMetrics.clearCache() }
         case .settings:
             if settings.savedBanner { settings.savedBanner = false }
             if !settings.dirty { settings.releaseSavedValues() }
             previewSamples.frame = ([:], [:])
-            MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true)
+            if includeSharedCaches { MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true) }
         }
     }
 
     func popoverWillClose(_ notification: Notification) {
         guard onWillClose?() == true else { return }
         let targetApp = previousApp
-        let outsideClick = closedByOutsideClick
-        if !outsideClick, NSApp.isActive {
+        let yieldActivation = {
             if let prev = targetApp, !prev.isTerminated {
                 NSApp.yieldActivation(to: prev)
                 prev.activate()
             } else {
                 NSApp.deactivate()
             }
-        } else if outsideClick {
+        }
+        if !closedByOutsideClick {
+            if NSApp.isActive { yieldActivation() }
+        } else {
             // If the outside click landed on a non-activating surface (e.g. menu bar blank area)
             // and Ticker stayed active, yield back to the previous app on this Space instead of
             // letting macOS jump back to the Dashboard's Space.
             DispatchQueue.main.async {
-                guard NSApp.isActive else { return }
-                if let prev = targetApp, !prev.isTerminated {
-                    NSApp.yieldActivation(to: prev)
-                    prev.activate()
-                } else {
-                    NSApp.deactivate()
-                }
+                if NSApp.isActive { yieldActivation() }
             }
         }
     }
@@ -531,10 +525,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
         popover = nil
         host = nil
         metrics.scrollOffset = 0
-        for p in PanelPage.allCases { releasePage(p) }
-        FontFamilyPicker.releaseTransientCaches()
-        Killer.clearProtectedCache()
-        CATransaction.flush()
+        for p in PanelPage.allCases { releasePage(p, includeSharedCaches: false) }
+        releaseTransientUICaches(relieveMemory: false)
         if (openedViaKeyboard || NSWorkspace.shared.isVoiceOverEnabled), let button = anchorButton {
             button.window?.makeFirstResponder(button)
         }

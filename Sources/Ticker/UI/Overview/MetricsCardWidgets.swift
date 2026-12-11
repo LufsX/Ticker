@@ -60,15 +60,9 @@ struct CoreGridCanvas: View, Equatable {
 
 @inline(never)
 func batteryStatusStrip(state: Int, minutes: Double?, adapterWatts: Double? = nil) -> AnyView {
-    let info: (text: String, color: Color) = {
-        switch state {
-        case 1: return (L("充电中"), .green)
-        case 2: return (L("电源供电"), .blue)
-        default: return (L("使用电池"), .orange)
-        }
-    }()
+    let info = TickerMeta.batteryStateInfo(state)
     return AnyView(HStack(spacing: 6) {
-        StatusPill(text: info.text, color: info.color)
+        StatusPill(text: info.label, color: info.color)
         if let minutes, minutes > 0 {
             let dur = L10n.duration(Int(minutes.rounded()) * 60)
             Text(state == 1 ? L("预计 %@ 后充满", dur) : L("预计可用 %@", dur))
@@ -124,18 +118,80 @@ func memoryLegendStrip() -> AnyView {
     .padding(.top, 1.5))
 }
 
+struct ScrollHoverRowButton: View {
+    let hoverID: String
+    let hPad: CGFloat
+    let vPad: CGFloat
+    let radius: CGFloat
+    let hoverFill: Color
+    let action: () -> Void
+    let label: (Bool) -> AnyView
+
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    fileprivate init(
+        erasedHoverID hoverID: String,
+        hPad: CGFloat,
+        vPad: CGFloat,
+        radius: CGFloat,
+        hoverFill: Color,
+        action: @escaping () -> Void,
+        label: @escaping (Bool) -> AnyView
+    ) {
+        self.hoverID = hoverID
+        self.hPad = hPad
+        self.vPad = vPad
+        self.radius = radius
+        self.hoverFill = hoverFill
+        self.action = action
+        self.label = label
+    }
+
+    @inline(__always)
+    init<Content: View>(
+        hoverID: String,
+        hPad: CGFloat = 6,
+        vPad: CGFloat = 3.5,
+        radius: CGFloat = 6,
+        hoverFill: Color = Color.primary.opacity(0.055),
+        action: @escaping () -> Void,
+        @ViewBuilder label: @escaping (Bool) -> Content
+    ) {
+        self.init(
+            erasedHoverID: hoverID, hPad: hPad, vPad: vPad, radius: radius,
+            hoverFill: hoverFill, action: action, label: { AnyView(label($0)) }
+        )
+    }
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(Button(action: action) {
+            label(hovered)
+                .padding(horizontal: hPad, vertical: vPad)
+                .background(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(hovered ? hoverFill : Color.clear)
+                )
+                .animation(PanelMotion.micro(reduced: reduced), value: hovered)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onEnvironmentScrollHover(id: hoverID, isHovered: $hovered))
+    }
+}
+
 struct SummaryMetricRow: View {
     let title: String
     let trailingText: String
     var pillColor: Color? = nil
     let helpText: String
     let onTap: () -> Void
-    @State private var hovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        AnyView(Button(action: onTap) {
-            AnyView(HStack(spacing: 6) {
+        ScrollHoverRowButton(hoverID: "summary:\(title)", action: onTap) { hovered in
+            HStack(spacing: 6) {
                 Text(title)
                     .foregroundStyle(.secondary)
                 if hovered {
@@ -154,17 +210,8 @@ struct SummaryMetricRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-            })
-            .padding(horizontal: 6, vertical: 3.5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
-            )
-            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-            .contentShape(Rectangle())
-        })
-        .buttonStyle(.plain)
-        .onEnvironmentScrollHover(id: "summary:\(title)", isHovered: $hovered)
+            }
+        }
         .help(helpText)
     }
 }
@@ -181,11 +228,15 @@ struct CardFooterActionRow: View {
     let title: String
     let icon: String
     let action: () -> Void
-    @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        Button(action: action) {
+        ScrollHoverRowButton(
+            hoverID: "footer:\(title)",
+            vPad: 4,
+            hoverFill: Color.accentColor.opacity(0.09),
+            action: action
+        ) { hovered in
             HStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.system(size: 10.5, weight: .medium))
@@ -199,16 +250,7 @@ struct CardFooterActionRow: View {
                     .foregroundStyle(hovered ? Color.accentColor.opacity(0.9) : Color.secondary.opacity(0.55))
                     .offset(x: hovered && !reduced ? 1.5 : 0)
             }
-            .padding(horizontal: 6, vertical: 4)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hovered ? Color.accentColor.opacity(0.09) : Color.clear)
-            )
-            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onEnvironmentScrollHover(id: "footer:\(title)", isHovered: $hovered)
     }
 }
 
@@ -237,11 +279,10 @@ struct MetricCardHeader: View {
     let collapsed: Bool
     var badge: ThermalThrottleBadge? = nil
     let toggle: () -> Void
-    @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        Button(action: toggle) {
+        ScrollHoverRowButton(hoverID: "card:\(meta.id)", vPad: 4, radius: 7, action: toggle) { hovered in
             HStack(spacing: 7) {
                 SectionIconBadge(icon: meta.icon, tint: meta.tint)
                 Text(meta.title)
@@ -264,16 +305,7 @@ struct MetricCardHeader: View {
                     .rotationEffect(.degrees(collapsed ? -90 : 0))
             }
             .animation(PanelMotion.micro(reduced: reduced), value: badge)
-            .padding(horizontal: 6, vertical: 4)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
-            )
-            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onEnvironmentScrollHover(id: "card:\(meta.id)", isHovered: $hovered)
     }
 }
 
@@ -316,13 +348,12 @@ struct InteractiveMetricRow: View, Equatable {
             && lhs.overlayPoints?.last?.value == rhs.overlayPoints?.last?.value
     }
 
-    @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let matchActive = isMatched && !reduced
-        AnyView(Button(action: onTap) {
-            AnyView(HStack(spacing: 6) {
+        ScrollHoverRowButton(hoverID: "metric:\(metricKey)", action: onTap) { hovered in
+            HStack(spacing: 6) {
                 Text(label)
                     .foregroundStyle(subtle ? .secondary : .primary)
                     .lineLimit(1)
@@ -362,17 +393,8 @@ struct InteractiveMetricRow: View, Equatable {
                         .foregroundStyle(.tertiary)
                         .frame(width: 78, alignment: .trailing)
                 }
-            })
-            .padding(horizontal: 6, vertical: 3.5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
-            )
-            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-            .contentShape(Rectangle())
-        })
-        .buttonStyle(.plain)
-        .onEnvironmentScrollHover(id: "metric:\(metricKey)", isHovered: $hovered)
+            }
+        }
         .help(L("点击查看「%@」历史曲线", label))
     }
 }
@@ -454,24 +476,20 @@ struct AreaSparkline: View, Equatable {
                     let yFrac = min(max((sample.value - loBound) / span, 0), 1)
                     return CGPoint(x: xFrac * usableW + pad, y: pad + (1 - yFrac) * usableH)
                 }
-                var start = 0
-                while start < series.count {
-                    var endIndex = start + 1
-                    while endIndex < series.count && series[endIndex].segment == series[start].segment { endIndex += 1 }
-                    ChartCurve.append(start..<endIndex, point: point, baseline: size.height, stroke: &strokePath, area: &area)
-                    start = endIndex
+                ChartCurve.forEachSegment(in: series) { range in
+                    ChartCurve.append(range, point: point, baseline: size.height, stroke: &strokePath, area: &area)
                 }
 
                 let gradient = Gradient(colors: [color.opacity(fillAlpha), color.opacity(0.01)])
                 context.fill(area, with: .linearGradient(gradient, startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
                 context.stroke(strokePath, with: .color(color), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
                 if !series.isEmpty {
-                    let last = point(at: series.count - 1)
-                    if showHalo {
-                        context.fill(Path(ellipseIn: CGRect(x: last.x - 3, y: last.y - 3, width: 6, height: 6)), with: .color(color.opacity(0.22)))
-                    }
-                    let r: CGFloat = showHalo ? 1.75 : 1.35
-                    context.fill(Path(ellipseIn: CGRect(x: last.x - r, y: last.y - r, width: r * 2, height: r * 2)), with: .color(color))
+                    context.drawHaloDot(
+                        at: point(at: series.count - 1),
+                        outer: showHalo ? 3 : 0,
+                        inner: showHalo ? 1.75 : 1.35,
+                        color: color
+                    )
                 }
             }
 

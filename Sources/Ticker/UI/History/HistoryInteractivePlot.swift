@@ -207,10 +207,6 @@ extension HistoryPlot {
             let showOverlayRow = overlaySnapshot != nil && hoverOverlay != nil
             return AnyView(ZStack(alignment: .topLeading) {
                 Canvas { context, size in
-                    func dot(_ p: CGPoint, outer: CGFloat, inner: CGFloat, color: Color, alpha: Double = 0.22) {
-                        context.fill(Path(ellipseIn: CGRect(x: p.x - outer, y: p.y - outer, width: outer * 2, height: outer * 2)), with: .color(color.opacity(alpha)))
-                        context.fill(Path(ellipseIn: CGRect(x: p.x - inner, y: p.y - inner, width: inner * 2, height: inner * 2)), with: .color(color))
-                    }
                     var vGuide = Path()
                     vGuide.move(to: CGPoint(x: pos.x, y: geom.padTop))
                     vGuide.addLine(to: CGPoint(x: pos.x, y: plotBottom))
@@ -228,11 +224,11 @@ extension HistoryPlot {
                         context.stroke(rangeBar, with: .color(tint.opacity(0.55)), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
                     }
 
-                    dot(pos, outer: 6, inner: 3.2, color: tint)
+                    context.drawHaloDot(at: pos, outer: 6, inner: 3.2, color: tint)
 
                     if let secPt = hoverSecondary {
                         let secPos = geom.position(secPt, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan)
-                        dot(secPos, outer: 4.5, inner: 2.4, color: .red)
+                        context.drawHaloDot(at: secPos, outer: 4.5, inner: 2.4, color: .red)
                     }
 
                     if let ovPt = hoverOverlay {
@@ -243,7 +239,7 @@ extension HistoryPlot {
                             ovGuide.addLine(to: CGPoint(x: geom.plotLeft + plotWidth, y: ovPos.y))
                             context.stroke(ovGuide, with: .color(overlayColor.opacity(0.28)), style: StrokeStyle(lineWidth: 0.85, dash: [2.5, 2.5]))
                         }
-                        dot(ovPos, outer: 5, inner: 2.8, color: overlayColor, alpha: 0.24)
+                        context.drawHaloDot(at: ovPos, outer: 5, inner: 2.8, color: overlayColor, haloAlpha: 0.24)
                     }
                 }
                 .allowsHitTesting(false)
@@ -427,35 +423,8 @@ extension HistoryPlot {
         }
 
         private func sample(nearTimestamp target: Double, in samples: [MetricPoint], bucketSeconds: Double? = nil) -> MetricPoint? {
-            guard !samples.isEmpty else { return nil }
             let bucket = bucketSeconds ?? snapshot.bucketSeconds
-            let maxSnapSeconds = max(bucket * 1.5, effectiveSpan * 0.06)
-
-            // Binary search on monotonically ordered timestamps: O(log N)
-            var lo = 0
-            var hi = samples.count - 1
-            while lo < hi {
-                let mid = (lo + hi) >> 1
-                if samples[mid].timestamp < target {
-                    lo = mid + 1
-                } else {
-                    hi = mid
-                }
-            }
-            let candidate: MetricPoint
-            if lo == 0 {
-                candidate = samples[0]
-            } else {
-                let right = samples[lo]
-                let left = samples[lo - 1]
-                // Inside a continuous segment, always snap smoothly to the closer neighbor.
-                if left.segment == right.segment && target >= left.timestamp && target <= right.timestamp {
-                    return abs(left.timestamp - target) <= abs(right.timestamp - target) ? left : right
-                }
-                candidate = abs(left.timestamp - target) <= abs(right.timestamp - target) ? left : right
-            }
-            // Do not falsely snap across wide empty recording gaps.
-            return abs(candidate.timestamp - target) <= maxSnapSeconds ? candidate : nil
+            return samples.nearestSample(to: target, maxGap: max(bucket * 1.5, effectiveSpan * 0.06))
         }
 
         @inline(never)
@@ -514,7 +483,7 @@ extension HistoryPlot {
                         .lineLimit(1)
                 }
                 if snapshot.bucketSeconds >= 10 {
-                    StatusPill(text: TimeAxisFormat.resolutionBadge(bucketSeconds: snapshot.bucketSeconds), color: .secondary)
+                    StatusPill(text: L10n.resolutionBadge(bucketSeconds: snapshot.bucketSeconds), color: .secondary)
                         .transition(PanelMotion.badge(reduced: reduced))
                 }
                 if isPaused {
@@ -545,9 +514,9 @@ extension HistoryPlot {
                     }
                     .buttonStyle(.plain)
                     .transition(.opacity)
-                    .help(fitToData ? L("切回完整 %@ 时间轴", formattedDuration(seconds)) : L("缩放时间轴以铺满已记录的 %@", formattedDuration(spanSeconds)))
+                    .help(fitToData ? L("切回完整 %@ 时间轴", L10n.duration(seconds)) : L("缩放时间轴以铺满已记录的 %@", L10n.duration(spanSeconds)))
                 } else {
-                    Text(L("已记录 %@", formattedDuration(spanSeconds)))
+                    Text(L("已记录 %@", L10n.duration(spanSeconds)))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

@@ -129,22 +129,33 @@ private func niceChartCeiling(_ raw: Double, minimum: Double) -> Double {
     return target >= 500 ? ceil(target / 500) * 500 : ceil(target / 50) * 50
 }
 
+private let bytesPerGiB = 1_073_741_824.0
+
+private func formatGroupedInt(_ value: Double) -> String {
+    let n = Int(value.rounded())
+    return n >= 1000 ? String(format: "%d,%03d", n / 1000, n % 1000) : "\(n)"
+}
+
+private func formatCompactFreq(_ mhz: Double, trimWholeGHz: Bool = false) -> String {
+    guard mhz >= 1000 else { return "\(Int(mhz.rounded()))M" }
+    let ghz = mhz / 1000
+    return trimWholeGHz && abs(ghz.rounded() - ghz) < 0.05
+        ? String(format: "%.0fG", ghz)
+        : String(format: "%.1fG", ghz)
+}
+
+private func formatPercent(_ value: Double, decimalBelowTen: Bool = false, zeroAsWhole: Bool = false) -> String {
+    if decimalBelowTen && value < 9.95 && (!zeroAsWhole || value > 0.05) {
+        return String(format: "%.1f%%", value)
+    }
+    return "\(Int(value.rounded()))%"
+}
+
 private func formatAxisTick(_ value: Double, unit: String) -> String {
-    if unit == "MHz" {
-        if value >= 1000 {
-            let ghz = value / 1000
-            return abs(ghz.rounded() - ghz) < 0.05
-                ? String(format: "%.0fG", ghz)
-                : String(format: "%.1fG", ghz)
-        }
-        return "\(Int(value.rounded()))M"
-    }
-    let num: String
-    if value >= 10 || abs(value.rounded() - value) < 0.05 {
-        num = "\(Int(value.rounded()))"
-    } else {
-        num = String(format: "%.1f", value)
-    }
+    if unit == "MHz" { return formatCompactFreq(value, trimWholeGHz: true) }
+    let num = (value >= 10 || abs(value.rounded() - value) < 0.05)
+        ? "\(Int(value.rounded()))"
+        : String(format: "%.1f", value)
     return unit.isEmpty ? num : "\(num)\(unit)"
 }
 
@@ -157,21 +168,12 @@ private func formatRelativeAgo(_ secondsAgo: Double) -> String {
 }
 
 private func formatHoverReading(_ value: Double, unit: String) -> String {
-    let trimmed = unit.trimmingCharacters(in: .whitespaces)
-    if trimmed == "%" {
-        return value < 9.95 ? String(format: "%.1f%%", value) : String(format: "%.0f%%", value)
+    switch unit.trimmingCharacters(in: .whitespaces) {
+    case "%": return formatPercent(value, decimalBelowTen: true)
+    case "W": return String(format: "%.2f W", value)
+    case "MHz": return "\(formatGroupedInt(value)) MHz"
+    default: return String(format: "%.2f%@", value, unit)
     }
-    if trimmed == "W" {
-        return String(format: "%.2f W", value)
-    }
-    if trimmed == "MHz" {
-        let rounded = Int(value.rounded())
-        if rounded >= 1000 {
-            return String(format: "%d,%03d MHz", rounded / 1000, rounded % 1000)
-        }
-        return "\(rounded) MHz"
-    }
-    return String(format: "%.2f%@", value, unit)
 }
 
 // MARK: - Zero-Bitmap GPU Vector Line Chart with 120Hz AppKit Hover Scrub
@@ -190,7 +192,7 @@ struct VectorSparkline: NSViewRepresentable {
     var filled: Bool = true
     var windowSeconds: Double? = nil
 
-    final class SparkView: NSView {
+    final class SparkView: NonInteractiveLayerView {
         private typealias HoverLayers = (line: CAShapeLayer, dot: CALayer, pill: CALayer, text: CATextLayer)
         private var hoverLayers: HoverLayers?
         private var hoverIndex: Int?
@@ -207,7 +209,6 @@ struct VectorSparkline: NSViewRepresentable {
 
         private var lastSize: CGSize = .zero
         private var lastPoints: [MetricPoint] = []
-        private var screenPoints: [CGPoint] = []
         private var topLabelText = ""
         private var midLabelText = ""
 
@@ -227,46 +228,30 @@ struct VectorSparkline: NSViewRepresentable {
 
         private static let axisFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
 
-        private static let layerActions: [String: any CAAction] = {
-            let null = NSNull()
-            return [
-                "path": null, "bounds": null, "position": null, "frame": null,
-                "strokeColor": null, "backgroundColor": null, "borderColor": null,
-                "string": null, "hidden": null, "foregroundColor": null,
-                "colors": null, "contentsScale": null
-            ]
-        }()
-
         override var isFlipped: Bool { true }
 
-        override init(frame frameRect: NSRect) {
-            super.init(frame: frameRect)
-            wantsLayer = true
+        func setupChartLayers() {
             layerContentsRedrawPolicy = .never
-            setupChartLayers()
-        }
-
-        private func setupChartLayers() {
             guard let root = layer else { return }
             let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
 
             gridLayer.fillColor = nil
             gridLayer.lineWidth = 0.5
-            gridLayer.actions = Self.layerActions
+            gridLayer.actions = disabledLayerActions
             root.addSublayer(gridLayer)
 
-            fillMaskLayer.actions = Self.layerActions
+            fillMaskLayer.actions = disabledLayerActions
             fillGradientLayer.startPoint = CGPoint(x: 0.5, y: 0)
             fillGradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
             fillGradientLayer.mask = fillMaskLayer
-            fillGradientLayer.actions = Self.layerActions
+            fillGradientLayer.actions = disabledLayerActions
             root.addSublayer(fillGradientLayer)
 
             strokeLayer.fillColor = nil
             strokeLayer.lineWidth = 1.5
             strokeLayer.lineCap = .round
             strokeLayer.lineJoin = .round
-            strokeLayer.actions = Self.layerActions
+            strokeLayer.actions = disabledLayerActions
             root.addSublayer(strokeLayer)
 
             for label in [topLabelLayer, midLabelLayer, bottomLabelLayer] {
@@ -274,7 +259,7 @@ struct VectorSparkline: NSViewRepresentable {
                 label.fontSize = 9.5
                 label.alignmentMode = .right
                 label.contentsScale = scale
-                label.actions = Self.layerActions
+                label.actions = disabledLayerActions
                 root.addSublayer(label)
             }
             bottomLabelLayer.string = "0"
@@ -291,7 +276,7 @@ struct VectorSparkline: NSViewRepresentable {
             hoverLine.lineDashPattern = [2, 2]
             hoverLine.isHidden = true
             hoverLine.zPosition = 8
-            hoverLine.actions = Self.layerActions
+            hoverLine.actions = disabledLayerActions
             root.addSublayer(hoverLine)
 
             hoverDot.bounds = CGRect(x: 0, y: 0, width: 6, height: 6)
@@ -299,20 +284,20 @@ struct VectorSparkline: NSViewRepresentable {
             hoverDot.borderWidth = 1.25
             hoverDot.isHidden = true
             hoverDot.zPosition = 9
-            hoverDot.actions = Self.layerActions
+            hoverDot.actions = disabledLayerActions
             root.addSublayer(hoverDot)
 
             hoverPill.cornerRadius = 4
             hoverPill.borderWidth = 0.5
             hoverPill.isHidden = true
             hoverPill.zPosition = 10
-            hoverPill.actions = Self.layerActions
+            hoverPill.actions = disabledLayerActions
 
             hoverText.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
             hoverText.fontSize = 9.5
             hoverText.alignmentMode = .center
             hoverText.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-            hoverText.actions = Self.layerActions
+            hoverText.actions = disabledLayerActions
             hoverPill.addSublayer(hoverText)
             root.addSublayer(hoverPill)
             let layers = (hoverLine, hoverDot, hoverPill, hoverText)
@@ -320,10 +305,6 @@ struct VectorSparkline: NSViewRepresentable {
             applyHoverColors()
             return layers
         }
-
-        required init?(coder: NSCoder) { nil }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func isAccessibilityElement() -> Bool { false }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -424,61 +405,44 @@ struct VectorSparkline: NSViewRepresentable {
 
         private func applyChartColors() {
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                gridLayer.strokeColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
-                strokeLayer.strokeColor = lastColor.cgColor
-                fillGradientLayer.colors = [
-                    lastColor.withAlphaComponent(0.16).cgColor,
-                    lastColor.withAlphaComponent(0.01).cgColor
-                ]
-                fillGradientLayer.isHidden = !lastFilled
-                let axisColor = NSColor.secondaryLabelColor.withAlphaComponent(0.75).cgColor
-                topLabelLayer.foregroundColor = axisColor
-                midLabelLayer.foregroundColor = axisColor
-                bottomLabelLayer.foregroundColor = axisColor
-                CATransaction.commit()
+                CATransaction.withoutActions {
+                    gridLayer.strokeColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+                    strokeLayer.strokeColor = lastColor.cgColor
+                    fillGradientLayer.colors = [
+                        lastColor.withAlphaComponent(0.16).cgColor,
+                        lastColor.withAlphaComponent(0.01).cgColor
+                    ]
+                    fillGradientLayer.isHidden = !lastFilled
+                    let axisColor = NSColor.secondaryLabelColor.withAlphaComponent(0.75).cgColor
+                    topLabelLayer.foregroundColor = axisColor
+                    midLabelLayer.foregroundColor = axisColor
+                    bottomLabelLayer.foregroundColor = axisColor
+                }
             }
         }
 
         private func applyHoverColors() {
             guard let hoverLayers else { return }
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                hoverLayers.line.strokeColor = lastColor.withAlphaComponent(0.45).cgColor
-                hoverLayers.dot.backgroundColor = lastColor.cgColor
-                hoverLayers.dot.borderColor = NSColor.windowBackgroundColor.cgColor
-                hoverLayers.pill.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.92).cgColor
-                hoverLayers.pill.borderColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
-                hoverLayers.text.foregroundColor = NSColor.labelColor.cgColor
-                CATransaction.commit()
+                CATransaction.withoutActions {
+                    hoverLayers.line.strokeColor = lastColor.withAlphaComponent(0.45).cgColor
+                    hoverLayers.dot.backgroundColor = lastColor.cgColor
+                    hoverLayers.dot.borderColor = NSColor.windowBackgroundColor.cgColor
+                    hoverLayers.pill.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.92).cgColor
+                    hoverLayers.pill.borderColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
+                    hoverLayers.text.foregroundColor = NSColor.labelColor.cgColor
+                }
             }
         }
 
         private func hideHoverOverlay() {
             guard let hoverLayers, !hoverLayers.line.isHidden else { return }
             hoverIndex = nil
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            hoverLayers.line.isHidden = true
-            hoverLayers.dot.isHidden = true
-            hoverLayers.pill.isHidden = true
-            CATransaction.commit()
-        }
-
-        private func nearestPointIndex(to targetT: Double) -> Int {
-            var lo = 0, hi = lastPoints.count
-            while lo < hi {
-                let mid = (lo + hi) >> 1
-                if lastPoints[mid].timestamp < targetT { lo = mid + 1 }
-                else { hi = mid }
+            CATransaction.withoutActions {
+                hoverLayers.line.isHidden = true
+                hoverLayers.dot.isHidden = true
+                hoverLayers.pill.isHidden = true
             }
-            if lo <= 0 { return 0 }
-            if lo >= lastPoints.count { return lastPoints.count - 1 }
-            let dPrev = abs(lastPoints[lo - 1].timestamp - targetT)
-            let dCurr = abs(lastPoints[lo].timestamp - targetT)
-            return dPrev <= dCurr ? (lo - 1) : lo
         }
 
         private func timeRange() -> (start: Double, end: Double, span: Double)? {
@@ -500,8 +464,7 @@ struct VectorSparkline: NSViewRepresentable {
             let clampedX = min(max(hx, 0), currentPlotW)
             let targetT = firstT + Double(clampedX / currentPlotW) * span
 
-            let best = nearestPointIndex(to: targetT)
-            guard hoverIndex != best, let root = layer else { return }
+            guard let best = lastPoints.nearestIndex(to: targetT), hoverIndex != best, let root = layer else { return }
             hoverIndex = best
             let (hoverLine, hoverDot, hoverPill, hoverText) = hoverLayers ?? makeHoverLayers(in: root)
             let point = lastPoints[best]
@@ -525,23 +488,22 @@ struct VectorSparkline: NSViewRepresentable {
             pillX = min(max(0, pillX), max(0, currentPlotW - pillW))
             let pillY: CGFloat = (h < 32) ? max(0, (h - pillH) * 0.5) : max(0, min(py - pillH - 5, baseline - pillH))
 
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            hoverLine.frame = bounds
-            let vLine = CGMutablePath()
-            vLine.move(to: CGPoint(x: px, y: padTop))
-            vLine.addLine(to: CGPoint(x: px, y: baseline))
-            hoverLine.path = vLine
-            hoverLine.isHidden = false
+            CATransaction.withoutActions {
+                hoverLine.frame = bounds
+                let vLine = CGMutablePath()
+                vLine.move(to: CGPoint(x: px, y: padTop))
+                vLine.addLine(to: CGPoint(x: px, y: baseline))
+                hoverLine.path = vLine
+                hoverLine.isHidden = false
 
-            hoverDot.position = CGPoint(x: px, y: py)
-            hoverDot.isHidden = false
+                hoverDot.position = CGPoint(x: px, y: py)
+                hoverDot.isHidden = false
 
-            hoverPill.frame = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
-            hoverText.frame = CGRect(x: 0, y: 1.5, width: pillW, height: pillH - 2)
-            hoverText.string = labelStr
-            hoverPill.isHidden = false
-            CATransaction.commit()
+                hoverPill.frame = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
+                hoverText.frame = CGRect(x: 0, y: 1.5, width: pillW, height: pillH - 2)
+                hoverText.string = labelStr
+                hoverPill.isHidden = false
+            }
         }
 
         private func rebuildPaths(axisChanged: Bool) {
@@ -551,15 +513,14 @@ struct VectorSparkline: NSViewRepresentable {
             lastSize = bounds.size
             guard w > lastAxisWidth + 10, h > 8 else {
                 currentPlotW = 0
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                gridLayer.path = nil
-                strokeLayer.path = nil
-                fillMaskLayer.path = nil
-                topLabelLayer.isHidden = true
-                midLabelLayer.isHidden = true
-                bottomLabelLayer.isHidden = true
-                CATransaction.commit()
+                CATransaction.withoutActions {
+                    gridLayer.path = nil
+                    strokeLayer.path = nil
+                    fillMaskLayer.path = nil
+                    topLabelLayer.isHidden = true
+                    midLabelLayer.isHidden = true
+                    bottomLabelLayer.isHidden = true
+                }
                 hideHoverOverlay()
                 return
             }
@@ -587,40 +548,22 @@ struct VectorSparkline: NSViewRepresentable {
                 currentCeiling = ceiling
             }
 
-            screenPoints.removeAll(keepingCapacity: true)
             let strokePath: CGPath?
             let areaPath: CGPath?
             if lastPoints.count >= 2, let range = timeRange() {
-                let firstT = range.start
-                let span = range.span
-                let divisor = max(0.0001, ceiling)
+                let firstT = range.start, span = range.span, divisor = max(0.0001, ceiling)
                 let combinedStroke = CGMutablePath()
                 let combinedArea = lastFilled ? CGMutablePath() : nil
                 var hasAnySegment = false
-
-                var segStart = 0
-                while segStart < lastPoints.count {
-                    let segID = lastPoints[segStart].segment
-                    var segEnd = segStart + 1
-                    while segEnd < lastPoints.count && lastPoints[segEnd].segment == segID {
-                        segEnd += 1
-                    }
-                    if segEnd - segStart >= 2 {
-                        screenPoints.removeAll(keepingCapacity: true)
-                        screenPoints.reserveCapacity(segEnd - segStart)
-                        for i in segStart..<segEnd {
-                            let p = lastPoints[i]
-                            let x = CGFloat((p.timestamp - firstT) / span) * plotW
-                            let frac = min(max(p.value * lastScale / divisor, 0), 1)
-                            let y = baseline - CGFloat(frac) * plotH
-                            screenPoints.append(CGPoint(x: x, y: y))
-                        }
-                        let paths = ChartCurve.makeCGPaths(screenPoints, baseline: baseline, filled: lastFilled)
-                        combinedStroke.addPath(paths.stroke)
-                        if let area = paths.area { combinedArea?.addPath(area) }
-                        hasAnySegment = true
-                    }
-                    segStart = segEnd
+                ChartCurve.forEachSegment(in: lastPoints) { seg in
+                    guard seg.count >= 2 else { return }
+                    ChartCurve.append(seg, point: { i in
+                        let p = lastPoints[i]
+                        let x = CGFloat((p.timestamp - firstT) / span) * plotW
+                        let frac = min(max(p.value * scale / divisor, 0), 1)
+                        return CGPoint(x: x, y: baseline - CGFloat(frac) * plotH)
+                    }, baseline: baseline, stroke: combinedStroke, area: combinedArea)
+                    hasAnySegment = true
                 }
                 strokePath = hasAnySegment ? combinedStroke : nil
                 areaPath = hasAnySegment ? combinedArea : nil
@@ -629,44 +572,43 @@ struct VectorSparkline: NSViewRepresentable {
                 areaPath = nil
             }
 
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            if sizeChanged || axisChanged {
-                gridLayer.frame = bounds
-                strokeLayer.frame = bounds
-                fillGradientLayer.frame = CGRect(x: 0, y: padTop, width: plotW, height: plotH)
-                fillMaskLayer.frame = CGRect(x: 0, y: -padTop, width: plotW, height: h)
+            CATransaction.withoutActions {
+                if sizeChanged || axisChanged {
+                    gridLayer.frame = bounds
+                    strokeLayer.frame = bounds
+                    fillGradientLayer.frame = CGRect(x: 0, y: padTop, width: plotW, height: plotH)
+                    fillMaskLayer.frame = CGRect(x: 0, y: -padTop, width: plotW, height: h)
 
-                let gPath = CGMutablePath()
-                gPath.move(to: CGPoint(x: 0, y: padTop))
-                gPath.addLine(to: CGPoint(x: plotW, y: padTop))
-                if lastShowMid {
-                    let midY = padTop + plotH * 0.5
-                    gPath.move(to: CGPoint(x: 0, y: midY))
-                    gPath.addLine(to: CGPoint(x: plotW, y: midY))
+                    let gPath = CGMutablePath()
+                    gPath.move(to: CGPoint(x: 0, y: padTop))
+                    gPath.addLine(to: CGPoint(x: plotW, y: padTop))
+                    if lastShowMid {
+                        let midY = padTop + plotH * 0.5
+                        gPath.move(to: CGPoint(x: 0, y: midY))
+                        gPath.addLine(to: CGPoint(x: plotW, y: midY))
+                    }
+                    gPath.move(to: CGPoint(x: 0, y: baseline))
+                    gPath.addLine(to: CGPoint(x: plotW, y: baseline))
+                    gridLayer.path = gPath
                 }
-                gPath.move(to: CGPoint(x: 0, y: baseline))
-                gPath.addLine(to: CGPoint(x: plotW, y: baseline))
-                gridLayer.path = gPath
+                strokeLayer.path = strokePath
+                fillGradientLayer.isHidden = !lastFilled || areaPath == nil
+                fillMaskLayer.path = areaPath
+
+                if labelsChanged {
+                    let axisX = plotW + 4
+                    topLabelLayer.frame = CGRect(x: axisX, y: max(0, padTop - 6), width: lastAxisWidth, height: 12)
+                    topLabelLayer.string = topLabelText
+                    topLabelLayer.isHidden = topLabelText.isEmpty
+
+                    midLabelLayer.frame = CGRect(x: axisX, y: padTop + plotH * 0.5 - 6, width: lastAxisWidth, height: 12)
+                    midLabelLayer.string = midLabelText
+                    midLabelLayer.isHidden = !lastShowMid || midLabelText.isEmpty
+
+                    bottomLabelLayer.frame = CGRect(x: axisX, y: max(0, baseline - 7), width: lastAxisWidth, height: 12)
+                    bottomLabelLayer.isHidden = !lastShowBottom
+                }
             }
-            strokeLayer.path = strokePath
-            fillGradientLayer.isHidden = !lastFilled || areaPath == nil
-            fillMaskLayer.path = areaPath
-
-            if labelsChanged {
-                let axisX = plotW + 4
-                topLabelLayer.frame = CGRect(x: axisX, y: max(0, padTop - 6), width: lastAxisWidth, height: 12)
-                topLabelLayer.string = topLabelText
-                topLabelLayer.isHidden = topLabelText.isEmpty
-
-                midLabelLayer.frame = CGRect(x: axisX, y: padTop + plotH * 0.5 - 6, width: lastAxisWidth, height: 12)
-                midLabelLayer.string = midLabelText
-                midLabelLayer.isHidden = !lastShowMid || midLabelText.isEmpty
-
-                bottomLabelLayer.frame = CGRect(x: axisX, y: max(0, baseline - 7), width: lastAxisWidth, height: 12)
-                bottomLabelLayer.isHidden = !lastShowBottom
-            }
-            CATransaction.commit()
 
             hoverIndex = nil
             if hoverX != nil { updateHoverOverlay() }
@@ -674,7 +616,8 @@ struct VectorSparkline: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> SparkView {
-        let v = SparkView()
+        let v = SparkView(frame: .zero)
+        v.setupChartLayers()
         v.update(self)
         return v
     }
@@ -691,7 +634,7 @@ struct MicroCoreBarsView: NSViewRepresentable {
     let values: [String: Double]
     let tint: Color
 
-    final class StripView: NSView {
+    final class StripView: NonInteractiveLayerView {
         private var tracks: [CALayer] = []
         private var fills: [CALayer] = []
         private var lastPercents: [Int] = []
@@ -699,14 +642,6 @@ struct MicroCoreBarsView: NSViewRepresentable {
         private var lastSize: CGSize = .zero
 
         override var isFlipped: Bool { true }
-
-        override init(frame frameRect: NSRect) {
-            super.init(frame: frameRect)
-            wantsLayer = true
-        }
-        required init?(coder: NSCoder) { nil }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func isAccessibilityElement() -> Bool { false }
 
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
@@ -754,20 +689,15 @@ struct MicroCoreBarsView: NSViewRepresentable {
             tracks.removeAll(keepingCapacity: true)
             fills.removeAll(keepingCapacity: true)
             guard let root = layer else { return }
-            let null = NSNull()
-            let noAnim: [String: any CAAction] = [
-                "bounds": null, "position": null, "frame": null,
-                "backgroundColor": null, "transform": null
-            ]
             for _ in 0..<count {
                 let track = CALayer()
                 track.cornerRadius = 1.5
                 track.masksToBounds = true
-                track.actions = noAnim
+                track.actions = disabledLayerActions
                 let fill = CALayer()
                 fill.anchorPoint = CGPoint(x: 0, y: 0.5)
                 fill.cornerRadius = 1.5
-                fill.actions = noAnim
+                fill.actions = disabledLayerActions
                 track.addSublayer(fill)
                 root.addSublayer(track)
                 tracks.append(track)
@@ -783,35 +713,32 @@ struct MicroCoreBarsView: NSViewRepresentable {
             let barW = max(3, (bounds.width - gap * CGFloat(n - 1)) / CGFloat(n))
             let h = bounds.height
 
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            for i in 0..<n {
-                let x = CGFloat(i) * (barW + gap)
-                tracks[i].frame = CGRect(x: x, y: 0, width: barW, height: h)
-                fills[i].bounds = CGRect(x: 0, y: 0, width: barW, height: h)
-                fills[i].position = CGPoint(x: 0, y: h * 0.5)
+            CATransaction.withoutActions {
+                for i in 0..<n {
+                    let x = CGFloat(i) * (barW + gap)
+                    tracks[i].frame = CGRect(x: x, y: 0, width: barW, height: h)
+                    fills[i].bounds = CGRect(x: 0, y: 0, width: barW, height: h)
+                    fills[i].position = CGPoint(x: 0, y: h * 0.5)
+                }
             }
-            CATransaction.commit()
         }
 
         private func applyColors() {
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                let trackCG = NSColor.labelColor.withAlphaComponent(0.10).cgColor
-                let fillCG = lastColor.cgColor
-                for i in 0..<tracks.count {
-                    tracks[i].backgroundColor = trackCG
-                    fills[i].backgroundColor = fillCG
+                CATransaction.withoutActions {
+                    let trackCG = NSColor.labelColor.withAlphaComponent(0.10).cgColor
+                    let fillCG = lastColor.cgColor
+                    for i in 0..<tracks.count {
+                        tracks[i].backgroundColor = trackCG
+                        fills[i].backgroundColor = fillCG
+                    }
                 }
-                CATransaction.commit()
             }
         }
-
     }
 
     func makeNSView(context: Context) -> StripView {
-        let v = StripView()
+        let v = StripView(frame: .zero)
         v.update(keys: keys, values: values, color: NSColor(tint))
         return v
     }
@@ -823,30 +750,78 @@ struct MicroCoreBarsView: NSViewRepresentable {
 
 // MARK: - Left Column Rows (Borderless Flat Style)
 
-@inline(never)
-private func dashboardHoverButton(
-    vPad: CGFloat,
-    hPad: CGFloat,
-    radius: CGFloat,
-    hoverAlpha: Double,
-    hovered: Bool,
-    reduced: Bool,
-    onTap: @escaping () -> Void,
-    onHover: @escaping (Bool) -> Void,
-    content: AnyView
-) -> AnyView {
-    AnyView(Button(action: onTap) {
-        content
-            .padding(horizontal: hPad, vertical: vPad)
-            .background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(hovered ? Color.primary.opacity(hoverAlpha) : Color.clear)
-            )
-            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-            .contentShape(Rectangle())
+private struct DashboardHoverButton: View {
+    let vPad: CGFloat
+    let hPad: CGFloat
+    let radius: CGFloat
+    let hoverAlpha: Double
+    let pressScale: CGFloat?
+    let onTap: () -> Void
+    let onHover: (Bool) -> Void
+    let content: AnyView
+
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    fileprivate init(
+        erasedVPad vPad: CGFloat,
+        hPad: CGFloat,
+        radius: CGFloat,
+        hoverAlpha: Double,
+        pressScale: CGFloat?,
+        onTap: @escaping () -> Void,
+        onHover: @escaping (Bool) -> Void,
+        content: AnyView
+    ) {
+        self.vPad = vPad
+        self.hPad = hPad
+        self.radius = radius
+        self.hoverAlpha = hoverAlpha
+        self.pressScale = pressScale
+        self.onTap = onTap
+        self.onHover = onHover
+        self.content = content
     }
-    .buttonStyle(.plain)
-    .onHover(perform: onHover))
+
+    @inline(__always)
+    init<Content: View>(
+        vPad: CGFloat,
+        hPad: CGFloat = 4,
+        radius: CGFloat = 6,
+        hoverAlpha: Double = 0.036,
+        pressScale: CGFloat? = nil,
+        onTap: @escaping () -> Void,
+        onHover: @escaping (Bool) -> Void,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(
+            erasedVPad: vPad, hPad: hPad, radius: radius, hoverAlpha: hoverAlpha,
+            pressScale: pressScale, onTap: onTap, onHover: onHover, content: AnyView(content())
+        )
+    }
+
+    @inline(never)
+    var body: AnyView {
+        let base = Button(action: onTap) {
+            content
+                .padding(horizontal: hPad, vertical: vPad)
+                .background(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(hovered ? Color.primary.opacity(hoverAlpha) : Color.clear)
+                )
+                .animation(PanelMotion.micro(reduced: reduced), value: hovered)
+                .contentShape(Rectangle())
+        }
+        .onHover { over in
+            hovered = over
+            onHover(over)
+        }
+        if let pressScale {
+            return AnyView(base.buttonStyle(TactilePressStyle(scale: pressScale)))
+        }
+        return AnyView(base.buttonStyle(.plain))
+    }
 }
 
 struct ProcessorClusterRow: View {
@@ -863,38 +838,15 @@ struct ProcessorClusterRow: View {
     let onHoverChange: (Bool) -> Void
     let onTap: () -> Void
 
-    @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
-
-    private var freqNumberText: String {
-        guard let freqMHz else { return "—" }
-        let rounded = Int(freqMHz.rounded())
-        if rounded >= 1000 {
-            return String(format: "%d,%03d", rounded / 1000, rounded % 1000)
-        }
-        return "\(rounded)"
-    }
 
     @inline(never)
     var body: AnyView {
-        let pctStr = percent.map {
-            $0 < 9.95 && $0 > 0.05 ? String(format: "%.1f%%", $0) : "\(Int($0.rounded()))%"
-        } ?? "—"
-        let freqText = freqNumberText
+        let pctStr = percent.map { formatPercent($0, decimalBelowTen: true, zeroAsWhole: true) } ?? "—"
+        let freqText = freqMHz.map(formatGroupedInt) ?? "—"
 
-        return dashboardHoverButton(
-            vPad: 7,
-            hPad: 4,
-            radius: 6,
-            hoverAlpha: 0.036,
-            hovered: hovered,
-            reduced: reduced,
-            onTap: onTap,
-            onHover: { over in
-                hovered = over
-                onHoverChange(over)
-            },
-            content: AnyView(HStack(alignment: .center, spacing: 14) {
+        return AnyView(DashboardHoverButton(vPad: 7, onTap: onTap, onHover: onHoverChange) {
+            HStack(alignment: .center, spacing: 14) {
                 AnyView(VStack(alignment: .leading, spacing: 2.5) {
                     Text(title)
                         .font(.system(size: 11.5, weight: .medium))
@@ -956,8 +908,8 @@ struct ProcessorClusterRow: View {
                     windowSeconds: windowSeconds
                 )
                 .frame(height: 54)
-            })
-        )
+            }
+        })
     }
 }
 
@@ -966,9 +918,7 @@ struct DashboardMemorySection: View {
     let onHoverChange: (Bool) -> Void
     let onInspect: (String) -> Void
 
-    @State private var hovered = false
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
     private func headerRow(pressure: Double?) -> AnyView {
@@ -1001,7 +951,7 @@ struct DashboardMemorySection: View {
                 .font(.system(size: 13, weight: .regular).monospacedDigit())
                 .foregroundStyle(.secondary)
             Spacer(minLength: 6)
-            Text("\(Int(pct.rounded()))%")
+            Text(formatPercent(pct))
                 .font(.system(size: 14, weight: .medium).monospacedDigit())
                 .foregroundStyle(.secondary)
         })
@@ -1034,23 +984,11 @@ struct DashboardMemorySection: View {
         let swapUsed = vals["swap.used"] ?? 0
         let pressure = vals["mem.pressure"]
 
-        let gib = 1_073_741_824.0
-        let usedGB = used / gib
-        let totalGB = Int((total / gib).rounded())
+        let usedGB = used / bytesPerGiB
+        let totalGB = Int((total / bytesPerGiB).rounded())
 
-        return dashboardHoverButton(
-            vPad: 4,
-            hPad: 4,
-            radius: 6,
-            hoverAlpha: 0.03,
-            hovered: hovered,
-            reduced: reduced,
-            onTap: { onInspect("mem.used") },
-            onHover: { over in
-                hovered = over
-                onHoverChange(over)
-            },
-            content: AnyView(VStack(alignment: .leading, spacing: 8) {
+        return AnyView(DashboardHoverButton(vPad: 4, hoverAlpha: 0.03, onTap: { onInspect("mem.used") }, onHover: onHoverChange) {
+            VStack(alignment: .leading, spacing: 8) {
                 headerRow(pressure: pressure)
                 usageRow(usedGB: usedGB, totalGB: totalGB, pct: pct)
                 SegmentedProgressBar(
@@ -1067,8 +1005,8 @@ struct DashboardMemorySection: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 swapRow(swapUsed: swapUsed)
-            })
-        )
+            }
+        })
     }
 }
 
@@ -1084,9 +1022,6 @@ struct PowerChartRow: View {
     var windowSeconds: Double = 60
     let onHoverChange: (Bool) -> Void
     let onTap: () -> Void
-
-    @State private var hovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
     private func headerRow(stats: (avg: Double, max: Double)?) -> AnyView {
@@ -1148,23 +1083,12 @@ struct PowerChartRow: View {
             return (sum / Double(points.count), hi)
         }()
 
-        return dashboardHoverButton(
-            vPad: 7,
-            hPad: 4,
-            radius: 6,
-            hoverAlpha: 0.036,
-            hovered: hovered,
-            reduced: reduced,
-            onTap: onTap,
-            onHover: { over in
-                hovered = over
-                onHoverChange(over)
-            },
-            content: AnyView(VStack(alignment: .leading, spacing: 6) {
+        return AnyView(DashboardHoverButton(vPad: 7, onTap: onTap, onHover: onHoverChange) {
+            VStack(alignment: .leading, spacing: 6) {
                 headerRow(stats: stats)
                 chartRow()
-            })
-        )
+            }
+        })
     }
 }
 
@@ -1178,24 +1102,10 @@ struct InlinePowerRow: View {
     let onHoverChange: (Bool) -> Void
     let onTap: () -> Void
 
-    @State private var hovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
     @inline(never)
     var body: AnyView {
-        dashboardHoverButton(
-            vPad: 3,
-            hPad: 4,
-            radius: 5,
-            hoverAlpha: 0.036,
-            hovered: hovered,
-            reduced: reduced,
-            onTap: onTap,
-            onHover: { over in
-                hovered = over
-                onHoverChange(over)
-            },
-            content: AnyView(HStack(alignment: .center, spacing: 10) {
+        AnyView(DashboardHoverButton(vPad: 3, radius: 5, onTap: onTap, onHover: onHoverChange) {
+            HStack(alignment: .center, spacing: 10) {
                 Text(label)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -1220,8 +1130,8 @@ struct InlinePowerRow: View {
                     windowSeconds: windowSeconds
                 )
                 .frame(height: 25)
-            })
-        )
+            }
+        })
     }
 }
 
@@ -1439,12 +1349,9 @@ private struct DashboardCompactModule: View {
     let onHoverChange: (Bool) -> Void
     let onTap: () -> Void
 
-    @State private var hovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
     @inline(never)
     var body: AnyView {
-        AnyView(Button(action: onTap) {
+        AnyView(DashboardHoverButton(vPad: 5, hPad: 6, pressScale: 0.985, onTap: onTap, onHover: onHoverChange) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
@@ -1461,18 +1368,6 @@ private struct DashboardCompactModule: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(horizontal: 6, vertical: 5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hovered ? Color.primary.opacity(0.036) : Color.clear)
-            )
-            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(TactilePressStyle(scale: 0.985))
-        .onHover { over in
-            hovered = over
-            onHoverChange(over)
         })
     }
 }
@@ -1825,7 +1720,7 @@ struct DashboardCompactHUDView: View {
         return AnyView(HStack(spacing: 10) {
             HUDProgressMetricCell(
                 title: "CPU",
-                value: cpu.map { "\(Int($0.rounded()))%" } ?? "—",
+                value: cpu.map { formatPercent($0) } ?? "—",
                 subtitle: Self.cpuSubtitle(powerMW: vals["cpu.power"], freqMHz: vals["cpu.freq"]),
                 fraction: (cpu ?? 0) / 100,
                 tint: TickerMeta.loadColor(percent: cpu ?? 0, base: DashboardPalette.perfBlue(scheme))
@@ -1833,7 +1728,7 @@ struct DashboardCompactHUDView: View {
 
             HUDProgressMetricCell(
                 title: "GPU",
-                value: gpu.map { "\(Int($0.rounded()))%" } ?? "—",
+                value: gpu.map { formatPercent($0) } ?? "—",
                 subtitle: Self.gpuSubtitle(powerMW: vals["gpu.power"], memInUse: vals["gpu.mem.inUse"], freqMHz: vals["gpu.freq"]),
                 fraction: (gpu ?? 0) / 100,
                 tint: TickerMeta.loadColor(percent: gpu ?? 0, base: DashboardPalette.gpuLavender(scheme))
@@ -1841,7 +1736,7 @@ struct DashboardCompactHUDView: View {
 
             HUDProgressMetricCell(
                 title: L("内存"),
-                value: memPct.map { "\(Int($0.rounded()))%" } ?? "—",
+                value: memPct.map { formatPercent($0) } ?? "—",
                 subtitle: Self.memorySubtitle(used: vals["mem.used"], total: vals["mem.total"]),
                 fraction: (memPct ?? 0) / 100,
                 tint: TickerMeta.loadColor(percent: memPct ?? 0, base: .teal)
@@ -1967,15 +1862,10 @@ struct DashboardCompactHUDView: View {
     }
 
     @inline(never)
-    private static func compactFreq(_ mhz: Double) -> String {
-        mhz >= 1000 ? String(format: "%.1fG", mhz / 1000) : "\(Int(mhz.rounded()))M"
-    }
-
-    @inline(never)
     private static func cpuSubtitle(powerMW: Double?, freqMHz: Double?) -> String? {
         if let powerMW {
             let w = String(format: "%.1f W", powerMW / 1000)
-            if let freqMHz { return "\(w) · \(compactFreq(freqMHz))" }
+            if let freqMHz { return "\(w) · \(formatCompactFreq(freqMHz))" }
             return w
         }
         return freqMHz.map { MetricFormat.display("cpu.freq", $0) }
@@ -1997,8 +1887,7 @@ struct DashboardCompactHUDView: View {
     @inline(never)
     private static func memorySubtitle(used: Double?, total: Double?) -> String? {
         guard let used, let total, total > 0 else { return nil }
-        let gib = 1_073_741_824.0
-        return String(format: "%.1f / %d GB", used / gib, Int((total / gib).rounded()))
+        return String(format: "%.1f / %d GB", used / bytesPerGiB, Int((total / bytesPerGiB).rounded()))
     }
 
     @inline(never)
@@ -2029,6 +1918,16 @@ struct DashboardCompactHUDView: View {
     }
 }
 
+@inline(never)
+private func hudSubtitleText(_ subtitle: String?) -> AnyView {
+    AnyView(Text(subtitle ?? " ")
+        .font(.system(size: 9.5).monospacedDigit())
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .truncationMode(.tail))
+}
+
 private struct HUDProgressMetricCell: View {
     let title: String
     let value: String
@@ -2051,12 +1950,7 @@ private struct HUDProgressMetricCell: View {
                     .lineLimit(1)
             }
             MiniProgressBar(fraction: fraction, tint: tint, height: 3.5)
-            Text(subtitle ?? " ")
-                .font(.system(size: 9.5).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .truncationMode(.tail)
+            hudSubtitleText(subtitle)
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading))
     }
@@ -2082,12 +1976,7 @@ private struct HUDCompactValueCell: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
                 .frame(height: 17, alignment: .leading)
-            Text(subtitle ?? " ")
-                .font(.system(size: 9.5).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .truncationMode(.tail)
+            hudSubtitleText(subtitle)
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading))
     }

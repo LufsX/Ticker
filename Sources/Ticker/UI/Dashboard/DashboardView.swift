@@ -63,19 +63,12 @@ struct DashboardView: View {
 
     @inline(never)
     private func fullWindowView(scheme: ColorScheme) -> AnyView {
-        let activeIssue = (model.page != .settings && !(model.issue?.isEmpty ?? true)) ? model.issue : nil
-        return AnyView(VStack(spacing: 0) {
+        AnyView(VStack(spacing: 0) {
             topNavigationBar(scheme: scheme)
             Divider().opacity(0.38)
 
-            StagedDisclosure(isExpanded: activeIssue != nil) {
-                if let issue = activeIssue {
-                    IssueBanner(message: issue, actionTitle: L("查看设置")) {
-                        onSelectPage(.settings, false)
-                    }
-                    .padding(.horizontal, 22)
-                    .padding(.top, 10)
-                }
+            issueBannerDisclosure(issue: model.issue, hidden: model.page == .settings, hPad: 22, topPad: 10) {
+                onSelectPage(.settings, false)
             }
 
             stageContent
@@ -135,7 +128,7 @@ struct DashboardView: View {
                     topBarUnpinButton()
                         .transition(PanelMotion.badge(reduced: reduced))
                 }
-                DashboardCompactHUDButton {
+                DashboardControlButton(icon: "pip.enter", help: L("迷你悬浮窗")) {
                     model.isCompactHUD = true
                 }
                 .transition(PanelMotion.badge(reduced: reduced))
@@ -290,6 +283,7 @@ private struct DashboardOverviewPage: View {
                 }
             },
             onToggleProcesses: {
+                telemetry.freezeForDisclosure(reduced: reduced)
                 withAnimation(PanelMotion.standard(reduced: reduced)) {
                     model.showProcesses.toggle()
                 }
@@ -505,7 +499,7 @@ private struct DashboardDeviceStrip: View {
                 .frame(width: 1, height: 13)
                 .padding(.horizontal, 1)
 
-            DashboardActionPill(
+            DashboardControlButton(
                 icon: isPaused ? "play.fill" : "pause.fill",
                 label: isPaused ? L("继续") : L("暂停"),
                 active: isPaused,
@@ -514,21 +508,23 @@ private struct DashboardDeviceStrip: View {
                 action: onTogglePause
             )
 
-            DashboardActionPill(
+            DashboardControlButton(
                 icon: showProcesses ? "list.bullet.rectangle.fill" : "list.bullet.rectangle",
                 label: L("进程"),
                 active: showProcesses,
-                tint: .accentColor,
                 help: L("在概览显示 Top 进程"),
                 action: onToggleProcesses
             )
 
-            DashboardPinToggleButton(
-                isPinned: isPinned,
+            DashboardControlButton(
+                icon: isPinned ? "pin.fill" : "pin",
+                active: isPinned,
+                iconRotation: isPinned ? 0 : 28,
+                help: isPinned ? L("取消窗口置顶") : L("窗口置顶"),
                 action: onTogglePin
             )
 
-            DashboardCompactHUDButton(action: onEnterCompactHUD)
+            DashboardControlButton(icon: "pip.enter", help: L("迷你悬浮窗"), action: onEnterCompactHUD)
         })
     }
 
@@ -542,11 +538,12 @@ private struct DashboardDeviceStrip: View {
     }
 }
 
-private struct DashboardActionPill: View {
+private struct DashboardControlButton: View {
     let icon: String
-    let label: String
-    let active: Bool
-    let tint: Color
+    var label: String? = nil
+    var active: Bool = false
+    var tint: Color = .accentColor
+    var iconRotation: Double = 0
     let help: String
     let action: () -> Void
 
@@ -555,17 +552,28 @@ private struct DashboardActionPill: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(Button(action: action) {
-            HStack(spacing: 4.5) {
-                Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .contentTransition(.symbolEffect(.replace))
-                Text(label)
-                    .font(.system(size: 11, weight: active ? .semibold : .medium))
-                    .contentTransition(.numericText())
+        let iconOnly = label == nil
+        return AnyView(Button(action: action) {
+            Group {
+                if let label {
+                    HStack(spacing: 4.5) {
+                        Image(systemName: icon)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .contentTransition(.symbolEffect(.replace))
+                        Text(label)
+                            .font(.system(size: 11, weight: active ? .semibold : .medium))
+                            .contentTransition(.numericText())
+                    }
+                    .padding(horizontal: 8, vertical: 4)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .rotationEffect(.degrees(iconRotation))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 24, height: 22)
+                }
             }
             .foregroundStyle(active ? tint : (hovered ? .primary : .secondary))
-            .padding(horizontal: 8, vertical: 4)
             .background(
                 RoundedCardSurface(
                     radius: 6.5,
@@ -574,76 +582,13 @@ private struct DashboardActionPill: View {
                     lineWidth: 0.5
                 )
             )
+            .animation(PanelMotion.tactile(reduced: reduced), value: iconRotation)
             .animation(PanelMotion.micro(reduced: reduced), value: (active ? 2 : 0) | (hovered ? 1 : 0))
             .contentShape(Rectangle())
         }
-        .buttonStyle(TactilePressStyle(scale: 0.95))
+        .buttonStyle(TactilePressStyle(scale: iconOnly ? 0.92 : 0.95))
         .onHover { hovered = $0 }
         .help(help))
-    }
-}
-
-private struct DashboardPinToggleButton: View {
-    let isPinned: Bool
-    let action: () -> Void
-
-    @State private var hovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    @inline(never)
-    var body: AnyView {
-        AnyView(Button(action: action) {
-            Image(systemName: isPinned ? "pin.fill" : "pin")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(isPinned ? Color.accentColor : (hovered ? .primary : .secondary))
-                .rotationEffect(.degrees(isPinned ? 0 : 28))
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 24, height: 22)
-                .background(
-                    RoundedCardSurface(
-                        radius: 6.5,
-                        fill: isPinned ? Color.accentColor.opacity(hovered ? 0.19 : 0.14) : Color.primary.opacity(hovered ? 0.085 : 0.045),
-                        stroke: isPinned ? Color.accentColor.opacity(0.32) : Color.primary.opacity(hovered ? 0.10 : 0.05),
-                        lineWidth: 0.5
-                    )
-                )
-                .animation(PanelMotion.tactile(reduced: reduced), value: isPinned)
-                .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(TactilePressStyle(scale: 0.92))
-        .onHover { hovered = $0 }
-        .help(isPinned ? L("取消窗口置顶") : L("窗口置顶")))
-    }
-}
-
-private struct DashboardCompactHUDButton: View {
-    let action: () -> Void
-
-    @State private var hovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    @inline(never)
-    var body: AnyView {
-        AnyView(Button(action: action) {
-            Image(systemName: "pip.enter")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(hovered ? .primary : .secondary)
-                .frame(width: 24, height: 22)
-                .background(
-                    RoundedCardSurface(
-                        radius: 6.5,
-                        fill: Color.primary.opacity(hovered ? 0.085 : 0.045),
-                        stroke: Color.primary.opacity(hovered ? 0.10 : 0.05),
-                        lineWidth: 0.5
-                    )
-                )
-                .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(TactilePressStyle(scale: 0.92))
-        .onHover { hovered = $0 }
-        .help(L("迷你悬浮窗")))
     }
 }
 
@@ -856,64 +801,28 @@ private struct DashboardMainColumns: View {
     }
 
     @inline(never)
-    private func powerChartRow(
-        title: String,
-        currentWatts: Double?,
-        metricKey: String,
-        recent: [String: [MetricPoint]],
-        valueColor: Color,
-        stroke: Color,
-        minCeiling: Double,
-        hoverTarget: DashboardHoverTarget
-    ) -> AnyView {
-        AnyView(PowerChartRow(
-            title: title,
-            currentWatts: currentWatts,
-            points: recent[metricKey] ?? [],
-            valueColor: valueColor,
-            stroke: stroke,
-            minCeiling: minCeiling,
-            windowSeconds: Double(curveWindow),
-            onHoverChange: { hoverState.set(hoverTarget, hovering: $0) },
-            onTap: { onInspectMetric(metricKey) }
-        ))
-    }
-
-    @inline(never)
-    private func inlinePowerRow(
-        label: String,
-        watts: Double,
-        metricKey: String,
-        recent: [String: [MetricPoint]],
-        tint: Color,
-        minCeiling: Double,
-        hoverTarget: DashboardHoverTarget
-    ) -> AnyView {
-        AnyView(InlinePowerRow(
-            label: label,
-            watts: watts,
-            points: recent[metricKey] ?? [],
-            tint: tint,
-            minCeiling: minCeiling,
-            windowSeconds: Double(curveWindow),
-            onHoverChange: { hoverState.set(hoverTarget, hovering: $0) },
-            onTap: { onInspectMetric(metricKey) }
-        ))
-    }
-
-    @inline(never)
     private func inlinePowerSection(
         vals: [String: Double],
         recent: [String: [MetricPoint]],
         axisStart: String
     ) -> AnyView {
-        let cpuW = (vals["cpu.power"] ?? 0) / 1000
-        let gpuW = (vals["gpu.power"] ?? 0) / 1000
-        let aneW = (vals["ane.power"] ?? 0) / 1000
+        let win = Double(curveWindow)
         return AnyView(VStack(spacing: 5) {
-            inlinePowerRow(label: "CPU", watts: cpuW, metricKey: "cpu.power", recent: recent, tint: DashboardPalette.perfBlue(scheme), minCeiling: 10, hoverTarget: .cpuPower)
-            inlinePowerRow(label: "GPU", watts: gpuW, metricKey: "gpu.power", recent: recent, tint: DashboardPalette.gpuLavender(scheme), minCeiling: 2, hoverTarget: .gpuPower)
-            inlinePowerRow(label: "ANE", watts: aneW, metricKey: "ane.power", recent: recent, tint: DashboardPalette.effMint(scheme), minCeiling: 1, hoverTarget: .anePower)
+            InlinePowerRow(
+                label: "CPU", watts: (vals["cpu.power"] ?? 0) / 1000, points: recent["cpu.power"] ?? [],
+                tint: DashboardPalette.perfBlue(scheme), minCeiling: 10, windowSeconds: win,
+                onHoverChange: { hoverState.set(.cpuPower, hovering: $0) }, onTap: { onInspectMetric("cpu.power") }
+            )
+            InlinePowerRow(
+                label: "GPU", watts: (vals["gpu.power"] ?? 0) / 1000, points: recent["gpu.power"] ?? [],
+                tint: DashboardPalette.gpuLavender(scheme), minCeiling: 2, windowSeconds: win,
+                onHoverChange: { hoverState.set(.gpuPower, hovering: $0) }, onTap: { onInspectMetric("gpu.power") }
+            )
+            InlinePowerRow(
+                label: "ANE", watts: (vals["ane.power"] ?? 0) / 1000, points: recent["ane.power"] ?? [],
+                tint: DashboardPalette.effMint(scheme), minCeiling: 1, windowSeconds: win,
+                onHoverChange: { hoverState.set(.anePower, hovering: $0) }, onTap: { onInspectMetric("ane.power") }
+            )
             timeAxisRow(start: axisStart, leading: 132, trailing: 40, bottom: 0)
         }
         .padding(.top, 8))
@@ -927,30 +836,21 @@ private struct DashboardMainColumns: View {
     ) -> AnyView {
         let sysPower = vals["battery.systemLoad"]
         let computePower = vals["power.total"]
+        let win = Double(curveWindow)
         return AnyView(VStack(alignment: .leading, spacing: 0) {
             powerHeader()
             if sysPower != nil {
-                powerChartRow(
-                    title: L("整机功耗"),
-                    currentWatts: sysPower,
-                    metricKey: "battery.systemLoad",
-                    recent: recent,
-                    valueColor: .primary,
-                    stroke: DashboardPalette.systemLine(scheme),
-                    minCeiling: 15,
-                    hoverTarget: .systemPower
+                PowerChartRow(
+                    title: L("整机功耗"), currentWatts: sysPower, points: recent["battery.systemLoad"] ?? [],
+                    valueColor: .primary, stroke: DashboardPalette.systemLine(scheme), minCeiling: 15, windowSeconds: win,
+                    onHoverChange: { hoverState.set(.systemPower, hovering: $0) }, onTap: { onInspectMetric("battery.systemLoad") }
                 )
                 Divider().opacity(0.32)
             }
-            powerChartRow(
-                title: L("计算功耗"),
-                currentWatts: computePower,
-                metricKey: "power.total",
-                recent: recent,
-                valueColor: DashboardPalette.perfBlue(scheme),
-                stroke: DashboardPalette.perfBlue(scheme),
-                minCeiling: 10,
-                hoverTarget: .computePower
+            PowerChartRow(
+                title: L("计算功耗"), currentWatts: computePower, points: recent["power.total"] ?? [],
+                valueColor: DashboardPalette.perfBlue(scheme), stroke: DashboardPalette.perfBlue(scheme), minCeiling: 10, windowSeconds: win,
+                onHoverChange: { hoverState.set(.computePower, hovering: $0) }, onTap: { onInspectMetric("power.total") }
             )
             Divider().opacity(0.32)
             inlinePowerSection(vals: vals, recent: recent, axisStart: axisStart)

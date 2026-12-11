@@ -38,10 +38,8 @@ final class PanelModel: ObservableObject {
     var onCollapsedChange: (() -> Void)?
     @Published var snapshot: PanelSnapshot? {
         didSet {
-            if coreKeys.isEmpty, let keys = snapshot?.values.keys {
-                let ids = keys.compactMap { key in
-                    key.hasPrefix("cpu.core.") ? Int(key.dropFirst("cpu.core.".count)) : nil
-                }.sorted()
+            if coreKeys.isEmpty, let values = snapshot?.values {
+                let ids = CoreKeyExtractor.sortedCoreIDs(from: values)
                 if !ids.isEmpty { coreKeys = ids.map { "cpu.core.\($0)" } }
             }
         }
@@ -51,30 +49,61 @@ final class PanelModel: ObservableObject {
     @Published var mountedVolumes: [MountedVolumeInfo] = []
     private(set) var coreKeys: [String] = []
     var scrollOffset: CGFloat = 0
-    private var isScrolling = false
-    private var deferredSnapshot: PanelSnapshot?
+    private var scrollBuffer = ScrollSnapshotBuffer()
     private var requiredTrendKeys: [String] = []
+    private var requiredTrendKeySet: Set<String> = []
+    private var trendKeysGeneration = 0
 
-    func setRequiredTrendKeys(_ keys: [String]) {
+    @discardableResult
+    func setRequiredTrendKeys(_ keys: [String]) -> Int {
         requiredTrendKeys = keys
+        requiredTrendKeySet = Set(keys)
+        trendKeysGeneration &+= 1
+        return trendKeysGeneration
     }
 
     func setScrolling(_ scrolling: Bool) {
-        guard isScrolling != scrolling else { return }
-        isScrolling = scrolling
-        if !scrolling, let pending = deferredSnapshot {
-            deferredSnapshot = nil
+        if let pending = scrollBuffer.setScrolling(scrolling) {
             snapshot = mergeMissingTrends(into: pending, from: snapshot)
         }
     }
 
-    func deliver(_ next: PanelSnapshot) {
-        let merged = mergeMissingTrends(into: next, from: deferredSnapshot ?? snapshot)
-        if isScrolling {
-            deferredSnapshot = merged
-        } else {
-            snapshot = merged
+    func freezeForDisclosure(reduced: Bool = false) {
+        let duration = reduced ? 0 : PanelMotion.standardDuration + 0.06
+        scrollBuffer.freeze(for: duration) { [weak self] in
+            guard let self, let pending = self.scrollBuffer.flushExpiredFreeze() else { return }
+            self.snapshot = self.mergeMissingTrends(into: pending, from: self.snapshot)
         }
+    }
+
+    func resetBuffer() {
+        scrollBuffer.reset()
+    }
+
+    func deliver(_ next: PanelSnapshot) {
+        let merged = mergeMissingTrends(into: next, from: scrollBuffer.pending ?? snapshot)
+        if let immediate = scrollBuffer.deliver(merged) {
+            snapshot = immediate
+        }
+    }
+
+    func backfillTrends(_ next: PanelSnapshot, generation: Int) {
+        guard generation == trendKeysGeneration, !requiredTrendKeySet.isEmpty else { return }
+        func patch(_ target: PanelSnapshot) -> PanelSnapshot? {
+            var recent = target.recent
+            var patched = false
+            for key in requiredTrendKeySet where target.values[key] != nil && recent[key] == nil {
+                if let series = next.recent[key], !series.isEmpty {
+                    recent[key] = series
+                    patched = true
+                }
+            }
+            return patched ? PanelSnapshot(timestamp: target.timestamp, values: target.values, recent: recent) : nil
+        }
+        if let current = snapshot, let updated = patch(current) {
+            snapshot = updated
+        }
+        scrollBuffer.patchPending(patch)
     }
 
     private func mergeMissingTrends(into next: PanelSnapshot, from previous: PanelSnapshot?) -> PanelSnapshot {
@@ -95,7 +124,8 @@ final class PanelModel: ObservableObject {
         self.collapsedCards = Set(saved)
     }
 
-    func toggleCollapsed(_ card: String) {
+    func toggleCollapsed(_ card: String, reduced: Bool = false) {
+        freezeForDisclosure(reduced: reduced)
         if collapsedCards.contains(card) { collapsedCards.remove(card) }
         else { collapsedCards.insert(card) }
         UserDefaults.standard.set(Array(collapsedCards), forKey: Self.collapsedKey)
@@ -154,8 +184,11 @@ struct MetricsPanel: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(OverviewScrollKeeper(model: model))
-            .trackScrollActivity(scrollTracker)
+            .trackScrollActivity(
+                scrollTracker,
+                savedOffset: { [weak model] in model?.scrollOffset ?? 0 },
+                onOffsetChanged: { [weak model] in model?.scrollOffset = $0 }
+            )
         }
         .font(.system(size: 12))
         .onAppear {
@@ -190,54 +223,53 @@ struct MetricsPanel: View {
         refreshVolumesIfNeeded()
     }
 
-    private func refreshActiveNetworkIfNeeded() {
-        guard let generation = extrasGeneration, extrasDemand.network else { return }
-        let animate = !reduced
+    private func refreshExtra<T: Equatable>(
+        _ fetch: @escaping () -> T,
+        isUnchanged: @escaping (T) -> Bool,
+        apply: @escaping (T) -> Void
+    ) {
+        guard let generation = extrasGeneration else { return }
+        let animation = PanelMotion.snappy(reduced: reduced)
         overviewExtrasQueue.async {
             guard generation.withLock({ $0 }) else { return }
-            let next = NetworkProvider.activeInterfaceInfo()
-            DispatchQueue.main.async { [weak model] in
-                guard generation.withLock({ $0 }), let model, model.activeNetwork != next else { return }
-                withAnimation(PanelMotion.snappy(reduced: !animate)) {
-                    model.activeNetwork = next
-                }
+            let next = fetch()
+            DispatchQueue.main.async {
+                guard generation.withLock({ $0 }), !isUnchanged(next) else { return }
+                withAnimation(animation) { apply(next) }
             }
         }
+    }
+
+    private func refreshActiveNetworkIfNeeded() {
+        guard extrasDemand.network else { return }
+        refreshExtra(
+            NetworkProvider.activeInterfaceInfo,
+            isUnchanged: { [weak model] in model == nil || model?.activeNetwork == $0 },
+            apply: { [weak model] in model?.activeNetwork = $0 }
+        )
     }
 
     private func refreshVolumesIfNeeded() {
-        guard let generation = extrasGeneration, extrasDemand.volumes else { return }
-        let animate = !reduced
-        overviewExtrasQueue.async {
-            guard generation.withLock({ $0 }) else { return }
-            let list = OverviewExtras.mountedSecondaryVolumes()
-            DispatchQueue.main.async { [weak model] in
-                guard generation.withLock({ $0 }), let model, model.mountedVolumes != list else { return }
-                withAnimation(PanelMotion.snappy(reduced: !animate)) {
-                    model.mountedVolumes = list
-                }
-            }
-        }
+        guard extrasDemand.volumes else { return }
+        refreshExtra(
+            OverviewExtras.mountedSecondaryVolumes,
+            isUnchanged: { [weak model] in model == nil || model?.mountedVolumes == $0 },
+            apply: { [weak model] in model?.mountedVolumes = $0 }
+        )
     }
 
     private func refreshBluetoothIfNeeded() {
-        guard let generation = extrasGeneration else { return }
         guard extrasDemand.bluetooth else {
             if !bluetoothDevices.isEmpty {
                 withAnimation(PanelMotion.snappy(reduced: reduced)) { bluetoothDevices = [] }
             }
             return
         }
-        overviewExtrasQueue.async {
-            guard generation.withLock({ $0 }) else { return }
-            let list = OverviewExtras.scanBluetoothBatteries()
-            DispatchQueue.main.async {
-                guard generation.withLock({ $0 }), bluetoothDevices != list else { return }
-                withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                    bluetoothDevices = list
-                }
-            }
-        }
+        refreshExtra(
+            OverviewExtras.scanBluetoothBatteries,
+            isUnchanged: { bluetoothDevices == $0 },
+            apply: { bluetoothDevices = $0 }
+        )
     }
 
     private var contentView: AnyView {
@@ -271,26 +303,35 @@ struct MetricsPanel: View {
         return metricCard(card, value: reading.value, hero: reading.text, heroColor: reading.tint)
     }
 
-    private func bluetoothCard(devices: [BluetoothDeviceBattery]) -> SurfaceCard {
-        let meta = TickerMeta.card("bluetooth")
-        let collapsed = model.collapsedCards.contains("bluetooth")
-        let minPct = devices.map(\.minPercent).min() ?? 100
-        let heroColor: Color = minPct <= 20 ? .red : (minPct <= 40 ? .orange : .green)
+    private func collapsibleCard<Content: View>(
+        _ id: String,
+        hero: String?,
+        heroColor: Color,
+        badge: ThermalThrottleBadge? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) -> SurfaceCard {
+        let meta = TickerMeta.card(id)
+        let collapsed = model.collapsedCards.contains(id)
         return SurfaceCard(padding: 8, cornerRadius: 10) {
             VStack(alignment: .leading, spacing: collapsed ? 0 : 6) {
-                MetricCardHeader(meta: meta, hero: "\(minPct)%", heroColor: heroColor, collapsed: collapsed) {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed("bluetooth") }
+                MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed, badge: badge) {
+                    withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed(id, reduced: reduced) }
                 }
-                StagedDisclosure(isExpanded: !collapsed) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(devices) { device in
-                            bluetoothDeviceRow(device)
-                        }
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 2)
+                StagedDisclosure(isExpanded: !collapsed, content: content)
+            }
+        }
+    }
+
+    private func bluetoothCard(devices: [BluetoothDeviceBattery]) -> SurfaceCard {
+        let minPct = devices.map(\.minPercent).min() ?? 100
+        return collapsibleCard("bluetooth", hero: "\(minPct)%", heroColor: TickerMeta.batteryColor(percent: Double(minPct))) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(devices) { device in
+                    bluetoothDeviceRow(device)
                 }
             }
+            .padding(.horizontal, 6)
+            .padding(.bottom, 2)
         }
     }
 
@@ -315,11 +356,10 @@ struct MetricsPanel: View {
         case "cpu", "gpu", "memory":
             tint = value.map { TickerMeta.loadColor(percent: $0, base: TickerMeta.card(card).tint) } ?? .secondary
         case "thermal": tint = value.map(TickerMeta.temperatureColor) ?? .orange
-        case "battery": tint = (value ?? 0) <= 20 ? .red : (value ?? 0) <= 40 ? .orange : .green
+        case "battery": tint = TickerMeta.batteryColor(percent: value ?? 0)
         case "disk":
             if let total = snapshot?.values["disk.total"], total > 0, let free = value {
-                let usedFraction = min(max((total - free) / total, 0), 1)
-                tint = usedFraction >= 0.90 ? .red : usedFraction >= 0.80 ? .orange : .secondary
+                tint = TickerMeta.diskUsageColor(fraction: min(max((total - free) / total, 0), 1))
             } else {
                 tint = .secondary
             }
@@ -330,20 +370,10 @@ struct MetricsPanel: View {
     }
 
     private func metricCard(_ id: String, value: Double?, hero: String?, heroColor: Color) -> SurfaceCard {
-        let meta = TickerMeta.card(id)
-        let collapsed = model.collapsedCards.contains(id)
         let badge = (id == "thermal" || id == "cpu") ? thermalThrottleBadgeInfo(snapshot?.values["thermal.state"]) : nil
-        return SurfaceCard(padding: 8, cornerRadius: 10) {
-            VStack(alignment: .leading, spacing: collapsed ? 0 : 6) {
-                MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed, badge: badge) {
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed(id) }
-                }
-
-                StagedDisclosure(isExpanded: !collapsed) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        metricCardRows(id, value: value, heroColor: heroColor)
-                    }
-                }
+        return collapsibleCard(id, hero: hero, heroColor: heroColor, badge: badge) {
+            VStack(alignment: .leading, spacing: 2) {
+                metricCardRows(id, value: value, heroColor: heroColor)
             }
         }
     }
@@ -645,142 +675,5 @@ struct MetricsPanel: View {
             onTap: { onInspectMetric(key) }
         )
         .equatable())
-    }
-}
-
-/// Preserves and restores the exact pixel scroll position of Overview's `NSScrollView`
-/// when navigating into History or Activity and returning, without re-rendering SwiftUI on scroll.
-private struct OverviewScrollKeeper: NSViewRepresentable {
-    let model: PanelModel
-
-    final class ProbeView: NSView {
-        weak var model: PanelModel?
-        private weak var scrollView: NSScrollView?
-        private var boundsObserver: NSObjectProtocol?
-        private var frameObserver: NSObjectProtocol?
-        private var restored = false
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if window != nil {
-                attachIfNeeded()
-                attemptRestore()
-            } else {
-                detach()
-            }
-        }
-
-        override func viewDidMoveToSuperview() {
-            super.viewDidMoveToSuperview()
-            if superview != nil, window != nil {
-                attachIfNeeded()
-                attemptRestore()
-            }
-        }
-
-        private func attachIfNeeded() {
-            guard scrollView == nil else { return }
-            var cursor = superview
-            while let current = cursor {
-                if let sv = current as? NSScrollView {
-                    scrollView = sv
-                    let clip = sv.contentView
-                    clip.postsBoundsChangedNotifications = true
-                    boundsObserver = NotificationCenter.default.addObserver(
-                        forName: NSView.boundsDidChangeNotification,
-                        object: clip,
-                        queue: .main
-                    ) { [weak self] _ in
-                        MainActor.assumeIsolated { self?.recordOffset() }
-                    }
-                    if let doc = sv.documentView {
-                        doc.postsFrameChangedNotifications = true
-                        frameObserver = NotificationCenter.default.addObserver(
-                            forName: NSView.frameDidChangeNotification,
-                            object: doc,
-                            queue: .main
-                        ) { [weak self] _ in
-                            MainActor.assumeIsolated {
-                                guard let self, !self.restored else { return }
-                                self.attemptRestore()
-                            }
-                        }
-                    }
-                    break
-                }
-                cursor = current.superview
-            }
-        }
-
-        func attemptRestore() {
-            guard !restored, let sv = scrollView, let model else { return }
-            let target = model.scrollOffset
-            guard target > 0.5 else {
-                restored = true
-                return
-            }
-            let clip = sv.contentView
-            guard let doc = sv.documentView else { return }
-            let maxY = doc.bounds.height - clip.bounds.height
-            guard maxY > 0 else { return }
-            let clamped = min(target, maxY)
-            // Wait until document layout can actually reach the saved offset (or finish on next runloop tick).
-            if maxY + 1 >= target {
-                applyScroll(clamped, in: sv)
-                restored = true
-            } else {
-                applyScroll(clamped, in: sv)
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, !self.restored, let sv = self.scrollView, let model = self.model,
-                          let doc = sv.documentView else { return }
-                    let finalMax = max(0, doc.bounds.height - sv.contentView.bounds.height)
-                    self.applyScroll(min(model.scrollOffset, finalMax), in: sv)
-                    self.restored = true
-                }
-            }
-        }
-
-        private func applyScroll(_ y: CGFloat, in sv: NSScrollView) {
-            let clip = sv.contentView
-            let origin = NSPoint(x: 0, y: y)
-            if abs(clip.bounds.origin.y - y) > 0.5 || abs(clip.bounds.origin.x) > 0.01 {
-                clip.scroll(to: origin)
-                sv.reflectScrolledClipView(clip)
-            }
-        }
-
-        private func recordOffset() {
-            guard restored, let sv = scrollView, let model else { return }
-            model.scrollOffset = max(0, sv.contentView.bounds.origin.y)
-        }
-
-        func detach() {
-            if let obs = boundsObserver {
-                NotificationCenter.default.removeObserver(obs)
-                boundsObserver = nil
-            }
-            if let obs = frameObserver {
-                NotificationCenter.default.removeObserver(obs)
-                frameObserver = nil
-            }
-            scrollView = nil
-            restored = false
-        }
-
-        deinit { detach() }
-    }
-
-    func makeNSView(context: Context) -> ProbeView {
-        let view = ProbeView(frame: .zero)
-        view.model = model
-        return view
-    }
-
-    func updateNSView(_ view: ProbeView, context: Context) {
-        view.model = model
-    }
-
-    static func dismantleNSView(_ view: ProbeView, coordinator: ()) {
-        view.detach()
     }
 }

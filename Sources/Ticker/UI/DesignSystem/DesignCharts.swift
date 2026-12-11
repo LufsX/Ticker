@@ -1,35 +1,67 @@
 import AppKit
 import SwiftUI
 
+let disabledLayerActions: [String: any CAAction] = {
+    let null = NSNull()
+    return [
+        "path": null, "bounds": null, "position": null, "frame": null, "transform": null,
+        "strokeColor": null, "backgroundColor": null, "borderColor": null,
+        "string": null, "hidden": null, "foregroundColor": null,
+        "colors": null, "contentsScale": null
+    ]
+}()
+
+extension CATransaction {
+    static func withoutActions(_ body: () -> Void) {
+        begin()
+        setDisableActions(true)
+        body()
+        commit()
+    }
+
+    static func animateBar(animated: Bool, _ body: () -> Void) {
+        begin()
+        setDisableActions(!animated)
+        setAnimationDuration(PanelMotion.barDuration)
+        setAnimationTimingFunction(PanelMotion.caTimingFunction)
+        body()
+        commit()
+    }
+}
+
+class NonInteractiveLayerView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+}
+
 struct MiniProgressBar: NSViewRepresentable {
     let fraction: Double
     let tint: Color
     var height: CGFloat = 4
 
-    final class Track: NSView {
+    final class Track: NonInteractiveLayerView {
         private let fill = CALayer()
         private var fraction: CGFloat?
         private var tint: NSColor = .clear
 
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            wantsLayer = true
+        func setup() {
             fill.anchorPoint = CGPoint(x: 0, y: 0.5)
             layer?.addSublayer(fill)
         }
-        required init?(coder: NSCoder) { nil }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func isAccessibilityElement() -> Bool { false }
 
         override func layout() {
             super.layout()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer?.cornerRadius = bounds.height / 2
-            fill.bounds = CGRect(origin: .zero, size: bounds.size)
-            fill.position = CGPoint(x: bounds.minX, y: bounds.midY)
-            fill.cornerRadius = bounds.height / 2
-            CATransaction.commit()
+            CATransaction.withoutActions {
+                layer?.cornerRadius = bounds.height / 2
+                fill.bounds = CGRect(origin: .zero, size: bounds.size)
+                fill.position = CGPoint(x: bounds.minX, y: bounds.midY)
+                fill.cornerRadius = bounds.height / 2
+            }
         }
 
         override func viewDidChangeEffectiveAppearance() {
@@ -39,11 +71,10 @@ struct MiniProgressBar: NSViewRepresentable {
 
         private func updateColors() {
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
-                fill.backgroundColor = tint.cgColor
-                CATransaction.commit()
+                CATransaction.withoutActions {
+                    layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+                    fill.backgroundColor = tint.cgColor
+                }
             }
         }
 
@@ -54,18 +85,19 @@ struct MiniProgressBar: NSViewRepresentable {
             let scale = max(0.001, next)
             let opacity: Float = next > 0.005 ? 1 : 0
             let animate = fraction != nil && window != nil && !reduced
-            CATransaction.begin()
-            CATransaction.setDisableActions(!animate)
-            CATransaction.setAnimationDuration(PanelMotion.barDuration)
-            CATransaction.setAnimationTimingFunction(PanelMotion.caTimingFunction)
-            fill.transform = CATransform3DMakeScale(scale, 1, 1)
-            fill.opacity = opacity
-            fraction = next
-            CATransaction.commit()
+            CATransaction.animateBar(animated: animate) {
+                fill.transform = CATransform3DMakeScale(scale, 1, 1)
+                fill.opacity = opacity
+                fraction = next
+            }
         }
     }
 
-    func makeNSView(context: Context) -> Track { Track(frame: .zero) }
+    func makeNSView(context: Context) -> Track {
+        let view = Track(frame: .zero)
+        view.setup()
+        return view
+    }
     func updateNSView(_ view: Track, context: Context) {
         let clamped = CGFloat((min(max(fraction, 0), 1) * 100).rounded() / 100)
         view.update(clamped, color: NSColor(tint), reduced: context.environment.accessibilityReduceMotion)
@@ -85,28 +117,19 @@ struct SegmentedProgressBar: NSViewRepresentable {
     let segments: [ProgressBarSegment]
     var height: CGFloat = 4.5
 
-    final class Track: NSView {
+    final class Track: NonInteractiveLayerView {
         private var layers: [CALayer] = []
         private var fractions: [CGFloat] = []
         private var hasBaseline = false
         private var colors: [NSColor] = []
 
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            wantsLayer = true
-            layer?.masksToBounds = true
-        }
-        required init?(coder: NSCoder) { nil }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func isAccessibilityElement() -> Bool { false }
-
         override func layout() {
             super.layout()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer?.cornerRadius = bounds.height / 2
-            applyLayout(fractions)
-            CATransaction.commit()
+            CATransaction.withoutActions {
+                layer?.masksToBounds = true
+                layer?.cornerRadius = bounds.height / 2
+                applyLayout(fractions)
+            }
         }
 
         override func viewDidChangeEffectiveAppearance() {
@@ -116,13 +139,12 @@ struct SegmentedProgressBar: NSViewRepresentable {
 
         private func updateColors() {
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
-                for (idx, segLayer) in layers.enumerated() where idx < colors.count {
-                    segLayer.backgroundColor = colors[idx].cgColor
+                CATransaction.withoutActions {
+                    layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+                    for (idx, segLayer) in layers.enumerated() where idx < colors.count {
+                        segLayer.backgroundColor = colors[idx].cgColor
+                    }
                 }
-                CATransaction.commit()
             }
         }
 
@@ -198,12 +220,9 @@ struct SegmentedProgressBar: NSViewRepresentable {
                 fractions.append(CGFloat((min(max(seg.fraction, 0), 1) * 200).rounded() / 200))
             }
             hasBaseline = true
-            CATransaction.begin()
-            CATransaction.setDisableActions(!animate)
-            CATransaction.setAnimationDuration(PanelMotion.barDuration)
-            CATransaction.setAnimationTimingFunction(PanelMotion.caTimingFunction)
-            applyLayout(fractions)
-            CATransaction.commit()
+            CATransaction.animateBar(animated: animate) {
+                applyLayout(fractions)
+            }
         }
     }
 
@@ -329,37 +348,15 @@ struct CategorizedMetricPicker: NSViewRepresentable, Equatable {
 
     @inline(never)
     private static func populateFullMenu(_ menu: NSMenu, includeCores: Bool, allowedKeys: Set<String>?, currentSelection: String) {
-        let baseGroups = TickerMeta.metricGroups(includeCores: includeCores)
-        var groups: [MetricGroup] = []
-        for g in baseGroups {
-            let keys = allowedKeys.map { allowed in g.keys.filter { allowed.contains($0) } } ?? g.keys
-            if !keys.isEmpty {
-                groups.append(MetricGroup(id: g.id, title: g.title, icon: g.icon, keys: keys))
-            }
-        }
+        let groups = TickerMeta.filteredMetricGroups(
+            includeCores: includeCores,
+            allowedKeys: allowedKeys,
+            alwaysInclude: currentSelection.isEmpty ? nil : currentSelection
+        )
         for i in 0..<groups.count {
             if i > 0 { menu.addItem(.separator()) }
             menu.addItem(.sectionHeader(title: groups[i].title))
             for key in groups[i].keys {
-                let item = NSMenuItem(title: MetricFormat.label(key).name, action: nil, keyEquivalent: "")
-                item.representedObject = key
-                menu.addItem(item)
-            }
-        }
-        func inGroups(_ key: String) -> Bool {
-            groups.contains { $0.keys.contains(key) }
-        }
-        var extras: [String] = []
-        if let allowedKeys {
-            for k in allowedKeys.sorted() where !inGroups(k) { extras.append(k) }
-        }
-        if !currentSelection.isEmpty && !inGroups(currentSelection) && !extras.contains(currentSelection) {
-            extras.append(currentSelection)
-        }
-        if !extras.isEmpty {
-            if !groups.isEmpty { menu.addItem(.separator()) }
-            menu.addItem(.sectionHeader(title: L("其他")))
-            for key in extras {
                 let item = NSMenuItem(title: MetricFormat.label(key).name, action: nil, keyEquivalent: "")
                 item.representedObject = key
                 menu.addItem(item)
@@ -464,10 +461,21 @@ enum ChartCurve {
         }
     }
 
-    /// Builds smooth monotone cubic Hermite curves directly into SwiftUI `Path`s,
-    /// avoiding CGMutablePath -> Path -> addPath double copies on every sparkline tick.
-    static func append(_ points: [CGPoint], baseline: CGFloat, stroke: inout Path, area: inout Path) {
-        append(points.indices, point: { points[$0] }, baseline: baseline, stroke: &stroke, area: &area)
+    static func forEachSegment(in points: ArraySlice<MetricPoint>, _ body: (Range<Int>) -> Void) {
+        var start = points.startIndex
+        let end = points.endIndex
+        while start < end {
+            let seg = points[start].segment
+            var stop = start + 1
+            while stop < end && points[stop].segment == seg { stop += 1 }
+            body(start..<stop)
+            start = stop
+        }
+    }
+
+    @inline(__always)
+    static func forEachSegment(in points: [MetricPoint], _ body: (Range<Int>) -> Void) {
+        forEachSegment(in: points[...], body)
     }
 
     @inline(never)
@@ -489,30 +497,71 @@ enum ChartCurve {
     }
 
     @inline(never)
-    static func appendStroke(_ points: [CGPoint], to path: inout Path) {
+    static func appendStroke(_ range: Range<Int>, point: (Int) -> CGPoint, to path: inout Path) {
         traceSpline(
-            points.indices, point: { points[$0] },
+            range, point: point,
             move: { path.move(to: $0) },
             line: { path.addLine(to: $0) },
             curve: { to, c1, c2 in path.addCurve(to: to, control1: c1, control2: c2) }
         )
     }
 
-    static func makeCGPaths(_ points: [CGPoint], baseline: CGFloat, filled: Bool) -> (stroke: CGPath, area: CGPath?) {
-        let stroke = CGMutablePath()
-        guard points.count >= 2, let first = points.first, let last = points.last else { return (stroke, nil) }
+    @inline(never)
+    static func append(_ range: Range<Int>, point: (Int) -> CGPoint, baseline: CGFloat, stroke: CGMutablePath, area: CGMutablePath?) {
+        guard range.count >= 2 else { return }
+        let first = point(range.lowerBound), last = point(range.upperBound - 1)
         traceSpline(
-            points.indices, point: { points[$0] },
-            move: { stroke.move(to: $0) },
-            line: { stroke.addLine(to: $0) },
-            curve: { to, c1, c2 in stroke.addCurve(to: to, control1: c1, control2: c2) }
+            range, point: point,
+            move: { stroke.move(to: $0); area?.move(to: $0) },
+            line: { stroke.addLine(to: $0); area?.addLine(to: $0) },
+            curve: { to, c1, c2 in
+                stroke.addCurve(to: to, control1: c1, control2: c2)
+                area?.addCurve(to: to, control1: c1, control2: c2)
+            }
         )
-        guard filled else { return (stroke, nil) }
-        let area = CGMutablePath()
-        area.addPath(stroke)
-        area.addLine(to: CGPoint(x: last.x, y: baseline))
-        area.addLine(to: CGPoint(x: first.x, y: baseline))
-        area.closeSubpath()
-        return (stroke, area)
+        if let area {
+            area.addLine(to: CGPoint(x: last.x, y: baseline))
+            area.addLine(to: CGPoint(x: first.x, y: baseline))
+            area.closeSubpath()
+        }
+    }
+}
+
+extension Array where Element == MetricPoint {
+    func nearestIndex(to timestamp: Double) -> Int? {
+        guard !isEmpty else { return nil }
+        var lo = 0, hi = count - 1
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if self[mid].timestamp < timestamp { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo > 0 else { return 0 }
+        return abs(self[lo - 1].timestamp - timestamp) <= abs(self[lo].timestamp - timestamp) ? lo - 1 : lo
+    }
+
+    func nearestSample(to timestamp: Double, maxGap: Double) -> MetricPoint? {
+        guard let idx = nearestIndex(to: timestamp) else { return nil }
+        let candidate = self[idx]
+        if abs(candidate.timestamp - timestamp) <= maxGap { return candidate }
+        if candidate.timestamp < timestamp, idx + 1 < count,
+           self[idx + 1].timestamp >= timestamp, self[idx + 1].segment == candidate.segment {
+            return candidate
+        }
+        if candidate.timestamp > timestamp, idx > 0,
+           self[idx - 1].timestamp <= timestamp, self[idx - 1].segment == candidate.segment {
+            return candidate
+        }
+        return nil
+    }
+}
+
+extension GraphicsContext {
+    func drawHaloDot(at pt: CGPoint, outer: CGFloat, inner: CGFloat, color: Color, haloAlpha: Double = 0.22) {
+        if outer > 0 {
+            fill(Path(ellipseIn: CGRect(x: pt.x - outer, y: pt.y - outer, width: outer * 2, height: outer * 2)),
+                 with: .color(color.opacity(haloAlpha)))
+        }
+        fill(Path(ellipseIn: CGRect(x: pt.x - inner, y: pt.y - inner, width: inner * 2, height: inner * 2)),
+             with: .color(color))
     }
 }

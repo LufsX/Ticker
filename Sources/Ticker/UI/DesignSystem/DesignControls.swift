@@ -1,11 +1,18 @@
 import AppKit
 import SwiftUI
 
-func cleanNumberString(_ value: Double) -> String {
+func cleanNumberString(_ value: Double, decimals: Int = 3) -> String {
     guard value.isFinite else { return "0" }
-    let rounded = (value * 1000).rounded() / 1000
+    let d = max(0, decimals)
+    let scale = d == 3 ? 1000.0 : (d == 2 ? 100.0 : (d == 1 ? 10.0 : pow(10.0, Double(d))))
+    let rounded = (value * scale).rounded() / scale
     if let intVal = Int(exactly: rounded) { return String(intVal) }
-    return String(rounded)
+    var text = String(format: "%.*f", d, rounded)
+    if text.contains(".") {
+        while text.last == "0" { text.removeLast() }
+        if text.last == "." { text.removeLast() }
+    }
+    return text
 }
 
 struct DoubleTextField: View {
@@ -71,12 +78,13 @@ struct ChoiceChipStrip: View {
 struct FormRow: View {
     let label: String
     let width: CGFloat
-    var spacing: CGFloat = 8
-    var primary: Bool = false
-    var alignment: VerticalAlignment = .center
-    var labelTopPadding: CGFloat = 0
+    let spacing: CGFloat
+    let primary: Bool
+    let alignment: VerticalAlignment
+    let labelTopPadding: CGFloat
     let content: AnyView
 
+    @inline(never)
     fileprivate init(
         erasedLabel label: String,
         width: CGFloat,
@@ -247,8 +255,6 @@ struct ActionButton: View {
 
 struct CopyActionButton: View {
     let title: String
-    var copiedTitle: String = L("已复制")
-    var icon: String = "doc.on.doc"
     var mini: Bool = false
     let text: () -> String
 
@@ -260,10 +266,10 @@ struct CopyActionButton: View {
     var body: AnyView {
         AnyView(Button(action: performCopy) {
             HStack(spacing: mini ? 3.5 : 4.5) {
-                Image(systemName: copied ? "checkmark" : icon)
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .foregroundStyle(copied ? Color.green : Color.primary)
                     .contentTransition(.symbolEffect(.replace))
-                Text(copied ? copiedTitle : title)
+                Text(copied ? L("已复制") : title)
                     .contentTransition(.numericText())
             }
         }
@@ -431,12 +437,17 @@ private struct VerticalRevealLayout: Layout, Animatable {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard let first = subviews.first else { return .zero }
+        if progress >= 1 { return first.sizeThatFits(proposal) }
         let full = measuredSize(for: first, width: proposal.width, cache: &cache)
         return CGSize(width: full.width, height: max(0, (full.height * progress).rounded()))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard let first = subviews.first else { return }
+        if progress >= 1 {
+            first.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+            return
+        }
         let full = measuredSize(for: first, width: bounds.width, cache: &cache)
         first.place(
             at: CGPoint(x: bounds.minX, y: bounds.minY),
@@ -447,37 +458,77 @@ private struct VerticalRevealLayout: Layout, Animatable {
 }
 
 struct StagedDisclosure: View {
+    private final class ContentCache {
+        var last: AnyView?
+    }
+
     let isExpanded: Bool
+    let freezeOnCollapse: Bool
     let content: () -> AnyView
     @State private var mounted: Bool
     @State private var revealed: Bool
     @State private var animationGen = 0
+    @State private var cache: ContentCache?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
-    fileprivate init(erasedIsExpanded isExpanded: Bool, content: @escaping () -> AnyView) {
+    fileprivate init(erasedIsExpanded isExpanded: Bool, freezeOnCollapse: Bool = false, content: @escaping () -> AnyView) {
         self.isExpanded = isExpanded
+        self.freezeOnCollapse = freezeOnCollapse
         self.content = content
         _mounted = State(initialValue: isExpanded)
         _revealed = State(initialValue: isExpanded)
+        _cache = State(initialValue: nil)
     }
 
     @inline(__always)
-    init<Content: View>(isExpanded: Bool, @ViewBuilder content: @escaping () -> Content) {
-        self.init(erasedIsExpanded: isExpanded, content: { AnyView(content()) })
+    init<Content: View>(isExpanded: Bool, freezeOnCollapse: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+        self.init(erasedIsExpanded: isExpanded, freezeOnCollapse: freezeOnCollapse, content: { AnyView(content()) })
+    }
+
+    private func unmountImmediately() {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            revealed = false
+            mounted = false
+            if freezeOnCollapse { cache = nil }
+        }
     }
 
     @inline(never)
     var body: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 0) {
-            if mounted {
+        let activeContent: AnyView?
+        if mounted {
+            if !freezeOnCollapse {
+                activeContent = content()
+            } else if isExpanded {
+                let next = content()
+                cache?.last = next
+                activeContent = next
+            } else {
+                activeContent = cache?.last
+            }
+        } else {
+            activeContent = nil
+        }
+
+        return AnyView(VStack(alignment: .leading, spacing: 0) {
+            if let activeContent {
                 VerticalRevealLayout(progress: revealed ? 1 : 0) {
-                    content()
+                    activeContent
                         .opacity(revealed ? 1 : 0)
                         .offset(y: (!reduced && !revealed) ? -6 : 0)
                 }
                 .clipped()
                 .allowsHitTesting(revealed)
+                .onAppear {
+                    if freezeOnCollapse && isExpanded && cache == nil {
+                        let box = ContentCache()
+                        box.last = activeContent
+                        cache = box
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -486,11 +537,17 @@ struct StagedDisclosure: View {
             let gen = animationGen
             if expanded {
                 if mounted {
+                    if freezeOnCollapse && cache == nil { cache = ContentCache() }
                     withAnimation(PanelMotion.standard(reduced: reduced)) {
                         revealed = true
                     }
                 } else {
-                    mounted = true
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        if freezeOnCollapse { cache = ContentCache() }
+                        mounted = true
+                    }
                     DispatchQueue.main.async {
                         guard animationGen == gen else { return }
                         withAnimation(PanelMotion.standard(reduced: reduced)) {
@@ -499,11 +556,15 @@ struct StagedDisclosure: View {
                     }
                 }
             } else if mounted {
-                withAnimation(PanelMotion.standard(reduced: reduced), completionCriteria: .removed) {
+                guard revealed, (!freezeOnCollapse || cache?.last != nil) else {
+                    unmountImmediately()
+                    return
+                }
+                withAnimation(PanelMotion.standard(reduced: reduced), completionCriteria: .logicallyComplete) {
                     revealed = false
                 } completion: {
                     if animationGen == gen && !revealed {
-                        mounted = false
+                        unmountImmediately()
                     }
                 }
             }
@@ -587,4 +648,22 @@ struct IssueBanner: View {
         .padding(horizontal: 10, vertical: 7)
         .cardSurface(radius: 8, fill: Color.orange.opacity(0.11), stroke: Color.orange.opacity(0.28)))
     }
+}
+
+@inline(never)
+func issueBannerDisclosure(
+    issue: String?,
+    hidden: Bool,
+    hPad: CGFloat,
+    topPad: CGFloat,
+    onOpenSettings: @escaping () -> Void
+) -> AnyView {
+    let activeIssue = (!hidden && !(issue?.isEmpty ?? true)) ? issue : nil
+    return AnyView(StagedDisclosure(isExpanded: activeIssue != nil, freezeOnCollapse: true) {
+        if let message = activeIssue {
+            IssueBanner(message: message, actionTitle: L("查看设置"), action: onOpenSettings)
+                .padding(.horizontal, hPad)
+                .padding(.top, topPad)
+        }
+    })
 }

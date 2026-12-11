@@ -3,14 +3,16 @@ import Darwin
 import IOKit
 import SwiftUI
 
-enum DashboardPage: String, CaseIterable, Identifiable {
-    case dashboard
+enum DashboardPage: Int, CaseIterable, Identifiable {
+    case dashboard = 0
     case processes
     case ports
     case history
     case settings
 
     var id: Self { self }
+    var order: Int { rawValue }
+    var shortcut: KeyEquivalent { KeyEquivalent(Character(UnicodeScalar(0x31 + rawValue)!)) }
 
     var title: String {
         switch self {
@@ -19,36 +21,6 @@ enum DashboardPage: String, CaseIterable, Identifiable {
         case .ports: return L("端口")
         case .history: return L("历史")
         case .settings: return L("设置")
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .dashboard: return "gauge.with.dots.needle.33percent"
-        case .processes: return "cpu"
-        case .ports: return "network"
-        case .history: return "chart.xyaxis.line"
-        case .settings: return "slider.horizontal.3"
-        }
-    }
-
-    var order: Int {
-        switch self {
-        case .dashboard: return 0
-        case .processes: return 1
-        case .ports: return 2
-        case .history: return 3
-        case .settings: return 4
-        }
-    }
-
-    var shortcut: KeyEquivalent {
-        switch self {
-        case .dashboard: return "1"
-        case .processes: return "2"
-        case .ports: return "3"
-        case .history: return "4"
-        case .settings: return "5"
         }
     }
 }
@@ -122,10 +94,8 @@ final class DashboardTelemetry: ObservableObject {
     @Published var snapshot: PanelSnapshot? {
         didSet {
             guard !isCompactHUD else { return }
-            if coreKeys.isEmpty, let keys = snapshot?.values.keys {
-                let ids = keys.compactMap { key in
-                    key.hasPrefix("cpu.core.") ? Int(key.dropFirst("cpu.core.".count)) : nil
-                }.sorted()
+            if coreKeys.isEmpty, let values = snapshot?.values {
+                let ids = CoreKeyExtractor.sortedCoreIDs(from: values)
                 if !ids.isEmpty {
                     let kinds = CPUProvider.clusterKinds
                     for id in ids {
@@ -153,31 +123,36 @@ final class DashboardTelemetry: ObservableObject {
     private(set) var effCoreKeys: [String] = []
     private(set) var perfCoreKeys: [String] = []
     private(set) var superCoreKeys: [String] = []
-    private var isScrolling = false
-    private var deferredSnapshot: PanelSnapshot?
+    private var scrollBuffer = ScrollSnapshotBuffer()
 
     func setScrolling(_ scrolling: Bool) {
-        guard isScrolling != scrolling else { return }
-        isScrolling = scrolling
-        if !scrolling, let pending = deferredSnapshot {
-            deferredSnapshot = nil
-            snapshot = pending
+        if let pending = scrollBuffer.setScrolling(scrolling) { snapshot = pending }
+    }
+
+    func freezeForDisclosure(reduced: Bool) {
+        let duration = reduced ? 0 : PanelMotion.standardDuration + 0.06
+        scrollBuffer.freeze(for: duration) { [weak self] in
+            guard let self, let pending = self.scrollBuffer.flushExpiredFreeze() else { return }
+            self.snapshot = pending
         }
     }
 
+    func resetBuffer() {
+        scrollBuffer.reset()
+    }
+
+    func discardPending() {
+        scrollBuffer.discardPending()
+    }
+
     func deliver(_ next: PanelSnapshot) {
-        if isScrolling {
-            deferredSnapshot = next
-        } else {
-            snapshot = next
-        }
+        if let immediate = scrollBuffer.deliver(next) { snapshot = immediate }
     }
 
     static func formatStatus(from vals: [String: Double]?) -> String {
         let vals = vals ?? [:]
         if vals["battery.pct"] != nil {
-            let state = Int(vals["battery.state"] ?? 0)
-            let prefix: String = state == 1 ? L("充电中") : (state == 2 ? L("电源供电") : L("使用电池"))
+            let prefix = TickerMeta.batteryStateInfo(Int(vals["battery.state"] ?? 0)).label
             if let mins = vals["battery.time"], mins > 0 {
                 return "\(prefix) \(L10n.duration(Int(mins.rounded()) * 60))"
             }
@@ -258,7 +233,7 @@ final class DashboardModel: ObservableObject {
             if isCompactHUD != oldValue { onCompactHUDChange?(isCompactHUD) }
         }
     }
-    @Published var colorScheme: ColorScheme = StatusItem.isDarkTheme("system") ? .dark : .light
+    @Published var colorScheme: ColorScheme = StatusItem.resolvedTheme("system").colorScheme
     @Published var issue: String?
     let chip = ChipProfile.current
 
@@ -562,7 +537,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
 
     private func applyCompactHUD(_ compact: Bool) {
         guard let win = window else { return }
-        telemetry.setScrolling(false)
+        telemetry.resetBuffer()
         let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if compact {
             if win.styleMask.contains(.fullScreen) {
@@ -624,6 +599,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     private func publishDemand() {
+        if model.isPaused { telemetry.discardPending() }
         var next = Sampler.DashboardDemand()
         next.settings = window != nil && !model.isCompactHUD && model.page == .settings
         if isPresenting {
@@ -668,10 +644,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     func configure(_ config: Config, issue: String?) {
         lastConfig = config
         activeTheme = config.theme
-        if !hasDirtySettings {
-            let scheme: ColorScheme = StatusItem.isDarkTheme(config.theme) ? .dark : .light
-            applyAppearance(StatusItem.resolvedThemeAppearance(for: config.theme), colorScheme: scheme)
-        }
+        if !hasDirtySettings { applyTheme(config.theme) }
         historyModel?.configure(HistoryWindows.bounded(config.panel.curveWindow))
         portsModel?.configure(config.ports)
         processesModel?.configure(config.ports)
@@ -681,14 +654,14 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
 
     func refreshSystemTheme() {
         guard activeTheme == "system" else { return }
-        let scheme: ColorScheme = StatusItem.isDarkTheme("system") ? .dark : .light
-        applyAppearance(StatusItem.resolvedThemeAppearance(for: "system"), colorScheme: scheme)
+        applyTheme("system")
     }
 
-    private func applyAppearance(_ appearance: NSAppearance?, colorScheme: ColorScheme) {
-        window?.appearance = appearance
-        host?.view.appearance = appearance
-        model.colorScheme = colorScheme
+    private func applyTheme(_ theme: String) {
+        let resolved = StatusItem.resolvedTheme(theme)
+        window?.appearance = resolved.appearance
+        host?.view.appearance = resolved.appearance
+        model.colorScheme = resolved.colorScheme
     }
 
     func setIssue(_ issue: String?) {
@@ -730,10 +703,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             win.deminiaturize(nil)
         }
         let showTheme = hasDirtySettings ? (settingsDraft?.rawValue(forKey: "theme") as? String ?? activeTheme) : activeTheme
-        applyAppearance(
-            StatusItem.resolvedThemeAppearance(for: showTheme),
-            colorScheme: StatusItem.isDarkTheme(showTheme) ? .dark : .light
-        )
+        applyTheme(showTheme)
         // If the user explicitly opens Dashboard from another Space, bring it to the current Space
         // cleanly without enabling permanent moveToActiveSpace (which would teleport it on popover clicks).
         let needsMoveToActiveSpace = !model.isPinned && win.isVisible && !win.isOnActiveSpace
@@ -799,7 +769,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         pageReleaseWorkItem = nil
         let active: DashboardPage = model.isCompactHUD ? .dashboard : model.page
         if active != .dashboard || (miniaturized && !model.isPaused) {
-            telemetry.setScrolling(false)
+            telemetry.resetBuffer()
             telemetry.snapshot = nil
         }
         if active != .history || miniaturized {
@@ -827,7 +797,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
                 settingsDraft = nil
                 previewSamplesModel = nil
             }
-            MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true)
+            MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: false)
         }
         malloc_zone_pressure_relief(nil, 0)
     }
@@ -867,11 +837,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
                 self.onRecordingHotkey?(recording)
             },
             onPreviewTheme: { [weak self] theme in
-                guard let self else { return }
-                self.applyAppearance(
-                    StatusItem.resolvedThemeAppearance(for: theme),
-                    colorScheme: StatusItem.isDarkTheme(theme) ? .dark : .light
-                )
+                self?.applyTheme(theme)
             },
             onClearHistoryCache: onClearHistoryCache,
             onSaved: { [weak self] in self?.onSaved?() }
@@ -1003,7 +969,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         if model.isCompactHUD { model.isCompactHUD = false }
         publishDemand()
         telemetry.isCompactHUD = false
-        telemetry.setScrolling(false)
+        telemetry.resetBuffer()
         telemetry.snapshot = nil
         historyModel?.snapshot = nil
         historyModel = nil
@@ -1015,12 +981,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         previewSamplesModel?.frame = ([:], [:])
         previewSamplesModel?.previewAllAnimations = false
         previewSamplesModel = nil
-        ProcessIconCache.shared.clear()
-        HistoryTextMetrics.clearCache()
-        FontFamilyPicker.releaseTransientCaches()
-        Killer.clearProtectedCache()
-        MenuBarRunner.trimCache(clearThumbnails: true)
-        CATransaction.flush()
+        releaseTransientUICaches()
         onDidClose?()
     }
 }

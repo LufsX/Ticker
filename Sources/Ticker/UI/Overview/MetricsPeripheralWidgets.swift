@@ -32,7 +32,7 @@ struct MountedVolumeRow: View {
 
     @inline(never)
     var body: some View {
-        let tint: Color = volume.usedFraction >= 0.90 ? .red : (volume.usedFraction >= 0.80 ? .orange : .secondary)
+        let tint = TickerMeta.diskUsageColor(fraction: volume.usedFraction)
         Button {
             NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: volume.path)
         } label: {
@@ -77,18 +77,17 @@ struct AllSensorsDisclosure: View {
     @State private var expanded = false
     @State private var sensors: [ThermalSensorReading] = []
     @State private var loaded = false
-    @State private var hovered = false
     @State private var scanner: OverviewThermalScanner?
     @State private var pendingScan: DispatchWorkItem?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button {
+            ScrollHoverRowButton(hoverID: "thermal:sensors", vPad: 4) {
                 withAnimation(PanelMotion.snappy(reduced: reduced)) {
                     expanded.toggle()
                 }
-            } label: {
+            } label: { hovered in
                 HStack(spacing: 5) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 8.5, weight: .semibold))
@@ -109,16 +108,7 @@ struct AllSensorsDisclosure: View {
                     Spacer(minLength: 4)
                 }
                 .animation(PanelMotion.micro(reduced: reduced), value: sensors.count)
-                .padding(horizontal: 6, vertical: 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(hovered ? Color.primary.opacity(0.055) : Color.clear)
-                )
-                .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .onHover { hovered = $0 }
 
             StagedDisclosure(isExpanded: expanded) {
                 sensorsDrawerCard
@@ -212,7 +202,7 @@ func bluetoothDeviceRow(_ device: BluetoothDeviceBattery) -> AnyView {
         Spacer(minLength: 4)
         HStack(spacing: 4) {
             ForEach(Array(device.parts.enumerated()), id: \.offset) { _, part in
-                let color: Color = part.percent <= 20 ? .red : (part.percent <= 40 ? .orange : .green)
+                let color = TickerMeta.batteryColor(percent: Double(part.percent))
                 let text = part.label.map { "\($0) \(part.percent)%" } ?? "\(part.percent)%"
                 StatusPill(text: text, color: color)
             }

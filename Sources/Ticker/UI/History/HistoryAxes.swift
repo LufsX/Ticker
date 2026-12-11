@@ -38,20 +38,19 @@ struct AxisScale: Equatable {
     }
 
     static func unitDimension(for key: String) -> UnitDimension {
-        if key == "cpu.usage" || key.hasPrefix("cpu.usage.") || key == "cpu.user" || key == "cpu.system"
-            || key == "gpu.usage" || key == "gpu.renderer" || key == "gpu.tiler"
-            || key == "mem.pct" || key == "battery.pct" || key.hasPrefix("cpu.core.") {
-            return .percent
+        switch MetricFormat.formatKind(for: key) {
+        case .percent: return .percent
+        case .temp, .batteryTemp: return .temperature
+        case .powerMW: return .powerMW
+        case .powerW: return key == "battery.watt" ? .other(key) : .powerW
+        case .adapterW: return .powerW
+        case .freq: return .frequency
+        case .fan: return .fan
+        case .netRate: return .netRate
+        case .byteRate: return .diskRate
+        case .load: return .load
+        default: return .other(key)
         }
-        if key.hasPrefix("temp.") || key == "battery.temp" { return .temperature }
-        if key == "cpu.power" || key == "gpu.power" || key == "ane.power" || key == "dram.power" { return .powerMW }
-        if key == "power.total" || key == "battery.inputPower" || key == "battery.systemLoad" || key == "battery.adapter" { return .powerW }
-        if key.hasPrefix("cpu.freq") || key == "gpu.freq" { return .frequency }
-        if key.hasPrefix("fan.") { return .fan }
-        if key == "net.up" || key == "net.down" { return .netRate }
-        if key == "disk.io" || key == "disk.read" || key == "disk.write" { return .diskRate }
-        if key == "cpu.load1" || key == "cpu.load5" || key == "cpu.load15" { return .load }
-        return .other(key)
     }
 
     static func sharesAxis(primary: String, overlay: String) -> Bool {
@@ -59,13 +58,12 @@ struct AxisScale: Equatable {
     }
 
     static func make(key: String, low: Double, high: Double) -> AxisScale {
-        if key == "mem.pressure" {
+        switch MetricFormat.formatKind(for: key) {
+        case .memPressure:
             return AxisScale(min: 1, max: 4, ticks: L10n.pressureAxisTicks())
-        }
-        if key == "battery.state" {
+        case .batteryState:
             return AxisScale(min: 0, max: 2, ticks: L10n.batteryStateAxisTicks())
-        }
-        if key == "thermal.state" {
+        case .thermalState:
             let ticks: [(Double, String)]
             switch L10n.resolved {
             case .en: ticks = [(0, "Norm"), (1, "Fair"), (2, "Serious"), (3, "Crit")]
@@ -73,114 +71,72 @@ struct AxisScale: Equatable {
             case .zhHans: ticks = [(0, "正常"), (1, "轻度"), (2, "严重"), (3, "临界")]
             }
             return AxisScale(min: 0, max: 3, ticks: ticks)
-        }
-
-        // Load average (dimensionless)
-        if key == "cpu.load1" || key == "cpu.load5" || key == "cpu.load15" {
-            return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "", minTop: 2, hardMax: nil)
-        }
-
-        // Signed battery wattage: anchor to 0 when single-sided, keep 0 on an exact gridline when crossing.
-        if key == "battery.watt" {
-            if low >= 0 {
-                return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "W", minTop: 0.5, hardMax: nil)
-            }
-            if high <= 0 {
-                let mirrored = zeroAnchored(low: 0, high: -low, unitScale: 1, unit: "W", minTop: 0.5, hardMax: nil)
-                let ticks = mirrored.ticks.reversed().map { tick in
-                    let v = tick.value == 0 ? 0.0 : -tick.value
-                    return (value: v, label: formatTick(v, step: mirrored.max / Double(Swift.max(1, mirrored.ticks.count - 1)), unit: "W"))
+        case .load:
+            return zeroAnchored(high: high, unitScale: 1, unit: "", minTop: 2, hardMax: nil)
+        case .powerW:
+            if key == "battery.watt" {
+                if low >= 0 {
+                    return zeroAnchored(high: high, unitScale: 1, unit: "W", minTop: 0.5, hardMax: nil)
                 }
-                return AxisScale(min: -mirrored.max, max: 0, ticks: ticks)
+                if high <= 0 {
+                    let mirrored = zeroAnchored(high: -low, unitScale: 1, unit: "W", minTop: 0.5, hardMax: nil)
+                    let step = mirrored.max / Double(Swift.max(1, mirrored.ticks.count - 1))
+                    let ticks = mirrored.ticks.reversed().map { tick in
+                        let v = tick.value == 0 ? 0.0 : -tick.value
+                        return (value: v, label: formatTick(v, step: step, unit: "W"))
+                    }
+                    return AxisScale(min: -mirrored.max, max: 0, ticks: ticks)
+                }
+                return banded(low: low, high: high, unitScale: 1, unit: "W", minSpan: 2, hardMin: nil, hardMax: nil)
             }
-            return banded(low: low, high: high, unitScale: 1, unit: "W", minSpan: 2, hardMin: nil, hardMax: nil)
-        }
-
-        // Percentage metrics (0% .. 100%)
-        if key == "cpu.usage" || key.hasPrefix("cpu.usage.") || key == "cpu.user" || key == "cpu.system"
-            || key == "gpu.usage" || key == "gpu.renderer" || key == "gpu.tiler"
-            || key == "mem.pct" || key == "battery.pct" || key == "battery.health" || key.hasPrefix("cpu.core.") {
-            if key == "battery.health" {
-                return banded(low: low, high: high, unitScale: 1, unit: "%", minSpan: 4, hardMin: 0, hardMax: 105)
-            }
+            return zeroAnchored(high: high, unitScale: 1, unit: "W", minTop: key == "power.total" ? 0.2 : 2, hardMax: nil)
+        case .adapterW:
+            return zeroAnchored(high: high, unitScale: 1, unit: "W", minTop: 20, hardMax: nil)
+        case .powerMW:
+            return zeroAnchored(high: high, unitScale: 1, unit: "mW", minTop: 100, hardMax: nil)
+        case .percent:
             if high > 75 {
                 let values = [0.0, 25.0, 50.0, 75.0, 100.0]
                 return AxisScale(min: 0, max: 100, ticks: values.map { ($0, "\(Int($0))%") })
             }
-            return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "%", minTop: 20, hardMax: 100)
-        }
-
-        if key == "battery.cycles" {
+            return zeroAnchored(high: high, unitScale: 1, unit: "%", minTop: 20, hardMax: 100)
+        case .batteryHealth:
+            return banded(low: low, high: high, unitScale: 1, unit: "%", minSpan: 4, hardMin: 0, hardMax: 105)
+        case .batteryCycles:
             return banded(low: low, high: high, unitScale: 1, unit: "", minSpan: 4, hardMin: 0, hardMax: nil)
-        }
-        if key == "battery.time" {
-            return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "m", minTop: 60, hardMax: nil)
-        }
-        if key == "battery.adapter" {
-            return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "W", minTop: 20, hardMax: nil)
-        }
-        if key == "battery.inputPower" || key == "battery.systemLoad" {
-            return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "W", minTop: 2, hardMax: nil)
-        }
-        if key == "battery.inputVoltage" {
-            if low <= high * 0.25 {
-                return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "V", minTop: 5, hardMax: nil)
-            }
-            return banded(low: low, high: high, unitScale: 1, unit: "V", minSpan: 2, hardMin: 0, hardMax: nil)
-        }
-        if key == "battery.inputCurrent" {
-            return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "A", minTop: 0.5, hardMax: nil)
-        }
-        if key == "battery.maxCap" || key == "battery.designCap" {
+        case .batteryTime:
+            return zeroAnchored(high: high, unitScale: 1, unit: "m", minTop: 60, hardMax: nil)
+        case .voltage:
+            return low <= high * 0.25
+                ? zeroAnchored(high: high, unitScale: 1, unit: "V", minTop: 5, hardMax: nil)
+                : banded(low: low, high: high, unitScale: 1, unit: "V", minSpan: 2, hardMin: 0, hardMax: nil)
+        case .current:
+            return zeroAnchored(high: high, unitScale: 1, unit: "A", minTop: 0.5, hardMax: nil)
+        case .mAh:
             return banded(low: low, high: high, unitScale: 1, unit: "mAh", minSpan: 100, hardMin: 0, hardMax: nil)
-        }
-
-        // Non-negative compute power metrics
-        if key == "power.total" {
-            return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "W", minTop: 0.2, hardMax: nil)
-        }
-        if key == "cpu.power" || key == "gpu.power" || key == "ane.power" || key == "dram.power" {
-            return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "mW", minTop: 100, hardMax: nil)
-        }
-
-        // Network throughput (base-1000 starting at K/s)
-        if key == "net.up" || key == "net.down" {
+        case .netRate:
             let (scale, unit) = networkUnit(for: Swift.max(high * 1.06, 1000))
-            return zeroAnchored(low: 0, high: high, unitScale: scale, unit: unit, minTop: 1, hardMax: nil)
-        }
-
-        // Disk throughput (base-1000 starting at B/s)
-        if key == "disk.io" || key == "disk.read" || key == "disk.write" {
+            return zeroAnchored(high: high, unitScale: scale, unit: unit, minTop: 1, hardMax: nil)
+        case .byteRate:
             let (scale, unit) = byteUnit(for: Swift.max(high * 1.06, 1000), suffix: "/s")
-            return zeroAnchored(low: 0, high: high, unitScale: scale, unit: unit, minTop: 1, hardMax: nil)
-        }
-
-        // Fan speed (RPM)
-        if key.hasPrefix("fan.") {
-            return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "RPM", minTop: 1000, hardMax: nil)
-        }
-
-        // Temperature (°C): narrow band around observed readings
-        if key.hasPrefix("temp.") || key == "battery.temp" {
+            return zeroAnchored(high: high, unitScale: scale, unit: unit, minTop: 1, hardMax: nil)
+        case .fan:
+            return zeroAnchored(high: high, unitScale: 1, unit: "RPM", minTop: 1000, hardMax: nil)
+        case .temp, .batteryTemp:
             return banded(low: low, high: high, unitScale: 1, unit: "°C", minSpan: 4, hardMin: 0, hardMax: nil)
-        }
-
-        // CPU / GPU frequency (MHz)
-        if key.hasPrefix("cpu.freq") || key == "gpu.freq" {
-            if low <= high * 0.25 {
-                return zeroAnchored(low: 0, high: high, unitScale: 1, unit: "MHz", minTop: 500, hardMax: nil)
+        case .freq:
+            return low <= high * 0.25
+                ? zeroAnchored(high: high, unitScale: 1, unit: "MHz", minTop: 500, hardMax: nil)
+                : banded(low: low, high: high, unitScale: 1, unit: "MHz", minSpan: 200, hardMin: 0, hardMax: nil)
+        case .bytes:
+            let peak = Swift.max(abs(low), abs(high))
+            let (scale, unit) = byteUnit(for: Swift.max(peak, 1000), suffix: "")
+            if (key == "swap.used" || key == "disk.purgeable" || key == "gpu.mem.inUse" || key == "gpu.mem.alloc") && low <= high * 0.2 {
+                return zeroAnchored(high: high, unitScale: scale, unit: unit, minTop: 1, hardMax: nil)
             }
-            return banded(low: low, high: high, unitScale: 1, unit: "MHz", minSpan: 200, hardMin: 0, hardMax: nil)
+            let minSpan = Swift.max(0.4, (peak / scale) * 0.002)
+            return banded(low: low, high: high, unitScale: scale, unit: unit, minSpan: minSpan, hardMin: 0, hardMax: nil)
         }
-
-        // Byte capacities (memory, swap, gpu.mem.inUse, gpu.mem.alloc, disk.free, disk.physicalFree, disk.purgeable, disk.total)
-        let peak = Swift.max(abs(low), abs(high))
-        let (scale, unit) = byteUnit(for: Swift.max(peak, 1000), suffix: "")
-        if (key == "swap.used" || key == "disk.purgeable" || key == "gpu.mem.inUse" || key == "gpu.mem.alloc") && low <= high * 0.2 {
-            return zeroAnchored(low: 0, high: high, unitScale: scale, unit: unit, minTop: 1, hardMax: nil)
-        }
-        let minSpan = Swift.max(0.4, (peak / scale) * 0.002)
-        return banded(low: low, high: high, unitScale: scale, unit: unit, minSpan: minSpan, hardMin: 0, hardMax: nil)
     }
 
     private static func networkUnit(for bytesPerSec: Double) -> (Double, String) {
@@ -218,31 +174,12 @@ struct AxisScale: Equatable {
         return result
     }
 
-    private static func zeroAnchored(low: Double, high: Double, unitScale: Double, unit: String,
+    private static func zeroAnchored(high: Double, unitScale: Double, unit: String,
                                      minTop: Double, hardMax: Double?) -> AxisScale {
-        let scaledHigh = Swift.max(0, high / unitScale)
-        var rawTop = Swift.max(scaledHigh * 1.06, minTop)
+        var rawTop = Swift.max(Swift.max(0, high / unitScale) * 1.06, minTop)
         if let hardMax { rawTop = Swift.min(rawTop, hardMax / unitScale) }
-
-        let candidates = candidateNiceSteps(around: rawTop / 4)
-        var chosenStep = candidates.first { $0 >= rawTop / 4 } ?? 1
-        var chosenCount = Swift.max(2, Int(ceil((rawTop - 1e-12) / chosenStep)))
-        for step in candidates {
-            let count = Swift.max(2, Int(ceil((rawTop - 1e-12) / step)))
-            let top = step * Double(count)
-            if let hardMax, top > (hardMax / unitScale) + 1e-9 { continue }
-            if (3...5).contains(count) {
-                chosenStep = step
-                chosenCount = count
-                break
-            }
-        }
-
-        let ticks = (0...chosenCount).map { i -> (Double, String) in
-            let displayValue = Double(i) * chosenStep
-            return (displayValue * unitScale, formatTick(displayValue, step: chosenStep, unit: unit))
-        }
-        return AxisScale(min: 0, max: Double(chosenCount) * chosenStep * unitScale, ticks: ticks)
+        return makeScale(low: 0, high: rawTop, rawSpan: rawTop, unitScale: unitScale,
+                         unit: unit, hardMin: 0, hardMax: hardMax, clampHigh: false)
     }
 
     private static func banded(low: Double, high: Double, unitScale: Double, unit: String,
@@ -260,25 +197,39 @@ struct AxisScale: Equatable {
         }
         if let hardMin { sLow = Swift.max(hardMin / unitScale, sLow) }
         if let hardMax { sHigh = Swift.min(hardMax / unitScale, sHigh) }
+        return makeScale(low: sLow, high: sHigh, rawSpan: Swift.max(sHigh - sLow, minSpan),
+                         unitScale: unitScale, unit: unit, hardMin: hardMin, hardMax: hardMax, clampHigh: true)
+    }
 
-        let rawSpan = Swift.max(sHigh - sLow, minSpan)
+    private static func makeScale(low sLow: Double, high sHigh: Double, rawSpan: Double,
+                                  unitScale: Double, unit: String,
+                                  hardMin: Double?, hardMax: Double?, clampHigh: Bool) -> AxisScale {
+        let minBound = hardMin.map { $0 / unitScale }
+        let maxBound = hardMax.map { $0 / unitScale }
         let candidates = candidateNiceSteps(around: rawSpan / 4)
-        var chosenStep = candidates.first { $0 >= rawSpan / 4 } ?? 1
-        var axisLow = floor((sLow + 1e-12) / chosenStep) * chosenStep
-        var axisHigh = ceil((sHigh - 1e-12) / chosenStep) * chosenStep
-        if let hardMin { axisLow = Swift.max(hardMin / unitScale, axisLow) }
-        if let hardMax { axisHigh = Swift.min(hardMax / unitScale, axisHigh) }
-        var chosenCount = Swift.max(2, Int(((axisHigh - axisLow) / chosenStep).rounded()))
 
-        for step in candidates {
+        func bounds(for step: Double) -> (lo: Double, hi: Double, count: Int) {
             var lo = floor((sLow + 1e-12) / step) * step
             var hi = ceil((sHigh - 1e-12) / step) * step
-            if let hardMin { lo = Swift.max(hardMin / unitScale, lo) }
-            if let hardMax { hi = Swift.min(hardMax / unitScale, hi) }
-            let count = Int(((hi - lo) / step).rounded())
+            if let minBound { lo = Swift.max(minBound, lo) }
+            if clampHigh, let maxBound { hi = Swift.min(maxBound, hi) }
+            return (lo, hi, Int(((hi - lo) / step).rounded()))
+        }
+
+        var chosenStep = candidates.first { $0 >= rawSpan / 4 } ?? 1
+        let fallback = bounds(for: chosenStep)
+        var axisLow = fallback.lo
+        var chosenCount = Swift.max(2, fallback.count)
+        var axisHigh = clampHigh ? fallback.hi : (axisLow + Double(chosenCount) * chosenStep)
+
+        for step in candidates {
+            let b = bounds(for: step)
+            let count = clampHigh ? b.count : Swift.max(2, b.count)
+            let hi = clampHigh ? b.hi : (b.lo + Double(count) * step)
+            if !clampHigh, let maxBound, hi > maxBound + 1e-9 { continue }
             if (3...5).contains(count) {
                 chosenStep = step
-                axisLow = lo
+                axisLow = b.lo
                 axisHigh = hi
                 chosenCount = count
                 break
@@ -397,45 +348,23 @@ enum TimeAxisFormat {
             return result
         }
 
-        // Multi-day windows (> 36h .. 90d): align to local calendar midnight (00:00).
+        // Multi-day windows (> 36h .. 90d): align backward from today's local midnight (00:00).
         let days = span / 86400
         let daySteps = [1, 2, 3, 5, 7, 10, 15, 30]
         let dayStep = daySteps.first { days / Double($0) <= Double(maxTicks) } ?? 30
-        let startDay = calendar.startOfDay(for: Date(timeIntervalSince1970: wallStart))
-        var cursor = startDay
-        if cursor.timeIntervalSince1970 < wallStart {
-            cursor = calendar.date(byAdding: .day, value: 1, to: cursor) ?? cursor.addingTimeInterval(86400)
+        var anchors: [Date] = []
+        var d = calendar.startOfDay(for: Date(timeIntervalSince1970: wallEnd))
+        while d.timeIntervalSince1970 >= wallStart {
+            anchors.append(d)
+            guard let prev = calendar.date(byAdding: .day, value: -dayStep, to: d) else { break }
+            d = prev
         }
-        // Align multi-day steps backward from today's midnight so "today" and recent days stay crisp.
-        if dayStep > 1 {
-            let todayStart = calendar.startOfDay(for: Date(timeIntervalSince1970: wallEnd))
-            var anchors: [Date] = []
-            var d = todayStart
-            while d.timeIntervalSince1970 >= wallStart {
-                anchors.append(d)
-                guard let prev = calendar.date(byAdding: .day, value: -dayStep, to: d) else { break }
-                d = prev
-            }
-            var result = anchors.reversed().map { date -> Tick in
-                let wt = date.timeIntervalSince1970
-                let mono = end - (wallEnd - wt)
-                return Tick(timestamp: mono, label: formatMD(localTM(wt)), emphasized: true)
-            }
-            if let last = result.last, (end - last.timestamp) / span > 0.14 {
-                result.append(Tick(timestamp: end, label: L("现在"), emphasized: false))
-            }
-            return result
-        }
-
-        var result: [Tick] = []
-        while cursor.timeIntervalSince1970 <= wallEnd {
-            let wt = cursor.timeIntervalSince1970
+        var result = anchors.reversed().map { date -> Tick in
+            let wt = date.timeIntervalSince1970
             let mono = end - (wallEnd - wt)
-            result.append(Tick(timestamp: mono, label: formatMD(localTM(wt)), emphasized: true))
-            guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
-            cursor = next
+            return Tick(timestamp: mono, label: formatMD(localTM(wt)), emphasized: true)
         }
-        if let last = result.last, (end - last.timestamp) / span > 0.16 {
+        if let last = result.last, (end - last.timestamp) / span > (dayStep > 1 ? 0.14 : 0.16) {
             result.append(Tick(timestamp: end, label: L("现在"), emphasized: false))
         }
         return result
@@ -467,9 +396,5 @@ enum TimeAxisFormat {
             return L10n.todayPrefix(formatHM(pointTM))
         }
         return formatMDHM(pointTM)
-    }
-
-    static func resolutionBadge(bucketSeconds: Double) -> String {
-        L10n.resolutionBadge(bucketSeconds: bucketSeconds)
     }
 }

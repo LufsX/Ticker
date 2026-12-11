@@ -3,13 +3,15 @@ import AppKit
 import Observation
 import SwiftUI
 
-enum PanelPage: String, CaseIterable, Identifiable {
-    case metrics
+enum PanelPage: Int, CaseIterable, Identifiable {
+    case metrics = 0
     case ports
     case history
     case settings
 
     var id: Self { self }
+    var order: Int { rawValue }
+    var shortcut: KeyEquivalent { KeyEquivalent(Character(UnicodeScalar(0x31 + rawValue)!)) }
 
     var title: String {
         switch self {
@@ -26,24 +28,6 @@ enum PanelPage: String, CaseIterable, Identifiable {
         case .ports: return "waveform.path.ecg"
         case .history: return "chart.xyaxis.line"
         case .settings: return "slider.horizontal.3"
-        }
-    }
-
-    var order: Int {
-        switch self {
-        case .metrics: return 0
-        case .ports: return 1
-        case .history: return 2
-        case .settings: return 3
-        }
-    }
-
-    var shortcut: KeyEquivalent {
-        switch self {
-        case .metrics: return "1"
-        case .ports: return "2"
-        case .history: return "3"
-        case .settings: return "4"
         }
     }
 }
@@ -72,7 +56,7 @@ final class PanelShellModel: ObservableObject {
     @Published var hiddenMetrics: Set<String> = []
     @Published var screenSize: CGSize = CGSize(width: 1280, height: 800)
     @Published var issue: String?
-    @Published var colorScheme: ColorScheme = StatusItem.isDarkTheme("system") ? .dark : .light
+    @Published var colorScheme: ColorScheme = StatusItem.resolvedTheme("system").colorScheme
 
     /// All four pages share one unified size so switching tabs NEVER triggers
     /// NSPopover window resizing, backdrop blur reallocation, or content reflow.
@@ -120,15 +104,8 @@ struct PanelShellView: View {
                 onSelectPage: onSelectPage
             )
             Divider().opacity(0.6)
-            let activeIssue = (shell.page != .settings && !(shell.issue?.isEmpty ?? true)) ? shell.issue : nil
-            StagedDisclosure(isExpanded: activeIssue != nil) {
-                if let issue = activeIssue {
-                    IssueBanner(message: issue, actionTitle: L("查看设置")) {
-                        onSelectPage(.settings, false)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.top, 8)
-                }
+            issueBannerDisclosure(issue: shell.issue, hidden: shell.page == .settings, hPad: 10, topPad: 8) {
+                onSelectPage(.settings, false)
             }
             pageStage
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

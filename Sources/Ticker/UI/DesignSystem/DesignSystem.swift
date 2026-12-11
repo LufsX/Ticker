@@ -136,31 +136,45 @@ extension EnvironmentValues {
 }
 
 /// Observes the enclosing vertical `NSScrollView`'s live-scroll and momentum-scroll events once
-/// per scroll container, and locks horizontal scrolling/scroller style so scrollbars never nudge
-/// content horizontally during scrolling or lazy layout updates.
+/// per scroll container, locks horizontal scrolling/scroller style, and optionally saves/restores
+/// exact pixel scroll offset without re-rendering SwiftUI on scroll.
 private struct ScrollActivityMonitor: NSViewRepresentable {
     let tracker: ScrollRowHoverTracker?
+    var savedOffset: (() -> CGFloat)? = nil
+    var onOffsetChanged: ((CGFloat) -> Void)? = nil
 
     final class ProbeView: NSView {
         weak var tracker: ScrollRowHoverTracker?
+        var savedOffset: (() -> CGFloat)?
+        var onOffsetChanged: ((CGFloat) -> Void)?
         private weak var scrollView: NSScrollView?
         private var startObserver: NSObjectProtocol?
         private var endObserver: NSObjectProtocol?
         private var boundsObserver: NSObjectProtocol?
+        private var frameObserver: NSObjectProtocol?
         private var scrollerStyleObserver: NSObjectProtocol?
         private var lastOrigin: NSPoint = .zero
         private var hasOrigin = false
+        private var restored = false
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if window != nil { attachIfNeeded() } else { detach() }
+            if window != nil {
+                attachIfNeeded()
+                attemptRestore()
+            } else {
+                detach()
+            }
         }
 
         override func viewDidMoveToSuperview() {
             super.viewDidMoveToSuperview()
-            if superview != nil { attachIfNeeded() }
+            if superview != nil {
+                attachIfNeeded()
+                if window != nil { attemptRestore() }
+            }
         }
 
         func enforceVerticalLock() {
@@ -224,20 +238,63 @@ private struct ScrollActivityMonitor: NSViewRepresentable {
                     ) { [weak self] _ in
                         MainActor.assumeIsolated { self?.handleBoundsChanged() }
                     }
+                    if savedOffset != nil, let doc = sv.documentView {
+                        doc.postsFrameChangedNotifications = true
+                        frameObserver = nc.addObserver(
+                            forName: NSView.frameDidChangeNotification,
+                            object: doc,
+                            queue: .main
+                        ) { [weak self] _ in
+                            MainActor.assumeIsolated {
+                                guard let self, !self.restored else { return }
+                                self.attemptRestore()
+                            }
+                        }
+                    }
                     break
                 }
                 cursor = current.superview
             }
         }
 
+        private func attemptRestore() {
+            guard !restored, let sv = scrollView, let savedOffset else { return }
+            let target = savedOffset()
+            guard target > 0.5 else { restored = true; return }
+            guard let doc = sv.documentView else { return }
+            let maxY = doc.bounds.height - sv.contentView.bounds.height
+            guard maxY > 0 else { return }
+            applyScroll(min(target, maxY), in: sv)
+            if maxY + 1 >= target {
+                restored = true
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.restored, let sv = self.scrollView,
+                          let savedOffset = self.savedOffset, let doc = sv.documentView else { return }
+                    let finalMax = max(0, doc.bounds.height - sv.contentView.bounds.height)
+                    self.applyScroll(min(savedOffset(), finalMax), in: sv)
+                    self.restored = true
+                }
+            }
+        }
+
+        private func applyScroll(_ y: CGFloat, in sv: NSScrollView) {
+            let clip = sv.contentView
+            if abs(clip.bounds.origin.y - y) > 0.5 || abs(clip.bounds.origin.x) > 0.01 {
+                clip.scroll(to: NSPoint(x: 0, y: y))
+                sv.reflectScrolledClipView(clip)
+            }
+        }
+
         private func handleBoundsChanged() {
             guard let sv = scrollView else { return }
             enforceVerticalLock()
-            guard let tracker else { return }
             let origin = sv.contentView.bounds.origin
-            if hasOrigin, abs(origin.y - lastOrigin.y) < 0.5 {
-                return
+            if restored, let onOffsetChanged {
+                onOffsetChanged(max(0, origin.y))
             }
+            guard let tracker else { return }
+            if hasOrigin, abs(origin.y - lastOrigin.y) < 0.5 { return }
             lastOrigin = origin
             hasOrigin = true
             tracker.scrollBoundsDidChange()
@@ -248,9 +305,11 @@ private struct ScrollActivityMonitor: NSViewRepresentable {
             if let obs = startObserver { nc.removeObserver(obs); startObserver = nil }
             if let obs = endObserver { nc.removeObserver(obs); endObserver = nil }
             if let obs = boundsObserver { nc.removeObserver(obs); boundsObserver = nil }
+            if let obs = frameObserver { nc.removeObserver(obs); frameObserver = nil }
             if let obs = scrollerStyleObserver { nc.removeObserver(obs); scrollerStyleObserver = nil }
             scrollView = nil
             hasOrigin = false
+            restored = false
         }
 
         deinit { detach() }
@@ -259,11 +318,15 @@ private struct ScrollActivityMonitor: NSViewRepresentable {
     func makeNSView(context: Context) -> ProbeView {
         let view = ProbeView(frame: .zero)
         view.tracker = tracker
+        view.savedOffset = savedOffset
+        view.onOffsetChanged = onOffsetChanged
         return view
     }
 
     func updateNSView(_ view: ProbeView, context: Context) {
         view.tracker = tracker
+        view.savedOffset = savedOffset
+        view.onOffsetChanged = onOffsetChanged
         view.enforceVerticalLock()
     }
 
@@ -307,9 +370,13 @@ extension View {
     }
 
     @MainActor
-    func trackScrollActivity(_ tracker: ScrollRowHoverTracker) -> some View {
+    func trackScrollActivity(
+        _ tracker: ScrollRowHoverTracker,
+        savedOffset: (() -> CGFloat)? = nil,
+        onOffsetChanged: ((CGFloat) -> Void)? = nil
+    ) -> some View {
         background(
-            ScrollActivityMonitor(tracker: tracker)
+            ScrollActivityMonitor(tracker: tracker, savedOffset: savedOffset, onOffsetChanged: onOffsetChanged)
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
         )
@@ -345,18 +412,18 @@ enum PanelMotion {
     static let standardDuration: Double = 0.26
     static let stageDuration: Double = 0.28
     static let keyboardDuration: Double = 0.20
-    static let reducedDuration: Double = 0.14
+    private static let reducedDuration: Double = 0.14
     static let barDuration: Double = 0.28
 
     static let caTimingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.82, 0.25, 1.0)
     static let caMicroTiming = CAMediaTimingFunction(name: .easeOut)
 
-    static let reduceMotionFade: Animation = .easeOut(duration: reducedDuration)
-    static let microCurve: Animation = .easeOut(duration: microDuration)
-    static let tactileCurve: Animation = .spring(duration: 0.28, bounce: 0.08)
-    static let standardCurve: Animation = .smooth(duration: standardDuration)
-    static let stageCurve: Animation = .smooth(duration: stageDuration)
-    static let keyboardCurve: Animation = .smooth(duration: keyboardDuration)
+    private static let reduceMotionFade: Animation = .easeOut(duration: reducedDuration)
+    private static let microCurve: Animation = .easeOut(duration: microDuration)
+    private static let tactileCurve: Animation = .spring(duration: 0.28, bounce: 0.08)
+    private static let standardCurve: Animation = .smooth(duration: standardDuration)
+    private static let stageCurve: Animation = .smooth(duration: stageDuration)
+    private static let keyboardCurve: Animation = .smooth(duration: keyboardDuration)
     static let spinCurve: Animation = .timingCurve(0.22, 0.85, 0.30, 1.0, duration: 0.42)
 
     static func micro(reduced: Bool) -> Animation {
@@ -377,9 +444,7 @@ enum PanelMotion {
 
     static func quick(reduced: Bool) -> Animation { micro(reduced: reduced) }
     static func snappy(reduced: Bool, keyboard: Bool = false) -> Animation { standard(reduced: reduced, keyboard: keyboard) }
-    static func smooth(reduced: Bool) -> Animation { stage(reduced: reduced) }
     static func reorder(reduced: Bool) -> Animation { standard(reduced: reduced) }
-    static func transition(reduced: Bool) -> Animation { standard(reduced: reduced) }
 
     static func slide(direction: Int, distance: CGFloat = 14, reduced: Bool) -> AnyTransition {
         guard !reduced else { return .opacity }
@@ -399,11 +464,111 @@ enum PanelMotion {
     static func badge(reduced: Bool) -> AnyTransition {
         reduced ? .opacity : .opacity.combined(with: .scale(scale: 0.90))
     }
+}
 
-    static func banner(reduced: Bool) -> AnyTransition {
-        guard !reduced else { return .opacity }
-        return .opacity.combined(with: .offset(y: 6))
+// MARK: - Shared UI State & Cache Helpers
+
+enum CoreKeyExtractor {
+    static func sortedCoreIDs(from values: [String: Double]) -> [Int] {
+        values.keys.compactMap { key in
+            key.hasPrefix("cpu.core.") ? Int(key.dropFirst("cpu.core.".count)) : nil
+        }.sorted()
     }
+}
+
+struct ScrollSnapshotBuffer {
+    private var isScrolling = false
+    private var isFrozen = false
+    private var freezeDeadline: TimeInterval = 0
+    private var freezeFlushWork: DispatchWorkItem?
+    private var deferred: PanelSnapshot?
+
+    var isLocked: Bool { isScrolling || (isFrozen && ProcessInfo.processInfo.systemUptime < freezeDeadline) }
+    var pending: PanelSnapshot? { deferred }
+
+    mutating func setScrolling(_ scrolling: Bool) -> PanelSnapshot? {
+        guard isScrolling != scrolling else { return nil }
+        isScrolling = scrolling
+        return flushIfUnlocked()
+    }
+
+    mutating func freeze(for duration: TimeInterval, onExpire: @escaping @MainActor () -> Void) {
+        guard duration > 0 else { return }
+        isFrozen = true
+        let now = ProcessInfo.processInfo.systemUptime
+        let deadline = now + duration
+        if deadline > freezeDeadline { freezeDeadline = deadline }
+        let remaining = max(0, freezeDeadline - now)
+        freezeFlushWork?.cancel()
+        let work = DispatchWorkItem {
+            MainActor.assumeIsolated { onExpire() }
+        }
+        freezeFlushWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
+    }
+
+    mutating func flushExpiredFreeze() -> PanelSnapshot? {
+        guard isFrozen, ProcessInfo.processInfo.systemUptime >= freezeDeadline else { return nil }
+        isFrozen = false
+        freezeDeadline = 0
+        freezeFlushWork?.cancel()
+        freezeFlushWork = nil
+        return flushIfUnlocked()
+    }
+
+    mutating func discardPending() {
+        isFrozen = false
+        freezeDeadline = 0
+        freezeFlushWork?.cancel()
+        freezeFlushWork = nil
+        deferred = nil
+    }
+
+    mutating func patchPending(_ transform: (PanelSnapshot) -> PanelSnapshot?) {
+        guard let current = deferred, let updated = transform(current) else { return }
+        deferred = updated
+    }
+
+    mutating func deliver(_ next: PanelSnapshot) -> PanelSnapshot? {
+        if isFrozen && ProcessInfo.processInfo.systemUptime >= freezeDeadline {
+            isFrozen = false
+            freezeDeadline = 0
+            freezeFlushWork?.cancel()
+            freezeFlushWork = nil
+            deferred = nil
+        }
+        if isScrolling || isFrozen {
+            deferred = next
+            return nil
+        }
+        deferred = nil
+        return next
+    }
+
+    mutating func reset() {
+        isScrolling = false
+        isFrozen = false
+        freezeDeadline = 0
+        freezeFlushWork?.cancel()
+        freezeFlushWork = nil
+        deferred = nil
+    }
+
+    private mutating func flushIfUnlocked() -> PanelSnapshot? {
+        guard !isLocked, let pending = deferred else { return nil }
+        deferred = nil
+        return pending
+    }
+}
+
+@MainActor
+func releaseTransientUICaches(relieveMemory: Bool = false) {
+    ProcessIconCache.shared.clear()
+    HistoryTextMetrics.clearCache()
+    FontFamilyPicker.releaseTransientCaches()
+    Killer.clearProtectedCache()
+    MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: relieveMemory)
+    CATransaction.flush()
 }
 
 // MARK: - Metadata & Semantics
@@ -497,6 +662,48 @@ enum TickerMeta {
         return built
     }
 
+    static func filteredMetricGroups(
+        includeCores: Bool = true,
+        allowedKeys: Set<String>? = nil,
+        alwaysInclude: String? = nil,
+        excluding excludedKey: String? = nil,
+        excludeStaticMetadata: Bool = false,
+        matching predicate: ((String) -> Bool)? = nil
+    ) -> [MetricGroup] {
+        func eligible(_ key: String) -> Bool {
+            if key.isEmpty || key == excludedKey { return false }
+            if !includeCores && key.hasPrefix("cpu.core.") { return false }
+            if excludeStaticMetadata && MetricsStore.isStaticMetadataKey(key) { return false }
+            return predicate?(key) ?? true
+        }
+        var groups: [MetricGroup] = []
+        var groupedKeys = Set<String>()
+        for g in metricGroups(includeCores: includeCores) {
+            var keys: [String] = []
+            for key in g.keys {
+                guard allowedKeys == nil || allowedKeys!.contains(key) || key == alwaysInclude else { continue }
+                groupedKeys.insert(key)
+                if eligible(key) { keys.append(key) }
+            }
+            if !keys.isEmpty {
+                groups.append(MetricGroup(id: g.id, title: g.title, icon: g.icon, keys: keys))
+            }
+        }
+        var extras: [String] = []
+        if let allowedKeys {
+            for key in allowedKeys.sorted() where !groupedKeys.contains(key) && eligible(key) {
+                extras.append(key)
+            }
+        }
+        if let alwaysInclude, !groupedKeys.contains(alwaysInclude), !extras.contains(alwaysInclude), eligible(alwaysInclude) {
+            extras.append(alwaysInclude)
+        }
+        if !extras.isEmpty {
+            groups.append(MetricGroup(id: "other", title: L("其他"), icon: "ellipsis.circle", keys: extras))
+        }
+        return groups
+    }
+
     static func metricColor(for key: String) -> Color {
         if key == "cpu.system" { return .red }
         if key.hasPrefix("cpu.") { return .blue }
@@ -522,6 +729,22 @@ enum TickerMeta {
         if celsius >= 85 { return .red }
         if celsius >= 70 { return .orange }
         return .green
+    }
+
+    static func batteryColor(percent: Double) -> Color {
+        percent <= 20 ? .red : (percent <= 40 ? .orange : .green)
+    }
+
+    static func diskUsageColor(fraction: Double) -> Color {
+        fraction >= 0.90 ? .red : (fraction >= 0.80 ? .orange : .secondary)
+    }
+
+    static func batteryStateInfo(_ state: Int) -> (label: String, color: Color) {
+        switch state {
+        case 1: return (L("充电中"), .green)
+        case 2: return (L("电源供电"), .blue)
+        default: return (L("使用电池"), .orange)
+        }
     }
 
     static func pressureInfo(_ value: Double) -> (label: String, color: Color) {
