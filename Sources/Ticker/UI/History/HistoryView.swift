@@ -1053,8 +1053,10 @@ private struct HistoryWindowBar: View, Equatable {
                     }
                 )
                 .onChange(of: selected) { _, next in
-                    withAnimation(PanelMotion.quick(reduced: reduced)) {
-                        proxy.scrollTo(next, anchor: .center)
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        proxy.scrollTo(next)
                     }
                 }
             }

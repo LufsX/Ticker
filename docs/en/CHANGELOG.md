@@ -4,6 +4,12 @@
 
 ## Dev
 
+### 2026-12-12
+
+#### Experience & Performance
+
+- Fixed History staying on the old time range after switching ranges quickly.
+
 ### 2026-12-11
 
 #### New Features
