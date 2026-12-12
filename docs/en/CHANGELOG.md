@@ -9,6 +9,9 @@
 #### Experience & Performance
 
 - Fixed History staying on the old time range after switching ranges quickly.
+- Process search no longer misses results: processes you have not scrolled to, or beyond the display limit, are found too.
+- Fixed icons that occasionally stopped refreshing and empty details for some processes.
+- Fixed pinned processes bypassing the search filter while paused, and jumping by start time no longer picks a new process that reuses the same PID.
 
 ### 2026-12-11
 

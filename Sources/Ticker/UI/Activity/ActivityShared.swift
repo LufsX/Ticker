@@ -11,13 +11,13 @@ enum ProcessIcon {
 final class ProcessIconCache {
     static let shared = ProcessIconCache()
     static let currentUserName = NSUserName()
-    static let loaderQueue = DispatchQueue(label: "com.ticker.icon-loader", qos: .userInitiated)
+    private static let loaderQueue = DispatchQueue(label: "com.ticker.icon-loader", qos: .userInitiated)
     private static let maxAppIcons = 96
     private nonisolated static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     /// Incremented in coalesced batches when async app icons finish decoding off-main-thread.
     private(set) var revision = 0
-    @ObservationIgnored private(set) var generation = 0
+    @ObservationIgnored private var generation = 0
 
     @ObservationIgnored private var appIcons: [String: NSImage] = [:]
     @ObservationIgnored private var appIconOrder: [String] = []
@@ -102,7 +102,7 @@ final class ProcessIconCache {
     }
 
     /// Thread-safe 36x36 downscale using pure CoreGraphics (safe on background queues).
-    nonisolated static func loadRasterizedAppIconCG(_ appBundle: String) -> CGImage? {
+    private nonisolated static func loadRasterizedAppIconCG(_ appBundle: String) -> CGImage? {
         autoreleasepool {
             let source = NSWorkspace.shared.icon(forFile: appBundle)
             var rect = NSRect(x: 0, y: 0, width: 36, height: 36)
@@ -122,7 +122,7 @@ final class ProcessIconCache {
         }
     }
 
-    func storeRasterizedAppIcon(_ cgImage: CGImage, for appBundle: String) {
+    private func storeRasterizedAppIcon(_ cgImage: CGImage, for appBundle: String) {
         if appIcons[appBundle] != nil { return }
         if appIcons.count >= Self.maxAppIcons {
             let dropCount = max(1, appIconOrder.count / 4)
@@ -178,6 +178,16 @@ final class ProcessIconCache {
             storeCLI(badge, for: lowerName)
         }
         return badge
+    }
+
+    /// Returns true if the enclosing `.app` icon is already cached; otherwise enqueues
+    /// an asynchronous decode (deduplicated with in-flight loads) and returns false.
+    @discardableResult
+    func requestAppIcon(for path: String) -> Bool {
+        guard let appBundle = Self.enclosingAppPath(for: path) else { return false }
+        if appIcons[appBundle] != nil { return true }
+        enqueueAppIcon(appBundle)
+        return false
     }
 
     func prefetchAppIcons(for rows: ArraySlice<PortRow>) {

@@ -11,7 +11,11 @@ struct ProcessesSubView: View {
     @inline(never)
     var body: AnyView {
         AnyView((windowMode ? windowBody : popoverBody)
-            .onDisappear { model.clearCopiedFeedback() })
+            .onAppear { model.resumeSearchPathResolutionIfNeeded() }
+            .onDisappear {
+                model.clearCopiedFeedback()
+                model.suspendPathWork()
+            })
     }
 
     @inline(never)
@@ -297,7 +301,7 @@ private struct ProcessList: View {
     @inline(never)
     private func listRows() -> AnyView {
         let barScale = ProcessBarScale(model: model)
-        let iconRev = model.iconRevision ^ ProcessIconCache.shared.revision
+        let iconRev = (model.iconRevision &<< 32) | (ProcessIconCache.shared.revision & 0xFFFF_FFFF)
         return AnyView(LazyVStack(alignment: .leading, spacing: 5) {
             ForEach(model.items) { item in
                 let expanded = model.selection == item.id
@@ -945,6 +949,8 @@ private struct WindowProcessInspector: View {
 
     @inline(never)
     private func selectedInspector(for item: ProcessDisplayItem) -> AnyView {
+        let _ = model.iconRevision
+        let _ = ProcessIconCache.shared.revision
         let row = item.primary
         let busy = model.processAction.isBusy
         return activityInspectorScaffold(
