@@ -4,6 +4,20 @@
 
 ## Dev
 
+### 2026-12-11
+
+#### New Features
+
+- The update card now shows the new version, its size and download progress, and lets you skip a version you do not want.
+- Update checks fall back to another mirror automatically, and a verified download can relaunch right away.
+- Clicking an available or installed update notification opens the update card.
+
+#### Experience & Performance
+
+- Pausing now also stops the Overview process ranking, and picking a process from that ranking still opens its details.
+- Fixed list content jumping while a process row expands, and manual refresh no longer blocked by scrolling.
+- Fixed temperature and fan readings that could stop updating after reloading settings.
+
 ---
 
 ## v0.2.0
