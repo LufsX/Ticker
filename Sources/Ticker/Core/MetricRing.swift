@@ -216,6 +216,7 @@ struct MetricRing {
     func pointIndices(at now: Double, since start: Double? = nil) -> Range<Int> {
         guard capacity > 0, !slots.isEmpty else { return 0..<0 }
         let earliest = max(start ?? -.infinity, (floor(now / seconds) - Double(capacity - 1)) * seconds)
+        if timestamp(at: 0) >= earliest { return 0..<slots.count }
         return lowerBound(for: earliest, in: 0..<slots.count)..<slots.count
     }
 
@@ -300,10 +301,13 @@ struct MetricRing {
     }
 
     func points(in indices: Range<Int>) -> [MetricPoint] {
-        var result: [MetricPoint] = []
-        result.reserveCapacity(indices.count)
-        appendPoints(in: indices, to: &result)
-        return result
+        guard !indices.isEmpty else { return [] }
+        return Array(unsafeUninitializedCapacity: indices.count) { buffer, initialized in
+            for index in indices {
+                buffer.initializeElement(at: initialized, to: point(at: index))
+                initialized += 1
+            }
+        }
     }
 
     @inline(never)

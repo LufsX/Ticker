@@ -494,7 +494,7 @@ extension MetricsStore {
     }
 
     @inline(never)
-    private func readMainFile(at url: URL, wallNow: Double, monotonicNow: Double, snapLongest: Int, snapHistCap: Int, onEpoch: ((UInt16) -> Void)? = nil, onSeries: (String, TierPoints) -> Bool) -> ReadState {
+    private func readMainFile(at url: URL, wallNow: Double, monotonicNow: Double, snapLongest: Int, snapHistCap: Int, onEpoch: (UInt16) -> Bool = { _ in true }, onSeries: (String, TierPoints) -> Bool) -> ReadState {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return Self.failedRead(at: url) }
         guard data.count >= 20 else { return .corrupt }
         return data.withUnsafeBytes { buf in
@@ -504,7 +504,7 @@ extension MetricsStore {
                   let epoch = readLE(from: buf, at: &cursor, as: UInt16.self),
                   let saved = readLE(from: buf, at: &cursor, as: UInt64.self), Double(bitPattern: saved).isFinite,
                   let count = readLE(from: buf, at: &cursor, as: UInt32.self), count <= 2048 else { return .corrupt }
-            onEpoch?(epoch)
+            guard onEpoch(epoch) else { return .ioFailure }
             var seen = Set<String>(minimumCapacity: Int(count))
             let tierCount = version >= 2 ? 4 : 3
             for _ in 0..<count {
@@ -698,29 +698,33 @@ extension MetricsStore {
         guard shouldLoad else { return true }
 
         let wallNow = Date().timeIntervalSince1970
-        var items: [(String, TierPoints)] = []
+        var restored: [String: Series] = [:]
         var mainEpoch: UInt16 = 0
-        let main = readMainFile(at: Self.historyURL, wallNow: wallNow, monotonicNow: monotonicNow, snapLongest: snapLongest, snapHistCap: snapHistCap, onEpoch: { mainEpoch = $0 }) {
-            items.append(($0, $1)); return true
+        var walByKey: [String: [TierPoints]] = [:]
+        var needsCheckpoint = false
+        func loadWAL(_ epoch: UInt16) -> Bool {
+            mainEpoch = epoch
+            let wal = decodeWAL(wallNow: wallNow, monotonicNow: monotonicNow, snapLongest: snapLongest, snapHistCap: snapHistCap, expectedEpoch: epoch)
+            walByKey = wal.batches
+            needsCheckpoint = wal.state == .complete || wal.state == .truncatedTail
+            return wal.state.canMerge
         }
-        guard main.canMerge else { return false }
-        let wal = decodeWAL(wallNow: wallNow, monotonicNow: monotonicNow, snapLongest: snapLongest, snapHistCap: snapHistCap, expectedEpoch: mainEpoch)
-        guard wal.state.canMerge else { return false }
-        var walByKey = wal.batches
+        let main = readMainFile(at: Self.historyURL, wallNow: wallNow, monotonicNow: monotonicNow, snapLongest: snapLongest, snapHistCap: snapHistCap, onEpoch: loadWAL) { key, disk in
+            let batches = walByKey.removeValue(forKey: key) ?? []
+            guard !Self.isStaticMetadataKey(key) else { return true }
+            lock.withLock {
+                let live = series[key]
+                guard live != nil || !batches.isEmpty || !disk.isEmpty else { return }
+                restored[key] = buildRestoredSeries(key: key, disk: disk, walBatches: batches, live: live, monotonicNow: monotonicNow)
+            }
+            return true
+        }
+        guard main.canMerge, main != .missing || loadWAL(0) else { return false }
         return lock.withLock {
             guard diskHistoryDeferred else { return true }
             diskHistoryDeferred = false
             historyEpoch = mainEpoch
-            checkpointPending = wal.state == .complete || wal.state == .truncatedTail
-            var restored: [String: Series] = [:]
-            restored.reserveCapacity(max(items.count + walByKey.count, series.count))
-            for (key, disk) in items {
-                let walBatches = walByKey.removeValue(forKey: key) ?? []
-                if Self.isStaticMetadataKey(key) { continue }
-                let live = series[key]
-                guard live != nil || !walBatches.isEmpty || !disk.isEmpty else { continue }
-                restored[key] = buildRestoredSeries(key: key, disk: disk, walBatches: walBatches, live: live, monotonicNow: monotonicNow)
-            }
+            checkpointPending = needsCheckpoint
             for (key, walBatches) in walByKey where !Self.isStaticMetadataKey(key) {
                 restored[key] = buildRestoredSeries(key: key, disk: TierPoints(), walBatches: walBatches, live: series[key], monotonicNow: monotonicNow)
             }
