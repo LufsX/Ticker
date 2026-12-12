@@ -219,16 +219,8 @@ extension MenuBarRunner {
         cacheLock.unlock()
 
         var st = stat()
-        guard stat(resolvedPath, &st) == 0 else {
-            // Cache missing-file results with the same 2s TTL so broken custom paths don't stat() every tick.
-            let missingKey = CacheKey(path: resolvedPath, animation: animKey, stamp: .missing, maxWidth: maxW)
-            cacheLock.lock()
-            cache.removeAll { $0.key.path == resolvedPath && $0.key.animation == animKey && $0.key.maxWidth == maxW && $0.thumbnailOnly == thumbnailOnly }
-            cache.append(CacheEntry(key: missingKey, thumbnailOnly: thumbnailOnly, checkedAt: now, asset: nil))
-            cacheLock.unlock()
-            return nil
-        }
-        let key = CacheKey(path: resolvedPath, animation: animKey, stamp: FileStatStamp(st), maxWidth: maxW)
+        let stamp = stat(resolvedPath, &st) == 0 ? FileStatStamp(st) : .missing
+        let key = CacheKey(path: resolvedPath, animation: animKey, stamp: stamp, maxWidth: maxW)
         cacheLock.lock()
         if let idx = cache.firstIndex(where: { $0.key == key && $0.thumbnailOnly == thumbnailOnly }) {
             var hit = cache.remove(at: idx)
@@ -239,7 +231,7 @@ extension MenuBarRunner {
         }
         cacheLock.unlock()
 
-        let loaded: CustomAsset? = autoreleasepool {
+        let loaded: CustomAsset? = stamp == .missing ? nil : autoreleasepool {
             if maxW > 0, let asset = PetPack.decodeAnimation(at: url, animation: animKey.isEmpty ? nil : animKey, maximumSpriteWidth: maxW) {
                 return asset
             }

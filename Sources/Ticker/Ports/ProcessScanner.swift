@@ -22,12 +22,12 @@ struct ProcessRow: Identifiable, Equatable {
     }
 
     let pid: Int32
+    let ppid: Int32
     let start: UInt64
     let name: String
     let cpuPercent: Double
     let memoryBytes: UInt64
     let threads: Int
-    let ppid: Int32
     let diskReadPerSec: Double
     let diskWritePerSec: Double
     let wakeupsPerSec: Double

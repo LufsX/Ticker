@@ -226,6 +226,7 @@ final class ProcessesModel: ActivityActionModel {
         didSet {
             guard query != oldValue else { return }
             searchTerms = query.split(whereSeparator: \.isWhitespace).map { (String($0), Int32($0)) }
+            searchMatches.removeAll(keepingCapacity: !searchTerms.isEmpty)
             if searchTerms.isEmpty { cancelSearchPathResolution() }
             rebuild(userInitiated: true)
             if !searchTerms.isEmpty { scheduleSearchPathResolution() }
@@ -323,10 +324,11 @@ final class ProcessesModel: ActivityActionModel {
     @ObservationIgnored private var snapshot: [ProcessRow]?
     @ObservationIgnored private var scrollBuffer = ScrollDeferredBuffer<ProcessRow>()
     @ObservationIgnored private var searchTerms: [(text: String, pid: Int32?)] = []
+    @ObservationIgnored private var searchMatches: [ProcessRow.ID: (name: String, matches: Bool)] = [:]
     @ObservationIgnored private var pathCache: [ProcessRow.ID: String] = [:]
-    @ObservationIgnored private var iconRequestedPaths = Set<ProcessRow.ID>()
     @ObservationIgnored private var inFlightIconPaths = Set<ProcessRow.ID>()
-    @ObservationIgnored private var pendingIconPathQueue: [(id: ProcessRow.ID, pid: Int32, start: UInt64)] = []
+    @ObservationIgnored private var pendingIconPathQueue: [ProcessRow.ID] = []
+    @ObservationIgnored private var searchPathIndex = 0
     @ObservationIgnored private var iconPathBatchScheduled = false
     @ObservationIgnored private var iconPathToken: OSAllocatedUnfairLock<Bool>?
     @ObservationIgnored private var searchPathToken: OSAllocatedUnfairLock<Bool>?
@@ -450,12 +452,14 @@ final class ProcessesModel: ActivityActionModel {
             return
         }
         snapshot = rows
+        searchPathIndex = 0
         cachedChildCount = nil
         if let rows {
             if totalProcessCount != rows.count { totalProcessCount = rows.count }
             if pathCache.count > rows.count + 32 {
                 let live = Set(rows.lazy.map(\.id))
                 pathCache = pathCache.filter { live.contains($0.key) }
+                searchMatches = searchMatches.filter { live.contains($0.key) }
             }
             updateTopCPUItems(from: rows)
             if let target = pendingFocusTarget {
@@ -473,6 +477,7 @@ final class ProcessesModel: ActivityActionModel {
             if !topCPUItems.isEmpty { topCPUItems = [] }
             cancelPathResolution()
             pathCache.removeAll()
+            searchMatches.removeAll()
         }
         let now = ProcessInfo.processInfo.systemUptime
         let sampleDelta = lastSampleAt > 0 ? (now - lastSampleAt) : 3.0
@@ -488,7 +493,7 @@ final class ProcessesModel: ActivityActionModel {
         if let cached = pathCache[row.id] { return cached }
         let path = ProcessScanner.resolvePath(pid: row.pid, start: row.start)
         pathCache[row.id] = path
-        if iconRequestedPaths.remove(row.id) != nil, iconCache.requestAppIcon(for: path) {
+        if inFlightIconPaths.remove(row.id) != nil, iconCache.requestAppIcon(for: path) {
             bumpIconRevision()
         }
         return path
@@ -500,7 +505,6 @@ final class ProcessesModel: ActivityActionModel {
         if let cachedPath = pathCache[row.id] {
             return iconCache.icon(name: row.name, path: cachedPath)
         }
-        iconRequestedPaths.insert(row.id)
         enqueueIconPathResolution(for: row)
         return iconCache.icon(name: row.name, path: "")
     }
@@ -526,6 +530,7 @@ final class ProcessesModel: ActivityActionModel {
     private func cancelSearchPathResolution() {
         searchPathToken?.withLock { $0 = false }
         searchPathToken = nil
+        searchPathIndex = 0
         pendingPathRebuild = false
     }
 
@@ -533,7 +538,6 @@ final class ProcessesModel: ActivityActionModel {
         iconPathToken?.withLock { $0 = false }
         iconPathToken = nil
         cancelSearchPathResolution()
-        iconRequestedPaths.removeAll()
         inFlightIconPaths.removeAll()
         pendingIconPathQueue.removeAll()
         iconPathBatchScheduled = false
@@ -541,8 +545,8 @@ final class ProcessesModel: ActivityActionModel {
     }
 
     private func enqueueIconPathResolution(for row: ProcessRow) {
-        guard pathCache[row.id] == nil, inFlightIconPaths.insert(row.id).inserted else { return }
-        pendingIconPathQueue.append((row.id, row.pid, row.start))
+        guard inFlightIconPaths.insert(row.id).inserted else { return }
+        pendingIconPathQueue.append(row.id)
         guard !iconPathBatchScheduled, iconPathToken == nil else { return }
         iconPathBatchScheduled = true
         DispatchQueue.main.async { [weak self] in
@@ -553,89 +557,66 @@ final class ProcessesModel: ActivityActionModel {
     private func flushIconPathBatch() {
         iconPathBatchScheduled = false
         guard iconPathToken == nil, !pendingIconPathQueue.isEmpty else { return }
-        var batch: [(id: ProcessRow.ID, pid: Int32, start: UInt64)] = []
-        var anyImmediateAppIcon = false
-        for item in pendingIconPathQueue {
-            if let cached = pathCache[item.id] {
-                inFlightIconPaths.remove(item.id)
-                if iconRequestedPaths.remove(item.id) != nil, iconCache.requestAppIcon(for: cached) {
-                    anyImmediateAppIcon = true
-                }
-            } else {
-                if batch.isEmpty { batch.reserveCapacity(pendingIconPathQueue.count) }
-                batch.append(item)
-            }
+        pendingIconPathQueue.removeAll { !inFlightIconPaths.contains($0) }
+        let batch = pendingIconPathQueue
+        pendingIconPathQueue = []
+        if !batch.isEmpty { resolvePaths(batch, forIcons: true) }
+    }
+
+    private func scheduleSearchPathResolution() {
+        guard !searchTerms.isEmpty, searchPathToken == nil, let rows = snapshot else { return }
+        var batch: [ProcessRow.ID] = []
+        while searchPathIndex < rows.count {
+            let id = rows[searchPathIndex].id
+            searchPathIndex += 1
+            guard pathCache[id] == nil, !inFlightIconPaths.contains(id) else { continue }
+            if batch.isEmpty { batch.reserveCapacity(min(rows.count, Self.searchPathChunkSize)) }
+            batch.append(id)
+            if batch.count >= Self.searchPathChunkSize { break }
         }
-        pendingIconPathQueue.removeAll(keepingCapacity: true)
-        if anyImmediateAppIcon { bumpIconRevision() }
-        guard !batch.isEmpty else { return }
+        if !batch.isEmpty { resolvePaths(batch, forIcons: false) }
+    }
+
+    private func resolvePaths(_ batch: [ProcessRow.ID], forIcons: Bool) {
         let token = OSAllocatedUnfairLock(initialState: true)
-        iconPathToken = token
+        if forIcons { iconPathToken = token } else { searchPathToken = token }
         Self.pathQueue.async { [weak self] in
             var resolved: [(id: ProcessRow.ID, path: String)] = []
             resolved.reserveCapacity(batch.count)
-            for item in batch {
+            for id in batch {
                 guard token.withLock({ $0 }) else { return }
-                resolved.append((item.id, ProcessScanner.resolvePath(pid: item.pid, start: item.start)))
+                resolved.append((id, ProcessScanner.resolvePath(pid: id.pid, start: id.start)))
             }
             guard token.withLock({ $0 }) else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, token.withLock({ $0 }) else { return }
-                    self.iconPathToken = nil
-                    self.applyResolvedPaths(resolved, clearIconInFlight: true)
-                    if !self.pendingIconPathQueue.isEmpty {
+                    self.applyResolvedPaths(resolved)
+                    if forIcons {
+                        self.iconPathToken = nil
                         self.flushIconPathBatch()
+                    } else {
+                        self.searchPathToken = nil
+                        self.scheduleSearchPathResolution()
                     }
                 }
             }
         }
     }
 
-    private func scheduleSearchPathResolution() {
-        guard !searchTerms.isEmpty, searchPathToken == nil, let rows = snapshot, !rows.isEmpty else { return }
-        var batch: [(id: ProcessRow.ID, pid: Int32, start: UInt64)] = []
-        for row in rows where pathCache[row.id] == nil && !inFlightIconPaths.contains(row.id) {
-            if batch.isEmpty { batch.reserveCapacity(min(rows.count, Self.searchPathChunkSize)) }
-            batch.append((row.id, row.pid, row.start))
-            if batch.count >= Self.searchPathChunkSize { break }
-        }
-        guard !batch.isEmpty else { return }
-        let token = OSAllocatedUnfairLock(initialState: true)
-        searchPathToken = token
-        Self.pathQueue.async { [weak self] in
-            var resolved: [(id: ProcessRow.ID, path: String)] = []
-            resolved.reserveCapacity(batch.count)
-            for item in batch {
-                guard token.withLock({ $0 }) else { return }
-                resolved.append((item.id, ProcessScanner.resolvePath(pid: item.pid, start: item.start)))
-            }
-            guard token.withLock({ $0 }) else { return }
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self, token.withLock({ $0 }) else { return }
-                    self.searchPathToken = nil
-                    self.applyResolvedPaths(resolved, clearIconInFlight: false)
-                    self.scheduleSearchPathResolution()
-                }
-            }
-        }
-    }
-
-    private func applyResolvedPaths(_ resolved: [(id: ProcessRow.ID, path: String)], clearIconInFlight: Bool) {
+    private func applyResolvedPaths(_ resolved: [(id: ProcessRow.ID, path: String)]) {
         var anyImmediateAppIcon = false
         var anyPathMatch = false
         let terms = searchTerms
         for entry in resolved {
-            if clearIconInFlight { inFlightIconPaths.remove(entry.id) }
-            let wasUncached = pathCache[entry.id] == nil
+            guard pathCache[entry.id] == nil else { continue }
             pathCache[entry.id] = entry.path
-            if wasUncached && !anyPathMatch && !entry.path.isEmpty && !terms.isEmpty {
+            if !anyPathMatch && !entry.path.isEmpty && !terms.isEmpty {
                 if terms.contains(where: { entry.path.localizedCaseInsensitiveContains($0.text) }) {
                     anyPathMatch = true
                 }
             }
-            if iconRequestedPaths.remove(entry.id) != nil, iconCache.requestAppIcon(for: entry.path) {
+            if inFlightIconPaths.remove(entry.id) != nil, iconCache.requestAppIcon(for: entry.path) {
                 anyImmediateAppIcon = true
             }
         }
@@ -1113,12 +1094,15 @@ final class ProcessesModel: ActivityActionModel {
         let snapshot = snapshot ?? []
         let terms = searchTerms
         func matchesSearch(_ row: ProcessRow) -> Bool {
+            if let cached = searchMatches[row.id], cached.name == row.name { return cached.matches }
             let cachedPath = pathCache[row.id]
-            return terms.allSatisfy { term in
+            let matches = terms.allSatisfy { term in
                 row.pid == term.pid
                     || row.name.localizedCaseInsensitiveContains(term.text)
                     || (cachedPath?.localizedCaseInsensitiveContains(term.text) == true)
             }
+            if cachedPath != nil { searchMatches[row.id] = (row.name, matches) }
+            return matches
         }
         let filtered = terms.isEmpty ? snapshot : snapshot.filter(matchesSearch)
         let column = self.activeSortColumn
@@ -1128,7 +1112,7 @@ final class ProcessesModel: ActivityActionModel {
         var top = groupByName
             ? buildGroupedItems(from: filtered, column: column, ascending: ascending, limit: limit)
             : buildFlatItems(from: filtered, column: column, ascending: ascending, limit: limit)
-        if let pin = overviewPin, matchesSearch(pin) { top.append(.single(pin)) }
+        if let pin = overviewPin, terms.isEmpty || matchesSearch(pin) { top.append(.single(pin)) }
         if let selection {
             if let next = top.first(where: { $0.id == selection }) {
                 if case .name = selection, !next.isGroup {

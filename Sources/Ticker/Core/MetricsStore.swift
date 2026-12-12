@@ -236,11 +236,11 @@ final class MetricsStore {
                 current.removeValue(forKey: key)
                 continue
             }
-            if Self.isStaticMetadataKey(key) { continue }
             let samples: Series
             if let existing = series[key] {
                 samples = existing
             } else {
+                if Self.isStaticMetadataKey(key) { continue }
                 samples = Series(key: key, historyCapacity: historyCapacity, longTermCapacity: longTermCapacity, extendedCapacity: extendedCapacity)
                 series[key] = samples
                 cachedSortedKeys = nil
@@ -307,8 +307,9 @@ final class MetricsStore {
             }
             // Use a coarser tier on its own once it can draw a meaningful curve.
             // While it fills, keep its older points and use finer samples for the tail.
-            let extendedRing = samples.extended
-            let longRing = samples.longTerm
+            let coarse = window > HistoryWindows.mediumMaximum ? samples.coarse : nil
+            let extendedRing = coarse?.extended ?? .emptyExtended
+            let longRing = coarse?.longTerm ?? .emptyLongTerm
             let extended = window > HistoryWindows.longMaximum || (window > HistoryWindows.mediumMaximum && longRing.capacity == 0)
                 ? extendedRing.pointIndices(at: now, since: start) : 0..<0
             if extended.count >= 24 && window > HistoryWindows.longMaximum {

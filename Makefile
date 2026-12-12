@@ -66,7 +66,8 @@ bundle: build
 		/usr/bin/plutil -replace TickerCommitHash -string "$$git_hash" "$(TMPDIR)/Info.plist"; \
 		/usr/bin/plutil -replace TickerFullVersion -string "$$full_ver" "$(TMPDIR)/Info.plist"; \
 		/usr/bin/plutil -convert binary1 -o "$(APP)/Contents/Info.plist" "$(TMPDIR)/Info.plist"
-	@/usr/bin/compression_tool -encode -a lzma -i "$(I18N_TSV)" -o "$(APP)/Contents/Resources/i18n.xz"
+	@LC_ALL=C sort -r -o "$(TMPDIR)/i18n.tsv" "$(I18N_TSV)"
+	@/usr/bin/compression_tool -encode -a lzma -i "$(TMPDIR)/i18n.tsv" -o "$(APP)/Contents/Resources/i18n.xz"
 	@cp $(BIN) $(APP)/Contents/MacOS/Ticker
 	@# dyld binds imports from chained fixups. Keep debug symbols in the release dSYM.
 	@strip -N $(APP)/Contents/MacOS/Ticker
