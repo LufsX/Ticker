@@ -1,6 +1,7 @@
 use crate::darwin::proc::*;
 use crate::darwin::{RawBuf, drop_handle, getuid, into_handle};
 use core::ffi::{c_char, c_int, c_void};
+use core::mem::MaybeUninit;
 use core::ptr;
 
 const SZOMB: u32 = 5;
@@ -22,16 +23,42 @@ fn ticks_to_ns(ticks: u64, tb: MachTimebaseInfo) -> u64 {
     if numer == denom {
         return ticks;
     }
+    if let Some(scaled) = ticks.checked_mul(numer) {
+        return scaled / denom;
+    }
+    // Keep the exact quotient even if the intermediate product overflows.
     let q = ticks / denom;
     let r = ticks % denom;
     q.saturating_mul(numer)
         .saturating_add(r.saturating_mul(numer) / denom)
 }
 
-fn cstr_bytes(buf: &[c_char]) -> &[u8] {
-    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    // SAFETY: `c_char` has the same size and alignment as `u8`.
-    unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), len) }
+#[inline]
+fn cstr_bytes<const N: usize>(buf: &[c_char; N]) -> &[u8] {
+    const { assert!(N == 16 || N == 32) }
+    // SAFETY: c_char and u8 have the same layout and all bit patterns are valid.
+    let bytes = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), N) };
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::*;
+        for (i, chunk) in bytes.chunks_exact(16).enumerate() {
+            // SAFETY: each chunk has 16 readable bytes. vld1q_u8 needs only byte alignment.
+            // Pack four bits per byte, with the first byte in the low nibble on Apple Silicon.
+            let mask = unsafe {
+                let zeros = vceqzq_u8(vld1q_u8(chunk.as_ptr()));
+                let packed = vshrn_n_u16::<4>(vreinterpretq_u16_u8(zeros));
+                vget_lane_u64::<0>(vreinterpret_u64_u8(packed))
+            };
+            if mask != 0 {
+                return &bytes[..i * 16 + mask.trailing_zeros() as usize / 4];
+            }
+        }
+        bytes
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        &bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(N)]
+    }
 }
 
 pub struct TickerProcessScanner {
@@ -50,11 +77,13 @@ impl TickerProcessScanner {
         let tb = timebase_info();
         user_pids(uid, &mut self.pids)?;
 
+        let mut task = MaybeUninit::uninit();
+        let mut usage = MaybeUninit::uninit();
         for &pid in self.pids.as_slice() {
             if pid <= 0 {
                 continue;
             }
-            let Some(all) = task_all_info_opt(pid) else {
+            let Some(all) = task_all_info(pid, &mut task) else {
                 continue;
             };
             if all.bsd.pid != pid as u32 || all.bsd.uid != uid || all.bsd.status == SZOMB {
@@ -73,7 +102,7 @@ impl TickerProcessScanner {
             let resident = all.task.resident_size;
             let threads = all.task.threadnum.max(0) as u64;
             let ppid = u64::from(all.bsd.parent_pid);
-            let (phys_footprint, disk_read, disk_write, wakeups, rusage_valid) = match pid_rusage(pid) {
+            let (phys_footprint, disk_read, disk_write, wakeups, rusage_valid) = match pid_rusage(pid, &mut usage) {
                 Some(ru) => (
                     ru.phys_footprint,
                     ru.diskio_bytesread,
@@ -129,7 +158,7 @@ pub unsafe extern "C" fn ticker_process_footprint(pid: Pid) -> u64 {
     if pid <= 0 {
         return 0;
     }
-    pid_rusage(pid).map_or(0, |ru| ru.phys_footprint)
+    pid_rusage(pid, &mut MaybeUninit::uninit()).map_or(0, |ru| ru.phys_footprint)
 }
 
 #[unsafe(no_mangle)]
@@ -168,7 +197,7 @@ pub unsafe extern "C" fn ticker_process_path(
         Ok(_) => return ESRCH,
         Err(err) => return err,
     }
-    let mut scratch = core::mem::MaybeUninit::<[u8; PROC_PIDPATHINFO_MAXSIZE]>::uninit();
+    let mut scratch = MaybeUninit::<[u8; PROC_PIDPATHINFO_MAXSIZE]>::uninit();
     let direct = size >= PROC_PIDPATHINFO_MAXSIZE;
     let out = if direct { buffer.cast::<u8>() } else { scratch.as_mut_ptr().cast::<u8>() };
     let len = unsafe { proc_pidpath(pid, out.cast(), PROC_PIDPATHINFO_MAXSIZE as u32) };
@@ -200,10 +229,40 @@ mod tests {
     use crate::darwin::getpid;
 
     #[test]
+    fn process_names_respect_field_bounds_at_every_alignment() {
+        fn check<const N: usize>() {
+            for offset in 0..16 {
+                for len in 0..=N {
+                    let mut storage = [-1 as c_char; 48];
+                    storage[offset + len] = 0;
+                    let name: &[c_char; N] = storage[offset..offset + N].try_into().unwrap();
+                    assert_eq!(cstr_bytes(name), &[0xff; N][..len]);
+                }
+            }
+        }
+        check::<16>();
+        check::<32>();
+    }
+
+    #[test]
+    fn tick_conversion_matches_wide_math_at_overflow_boundaries() {
+        for (numer, denom) in [(1, 1), (125, 3), (3, 125), (u32::MAX, u32::MAX - 1)] {
+            let limit = u64::MAX / u64::from(numer);
+            for ticks in [0, 1, 999, limit, limit.saturating_add(1), u64::MAX] {
+                let ns = u128::from(ticks) * u128::from(numer) / u128::from(denom);
+                assert_eq!(
+                    ticks_to_ns(ticks, MachTimebaseInfo { numer, denom }),
+                    ns.min(u128::from(u64::MAX)) as u64
+                );
+            }
+        }
+    }
+
+    #[test]
     fn path_fills_uninitialized_output_and_terminates_short_output() {
         let pid = unsafe { getpid() };
         let start = bsd_info(pid).unwrap().start_time();
-        let mut path = core::mem::MaybeUninit::<[c_char; PROC_PIDPATHINFO_MAXSIZE]>::uninit();
+        let mut path = MaybeUninit::<[c_char; PROC_PIDPATHINFO_MAXSIZE]>::uninit();
         let out = path.as_mut_ptr().cast::<c_char>();
         assert_eq!(unsafe { ticker_process_path(pid, start, out, PROC_PIDPATHINFO_MAXSIZE) }, 0);
         assert!(!unsafe { core::ffi::CStr::from_ptr(out) }.to_bytes().is_empty());

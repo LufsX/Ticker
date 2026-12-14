@@ -238,14 +238,6 @@ unsafe fn info<T>(pid: Pid, flavor: c_int) -> Result<T, c_int> {
 }
 
 #[inline]
-unsafe fn info_opt<T>(pid: Pid, flavor: c_int) -> Option<T> {
-    let mut output = MaybeUninit::<T>::uninit();
-    let size = size_of::<T>() as c_int;
-    let bytes = unsafe { proc_pidinfo(pid, flavor, 0, output.as_mut_ptr().cast(), size) };
-    (bytes == size).then(|| unsafe { output.assume_init() })
-}
-
-#[inline]
 pub fn bsd_info(pid: Pid) -> Result<BsdInfo, c_int> {
     unsafe { info(pid, PROC_PIDTBSDINFO) }
 }
@@ -255,16 +247,20 @@ pub fn task_info(pid: Pid) -> Result<TaskInfo, c_int> {
     unsafe { info(pid, PROC_PIDTASKINFO) }
 }
 
+// Borrow the caller's buffers so a successful lookup never copies the full records.
 #[inline]
-pub fn task_all_info_opt(pid: Pid) -> Option<TaskAllInfo> {
-    unsafe { info_opt(pid, PROC_PIDTASKALLINFO) }
+pub fn task_all_info(pid: Pid, output: &mut MaybeUninit<TaskAllInfo>) -> Option<&TaskAllInfo> {
+    let size = size_of::<TaskAllInfo>() as c_int;
+    let bytes = unsafe { proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, output.as_mut_ptr().cast(), size) };
+    // SAFETY: libproc must have returned the entire requested record.
+    (bytes == size).then(|| unsafe { output.assume_init_ref() })
 }
 
 #[inline]
-pub fn pid_rusage(pid: Pid) -> Option<RUsageInfoV4> {
-    let mut output = MaybeUninit::<RUsageInfoV4>::uninit();
+pub fn pid_rusage(pid: Pid, output: &mut MaybeUninit<RUsageInfoV4>) -> Option<&RUsageInfoV4> {
     let status = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V4, output.as_mut_ptr().cast()) };
-    (status == 0).then(|| unsafe { output.assume_init() })
+    // SAFETY: a successful V4 query initializes the supplied V4 record.
+    (status == 0).then(|| unsafe { output.assume_init_ref() })
 }
 
 #[inline]
