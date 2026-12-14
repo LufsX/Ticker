@@ -641,7 +641,7 @@ enum TickerMeta {
             MetricGroup(id: "gpu", title: L("GPU 与神经引擎"), icon: "square.grid.3x3.topleft.filled",
                         keys: keys("gpu.usage gpu.renderer gpu.tiler gpu.freq gpu.mem.inUse gpu.mem.alloc gpu.power ane.power")),
             MetricGroup(id: "memory", title: L("内存与交换"), icon: "memorychip",
-                        keys: keys("mem.pct mem.used mem.app mem.physicalUsed mem.wired mem.compressed mem.total mem.pressure swap.used swap.total")),
+                        keys: keys("mem.pct mem.used mem.app mem.physicalUsed mem.wired mem.compressed mem.total mem.pressure mem.pressurePct swap.used swap.total")),
             MetricGroup(id: "network", title: L("网络"), icon: "network",
                         keys: keys("net.down net.up net.sessionDown net.sessionUp")),
             MetricGroup(id: "thermal", title: L("温度与功耗"), icon: "thermometer.medium",

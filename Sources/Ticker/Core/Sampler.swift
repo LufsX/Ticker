@@ -250,7 +250,7 @@ final class Sampler {
                 }
             } else if metric.hasPrefix("swap.") {
                 options |= Self.swap
-            } else if metric == "mem.pressure" {
+            } else if metric == "mem.pressure" || metric == "mem.pressurePct" {
                 options |= Self.pressure
             } else if metric.hasPrefix("cpu.load") {
                 options |= Self.load
@@ -795,7 +795,7 @@ final class Sampler {
     static func extractMenuTrendKeys(from items: [Config.Menu.Item]) -> [String] {
         var result: [String] = []
         for item in items {
-            if item.resolvedGraph == .sparkline || item.displayTemplate.contains("{min}") || item.displayTemplate.contains("{max}") {
+            if item.resolvedGraph.needsTrend || item.displayTemplate.contains("{min}") || item.displayTemplate.contains("{max}") {
                 if !result.contains(item.metric) { result.append(item.metric) }
             }
         }

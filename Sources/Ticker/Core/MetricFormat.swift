@@ -39,6 +39,7 @@ enum MetricFormat {
     mem.compressed\tCOMP\t压缩内存\t1.8e9
     mem.total\tMEM MAX\t总内存\t16e9
     mem.pressure\tPRESS\t内存压力\t1
+    mem.pressurePct\tPRESS\t内存压力值\t18
     swap.used\tSWAP\t已用交换空间\t420e6
     swap.total\tSWAP MAX\t交换空间总量\t2e9
     net.up\tUP\t↑ 上行网速\t148000
@@ -169,7 +170,7 @@ enum MetricFormat {
         case "battery.adapter": return .adapterW
         case "battery.maxCap", "battery.designCap": return .mAh
         case "cpu.load1", "cpu.load5", "cpu.load15": return .load
-        case "mem.pct", "battery.pct", "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage", "gpu.renderer", "gpu.tiler": return .percent
+        case "mem.pct", "mem.pressurePct", "battery.pct", "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage", "gpu.renderer", "gpu.tiler": return .percent
         case "disk.io", "disk.read", "disk.write": return .byteRate
         case let id where id.hasPrefix("cpu.core."): return .percent
         case let id where id.hasPrefix("temp."): return .temp

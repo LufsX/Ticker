@@ -186,6 +186,7 @@ struct SummaryMetricRow: View {
     let title: String
     let trailingText: String
     var pillColor: Color? = nil
+    var secondaryPillText: String? = nil
     let helpText: String
     let onTap: () -> Void
 
@@ -202,7 +203,12 @@ struct SummaryMetricRow: View {
                 }
                 Spacer(minLength: 4)
                 if let pillColor {
-                    StatusPill(text: trailingText, color: pillColor)
+                    HStack(spacing: 4) {
+                        StatusPill(text: trailingText, color: pillColor)
+                        if let secondaryPillText {
+                            StatusPill(text: secondaryPillText, color: pillColor)
+                        }
+                    }
                 } else {
                     Text(trailingText)
                         .font(.system(size: 11.5))

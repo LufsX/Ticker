@@ -543,15 +543,19 @@ struct MetricsPanel: View {
             }
             if show("mem.used") { metricRow("mem.used", label: L("已用内存"), tint: .teal) }
             detailRows("mem.app=应用内存|mem.wired=固定内存|mem.compressed=压缩内存")
-            if show("mem.pressure"), let pressure = snapshot?.values["mem.pressure"] {
-                let info = TickerMeta.pressureInfo(pressure)
+            let pressure = snapshot?.values["mem.pressure"]
+            let pressurePct = snapshot?.values["mem.pressurePct"]
+            if show("mem.pressure"), pressure != nil || pressurePct != nil {
+                let info = pressure.map { TickerMeta.pressureInfo($0) }
+                let pctText = pressurePct.map { "\(Int($0.rounded()))%" }
                 SummaryMetricRow(
                     title: L("内存压力"),
-                    trailingText: info.label,
-                    pillColor: info.color,
+                    trailingText: info?.label ?? L("未知"),
+                    pillColor: info?.color ?? .secondary,
+                    secondaryPillText: pctText,
                     helpText: L("点击查看「内存压力」历史曲线")
                 ) {
-                    onInspectMetric("mem.pressure")
+                    onInspectMetric(pressurePct != nil ? "mem.pressurePct" : "mem.pressure")
                 }
             }
             if !cards.contains("swap"), show("swap.used") {

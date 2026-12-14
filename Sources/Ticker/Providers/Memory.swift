@@ -12,11 +12,13 @@ struct MemoryProvider {
     private static let pageSize = Double(vm_page_size)
     private static let swapMIB = resolveMIB("vm.swapusage")
     private static let pressureMIB = resolveMIB("kern.memorystatus_vm_pressure_level")
+    private static let pressureLevelMIB = resolveMIB("kern.memorystatus_level")
 
     private var lastSwapCheck = -Double.infinity
     private var cachedSwap: (used: Double, total: Double)?
     private var lastPressureCheck = -Double.infinity
     private var cachedPressure: Double?
+    private var cachedPressurePct: Double?
 
     private static func resolveMIB(_ name: String) -> MIB? {
         var mib = MIB()
@@ -90,15 +92,25 @@ struct MemoryProvider {
             values["swap.total"] = swap.total
         }
         let pressureInterval = fastPressure ? fastInterval : slowInterval
-        if cachedPressure == nil || now - lastPressureCheck >= pressureInterval - 0.1 {
+        if now - lastPressureCheck >= pressureInterval - 0.1 {
+            cachedPressure = nil
+            cachedPressurePct = nil
             var pressure: Int32 = 0
             if Self.readSysctl(Self.pressureMIB, fallback: "kern.memorystatus_vm_pressure_level", into: &pressure) {
                 cachedPressure = Double(pressure)
-                lastPressureCheck = now
             }
+            var freeLevel: Int32 = 0
+            if Self.readSysctl(Self.pressureLevelMIB, fallback: "kern.memorystatus_level", into: &freeLevel),
+               (0...100).contains(freeLevel) {
+                cachedPressurePct = 100 - Double(freeLevel)
+            }
+            lastPressureCheck = now
         }
         if let pressure = cachedPressure {
             values["mem.pressure"] = pressure
+        }
+        if let pressurePct = cachedPressurePct {
+            values["mem.pressurePct"] = pressurePct
         }
     }
 }

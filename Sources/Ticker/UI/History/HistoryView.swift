@@ -419,8 +419,8 @@ struct HistoryView: View {
     gpu.*:gpu.freq gpu.power temp.gpu gpu.usage
     net.down:net.up disk.write cpu.usage
     net.up:net.down disk.read cpu.usage
-    mem.*:swap.used mem.pressure cpu.usage
-    swap.*:mem.pct mem.used mem.pressure
+    mem.*:swap.used mem.pressurePct mem.pressure cpu.usage
+    swap.*:mem.pct mem.used mem.pressurePct
     disk.read:disk.write cpu.usage mem.pct
     disk.write:disk.read cpu.usage mem.pct
     disk.*:disk.io mem.pct cpu.usage

@@ -921,9 +921,9 @@ struct DashboardMemorySection: View {
     @Environment(\.colorScheme) private var scheme
 
     @inline(never)
-    private func headerRow(pressure: Double?) -> AnyView {
+    private func headerRow(pressure: Double?, pressurePct: Double?) -> AnyView {
         let pressureDisplay: (text: String, color: Color) = {
-            guard let pressure else { return (L("内存压力：正常"), .green) }
+            guard let pressure else { return (L("内存压力：%@", L("未知")), .secondary) }
             let info = TickerMeta.pressureInfo(pressure)
             return (L("内存压力：%@", info.label), info.color)
         }()
@@ -932,12 +932,12 @@ struct DashboardMemorySection: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
             Spacer(minLength: 6)
-            Circle()
-                .fill(pressureDisplay.color)
-                .frame(width: 6, height: 6)
-            Text(pressureDisplay.text)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(pressureDisplay.color)
+            HStack(spacing: 4) {
+                StatusPill(text: pressureDisplay.text, color: pressureDisplay.color)
+                if let pressurePct {
+                    StatusPill(text: "\(Int(pressurePct.rounded()))%", color: pressureDisplay.color)
+                }
+            }
         })
     }
 
@@ -983,13 +983,14 @@ struct DashboardMemorySection: View {
         let compressed = vals["mem.compressed"] ?? 0
         let swapUsed = vals["swap.used"] ?? 0
         let pressure = vals["mem.pressure"]
+        let pressurePct = vals["mem.pressurePct"]
 
         let usedGB = used / bytesPerGiB
         let totalGB = Int((total / bytesPerGiB).rounded())
 
         return AnyView(DashboardHoverButton(vPad: 4, hoverAlpha: 0.03, onTap: { onInspect("mem.used") }, onHover: onHoverChange) {
             VStack(alignment: .leading, spacing: 8) {
-                headerRow(pressure: pressure)
+                headerRow(pressure: pressure, pressurePct: pressurePct)
                 usageRow(usedGB: usedGB, totalGB: totalGB, pct: pct)
                 SegmentedProgressBar(
                     segments: [
