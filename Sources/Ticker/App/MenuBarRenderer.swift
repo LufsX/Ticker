@@ -39,10 +39,12 @@ extension MenuBarFontWeight {
 /// Column geometry depends only on the configuration. Live samples draw inside those bounds.
 final class MenuBarRenderer {
     private struct Row {
-        let index: Int, font: NSFont, sampleWidth: CGFloat, graph: MenuBarGraph, graphWidth: CGFloat, stacked: Bool
+        let index: Int, font: NSFont, sampleWidth: CGFloat, graph: MenuBarGraph, graphWidth: CGFloat, graphHeight: CGFloat, graphSpacing: CGFloat, stacked: Bool
     }
     private struct Column {
-        let rows: [Row], caption: String?, captionFont: NSFont, width: CGFloat, leadingInset: CGFloat
+        let rows: [Row], caption: String?, captionFont: NSFont, labelOnTop: Bool
+        let valueMidY: CGFloat, captionMidY: CGFloat, width: CGFloat, textColumnWidth: CGFloat
+        let leadingInset: CGFloat, sideBySideGraph: Bool
     }
     private struct GlyphKey: Hashable {
         let font: ObjectIdentifier
@@ -95,10 +97,85 @@ final class MenuBarRenderer {
         return dict
     }
 
+    private struct CachedGraphBox {
+        let scale: CGFloat
+        let boxRect: CGRect
+        let strokeW: CGFloat
+        let fillPath: CGPath
+        let strokePath: CGPath
+        let clipPath: CGPath
+        let innerLeft: CGFloat
+        let innerW: CGFloat
+        let innerBottom: CGFloat
+        let innerH: CGFloat
+        let innerTop: CGFloat
+    }
+    private struct LabelAlphaCache {
+        let base: CGColor
+        let boxFill: CGColor    // alpha 0.045
+        let trackFill: CGColor  // alpha 0.20
+        let boxStroke: CGColor  // alpha 0.22
+        let divider: CGColor    // alpha 0.75
+        let barMono: CGColor    // alpha 0.85
+    }
+    private var graphBoxCache: [Int: CachedGraphBox] = [:]
+    private var labelAlphaCache: LabelAlphaCache?
+
+    private func labelAlphas(for base: CGColor) -> LabelAlphaCache {
+        if let cached = labelAlphaCache, cached.base == base { return cached }
+        let baseA = base.alpha
+        let created = LabelAlphaCache(
+            base: base,
+            boxFill: base.copy(alpha: baseA * 0.045) ?? base,
+            trackFill: base.copy(alpha: baseA * 0.20) ?? base,
+            boxStroke: base.copy(alpha: baseA * 0.22) ?? base,
+            divider: base.copy(alpha: baseA * 0.75) ?? base,
+            barMono: base.copy(alpha: baseA * 0.85) ?? base
+        )
+        labelAlphaCache = created
+        return created
+    }
+
+    private func graphBox(for rowIndex: Int, boxRect: CGRect, scale: CGFloat) -> CachedGraphBox {
+        if let cached = graphBoxCache[rowIndex], cached.scale == scale, cached.boxRect == boxRect {
+            return cached
+        }
+        let strokeW = max(0.5, 1.0 / scale)
+        let frameRadius: CGFloat = min(2.2, boxRect.height * 0.25)
+        let fillPath = CGPath(roundedRect: boxRect, cornerWidth: frameRadius, cornerHeight: frameRadius, transform: nil)
+        let strokePath = CGPath(roundedRect: boxRect.insetBy(dx: strokeW * 0.5, dy: strokeW * 0.5),
+                                cornerWidth: frameRadius, cornerHeight: frameRadius, transform: nil)
+        let clipRect = boxRect.insetBy(dx: 1.0, dy: 0.5)
+        let clipRadius = max(0.8, frameRadius - 0.8)
+        let clipPath = CGPath(roundedRect: clipRect, cornerWidth: clipRadius, cornerHeight: clipRadius, transform: nil)
+        let innerLeft = boxRect.minX + 1.5
+        let innerW = max(2, boxRect.width - 3.0)
+        let padY = min(1.5, max(0.75, (boxRect.height - 3.0) * 0.25))
+        let innerBottom = boxRect.minY + padY
+        let innerH = max(2, boxRect.height - padY * 2.0)
+        let created = CachedGraphBox(
+            scale: scale,
+            boxRect: boxRect,
+            strokeW: strokeW,
+            fillPath: fillPath,
+            strokePath: strokePath,
+            clipPath: clipPath,
+            innerLeft: innerLeft,
+            innerW: innerW,
+            innerBottom: innerBottom,
+            innerH: innerH,
+            innerTop: innerBottom + innerH
+        )
+        graphBoxCache[rowIndex] = created
+        return created
+    }
+
     func trimTransientCaches() {
         runs.removeAll()
         paletteGradCache.removeAll()
         washGradCache.removeAll()
+        graphBoxCache.removeAll()
+        labelAlphaCache = nil
     }
 
     private func glyphs(_ text: String, font: NSFont, isStatic: Bool = false) -> GlyphRun {
@@ -116,6 +193,10 @@ final class MenuBarRenderer {
         return run
     }
     static let barHeight: CGFloat = 22
+    static func histogramBarCount(forWidth width: CGFloat) -> Int {
+        let innerW = max(2, width - 5.0)
+        return max(1, Int(((innerW + 0.5) / 2.0).rounded(.down)))
+    }
     private let columns: [Column]
     private let separator: String, gap: CGFloat, labelFont: NSFont
     private let runnerConfig: Config.Menu.Runner?
@@ -233,13 +314,35 @@ final class MenuBarRenderer {
             }
             return font(name, size, weight: weight, explicitWeight: explicitWeight)
         }
-        labelFont = font(config.font.name, 7, weight: defaultWeight, explicitWeight: hasGlobalWeight)
+        func resolvedCaptionFont(_ item: Config.Menu.Item) -> NSFont {
+            let size = CGFloat(min(11.0, max(5.0, item.labelFontSize ?? config.labelFont?.size ?? 7.0)))
+            let name = item.labelFontName ?? config.labelFont?.name ?? item.fontName ?? config.font.name
+            let weight: MenuBarFontWeight
+            let explicitWeight: Bool
+            if let raw = item.labelFontWeight, let parsed = MenuBarFontWeight(rawValue: raw.lowercased()) {
+                weight = parsed; explicitWeight = true
+            } else if let raw = config.labelFont?.weight, let parsed = MenuBarFontWeight(rawValue: raw.lowercased()) {
+                weight = parsed; explicitWeight = true
+            } else if let raw = item.fontWeight, let parsed = MenuBarFontWeight(rawValue: raw.lowercased()) {
+                weight = parsed; explicitWeight = true
+            } else if name == "System-Bold" {
+                weight = .bold; explicitWeight = true
+            } else {
+                weight = defaultWeight; explicitWeight = hasGlobalWeight
+            }
+            return font(name, size, weight: weight, explicitWeight: explicitWeight)
+        }
+        let globalLabelSize = CGFloat(min(11.0, max(5.0, config.labelFont?.size ?? 7.0)))
+        let globalLabelName = config.labelFont?.name ?? config.font.name
+        let globalLabelWeight = (config.labelFont?.weight.flatMap { MenuBarFontWeight(rawValue: $0.lowercased()) }) ?? defaultWeight
+        let hasGlobalLabelWeight = config.labelFont?.weight != nil || hasGlobalWeight
+        labelFont = font(globalLabelName, globalLabelSize, weight: globalLabelWeight, explicitWeight: hasGlobalLabelWeight)
         separator = config.separator.trimmingCharacters(in: .whitespaces)
         let separatorWidth = Self.measureWidth(separator, font: labelFont)
         let dividerWidth = separator == "|" ? 1 : ceil(separatorWidth)
         gap = CGFloat(config.itemSpacing) + (separator.isEmpty && !config.separator.isEmpty ? 1 : dividerWidth)
         let items = config.items.filter { ConfigFile.isKnownMetric($0.metric) }
-        func row(_ i: Int, paired: Bool, captioned: Bool, itemStacked: Bool) -> Row {
+        func row(_ i: Int, paired: Bool, captioned: Bool, itemStacked: Bool, captionHeight: CGFloat = 0) -> Row {
             let item = items[i], key = item.metric
             let size = item.fontSize ?? config.font.size
             let limit: CGFloat = paired ? (item.fontSize == nil ? 9 : 10) : captioned ? 12 : 16
@@ -247,7 +350,7 @@ final class MenuBarRenderer {
             let unit = MetricFormat.parts(key, 1e6, displayUnit: item.unit).1
             let example: String
             if MetricFormat.isNetworkRate(key) { example = "88.8" }
-            else if key.hasPrefix("disk.") || key.hasPrefix("mem.") && !["mem.pct", "mem.pressure"].contains(key) || key.hasPrefix("swap.") { example = "888.8" }
+            else if key.hasPrefix("disk.") || key.hasPrefix("mem.") && !["mem.pct", "mem.pressure", "mem.pressurePct"].contains(key) || key.hasPrefix("swap.") { example = "888.8" }
             else if key == "mem.pressure" { example = "warning" }
             else if key == "battery.state" { example = L("使用电池") }
             else if key == "battery.time" { example = L10n.duration(8 * 3600 + 58 * 60) }
@@ -265,14 +368,39 @@ final class MenuBarRenderer {
             }
             let w = ceil(Self.measureWidth(sample, font: font))
             let graph = item.resolvedGraph
+            let graphSharesVerticalWithCaption = !paired && captioned && w == 0
+            let defaultGraphH: CGFloat
+            switch graph {
+            case .none: defaultGraphH = 0
+            case .sparkline, .histogram:
+                defaultGraphH = paired ? 8.0 : (graphSharesVerticalWithCaption ? 10.5 : 14.0)
+            case .bar:
+                defaultGraphH = paired ? 7.5 : (graphSharesVerticalWithCaption ? 11.0 : 13.5)
+            case .ring:
+                defaultGraphH = paired ? 8.0 : (graphSharesVerticalWithCaption ? 10.0 : 12.0)
+            }
+            let availableHeight = graphSharesVerticalWithCaption ? Self.barHeight - 3 - max(4, captionHeight) : 20
+            let maxHeight: CGFloat = paired ? 10 : max(6, availableHeight)
+            let requestedHeight = item.graphHeight.map { max(6, CGFloat($0.rounded())) } ?? defaultGraphH
+            let graphH = graph == .none ? 0 : min(maxHeight, requestedHeight)
             let graphW: CGFloat
             switch graph {
             case .none: graphW = 0
-            case .sparkline: graphW = CGFloat((item.sparkWidth ?? 24).rounded())
+            case .sparkline, .histogram:
+                // Two points of outer padding, three inside the frame and one drawable slot.
+                graphW = min(256, max(7, CGFloat((item.sparkWidth ?? (graph == .histogram ? 28 : 24)).rounded())))
             case .bar: graphW = 8
-            case .ring: graphW = paired ? 11 : (captioned ? 13 : 15)
+            case .ring: graphW = ceil(graphH) + 3
             }
-            return Row(index: i, font: font, sampleWidth: w, graph: graph, graphWidth: graphW, stacked: itemStacked)
+            let graphGap: CGFloat
+            if graph == .none || w == 0 {
+                graphGap = 0
+            } else if let customGap = item.graphSpacing, customGap.isFinite {
+                graphGap = min(16.0, max(0.0, CGFloat(customGap.rounded())))
+            } else {
+                graphGap = (!paired && captioned) ? 2.0 : 0.0
+            }
+            return Row(index: i, font: font, sampleWidth: w, graph: graph, graphWidth: graphW, graphHeight: graphH, graphSpacing: graphGap, stacked: itemStacked)
         }
         var layout: [Column] = [], i = 0
         while i < items.count {
@@ -284,16 +412,49 @@ final class MenuBarRenderer {
                 && MetricFormat.isNetworkRate(items[i+1].metric) && items[i+1].metric != metric
                 && (items[i].label ?? "").isEmpty && (items[i+1].label ?? "").isEmpty
             let caption = itemStacked && !pair ? (items[i].label ?? MetricFormat.label(metric).caption) : ""
+            let captionFont = caption.isEmpty ? labelFont : resolvedCaptionFont(items[i])
             let rows = pair ? [row(i, paired: true, captioned: false, itemStacked: true), row(i+1, paired: true, captioned: false, itemStacked: true)]
-                            : [row(i, paired: false, captioned: !caption.isEmpty, itemStacked: itemStacked)]
-            let captionFont = caption.isEmpty ? labelFont : resolvedItemFont(items[i], size: 7)
+                            : [row(i, paired: false, captioned: !caption.isEmpty, itemStacked: itemStacked, captionHeight: captionFont.capHeight)]
+            let labelOnTop = !caption.isEmpty && items[i].resolvedLabelPosition(defaultPosition: config.labelPosition) == .top
+            let sideBySideGraph = !caption.isEmpty && !pair && rows[0].graph != .none && rows[0].sampleWidth > 0
+            let valueMidY: CGFloat
+            let captionMidY: CGFloat
+            if caption.isEmpty {
+                valueMidY = 11.0
+                captionMidY = 4.5
+            } else {
+                let lblH = max(4.0, captionFont.capHeight)
+                let graphVerticalH: CGFloat = (!sideBySideGraph && rows[0].graph != .none) ? rows[0].graphHeight : 0
+                let rawValH = max(5.0, graphVerticalH > 0 ? graphVerticalH : rows[0].font.capHeight)
+                let maxValH = max(5.0, Self.barHeight - 2.0 - lblH - 1.0)
+                let valH = min(rawValH, maxValH)
+                let topH = labelOnTop ? lblH : valH
+                let botH = labelOnTop ? valH : lblH
+                let vGap = min(3.5, max(1.0, (19.0 - topH - botH) * 0.5))
+                let totalH = topH + vGap + botH
+                let bottomEdge = max(0.5, (Self.barHeight - totalH) * 0.5)
+                let botMidY = bottomEdge + botH * 0.5
+                let topMidY = bottomEdge + botH + vGap + topH * 0.5
+                valueMidY = labelOnTop ? botMidY : topMidY
+                captionMidY = labelOnTop ? topMidY : botMidY
+            }
             let labelWidth = Self.measureWidth(caption, font: captionFont)
             // Paired rows are leading-aligned, unlike centered columns which have natural side breathing room.
             // Reserve a small leading inset after a separator so ↑/↓ arrows never crowd the divider.
             let leadingInset: CGFloat = pair && !layout.isEmpty ? 3.5 : 0
+            let textColWidth: CGFloat
+            let colWidth: CGFloat
+            if sideBySideGraph {
+                textColWidth = max(ceil(labelWidth), rows[0].sampleWidth)
+                colWidth = leadingInset + textColWidth + rows[0].graphSpacing + rows[0].graphWidth
+            } else {
+                textColWidth = max(ceil(labelWidth), rows.map { $0.sampleWidth + $0.graphSpacing + $0.graphWidth }.max() ?? 0)
+                colWidth = leadingInset + textColWidth
+            }
             layout.append(Column(rows: rows, caption: caption.isEmpty ? nil : caption, captionFont: captionFont,
-                                 width: leadingInset + max(ceil(labelWidth), rows.map { $0.sampleWidth + $0.graphWidth }.max() ?? 0),
-                                 leadingInset: leadingInset))
+                                 labelOnTop: labelOnTop, valueMidY: valueMidY, captionMidY: captionMidY,
+                                 width: colWidth, textColumnWidth: textColWidth,
+                                 leadingInset: leadingInset, sideBySideGraph: sideBySideGraph))
             i += rows.count
         }
         columns = layout
@@ -496,6 +657,7 @@ final class MenuBarRenderer {
     func draw(_ segments: [MenuBarSegment], scale: CGFloat, dirtyRect: CGRect? = nil, isDark: Bool? = nil) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let labelCGColor = NSColor.labelColor.cgColor
+        let alphas = labelAlphas(for: labelCGColor)
         context.textMatrix = .identity
         func drawText(_ string: String, font: NSFont, rgb: UInt32?, x: CGFloat, midY: CGFloat, room: CGFloat, leading: Bool = false, isStatic: Bool = false) {
             guard !string.isEmpty else { return }
@@ -522,7 +684,7 @@ final class MenuBarRenderer {
             if index > 0 {
                 if dirtyRect == nil || (x + gap >= dirtyRect!.minX && x <= dirtyRect!.maxX) {
                     if separator == "|" {
-                        Self.setRGB(nil, in: context, labelColor: labelCGColor, alpha: 0.75)
+                        context.setFillColor(alphas.divider)
                         context.fill(CGRect(x: x + floor(gap / 2), y: 3, width: 1 / scale, height: 16))
                     } else { drawText(separator, font: labelFont, rgb: nil, x: x, midY: 11, room: gap, isStatic: true) }
                 }
@@ -535,83 +697,253 @@ final class MenuBarRenderer {
             for (line, row) in col.rows.enumerated() where segments.indices.contains(row.index) {
                 let segment = segments[row.index]
                 let paired = col.rows.count == 2
-                let midY: CGFloat = paired ? (line == 0 ? 16 : 6) : col.caption == nil ? 11 : 15
+                let midY: CGFloat = paired ? (line == 0 ? 16 : 6) : col.valueMidY
+                let graphMidY: CGFloat = col.sideBySideGraph ? (Self.barHeight * 0.5) : midY
                 let textX = x + col.leadingInset
-                let textWidth = col.width - col.leadingInset - row.graphWidth
-                drawText(segment.text, font: row.font, rgb: segment.rgb, x: textX, midY: midY, room: textWidth, leading: paired)
-                let graphX = textX + textWidth
-                let useGradient = segment.gradient && segment.palette.count == 3
+                let textWidth = col.sideBySideGraph ? col.textColumnWidth : (col.width - col.leadingInset - row.graphSpacing - row.graphWidth)
+                if row.sampleWidth > 0 {
+                    drawText(segment.text, font: row.font, rgb: segment.rgb, x: textX, midY: midY, room: textWidth, leading: paired)
+                }
+                let graphX: CGFloat
+                if col.sideBySideGraph {
+                    graphX = x + col.width - row.graphWidth
+                } else if row.sampleWidth > 0 {
+                    graphX = textX + textWidth + row.graphSpacing
+                } else {
+                    graphX = textX + ((col.width - col.leadingInset - row.graphWidth) * 0.5).rounded()
+                }
+                let useGradient = segment.colorMode == .gradient && segment.palette.count == 3
+                let useLevel = segment.colorMode == .level
                 switch row.graph {
                 case .none: break
-                case .sparkline:
-                    if segment.heights.count >= 2 {
-                        let plotH: CGFloat = paired ? 7.0 : (col.caption != nil ? 9.5 : 12.0)
-                        let bottomY = midY - plotH / 2
-                        let topY = midY + plotH / 2
-                        let leftX = graphX + 1.5
-                        let plotW = max(2, row.graphWidth - 3.5)
+                case .sparkline, .histogram:
+                    let boxH = row.graphHeight
+                    let boxX = ((graphX + 1.0) * scale).rounded() / scale
+                    let rawBoxY = ((graphMidY - boxH / 2) * scale).rounded() / scale
+                    let boxY = min(Self.barHeight - 1.0 - boxH, max(1.0, rawBoxY))
+                    let boxW = max(4, ((row.graphWidth - 2.0) * scale).rounded() / scale)
+                    let boxRect = CGRect(x: boxX, y: boxY, width: boxW, height: boxH)
+                    let box = graphBox(for: row.index, boxRect: boxRect, scale: scale)
+
+                    // Subtle recessed container so fixed 0–100% bounds are legible at a glance
+                    context.saveGState()
+                    context.setFillColor(alphas.boxFill)
+                    context.addPath(box.fillPath)
+                    context.fillPath()
+                    context.setStrokeColor(alphas.boxStroke)
+                    context.setLineWidth(box.strokeW)
+                    context.addPath(box.strokePath)
+                    context.strokePath()
+                    context.restoreGState()
+
+                    let innerLeft = box.innerLeft
+                    let innerW = box.innerW
+                    let innerBottom = box.innerBottom
+                    let innerH = box.innerH
+                    let innerTop = box.innerTop
+
+                    if row.graph == .sparkline {
                         let count = segment.heights.count
-                        let stepX = plotW / CGFloat(count - 1)
-                        let lastFrac = CGFloat(min(20, max(0, segment.heights[count - 1]))) / 20.0
-                        let lastPt = CGPoint(x: leftX + CGFloat(count - 1) * stepX, y: bottomY + lastFrac * plotH)
+                        if count >= 2 {
+                            let hasTimeX = segment.xs.count == count
+                            let stepX = innerW / CGFloat(count - 1)
+                            func samplePt(_ idx: Int) -> CGPoint {
+                                let xPos = hasTimeX
+                                    ? innerLeft + (CGFloat(segment.xs[idx]) / 1000.0) * innerW
+                                    : innerLeft + CGFloat(idx) * stepX
+                                let frac = CGFloat(min(100, segment.heights[idx])) / 100.0
+                                return CGPoint(x: xPos, y: innerBottom + frac * innerH)
+                            }
+                            let lastFrac = CGFloat(min(100, segment.heights[count - 1])) / 100.0
+                            let lastPt = samplePt(count - 1)
 
-                        // Subtle area wash under curve for immediate readability (zero CGMutablePath allocations)
-                        context.saveGState()
-                        context.beginPath()
-                        context.move(to: CGPoint(x: leftX, y: bottomY))
-                        for i in 0..<count {
-                            let frac = CGFloat(min(20, max(0, segment.heights[i]))) / 20.0
-                            context.addLine(to: CGPoint(x: leftX + CGFloat(i) * stepX, y: bottomY + frac * plotH))
-                        }
-                        context.addLine(to: CGPoint(x: lastPt.x, y: bottomY))
-                        context.closePath()
-                        context.clip()
-                        if useGradient, let fillGrad = paletteGradient(palette: segment.palette, alpha: 0.24) {
-                            context.drawLinearGradient(fillGrad, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
-                        } else if let wash = washGradient(rgb: segment.rgb, isDark: isDark) {
-                            context.drawLinearGradient(wash, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
-                        }
-                        context.restoreGState()
-
-                        // Crisp sparkline stroke
-                        context.saveGState()
-                        context.setLineWidth(1.2)
-                        context.setLineCap(.round)
-                        context.setLineJoin(.round)
-                        context.beginPath()
-                        for i in 0..<count {
-                            let frac = CGFloat(min(20, max(0, segment.heights[i]))) / 20.0
-                            let p = CGPoint(x: leftX + CGFloat(i) * stepX, y: bottomY + frac * plotH)
-                            if i == 0 { context.move(to: p) } else { context.addLine(to: p) }
-                        }
-                        if useGradient, let lineGrad = paletteGradient(palette: segment.palette, alpha: 1) {
-                            context.replacePathWithStrokedPath()
+                            context.saveGState()
+                            context.addPath(box.clipPath)
                             context.clip()
-                            context.drawLinearGradient(lineGrad, start: CGPoint(x: 0, y: bottomY), end: CGPoint(x: 0, y: topY), options: [])
-                        } else {
-                            Self.setRGB(segment.rgb, in: context, labelColor: labelCGColor, stroke: true)
-                            context.strokePath()
-                        }
-                        context.restoreGState()
 
-                        // Live current-value endpoint dot
-                        let dotR: CGFloat = paired ? 1.15 : 1.45
-                        let dotRect = CGRect(x: lastPt.x - dotR, y: lastPt.y - dotR, width: dotR * 2, height: dotR * 2)
-                        context.saveGState()
-                        if useGradient {
-                            Self.setInterpolatedColor(palette: segment.palette, fraction: lastFrac, alpha: 1, in: context, stroke: false)
-                        } else {
-                            Self.setRGB(segment.rgb, in: context, labelColor: labelCGColor)
+                            let levelColored = useLevel && segment.barColors.count == count
+                            let areaPath = CGMutablePath()
+                            let strokePath: CGMutablePath?
+                            if levelColored {
+                                strokePath = nil
+                                let firstPt = samplePt(0)
+                                ChartCurve.traceSpline(
+                                    0..<count,
+                                    point: samplePt,
+                                    move: { areaPath.move(to: $0) },
+                                    line: { areaPath.addLine(to: $0) },
+                                    curve: { to, c1, c2 in areaPath.addCurve(to: to, control1: c1, control2: c2) }
+                                )
+                                areaPath.addLine(to: CGPoint(x: lastPt.x, y: innerBottom))
+                                areaPath.addLine(to: CGPoint(x: firstPt.x, y: innerBottom))
+                                areaPath.closeSubpath()
+                            } else {
+                                let sp = CGMutablePath()
+                                ChartCurve.append(0..<count, point: samplePt, baseline: innerBottom, stroke: sp, area: areaPath)
+                                strokePath = sp
+                            }
+
+                            // Subtle area wash under monotone cubic spline
+                            context.saveGState()
+                            context.addPath(areaPath)
+                            context.clip()
+                            if (useGradient || useLevel), let fillGrad = paletteGradient(palette: segment.palette, alpha: 0.22) {
+                                context.drawLinearGradient(fillGrad, start: CGPoint(x: 0, y: innerBottom), end: CGPoint(x: 0, y: innerTop), options: [])
+                            } else if let wash = washGradient(rgb: segment.rgb, isDark: isDark) {
+                                context.drawLinearGradient(wash, start: CGPoint(x: 0, y: innerBottom), end: CGPoint(x: 0, y: innerTop), options: [])
+                            }
+                            context.restoreGState()
+
+                            // Crisp monotone cubic spline stroke (matches HistoryPlot)
+                            context.saveGState()
+                            context.setLineWidth(1.15)
+                            context.setLineCap(.round)
+                            context.setLineJoin(.round)
+                            if levelColored {
+                                // Batch consecutive same-color segments into a single strokePath() call
+                                var prev = CGPoint.zero
+                                var segIndex = 0
+                                var activeColor: UInt32? = nil
+                                var pathOpen = false
+                                func flushBatch() {
+                                    guard pathOpen else { return }
+                                    context.strokePath()
+                                    pathOpen = false
+                                }
+                                func prepareColor(_ rgb: UInt32) {
+                                    if activeColor != rgb {
+                                        flushBatch()
+                                        activeColor = rgb
+                                        Self.setRGB(rgb, in: context, labelColor: labelCGColor, stroke: true)
+                                    }
+                                    if !pathOpen {
+                                        context.beginPath()
+                                        context.move(to: prev)
+                                        pathOpen = true
+                                    }
+                                }
+                                ChartCurve.traceSpline(
+                                    0..<count,
+                                    point: samplePt,
+                                    move: { prev = $0; segIndex = 0 },
+                                    line: { to in
+                                        segIndex += 1
+                                        prepareColor(segment.barColors[min(segIndex, count - 1)])
+                                        context.addLine(to: to)
+                                        prev = to
+                                    },
+                                    curve: { to, c1, c2 in
+                                        segIndex += 1
+                                        prepareColor(segment.barColors[min(segIndex, count - 1)])
+                                        context.addCurve(to: to, control1: c1, control2: c2)
+                                        prev = to
+                                    }
+                                )
+                                flushBatch()
+                            } else if let strokePath {
+                                context.addPath(strokePath)
+                                if useGradient, let lineGrad = paletteGradient(palette: segment.palette, alpha: 1) {
+                                    context.replacePathWithStrokedPath()
+                                    context.clip()
+                                    context.drawLinearGradient(lineGrad, start: CGPoint(x: 0, y: innerBottom), end: CGPoint(x: 0, y: innerTop), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                                } else {
+                                    Self.setRGB(segment.rgb, in: context, labelColor: labelCGColor, stroke: true)
+                                    context.strokePath()
+                                }
+                            }
+                            context.restoreGState()
+                            context.restoreGState() // end inner clip
+
+                            // Live current-value endpoint dot
+                            let dotR: CGFloat = boxH <= 9 ? 1.0 : 1.25
+                            let clampedDotX = min(boxRect.maxX - dotR - 0.5, max(boxRect.minX + dotR + 0.5, lastPt.x))
+                            let dotRect = CGRect(x: clampedDotX - dotR, y: lastPt.y - dotR, width: dotR * 2, height: dotR * 2)
+                            context.saveGState()
+                            if useLevel, let lastColor = segment.barColors.last {
+                                Self.setRGB(lastColor, in: context, labelColor: labelCGColor)
+                            } else if useGradient {
+                                Self.setInterpolatedColor(palette: segment.palette, fraction: lastFrac, alpha: 1, in: context, stroke: false)
+                            } else {
+                                Self.setRGB(segment.rgb, in: context, labelColor: labelCGColor)
+                            }
+                            context.fillEllipse(in: dotRect)
+                            context.restoreGState()
                         }
-                        context.fillEllipse(in: dotRect)
-                        context.restoreGState()
+                    } else {
+                        // Histogram (time-series vertical bars, right-aligned)
+                        let count = segment.heights.count
+                        if count >= 1 {
+                            let barW: CGFloat = 1.5
+                            let barGap: CGFloat = 0.5
+                            let rightEdge = boxRect.maxX - 1.5
+                            let grad = useGradient ? paletteGradient(palette: segment.palette, alpha: 1) : nil
+                            context.saveGState()
+                            if let grad {
+                                // Single compound clip + single drawLinearGradient call across all bars
+                                var hasBars = false
+                                context.beginPath()
+                                for i in 0..<count {
+                                    let slotFromRight = count - 1 - i
+                                    let barX = rightEdge - CGFloat(slotFromRight + 1) * barW - CGFloat(slotFromRight) * barGap
+                                    if barX < innerLeft - 0.1 { continue }
+                                    let raw = segment.heights[i]
+                                    guard raw > 0 else { continue }
+                                    let barH = max(1.0, innerH * CGFloat(min(100, raw)) / 100.0)
+                                    context.addRect(CGRect(x: barX, y: innerBottom, width: barW, height: barH))
+                                    hasBars = true
+                                }
+                                if hasBars {
+                                    context.clip()
+                                    context.drawLinearGradient(grad, start: CGPoint(x: 0, y: innerBottom), end: CGPoint(x: 0, y: innerTop), options: [])
+                                }
+                            } else if useLevel && segment.barColors.count == count {
+                                var lastBarRGB: UInt32? = nil
+                                for i in 0..<count {
+                                    let slotFromRight = count - 1 - i
+                                    let barX = rightEdge - CGFloat(slotFromRight + 1) * barW - CGFloat(slotFromRight) * barGap
+                                    if barX < innerLeft - 0.1 { continue }
+                                    let raw = segment.heights[i]
+                                    guard raw > 0 else { continue }
+                                    let barH = max(1.0, innerH * CGFloat(min(100, raw)) / 100.0)
+                                    let c = segment.barColors[i]
+                                    if lastBarRGB != c {
+                                        lastBarRGB = c
+                                        Self.setRGB(c, in: context, labelColor: labelCGColor)
+                                    }
+                                    context.fill(CGRect(x: barX, y: innerBottom, width: barW, height: barH))
+                                }
+                            } else {
+                                if let rgb = segment.rgb {
+                                    Self.setRGB(rgb, in: context, labelColor: labelCGColor)
+                                } else {
+                                    context.setFillColor(alphas.barMono)
+                                }
+                                for i in 0..<count {
+                                    let slotFromRight = count - 1 - i
+                                    let barX = rightEdge - CGFloat(slotFromRight + 1) * barW - CGFloat(slotFromRight) * barGap
+                                    if barX < innerLeft - 0.1 { continue }
+                                    let raw = segment.heights[i]
+                                    guard raw > 0 else { continue }
+                                    let barH = max(1.0, innerH * CGFloat(min(100, raw)) / 100.0)
+                                    context.fill(CGRect(x: barX, y: innerBottom, width: barW, height: barH))
+                                }
+                            }
+                            context.restoreGState()
+                        }
                     }
                 case .bar:
                     let barW: CGFloat = 4.0
-                    let barH: CGFloat = paired ? 7.5 : (col.caption != nil ? 11.0 : 13.5)
+                    let barH = row.graphHeight
                     let radius = barW / 2
-                    let rect = CGRect(x: graphX + 2.5, y: midY - barH / 2, width: barW, height: barH)
-                    Self.setRGB(useGradient ? nil : segment.rgb, in: context, labelColor: labelCGColor, alpha: 0.20)
+                    let barY = min(Self.barHeight - 1.0 - barH, max(1.0, graphMidY - barH / 2))
+                    let rect = CGRect(x: graphX + 2.5, y: barY, width: barW, height: barH)
+                    let levelTint = useLevel ? segment.barColors.first : nil
+                    let activeRGB = levelTint ?? segment.rgb
+                    if useGradient || activeRGB == nil {
+                        context.setFillColor(alphas.trackFill)
+                    } else {
+                        Self.setRGB(activeRGB, in: context, labelColor: labelCGColor, alpha: 0.20)
+                    }
                     context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
                     context.fillPath()
                     let frac = CGFloat(min(100, max(0, segment.level))) / 100
@@ -627,21 +959,28 @@ final class MenuBarRenderer {
                                                        end: CGPoint(x: rect.midX, y: rect.maxY), options: [])
                             context.restoreGState()
                         } else {
-                            Self.setRGB(segment.rgb, in: context, labelColor: labelCGColor)
+                            Self.setRGB(activeRGB, in: context, labelColor: labelCGColor)
                             context.addPath(pill)
                             context.fillPath()
                         }
                     }
                 case .ring:
-                    let diameter: CGFloat = paired ? 8.0 : (col.caption != nil ? 10.0 : 12.0)
+                    let diameter = row.graphHeight
                     let radius = diameter / 2
-                    let center = CGPoint(x: graphX + 2.5 + radius, y: midY)
-                    let lineW: CGFloat = paired ? 1.4 : 1.75
+                    let centerY = min(Self.barHeight - 1.0 - radius, max(1.0 + radius, graphMidY))
+                    let center = CGPoint(x: graphX + 1.5 + radius, y: centerY)
+                    let lineW: CGFloat = diameter <= 9 ? 1.4 : 1.75
                     let arcR = radius - lineW / 2
+                    let levelTint = useLevel ? segment.barColors.first : nil
+                    let activeRGB = levelTint ?? segment.rgb
                     context.saveGState()
                     context.setLineWidth(lineW)
                     context.setLineCap(.round)
-                    Self.setRGB(useGradient ? nil : segment.rgb, in: context, labelColor: labelCGColor, alpha: 0.20, stroke: true)
+                    if useGradient || activeRGB == nil {
+                        context.setStrokeColor(alphas.trackFill)
+                    } else {
+                        Self.setRGB(activeRGB, in: context, labelColor: labelCGColor, alpha: 0.20, stroke: true)
+                    }
                     context.addArc(center: center, radius: arcR, startAngle: 0, endAngle: .pi * 2, clockwise: false)
                     context.strokePath()
                     let frac = CGFloat(min(100, max(0, segment.level))) / 100
@@ -661,7 +1000,7 @@ final class MenuBarRenderer {
                                 context.strokePath()
                             }
                         } else {
-                            Self.setRGB(segment.rgb, in: context, labelColor: labelCGColor, stroke: true)
+                            Self.setRGB(activeRGB, in: context, labelColor: labelCGColor, stroke: true)
                             context.addArc(center: center, radius: arcR,
                                            startAngle: start, endAngle: start - .pi * 2 * frac, clockwise: true)
                             context.strokePath()
@@ -670,7 +1009,11 @@ final class MenuBarRenderer {
                     context.restoreGState()
                 }
             }
-            if let label = col.caption { drawText(label, font: col.captionFont, rgb: nil, x: x, midY: 4.5, room: col.width, isStatic: true) }
+            if let label = col.caption {
+                let captionX = col.sideBySideGraph ? (x + col.leadingInset) : x
+                let captionRoom = col.sideBySideGraph ? col.textColumnWidth : col.width
+                drawText(label, font: col.captionFont, rgb: nil, x: captionX, midY: col.captionMidY, room: captionRoom, isStatic: true)
+            }
             x += col.width
         }
     }

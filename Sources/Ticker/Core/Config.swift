@@ -72,17 +72,66 @@ enum MenuBarFontWeight: String, CaseIterable, Identifiable {
 enum MenuBarGraph: String, CaseIterable, Identifiable {
     case none
     case sparkline
+    case histogram
     case bar
     case ring
 
     var id: Self { self }
 
+    var needsTrend: Bool { self == .sparkline || self == .histogram }
+    var hasWidth: Bool { self == .sparkline || self == .histogram }
+
     var title: String {
         switch self {
         case .none: return L("无")
         case .sparkline: return L("折线")
+        case .histogram: return L("柱状图")
         case .bar: return L("柱条")
         case .ring: return L("圆环")
+        }
+    }
+}
+
+enum MenuBarGraphScale: String, CaseIterable, Identifiable {
+    case fixed
+    case dynamic
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .fixed: return L("固定上下限")
+        case .dynamic: return L("动态上下限")
+        }
+    }
+}
+
+enum MenuBarGraphColor: String, CaseIterable, Identifiable {
+    case mono
+    case level
+    case gradient
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .mono: return L("单色")
+        case .level: return L("按量染色")
+        case .gradient: return L("渐变")
+        }
+    }
+}
+
+enum MenuBarLabelPosition: String, CaseIterable, Identifiable {
+    case bottom
+    case top
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .bottom: return L("标签在下")
+        case .top: return L("标签在上")
         }
     }
 }
@@ -119,19 +168,64 @@ struct Config: Sendable {
                 )
             }
         }
+        struct LabelFont: Equatable, Sendable {
+            var name: String? = nil
+            var size: Double? = nil
+            var weight: String? = nil
+
+            var isEmpty: Bool { name == nil && size == nil && weight == nil }
+
+            func toDict() -> [String: Any] {
+                ConfigFile.jsonFields(
+                    ("name", name),
+                    ("size", size),
+                    ("weight", weight)
+                )
+            }
+        }
         struct Item: Equatable {
             var metric: String
             var template: String? = nil
             var sparkline: Bool?, sparkWidth: Double?
             var graph: String? = nil
+            var graphHeight: Double? = nil
+            var graphSpacing: Double? = nil
+            var graphScale: String? = nil
+            var graphMin: Double? = nil
+            var graphMax: Double? = nil
+            var graphColor: String? = nil
             var gradient: Bool? = nil
             var pairNetwork: Bool? = nil
             var layout: String? = nil
             var label: String?, fontName: String?, fontSize: Double?, fontWeight: String?, unit: String?
+            var labelPosition: String? = nil
+            var labelFontName: String? = nil
+            var labelFontSize: Double? = nil
+            var labelFontWeight: String? = nil
 
             var resolvedGraph: MenuBarGraph {
                 if let graph, let parsed = MenuBarGraph(rawValue: graph.lowercased()) { return parsed }
                 return sparkline == true ? .sparkline : .none
+            }
+
+            var resolvedGraphScale: MenuBarGraphScale {
+                if let graphScale, let parsed = MenuBarGraphScale(rawValue: graphScale.lowercased()) { return parsed }
+                return .fixed
+            }
+
+            var resolvedGraphColor: MenuBarGraphColor {
+                if let graphColor, let parsed = MenuBarGraphColor(rawValue: graphColor.lowercased()) { return parsed }
+                return gradient == true ? .gradient : .mono
+            }
+
+            func resolvedLabelPosition(defaultPosition: String?) -> MenuBarLabelPosition {
+                if let labelPosition, let parsed = MenuBarLabelPosition(rawValue: labelPosition.lowercased()) {
+                    return parsed
+                }
+                if let defaultPosition, let parsed = MenuBarLabelPosition(rawValue: defaultPosition.lowercased()) {
+                    return parsed
+                }
+                return .bottom
             }
 
             func resolvedStacked(defaultLayout: String) -> Bool {
@@ -158,10 +252,20 @@ struct Config: Sendable {
                     ("sparkline", sparkline),
                     ("sparkWidth", sparkWidth),
                     ("graph", graph),
+                    ("graphHeight", graphHeight),
+                    ("graphSpacing", graphSpacing),
+                    ("graphScale", graphScale),
+                    ("graphMin", graphMin),
+                    ("graphMax", graphMax),
+                    ("graphColor", graphColor),
                     ("gradient", gradient),
                     ("pairNetwork", pairNetwork),
                     ("layout", layout),
                     ("label", label),
+                    ("labelPosition", labelPosition),
+                    ("labelFontName", labelFontName),
+                    ("labelFontSize", labelFontSize),
+                    ("labelFontWeight", labelFontWeight),
                     ("fontName", fontName),
                     ("fontSize", fontSize),
                     ("fontWeight", fontWeight),
@@ -177,6 +281,12 @@ struct Config: Sendable {
                     sparkline: raw["sparkline"] as? Bool,
                     sparkWidth: (raw["sparkWidth"] as? NSNumber)?.doubleValue,
                     graph: raw["graph"] as? String,
+                    graphHeight: (raw["graphHeight"] as? NSNumber)?.doubleValue,
+                    graphSpacing: (raw["graphSpacing"] as? NSNumber)?.doubleValue,
+                    graphScale: raw["graphScale"] as? String,
+                    graphMin: (raw["graphMin"] as? NSNumber)?.doubleValue,
+                    graphMax: (raw["graphMax"] as? NSNumber)?.doubleValue,
+                    graphColor: raw["graphColor"] as? String,
                     gradient: raw["gradient"] as? Bool,
                     pairNetwork: raw["pairNetwork"] as? Bool,
                     layout: raw["layout"] as? String,
@@ -184,7 +294,11 @@ struct Config: Sendable {
                     fontName: raw["fontName"] as? String,
                     fontSize: (raw["fontSize"] as? NSNumber)?.doubleValue,
                     fontWeight: raw["fontWeight"] as? String,
-                    unit: raw["unit"] as? String
+                    unit: raw["unit"] as? String,
+                    labelPosition: raw["labelPosition"] as? String,
+                    labelFontName: raw["labelFontName"] as? String,
+                    labelFontSize: (raw["labelFontSize"] as? NSNumber)?.doubleValue,
+                    labelFontWeight: raw["labelFontWeight"] as? String
                 )
             }
         }
@@ -421,7 +535,9 @@ struct Config: Sendable {
         struct SavedPreset: Equatable {
             var name: String
             var layout: String = "stacked"
+            var labelPosition: String? = nil
             var font = Font()
+            var labelFont: LabelFont? = nil
             var separator = " | "
             var leftPadding = 1
             var rightPadding = 1
@@ -431,11 +547,13 @@ struct Config: Sendable {
             var runner: Runner? = nil
 
             init(
-                name: String, layout: String = "stacked", font: Font = Font(), separator: String = " | ",
+                name: String, layout: String = "stacked", labelPosition: String? = nil,
+                font: Font = Font(), labelFont: LabelFont? = nil, separator: String = " | ",
                 leftPadding: Int = 1, rightPadding: Int = 1, itemSpacing: Int = 1,
                 hideWhenIdle: Bool? = nil, items: [Item] = [], runner: Runner? = nil
             ) {
-                self.name = name; self.layout = layout; self.font = font; self.separator = separator
+                self.name = name; self.layout = layout; self.labelPosition = labelPosition
+                self.font = font; self.labelFont = labelFont; self.separator = separator
                 self.leftPadding = leftPadding; self.rightPadding = rightPadding; self.itemSpacing = itemSpacing
                 self.hideWhenIdle = hideWhenIdle; self.items = items; self.runner = runner
             }
@@ -445,7 +563,9 @@ struct Config: Sendable {
                 ConfigFile.jsonFields(
                     ("name", name),
                     ("layout", layout),
+                    ("labelPosition", labelPosition),
                     ("font", font.toDict()),
+                    ("labelFont", labelFont.flatMap { $0.isEmpty ? nil : $0.toDict() }),
                     ("separator", separator),
                     ("leftPadding", leftPadding),
                     ("rightPadding", rightPadding),
@@ -459,7 +579,8 @@ struct Config: Sendable {
 
         private struct Fields: Equatable {
             var layout = "stacked"
-            var font = Font(), separator = " | ", hideWhenIdle = false
+            var labelPosition: String? = nil
+            var font = Font(), labelFont: LabelFont? = nil, separator = " | ", hideWhenIdle = false
             var leftPadding = 1, rightPadding = 1, itemSpacing = 1
             var items = ["cpu.usage", "mem.pct", "temp.cpu", "net.up", "net.down"].map { Item(metric: $0) }
             var thresholds = ["cpu.usage": Threshold(warn: 60, crit: 85, colors: [nil, "#FF9F0A", "#FF453A"])]
@@ -483,7 +604,9 @@ struct Config: Sendable {
         init() {}
         init(
             layout: String = "stacked",
+            labelPosition: String? = nil,
             font: Font = Font(),
+            labelFont: LabelFont? = nil,
             separator: String = " | ",
             hideWhenIdle: Bool = false,
             leftPadding: Int = 1,
@@ -495,14 +618,17 @@ struct Config: Sendable {
             presets: [SavedPreset]? = nil
         ) {
             box = Box(Fields(
-                layout: layout, font: font, separator: separator, hideWhenIdle: hideWhenIdle,
+                layout: layout, labelPosition: labelPosition, font: font, labelFont: labelFont,
+                separator: separator, hideWhenIdle: hideWhenIdle,
                 leftPadding: leftPadding, rightPadding: rightPadding, itemSpacing: itemSpacing,
                 items: items, thresholds: thresholds, runner: runner, presets: presets
             ))
         }
 
         var layout: String { get { box.f.layout } set { uniq().f.layout = newValue } }
+        var labelPosition: String? { get { box.f.labelPosition } set { uniq().f.labelPosition = newValue } }
         var font: Font { get { box.f.font } set { uniq().f.font = newValue } }
+        var labelFont: LabelFont? { get { box.f.labelFont } set { uniq().f.labelFont = newValue } }
         var separator: String { get { box.f.separator } set { uniq().f.separator = newValue } }
         var hideWhenIdle: Bool { get { box.f.hideWhenIdle } set { uniq().f.hideWhenIdle = newValue } }
         var leftPadding: Int { get { box.f.leftPadding } set { uniq().f.leftPadding = newValue } }
@@ -726,6 +852,15 @@ extension Config {
     }
 
     @inline(never)
+    private static func parseLabelFont(_ r: DocReader) throws -> Menu.LabelFont {
+        Menu.LabelFont(
+            name: try r.optStr("name"),
+            size: try r.optDouble("size"),
+            weight: try r.optStr("weight")
+        )
+    }
+
+    @inline(never)
     private static func parseItems(_ arr: [Any], _ p: String) throws -> [Menu.Item] {
         var out: [Menu.Item] = []
         out.reserveCapacity(arr.count)
@@ -737,6 +872,12 @@ extension Config {
                 sparkline: try r.optBool("sparkline"),
                 sparkWidth: try r.optDouble("sparkWidth"),
                 graph: try r.optStr("graph"),
+                graphHeight: try r.optDouble("graphHeight"),
+                graphSpacing: try r.optDouble("graphSpacing"),
+                graphScale: try r.optStr("graphScale"),
+                graphMin: try r.optDouble("graphMin"),
+                graphMax: try r.optDouble("graphMax"),
+                graphColor: try r.optStr("graphColor"),
                 gradient: try r.optBool("gradient"),
                 pairNetwork: try r.optBool("pairNetwork"),
                 layout: try r.optStr("layout"),
@@ -744,7 +885,11 @@ extension Config {
                 fontName: try r.optStr("fontName"),
                 fontSize: try r.optDouble("fontSize"),
                 fontWeight: try r.optStr("fontWeight"),
-                unit: try r.optStr("unit")
+                unit: try r.optStr("unit"),
+                labelPosition: try r.optStr("labelPosition"),
+                labelFontName: try r.optStr("labelFontName"),
+                labelFontSize: try r.optDouble("labelFontSize"),
+                labelFontWeight: try r.optStr("labelFontWeight")
             ))
         }
         return out
@@ -875,6 +1020,13 @@ extension Config {
                 } else {
                     pFont = Menu.Font()
                 }
+                let pLabelFont: Menu.LabelFont?
+                if let lf = try pr.optChild("labelFont") {
+                    let parsed = try parseLabelFont(lf)
+                    pLabelFont = parsed.isEmpty ? nil : parsed
+                } else {
+                    pLabelFont = nil
+                }
                 let pItems: [Menu.Item]
                 if let pia = try pr.optArr("items") {
                     pItems = try parseItems(pia, "\(pp).items")
@@ -890,7 +1042,9 @@ extension Config {
                 list.append(Menu.SavedPreset(
                     name: try pr.reqStr("name"),
                     layout: try pr.optStr("layout") ?? "stacked",
+                    labelPosition: try pr.optStr("labelPosition"),
                     font: pFont,
+                    labelFont: pLabelFont,
                     separator: try pr.optStr("separator") ?? " | ",
                     leftPadding: try pr.optInt("leftPadding") ?? 1,
                     rightPadding: try pr.optInt("rightPadding") ?? 1,
@@ -903,9 +1057,19 @@ extension Config {
             presets = list
         }
 
+        let parsedLabelFont: Menu.LabelFont?
+        if let lfd = try md.optChild("labelFont") {
+            let parsed = try parseLabelFont(lfd)
+            parsedLabelFont = parsed.isEmpty ? nil : parsed
+        } else {
+            parsedLabelFont = nil
+        }
+
         cfg.menubar = Menu(
             layout: try md.reqStr("layout"),
+            labelPosition: try md.optStr("labelPosition"),
             font: try parseFont(fd),
+            labelFont: parsedLabelFont,
             separator: try md.reqStr("separator"),
             hideWhenIdle: try md.reqBool("hideWhenIdle"),
             leftPadding: try md.reqInt("leftPadding"),

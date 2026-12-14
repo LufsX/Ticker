@@ -298,6 +298,8 @@ final class StatusItem: NSObject {
 
     private func matchesSavedPreset(_ preset: Config.Menu.SavedPreset) -> Bool {
         guard currentMenuConfig.layout == preset.layout,
+              (currentMenuConfig.labelPosition?.lowercased() ?? "bottom") == (preset.labelPosition?.lowercased() ?? "bottom"),
+              currentMenuConfig.labelFont == preset.labelFont,
               currentMenuConfig.font == preset.font,
               currentMenuConfig.separator == preset.separator,
               currentMenuConfig.leftPadding == preset.leftPadding,

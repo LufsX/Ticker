@@ -4,10 +4,12 @@ import Foundation
 struct MenuBarSegment: Hashable {
     var text: String
     var rgb: UInt32?
-    var heights: [Int] = []  // 0...20, in drawing order
-    var level = 0            // 0...100, normalized fill for bar/ring
-    var gradient = false
-    var palette: [UInt32] = [] // [low, mid, high] RGB stops when gradient is enabled
+    var heights: [UInt8] = []    // 0...100, in drawing order (sparkline & histogram)
+    var xs: [Int16] = []         // 0...1000 normalized X positions for time-aligned sparkline (<0 for left spline anchor)
+    var barColors: [UInt32] = [] // per-point RGB when colorMode == .level (single entry for bar/ring)
+    var level = 0                // 0...100, normalized fill for bar/ring
+    var colorMode: MenuBarGraphColor = .mono
+    var palette: [UInt32] = []   // [low, mid, high] RGB stops when colorMode != .mono
 }
 
 struct MenuDSL {
@@ -101,12 +103,16 @@ struct MenuDSL {
     private struct Item {
         let key: String, formatKind: MetricFormat.FormatKind, parts: [Part], explicitUnit: Bool, implicitRateUnit: Bool, needsRange: Bool
         let stacked: Bool
-        let graph: MenuBarGraph, width: Int, gradient: Bool, palette: [UInt32]
+        let graph: MenuBarGraph, graphScale: MenuBarGraphScale, graphMin: Double?, graphMax: Double?
+        let width: Int, colorMode: MenuBarGraphColor, palette: [UInt32]
         let threshold: CompiledThreshold?
         let unit: String?
         var previous: (Double, Double, Double)?
         var text = ""
-        var sparkScratch: [Int] = []
+        var sparkScratch: [UInt8] = []
+        var xScratch: [Int16] = []
+        var colorScratch: [UInt32] = []
+        var bucketScratch: [(ts: Double, value: Double)] = []
 
         mutating func updateSegment(_ target: inout MenuBarSegment, value: Double, values: [String: Double], points: [MetricPoint], wholeDegrees: Bool) -> Bool {
             var low = value, high = value
@@ -116,7 +122,7 @@ struct MenuDSL {
                 }
             }
             let keyValues = (value, low, high)
-            if previous.map({ $0 != keyValues }) ?? true {
+            if !parts.isEmpty, previous.map({ $0 != keyValues }) ?? true {
                 let scale = needsRange && explicitUnit && formatKind == .netRate ? max(abs(low), abs(high)) : nil
                 func format(_ n: Double) -> (String, String) {
                     MetricFormat.parts(kind: formatKind, n, wholeDegrees: wholeDegrees, displayUnit: unit, rateScaleValue: scale)
@@ -149,11 +155,11 @@ struct MenuDSL {
                 target.rgb = nextRGB
                 changed = true
             }
-            if target.gradient != gradient {
-                target.gradient = gradient
+            if target.colorMode != colorMode {
+                target.colorMode = colorMode
                 changed = true
             }
-            if gradient {
+            if colorMode != .mono {
                 if target.palette != palette {
                     target.palette = palette
                     changed = true
@@ -165,25 +171,68 @@ struct MenuDSL {
             switch graph {
             case .none:
                 if !target.heights.isEmpty { target.heights.removeAll(keepingCapacity: true); changed = true }
+                if !target.xs.isEmpty { target.xs.removeAll(keepingCapacity: true); changed = true }
+                if !target.barColors.isEmpty { target.barColors.removeAll(keepingCapacity: true); changed = true }
                 if target.level != 0 { target.level = 0; changed = true }
-            case .sparkline:
+            case .sparkline, .histogram:
                 if target.level != 0 { target.level = 0; changed = true }
                 if width > 0 {
-                    MenuDSL.fillSpark(into: &sparkScratch, key: key, kind: formatKind, current: value, values: values, points: points, width: width)
+                    MenuDSL.fillSeries(
+                        heights: &sparkScratch,
+                        xs: &xScratch,
+                        colors: &colorScratch,
+                        buckets: &bucketScratch,
+                        graph: graph,
+                        scale: graphScale,
+                        customMin: graphMin,
+                        customMax: graphMax,
+                        colorMode: colorMode,
+                        palette: palette,
+                        threshold: threshold,
+                        key: key,
+                        kind: formatKind,
+                        current: value,
+                        values: values,
+                        points: points,
+                        width: width
+                    )
                     if target.heights != sparkScratch {
-                        target.heights.removeAll(keepingCapacity: true)
-                        target.heights.append(contentsOf: sparkScratch)
+                        swap(&target.heights, &sparkScratch)
                         changed = true
                     }
-                } else if !target.heights.isEmpty {
-                    target.heights.removeAll(keepingCapacity: true)
-                    changed = true
+                    if target.xs != xScratch {
+                        swap(&target.xs, &xScratch)
+                        changed = true
+                    }
+                    if target.barColors != colorScratch {
+                        swap(&target.barColors, &colorScratch)
+                        changed = true
+                    }
+                } else {
+                    if !target.heights.isEmpty { target.heights.removeAll(keepingCapacity: true); changed = true }
+                    if !target.xs.isEmpty { target.xs.removeAll(keepingCapacity: true); changed = true }
+                    if !target.barColors.isEmpty { target.barColors.removeAll(keepingCapacity: true); changed = true }
                 }
             case .bar, .ring:
                 if !target.heights.isEmpty { target.heights.removeAll(keepingCapacity: true); changed = true }
+                if !target.xs.isEmpty { target.xs.removeAll(keepingCapacity: true); changed = true }
                 let nextLevel = MenuDSL.normalizedLevel(key: key, kind: formatKind, value: value, values: values)
                 if target.level != nextLevel {
                     target.level = nextLevel
+                    changed = true
+                }
+                if colorMode == .level {
+                    let c = MenuDSL.levelRGB(
+                        rawValue: value, key: key, kind: formatKind, values: values,
+                        threshold: threshold, palette: palette
+                    )
+                    if target.barColors.count != 1 || target.barColors[0] != c {
+                        target.barColors.removeAll(keepingCapacity: true)
+                        target.barColors.append(c)
+                        changed = true
+                    }
+                } else if !target.barColors.isEmpty {
+                    target.barColors.removeAll(keepingCapacity: true)
                     changed = true
                 }
             }
@@ -219,7 +268,7 @@ struct MenuDSL {
         return (r << 16) | (g << 8) | b
     }
 
-    private static func normalizedLevel(key: String, kind: MetricFormat.FormatKind, value: Double, values: [String: Double]) -> Int {
+    private static func normalizedFraction(key: String, kind: MetricFormat.FormatKind, value: Double, values: [String: Double]) -> Double {
         guard value.isFinite else { return 0 }
         let fraction: Double
         if kind == .percent || kind == .batteryHealth {
@@ -262,13 +311,88 @@ struct MenuDSL {
         } else if key == "gpu.freq" {
             fraction = value / 1500
         } else if key.hasPrefix("cpu.freq") {
-            fraction = value / 4000
+            fraction = value / 4500
         } else {
             let scale = MenuBarRunner.metricScale(for: key)
             let span = max(1e-6, scale.defaultMax - scale.defaultMin)
             fraction = (abs(value) - scale.defaultMin) / span
         }
-        return Int((min(1, max(0, fraction)) * 100).rounded())
+        return min(1, max(0, fraction))
+    }
+
+    private static func normalizedLevel(key: String, kind: MetricFormat.FormatKind, value: Double, values: [String: Double]) -> Int {
+        Int((normalizedFraction(key: key, kind: kind, value: value, values: values) * 100).rounded())
+    }
+
+    static func defaultFixedBounds(key: String, kind: MetricFormat.FormatKind, values: [String: Double] = [:]) -> (lo: Double, hi: Double) {
+        if kind == .percent || kind == .batteryHealth {
+            return (0, 100)
+        } else if kind == .batteryTemp {
+            return (0, 60)
+        } else if kind == .temp {
+            return (0, 100)
+        } else if key == "mem.used" || key == "mem.app" || key == "mem.wired"
+            || key == "mem.compressed" || key == "mem.physicalUsed" || key == "mem.total" {
+            return (0, max(1, totalMemory))
+        } else if key == "swap.used" || key == "swap.total" {
+            return (0, max(1_000_000_000, values["swap.total"] ?? 4_000_000_000))
+        } else if key == "disk.free" || key == "disk.physicalFree" || key == "disk.purgeable" || key == "disk.total" {
+            return (0, max(1, values["disk.total"] ?? 500_000_000_000))
+        } else if key.hasPrefix("fan.") {
+            return (0, max(3000, values["fan.max"] ?? 6000))
+        } else if key == "gpu.freq" {
+            return (0, 1500)
+        } else if key.hasPrefix("cpu.freq") {
+            return (0, 4500)
+        } else if key == "battery.watt" {
+            return (-25, 25)
+        } else if key == "power.total" {
+            return (0, 35)
+        } else if key == "battery.systemLoad" {
+            return (0, 45)
+        } else if key == "battery.inputPower" {
+            return (0, max(15, values["battery.adapter"] ?? 65))
+        } else if key == "cpu.power" || key == "gpu.power" || key == "ane.power" || key == "dram.power" {
+            return (0, 15_000)
+        } else if kind == .netRate {
+            return (0, 100_000_000)
+        } else if kind == .byteRate {
+            return (0, 2_000_000_000)
+        } else if key == "mem.pressure" {
+            return (0, 4)
+        } else {
+            let scale = MenuBarRunner.metricScale(for: key)
+            return (0, max(1, scale.defaultMax))
+        }
+    }
+
+    private static func levelRGB(
+        rawValue: Double,
+        key: String,
+        kind: MetricFormat.FormatKind,
+        values: [String: Double],
+        threshold: CompiledThreshold?,
+        palette: [UInt32]
+    ) -> UInt32 {
+        let lowColor = palette.first ?? 0x34C759
+        let midColor = palette.count > 1 ? palette[1] : 0xFF9F0A
+        let highColor = palette.count > 2 ? palette[2] : 0xFF453A
+        if let threshold {
+            if let hit = threshold.rgb(for: rawValue) { return hit }
+            // A missing base color means the normal range, even if the first colored stop is a warning.
+            return 0x34C759
+        }
+        // Color reflects actual occupancy, independent of the visible chart range.
+        let occ = normalizedFraction(key: key, kind: kind, value: rawValue, values: values)
+        if isHigherBetterMetric(key) {
+            if occ <= 0.15 { return lowColor }
+            if occ <= 0.35 { return midColor }
+            return highColor
+        } else {
+            if occ >= 0.80 { return highColor }
+            if occ >= 0.50 { return midColor }
+            return lowColor
+        }
     }
 
     private static func scaleForUnit(_ u: String) -> Double? {
@@ -338,16 +462,20 @@ struct MenuDSL {
             let formatKind = MetricFormat.formatKind(for: key)
             let rate = formatKind == .netRate || formatKind == .byteRate
             let graph = spec.resolvedGraph
-            let w = spec.sparkWidth ?? 24
-            let useGradient = spec.gradient == true
+            let graphScale = spec.resolvedGraphScale
+            let colorMode: MenuBarGraphColor = graph == .none ? .mono : spec.resolvedGraphColor
+            let w = spec.sparkWidth ?? (graph == .histogram ? 28 : 24)
             return Item(key: key, formatKind: formatKind, parts: parts, explicitUnit: template.contains("{u}"),
                         implicitRateUnit: rate && !template.contains("{u}") && !template.contains("/s"),
                         needsRange: template.contains("{min}") || template.contains("{max}"),
                         stacked: spec.resolvedStacked(defaultLayout: config.layout),
                         graph: graph,
-                        width: graph == .sparkline ? Int(min(256, max(2, w.isFinite ? w.rounded() : 24))) : 0,
-                        gradient: useGradient,
-                        palette: useGradient ? Self.gradientPalette(key: key, kind: formatKind, threshold: threshold) : [],
+                        graphScale: graphScale,
+                        graphMin: spec.graphMin,
+                        graphMax: spec.graphMax,
+                        width: graph.hasWidth ? Int(min(256, max(2, w.isFinite ? w.rounded() : 24))) : 0,
+                        colorMode: colorMode,
+                        palette: colorMode != .mono ? Self.gradientPalette(key: key, kind: formatKind, threshold: threshold) : [],
                         threshold: threshold, unit: spec.unit)
         }
     }
@@ -411,97 +539,248 @@ struct MenuDSL {
         updateSegmentsMask(&result, values: values, trends: trends) != 0
     }
 
-    /// Do not connect across a sleep/resume. Quantize to 0...20 drawing coordinates with metric-aware scaling.
-    private static func fillSpark(into out: inout [Int], key: String, kind: MetricFormat.FormatKind, current: Double, values: [String: Double], points: [MetricPoint], width: Int) {
-        out.removeAll(keepingCapacity: true)
-        guard let last = points.last else { return }
-        var start = points.count - 1
-        while start > 0, points[start - 1].segment == last.segment { start -= 1 }
-        let samples = points[start...]
-        guard samples.count >= 2 else { return }
+    /// Rounds visual bucket widths to fixed time grid steps (matching HistoryPlot) so historical
+    /// buckets stay anchored to absolute timestamps as older samples scroll off.
+    private static func stableBucketSpan(_ raw: Double) -> Double {
+        let steps: [Double] = [1, 2, 3, 5, 10, 15, 20, 30, 60]
+        for step in steps where step >= raw { return step }
+        return ceil(raw / 60) * 60
+    }
 
-        var rawLo = current, rawHi = current
-        for p in samples where p.value.isFinite {
-            rawLo = min(rawLo, p.value)
-            rawHi = max(rawHi, p.value)
+    private static func dynamicBounds(key: String, kind: MetricFormat.FormatKind, rawLo: Double, rawHi: Double) -> (lo: Double, hi: Double) {
+        if kind == .netRate || kind == .byteRate || key == "power.total" || key == "battery.inputPower"
+            || key == "battery.systemLoad" || key == "cpu.power" || key == "gpu.power" || key == "ane.power" || key == "dram.power" {
+            let floorMax: Double
+            if kind == .netRate { floorMax = 200_000 }
+            else if kind == .byteRate { floorMax = 1_000_000 }
+            else if key == "cpu.power" || key == "gpu.power" || key == "ane.power" || key == "dram.power" { floorMax = 2_000 }
+            else { floorMax = 5.0 }
+            return (0, max(floorMax, rawHi * 1.12))
+        } else if kind == .percent || kind == .batteryHealth {
+            let minSpan = 6.0
+            let span = rawHi - rawLo
+            if span < minSpan {
+                let mid = (rawLo + rawHi) * 0.5
+                let lo = max(0, min(100 - minSpan, mid - minSpan * 0.5))
+                return (lo, min(100, lo + minSpan))
+            } else {
+                return (max(0, rawLo - span * 0.12), min(100, rawHi + span * 0.12))
+            }
+        } else if kind == .temp || kind == .batteryTemp {
+            let minSpan = 6.0
+            let span = rawHi - rawLo
+            if span < minSpan {
+                let mid = (rawLo + rawHi) * 0.5
+                let lo = max(0, mid - minSpan * 0.5)
+                return (lo, lo + minSpan)
+            } else {
+                return (max(0, rawLo - span * 0.15), rawHi + span * 0.15)
+            }
+        } else {
+            let mScale = MenuBarRunner.metricScale(for: key)
+            let minSpan = max(1e-6, (mScale.defaultMax - mScale.defaultMin) * 0.1)
+            let span = rawHi - rawLo
+            if span < minSpan {
+                let mid = (rawLo + rawHi) * 0.5
+                let lo = rawLo >= 0 ? max(0, mid - minSpan * 0.5) : (mid - minSpan * 0.5)
+                return (lo, lo + minSpan)
+            } else {
+                let lo = rawLo >= 0 ? max(0, rawLo - span * 0.12) : (rawLo - span * 0.12)
+                return (lo, rawHi + span * 0.12)
+            }
         }
+    }
+
+    /// Do not connect across a sleep/resume. Quantize to 0...100 drawing percentages with fixed or dynamic bounds.
+    /// Sparklines aggregate into fixed time-aligned visual buckets (like HistoryPlot) so historical curve
+    /// segments remain completely rigid as older samples scroll off the left edge.
+    private static func fillSeries(
+        heights out: inout [UInt8],
+        xs xOut: inout [Int16],
+        colors colorOut: inout [UInt32],
+        buckets bucketBuf: inout [(ts: Double, value: Double)],
+        graph: MenuBarGraph,
+        scale: MenuBarGraphScale,
+        customMin: Double?,
+        customMax: Double?,
+        colorMode: MenuBarGraphColor,
+        palette: [UInt32],
+        threshold: CompiledThreshold?,
+        key: String,
+        kind: MetricFormat.FormatKind,
+        current: Double,
+        values: [String: Double],
+        points: [MetricPoint],
+        width: Int
+    ) {
+        out.removeAll(keepingCapacity: true)
+        xOut.removeAll(keepingCapacity: true)
+        colorOut.removeAll(keepingCapacity: true)
+
+        let start: Int
+        let sampleCount: Int
+        if let last = points.last {
+            var s = points.count - 1
+            let earliest = graph == .histogram ? max(0, points.count - MenuBarRenderer.histogramBarCount(forWidth: CGFloat(width))) : 0
+            while s > earliest, points[s - 1].segment == last.segment { s -= 1 }
+            start = s
+            sampleCount = points.count - s
+        } else {
+            start = 0
+            sampleCount = 0
+        }
+
+        let usePerceptualFixed = scale == .fixed && customMin == nil && customMax == nil
+            && (kind == .netRate || kind == .byteRate)
+        let emitLevelColors = colorMode == .level
+
+        if graph == .histogram {
+            let targetCount = max(1, sampleCount)
+            let loBound: Double
+            let hiBound: Double
+            if usePerceptualFixed {
+                loBound = 0; hiBound = 1
+            } else if scale == .fixed {
+                let def = defaultFixedBounds(key: key, kind: kind, values: values)
+                loBound = customMin ?? def.lo
+                hiBound = max(loBound + 1e-9, customMax ?? max(loBound + 1e-6, def.hi))
+            } else {
+                var rawLo = current, rawHi = current
+                if sampleCount > 0 {
+                    rawLo = .infinity; rawHi = -.infinity
+                    for p in points[start...] where p.value.isFinite {
+                        rawLo = min(rawLo, p.value); rawHi = max(rawHi, p.value)
+                    }
+                    if !rawLo.isFinite { rawLo = current; rawHi = current }
+                }
+                let b = dynamicBounds(key: key, kind: kind, rawLo: rawLo, rawHi: rawHi)
+                loBound = b.lo; hiBound = max(b.lo + 1e-9, b.hi)
+            }
+
+            let span = max(1e-9, hiBound - loBound)
+            if out.capacity < targetCount { out.reserveCapacity(targetCount) }
+            if emitLevelColors && colorOut.capacity < targetCount { colorOut.reserveCapacity(targetCount) }
+
+            for i in 0..<targetCount {
+                let sampleValue: Double
+                if sampleCount == 0 {
+                    sampleValue = current
+                } else {
+                    let p = points[start + i]
+                    sampleValue = p.value.isFinite ? p.value : loBound
+                }
+                let frac = usePerceptualFixed
+                    ? normalizedFraction(key: key, kind: kind, value: sampleValue, values: values)
+                    : min(1, max(0, (sampleValue - loBound) / span))
+                out.append(UInt8((frac * 100).rounded()))
+                if emitLevelColors {
+                    colorOut.append(levelRGB(
+                        rawValue: sampleValue, key: key, kind: kind, values: values,
+                        threshold: threshold, palette: palette
+                    ))
+                }
+            }
+            return
+        }
+
+        // Sparkline: fixed time-aligned visual buckets (matching HistoryPlot.prepareRenderSeries)
+        guard sampleCount >= 2 else { return }
+        let firstTs = points[start].timestamp
+        let latestTs = points[points.count - 1].timestamp
+        let dataSpan = max(0.0, latestTs - firstTs)
+        let innerW = max(4.0, Double(width) - 5.0)
+        let targetBuckets = max(12, Int((innerW / 1.8).rounded()))
+        // MetricsStore always supplies a 60-second ring. Sampling jitter must never regrid it.
+        let baseWindow = 60.0
+        let bucketSpan = stableBucketSpan(max(1.0, baseWindow / Double(targetBuckets)))
+        let visibleSpan = max(bucketSpan * 2.0, baseWindow - 2.0 - 2.0 * bucketSpan)
+        let windowStart = latestTs - visibleSpan
+
+        // Skip the oldest bucket when the 60s ring is full and bucketing > 1s, because its earliest
+        // samples have already been evicted (and it lies well off-screen to the left of windowStart).
+        let skipOldestBucket = bucketSpan > 1.0 && dataSpan >= baseWindow - 5.0
+        let oldestBucket = Int64(floor(firstTs / bucketSpan))
+
+        bucketBuf.removeAll(keepingCapacity: true)
+        var currentBucket = Int64.min
+        var sumVal = 0.0
+        var sumTs = 0.0
+        var count = 0
+
+        func flushBucket() {
+            guard count > 0 else { return }
+            bucketBuf.append((ts: sumTs / Double(count), value: sumVal / Double(count)))
+            sumVal = 0; sumTs = 0; count = 0
+        }
+
+        for idx in start..<points.count {
+            let p = points[idx]
+            guard p.value.isFinite else { continue }
+            let bucket = Int64(floor(p.timestamp / bucketSpan))
+            if skipOldestBucket && bucket == oldestBucket { continue }
+            if bucket != currentBucket {
+                flushBucket()
+                currentBucket = bucket
+            }
+            sumVal += p.value
+            sumTs += p.timestamp
+            count += 1
+        }
+        flushBucket()
+
+        guard bucketBuf.count >= 2 else { return }
+
+        // Keep up to 2 off-screen anchor buckets left of windowStart so the monotone cubic spline
+        // enters the left border with a completely rigid tangent.
+        var firstVisible = 0
+        while firstVisible < bucketBuf.count && bucketBuf[firstVisible].ts < windowStart {
+            firstVisible += 1
+        }
+        let keepStart = max(0, firstVisible - 2)
+        let emitCount = bucketBuf.count - keepStart
+        guard emitCount >= 2 else { return }
 
         let loBound: Double
         let hiBound: Double
-        if kind == .percent || kind == .batteryHealth {
-            loBound = 0
-            hiBound = 100
-        } else if kind == .netRate || kind == .byteRate || key == "power.total" || key == "battery.inputPower"
-                    || key == "battery.systemLoad" || key == "cpu.power" || key == "gpu.power" || key == "ane.power" {
-            // Zero-anchored baseline with sensible floor so idle traffic/power rests calmly at the bottom.
-            loBound = 0
-            let floorMax: Double
-            if kind == .netRate { floorMax = 200_000 }                            // 200 KB/s
-            else if kind == .byteRate { floorMax = 1_000_000 }                    // 1 MB/s
-            else if key == "cpu.power" || key == "gpu.power" || key == "ane.power" { floorMax = 2_000 } // 2 W
-            else { floorMax = 5.0 }                                               // 5 W
-            hiBound = max(floorMax, rawHi * 1.12)
-        } else if kind == .temp || kind == .batteryTemp {
-            let minSpan = 8.0
-            let span = rawHi - rawLo
-            if span < minSpan {
-                let mid = (rawLo + rawHi) * 0.5
-                loBound = max(0, mid - minSpan * 0.5)
-                hiBound = loBound + minSpan
-            } else {
-                loBound = max(0, rawLo - span * 0.15)
-                hiBound = rawHi + span * 0.15
-            }
-        } else if key == "mem.used" || key == "mem.app" || key == "mem.wired" || key == "mem.compressed", totalMemory > 0 {
-            loBound = 0
-            hiBound = totalMemory
-        } else if key == "disk.free" || key == "disk.physicalFree", let total = values["disk.total"], total > 0 {
-            loBound = 0
-            hiBound = total
+        if usePerceptualFixed {
+            loBound = 0; hiBound = 1
+        } else if scale == .fixed {
+            let def = defaultFixedBounds(key: key, kind: kind, values: values)
+            loBound = customMin ?? def.lo
+            hiBound = max(loBound + 1e-9, customMax ?? max(loBound + 1e-6, def.hi))
         } else {
-            let scale = MenuBarRunner.metricScale(for: key)
-            let minSpan = max(1e-6, (scale.defaultMax - scale.defaultMin) * 0.1)
-            let span = rawHi - rawLo
-            if span < minSpan {
-                let mid = (rawLo + rawHi) * 0.5
-                loBound = max(0, mid - minSpan * 0.5)
-                hiBound = loBound + minSpan
-            } else {
-                loBound = rawLo - span * 0.12
-                hiBound = rawHi + span * 0.12
+            let boundStart = max(keepStart, firstVisible > 0 ? firstVisible - 1 : 0)
+            var rawLo = Double.infinity, rawHi = -Double.infinity
+            for i in boundStart..<bucketBuf.count {
+                let v = bucketBuf[i].value
+                if v < rawLo { rawLo = v }
+                if v > rawHi { rawHi = v }
             }
+            if !rawLo.isFinite { rawLo = current; rawHi = current }
+            let b = dynamicBounds(key: key, kind: kind, rawLo: rawLo, rawHi: rawHi)
+            loBound = b.lo; hiBound = max(b.lo + 1e-9, b.hi)
         }
 
         let span = max(1e-9, hiBound - loBound)
-        let n = min(width, samples.count)
-        guard n >= 2 else { return }
-        if out.capacity < n { out.reserveCapacity(n) }
-        for i in 0..<n {
-            let sampleValue: Double
-            if i == n - 1 {
-                // Always pin the rightmost endpoint to the exact live value so the indicator matches the number.
-                sampleValue = current
-            } else {
-                let from = start + i * samples.count / n
-                let end = max(from + 1, start + (i + 1) * samples.count / n)
-                var sum = 0.0
-                var count = 0
-                var peak = -Double.infinity
-                for p in points[from..<end] where p.value.isFinite {
-                    sum += p.value
-                    count += 1
-                    if p.value > peak { peak = p.value }
-                }
-                if count > 0 {
-                    let mean = sum / Double(count)
-                    // Blend mean and peak (65/35) to preserve brief spikes without exaggerating steady load.
-                    sampleValue = mean * 0.65 + peak * 0.35
-                } else {
-                    sampleValue = loBound
-                }
+        if out.capacity < emitCount { out.reserveCapacity(emitCount) }
+        if xOut.capacity < emitCount { xOut.reserveCapacity(emitCount) }
+        if emitLevelColors && colorOut.capacity < emitCount { colorOut.reserveCapacity(emitCount) }
+
+        for i in keepStart..<bucketBuf.count {
+            let entry = bucketBuf[i]
+            let xNorm = (entry.ts - windowStart) / visibleSpan
+            let xQuant = Int16(min(1500.0, max(-1500.0, (xNorm * 1000.0).rounded())))
+            let frac = usePerceptualFixed
+                ? normalizedFraction(key: key, kind: kind, value: entry.value, values: values)
+                : min(1, max(0, (entry.value - loBound) / span))
+            out.append(UInt8((frac * 100).rounded()))
+            xOut.append(xQuant)
+            if emitLevelColors {
+                colorOut.append(levelRGB(
+                    rawValue: entry.value, key: key, kind: kind, values: values,
+                    threshold: threshold, palette: palette
+                ))
             }
-            let frac = min(1, max(0, (sampleValue - loBound) / span))
-            out.append(Int((frac * 20).rounded()))
         }
     }
 }

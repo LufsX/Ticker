@@ -250,10 +250,15 @@ final class ConfigFile {
         try check(inWordSet(c.updates.channel.lowercased(), "stable nightly"), "更新通道须为 stable 或 nightly。")
         try check(inWordSet(c.updates.mirror.lowercased(), "auto etc ghproxy ghfast direct"), "下载线路设置无效。")
         @inline(never)
-        func checkMenuBasics(_ layout: String, _ font: Config.Menu.Font, _ lp: Int, _ rp: Int, _ sp: Int) throws {
+        func checkMenuBasics(_ layout: String, _ labelPosition: String?, _ font: Config.Menu.Font, _ labelFont: Config.Menu.LabelFont?, _ lp: Int, _ rp: Int, _ sp: Int) throws {
             try check(inWordSet(layout, "stacked single"), "请选择双行或单行布局。")
+            try check(labelPosition.map { inWordSet($0.lowercased(), "bottom top") } ?? true, "标签位置须为 bottom 或 top。")
             try check(!font.name.isEmpty && (6...16).contains(font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
             try check(font.weight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "字重须为 light、regular、medium、semibold、bold 或 heavy。")
+            if let lf = labelFont {
+                try check(lf.size.map { (5...11).contains($0) } ?? true, "标签字号须为 5 至 11 点。")
+                try check(lf.weight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "字重须为 light、regular、medium、semibold、bold 或 heavy。")
+            }
             try check((0...24).contains(lp) && (0...24).contains(rp) && (0...24).contains(sp), "菜单栏间距须为 0 至 24 之间的整数点。")
         }
         @inline(never)
@@ -271,7 +276,7 @@ final class ConfigFile {
             try check(lo.isFinite && hi.isFinite && lo != hi, "动态图标的起步与满速阈值须为不相等的有效数字。")
         }
         let m = c.menubar
-        try checkMenuBasics(m.layout, m.font, m.leftPadding, m.rightPadding, m.itemSpacing)
+        try checkMenuBasics(m.layout, m.labelPosition, m.font, m.labelFont, m.leftPadding, m.rightPadding, m.itemSpacing)
         try check(RunnerStyle(rawValue: m.runner.style) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
         try check(RunnerPosition(rawValue: m.runner.position) != nil, "动态图标位置须为 leading 或 trailing。")
         try check(isKnownMetric(m.runner.metric), "动态图标驱动指标无效。")
@@ -308,19 +313,33 @@ final class ConfigFile {
             }
             try checkRunnerSpeedAndColor(state.minSpeed, state.maxSpeed, state.color)
         }
-        for item in m.items {
+        func checkItem(_ item: Config.Menu.Item) throws {
             try check(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), "菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。")
             try check(item.fontSize.map { (6...16).contains($0) } ?? true, "项目字号须为 6 至 16 点。")
             try check(item.fontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "字重须为 light、regular、medium、semibold、bold 或 heavy。")
-            try check(item.graph.map { MenuBarGraph(rawValue: $0.lowercased()) != nil } ?? true, "微图表类型须为 none、sparkline、bar 或 ring。")
+            try check(item.labelPosition.map { inWordSet($0.lowercased(), "bottom top") } ?? true, "标签位置须为 bottom 或 top。")
+            try check(item.labelFontSize.map { (5...11).contains($0) } ?? true, "标签字号须为 5 至 11 点。")
+            try check(item.labelFontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "字重须为 light、regular、medium、semibold、bold 或 heavy。")
+            try check(item.graph.map { MenuBarGraph(rawValue: $0.lowercased()) != nil } ?? true, "微图表类型须为 none、sparkline、histogram、bar 或 ring。")
+            try check(item.graphHeight.map { (6...20).contains($0) } ?? true, "图表高度须为 6 至 20 点。")
+            try check(item.graphSpacing.map { (0...16).contains($0) } ?? true, "图表间距须为 0 至 16 点。")
+            try check(item.graphScale.map { MenuBarGraphScale(rawValue: $0.lowercased()) != nil } ?? true, "图表量程须为 fixed 或 dynamic。")
+            try check(item.graphColor.map { MenuBarGraphColor(rawValue: $0.lowercased()) != nil } ?? true, "图表着色须为 mono、level 或 gradient。")
+            if let lo = item.graphMin { try check(lo.isFinite, "图表上下限须为有效数字。") }
+            if let hi = item.graphMax { try check(hi.isFinite, "图表上下限须为有效数字。") }
+            if let lo = item.graphMin, let hi = item.graphMax {
+                try check(lo < hi, "图表下限须小于上限。")
+            }
             try check(item.layout.map { inWordSet($0.lowercased(), "single stacked") } ?? true, "项目布局须为 single 或 stacked。")
             if let u = item.unit, !MetricFormat.unitChoices(for: item.metric).contains(u) {
                 throw Problem(message: L("%@ 的显示单位无效。", MetricFormat.label(item.metric).name))
             }
         }
+        try m.items.forEach(checkItem)
         for preset in m.presets ?? [] {
+            try preset.items.forEach(checkItem)
             try check(!preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "自定义预设需要非空名称。")
-            try checkMenuBasics(preset.layout, preset.font, preset.leftPadding, preset.rightPadding, preset.itemSpacing)
+            try checkMenuBasics(preset.layout, preset.labelPosition, preset.font, preset.labelFont, preset.leftPadding, preset.rightPadding, preset.itemSpacing)
         }
         for (metric, threshold) in m.thresholds {
             if let dir = threshold.direction {
@@ -371,18 +390,26 @@ final class ConfigFile {
         check(object["panel"], "panel.", "width height cards hiddenCards hiddenMetrics curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
         check(object["ports"], "ports.", "defaultSubPage processSort groupProcesses processLimit refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
         let menu = object["menubar"] as? [String: Any]
-        check(menu, "menubar.", "layout font separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle runner presets")
+        check(menu, "menubar.", "layout labelPosition font labelFont separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle runner presets")
         check(menu?["font"], "menubar.font.", "name size weight")
+        check(menu?["labelFont"], "menubar.labelFont.", "name size weight")
         check(menu?["runner"], "menubar.runner.", "enabled style metric position minValue maxValue minSpeed maxSpeed pauseBelowMin customPath defaultAnimation activeState states template color")
         if let runner = menu?["runner"] as? [String: Any], let states = runner["states"] as? [Any] {
             for state in states {
                 check(state, "menubar.runner.states.", "name enabled trigger metric op value for style customPath animation template color speedMetric minValue maxValue minSpeed maxSpeed pauseBelowMin")
             }
         }
-        for preset in menu?["presets"] as? [Any] ?? [] {
-            check(preset, "menubar.presets.", "name layout font separator leftPadding rightPadding itemSpacing hideWhenIdle items runner")
+        func checkItems(_ items: Any?, path: String) {
+            for item in items as? [Any] ?? [] {
+                check(item, path, "metric template sparkline sparkWidth graph graphHeight graphSpacing graphScale graphMin graphMax graphColor gradient pairNetwork layout label labelPosition labelFontName labelFontSize labelFontWeight fontName fontSize fontWeight unit")
+            }
         }
-        for item in menu?["items"] as? [Any] ?? [] { check(item, "menubar.items.", "metric template sparkline sparkWidth graph gradient pairNetwork layout label fontName fontSize fontWeight unit") }
+        checkItems(menu?["items"], path: "menubar.items.")
+        for preset in menu?["presets"] as? [[String: Any]] ?? [] {
+            check(preset, "menubar.presets.", "name layout labelPosition font labelFont separator leftPadding rightPadding itemSpacing hideWhenIdle items runner")
+            check(preset["labelFont"], "menubar.presets.labelFont.", "name size weight")
+            checkItems(preset["items"], path: "menubar.presets.items.")
+        }
         for (key, value) in menu?["thresholds"] as? [String: Any] ?? [:] {
             check(value, "menubar.thresholds." + key + ".", "warn crit colors enabled direction mode baseColor stops")
             if let stops = (value as? [String: Any])?["stops"] as? [Any] {
@@ -478,6 +505,8 @@ final class ConfigFile {
             font["weight"] = layout.font.weight
             menu["font"] = font
             menu["layout"] = layout.layout
+            menu["labelPosition"] = layout.labelPosition
+            menu["labelFont"] = layout.labelFont?.toDict()
             menu["separator"] = layout.separator
             menu["leftPadding"] = layout.leftPadding
             menu["rightPadding"] = layout.rightPadding
@@ -489,6 +518,9 @@ final class ConfigFile {
     @inline(never)
     static func applySavedMenuPreset(_ saved: Config.Menu.SavedPreset, in document: inout [String: Any]) {
         mutateMenu(in: &document) { menu in
+            // Older presets omit the optional caption fields and inherit the defaults.
+            menu.removeValue(forKey: "labelPosition")
+            menu.removeValue(forKey: "labelFont")
             for (key, value) in saved.toDict() where key != "name" {
                 menu[key] = value
             }
