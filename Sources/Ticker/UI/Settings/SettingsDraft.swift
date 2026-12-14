@@ -31,6 +31,10 @@ final class SettingsDraft {
     t:menubar.font.name
     t:menubar.font.weight
     n:menubar.font.size:默认字号
+    T:menubar.labelPosition
+    T:menubar.labelFont.name
+    T:menubar.labelFont.weight
+    N:menubar.labelFont.size:标签字号
     t:menubar.layout
     t:menubar.separator
     n:menubar.leftPadding:左边距
@@ -222,7 +226,7 @@ final class SettingsDraft {
             let domain = Domain.of(key)
             domainMask |= 1 << domain.rawValue
             if domain.affectsMenuPreview { touchedMenuPreview = true }
-            if key == "menubar.layout" { domainMask |= 1 << Domain.menuItems.rawValue }
+            if key == "menubar.layout" || key == "menubar.labelPosition" { domainMask |= 1 << Domain.menuItems.rawValue }
             else if key == "ports.refresh" { domainMask |= 1 << Domain.sampling.rawValue }
         }
         if touchedMenuPreview { cachedPreviewMenu = nil }
@@ -422,6 +426,10 @@ final class SettingsDraft {
         let items = menu.items.map { $0.toDict() }
         setValues([
             "menubar.items": items,
+            "menubar.labelPosition": menu.labelPosition,
+            "menubar.labelFont.name": menu.labelFont?.name,
+            "menubar.labelFont.weight": menu.labelFont?.weight,
+            "menubar.labelFont.size": menu.labelFont?.size.map { cleanNumberString($0) },
             "menubar.font.name": menu.font.name,
             "menubar.font.weight": menu.font.resolvedWeight.rawValue,
             "menubar.font.size": String(menu.font.size),
@@ -446,7 +454,9 @@ final class SettingsDraft {
         let preset = Config.Menu.SavedPreset(
             name: name,
             layout: menu.layout,
+            labelPosition: menu.labelPosition,
             font: menu.font,
+            labelFont: menu.labelFont,
             separator: menu.separator,
             leftPadding: menu.leftPadding,
             rightPadding: menu.rightPadding,
@@ -497,7 +507,7 @@ final class SettingsDraft {
                     ? (raw as? NSNumber).map { cleanNumberString($0.doubleValue) }
                     : Self.encodeField(field.kind, value: raw)
                 if let encoded { updates.updateValue(encoded, forKey: field.id) }
-            } else if field.id == "menubar.font.weight" {
+            } else if field.id == "menubar.font.weight" || field.id == "menubar.labelPosition" || field.id.hasPrefix("menubar.labelFont.") {
                 updates.updateValue(nil, forKey: field.id)
             }
         }
@@ -543,6 +553,9 @@ final class SettingsDraft {
         var menu = Config.Menu()
         let layout = str("menubar.layout") ?? "stacked"
         menu.layout = (layout == "single" || layout == "stacked") ? layout : "stacked"
+        if let rawPos = str("menubar.labelPosition")?.lowercased(), MenuBarLabelPosition(rawValue: rawPos) != nil {
+            menu.labelPosition = rawPos
+        }
         let fontName = str("menubar.font.name") ?? "System-Regular"
         menu.font.name = fontName.isEmpty ? "System-Regular" : fontName
         if let rawWeight = str("menubar.font.weight")?.lowercased(), MenuBarFontWeight(rawValue: rawWeight) != nil {
@@ -551,6 +564,17 @@ final class SettingsDraft {
         if let rawSize = num("menubar.font.size") {
             menu.font.size = min(16, max(6, rawSize))
         }
+        var labelFont = Config.Menu.LabelFont()
+        if let lfName = str("menubar.labelFont.name"), !lfName.isEmpty {
+            labelFont.name = lfName
+        }
+        if let lfWeight = str("menubar.labelFont.weight")?.lowercased(), MenuBarFontWeight(rawValue: lfWeight) != nil {
+            labelFont.weight = lfWeight
+        }
+        if let lfSize = num("menubar.labelFont.size") {
+            labelFont.size = min(11, max(5, lfSize))
+        }
+        menu.labelFont = labelFont.isEmpty ? nil : labelFont
         menu.separator = str("menubar.separator") ?? " | "
         menu.leftPadding = clampPad("menubar.leftPadding")
         menu.rightPadding = clampPad("menubar.rightPadding")

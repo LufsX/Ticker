@@ -78,6 +78,8 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
     func matches(_ menu: Config.Menu) -> Bool {
         let target = makeMenu()
         return menu.layout == target.layout
+            && (menu.labelPosition?.lowercased() ?? "bottom") == (target.labelPosition?.lowercased() ?? "bottom")
+            && menu.labelFont == target.labelFont
             && menu.font.name == target.font.name
             && menu.font.resolvedWeight == target.font.resolvedWeight
             && menu.font.size == target.font.size

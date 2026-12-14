@@ -1019,3 +1019,34 @@ DRAM 功耗		DRAM Power
 强制结束进程树（含 %d 个子进程）	強制結束行程樹（含 %d 個子行程）	Force Kill Tree (%d children)
 该进程及其所有子进程将被终止。	該行程及其所有子行程將被終止。	This process and all of its child processes will be terminated.
 正在等待进程树 %@（PID %d）退出…	正在等待行程樹 %@（PID %d）結束…	Waiting for process tree %@ (PID %d) to exit…
+柱状图	柱狀圖	Bars
+固定上下限		Fixed
+动态上下限	動態上下限	Dynamic
+按量染色		By Level
+按量		Level
+动态	動態	Dynamic
+图表宽度	圖表寬度	Graph Width
+图表高度	圖表高度	Graph Height
+图表高度须为 6 至 20 点。	圖表高度須為 6 至 20 點。	Graph height must be between 6 and 20 pt.
+图表间距	圖表間距	Graph Spacing
+图表间距须为 0 至 16 点。	圖表間距須為 0 至 16 點。	Graph spacing must be between 0 and 16 pt.
+量程模式		Scale
+上下限		Bounds
+上下互换	上下互換	Swap Rows
+标签位置	標籤位置	Caption Pos
+标签在下	標籤在下	Caption Bottom
+标签在上	標籤在上	Caption Top
+标签字体	標籤字體	Caption Font
+标签字重	標籤字重	Caption Weight
+标签字号	標籤字號	Caption Size
+标签样式	標籤樣式	Caption Style
+标签文案	標籤文案	Caption
+自定义标签文案	自訂標籤文案	Custom caption
+内存压力值	記憶體壓力值	Memory Pressure (%)
+微图表类型须为 none、sparkline、histogram、bar 或 ring。	微圖表類型須為 none、sparkline、histogram、bar 或 ring。	Mini graph must be none, sparkline, histogram, bar, or ring.
+图表量程须为 fixed 或 dynamic。	圖表量程須為 fixed 或 dynamic。	Graph scale must be fixed or dynamic.
+图表着色须为 mono、level 或 gradient。	圖表著色須為 mono、level 或 gradient。	Graph color must be mono, level, or gradient.
+图表上下限须为有效数字。	圖表上下限須為有效數字。	Graph bounds must be valid numbers.
+图表下限须小于上限。	圖表下限須小於上限。	Graph lower bound must be less than upper bound.
+标签位置须为 bottom 或 top。	標籤位置須為 bottom 或 top。	Caption position must be bottom or top.
+标签字号须为 5 至 11 点。	標籤字號須為 5 至 11 點。	Caption font size must be between 5 and 11 pt.

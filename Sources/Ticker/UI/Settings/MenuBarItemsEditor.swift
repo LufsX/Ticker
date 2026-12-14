@@ -17,7 +17,7 @@ struct MenuBarItemsEditor: View {
     private static let candidateMetrics: [String] = [
         "cpu.usage", "mem.pct", "temp.cpu", "net.down", "net.up",
         "gpu.usage", "power.total", "battery.pct", "disk.free", "gpu.mem.inUse",
-        "temp.gpu", "fan.rpm", "mem.used", "swap.used", "disk.io", "cpu.freq", "gpu.freq",
+        "mem.pressurePct", "temp.gpu", "fan.rpm", "mem.used", "swap.used", "disk.io", "cpu.freq", "gpu.freq",
     ]
     private static var quickMetrics: [String] {
         candidateMetrics.prefix(10).filter { ConfigFile.isKnownMetric($0) }
@@ -108,6 +108,10 @@ struct MenuBarItemsEditor: View {
             }
             if let unit = row["unit"] as? String, !MetricFormat.unitChoices(for: newKey).contains(unit) {
                 row.removeValue(forKey: "unit")
+            }
+            if (row["metric"] as? String) != newKey {
+                row.removeValue(forKey: "graphMin")
+                row.removeValue(forKey: "graphMax")
             }
             row["metric"] = newKey
         }
@@ -204,17 +208,38 @@ struct MenuBarItemsEditor: View {
         return (a["label"] as? String ?? "").isEmpty && (b["label"] as? String ?? "").isEmpty
     }
 
-    func isNetworkPaired(at index: Int, in list: [Entry]) -> Bool {
+    private func allowsNetworkPair(at index: Int, in list: [Entry]) -> Bool {
         guard canPairNetwork(at: index, in: list) else { return false }
         let aAllow = (list[index]["pairNetwork"] as? Bool) ?? true
         let bAllow = (list[index + 1]["pairNetwork"] as? Bool) ?? true
         return aAllow && bAllow
     }
 
+    // Match the renderer's left-to-right pairing for repeated upload/download items.
+    func isNetworkPaired(at index: Int, in list: [Entry]) -> Bool {
+        guard allowsNetworkPair(at: index, in: list) else { return false }
+        var first = index
+        while first > 0 && allowsNetworkPair(at: first - 1, in: list) { first -= 1 }
+        return (index - first).isMultiple(of: 2)
+    }
+
     func networkPairLeadIndex(for index: Int, in list: [Entry]) -> Int? {
+        if index > 0 && isNetworkPaired(at: index - 1, in: list) { return index - 1 }
         if canPairNetwork(at: index, in: list) { return index }
         if index > 0 && canPairNetwork(at: index - 1, in: list) { return index - 1 }
         return nil
+    }
+
+    func swapNetworkPair(at leadIndex: Int) {
+        var copy = rows
+        var ids = resolvedIDs(for: copy.count)
+        guard copy.indices.contains(leadIndex), copy.indices.contains(leadIndex + 1) else { return }
+        withAnimation(PanelMotion.reorder(reduced: reduced)) {
+            copy.swapAt(leadIndex, leadIndex + 1)
+            ids.swapAt(leadIndex, leadIndex + 1)
+            rowIDs = ids
+            write(copy)
+        }
     }
 
     func setNetworkPair(_ paired: Bool, at leadIndex: Int) {
@@ -274,6 +299,16 @@ struct MenuBarItemsEditor: View {
         return (row["sparkline"] as? Bool) == true ? .sparkline : .none
     }
 
+    static func resolvedGraphColor(for row: Entry) -> MenuBarGraphColor {
+        if let raw = (row["graphColor"] as? String)?.lowercased(), let c = MenuBarGraphColor(rawValue: raw) { return c }
+        return (row["gradient"] as? Bool) == true ? .gradient : .mono
+    }
+
+    static func resolvedGraphScale(for row: Entry) -> MenuBarGraphScale {
+        if let raw = (row["graphScale"] as? String)?.lowercased(), let s = MenuBarGraphScale(rawValue: raw) { return s }
+        return .fixed
+    }
+
     @inline(never)
     private func itemCard(_ i: Int, id rowID: UUID, key: String, name: String, row: Entry, total: Int) -> CardBox {
         let expanded = expandedID == rowID
@@ -292,6 +327,7 @@ struct MenuBarItemsEditor: View {
         let graph = Self.resolvedGraph(for: row)
         let template = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate
         let customLabel = row["label"] as? String
+        let customLabelPos = ((row["labelPosition"] as? String)?.lowercased()).flatMap(MenuBarLabelPosition.init(rawValue:))
         let customUnit = row["unit"] as? String
         let customLayout = (row["layout"] as? String)?.lowercased()
         let customWeight = ((row["fontWeight"] as? String)?.lowercased()).flatMap(MenuBarFontWeight.init(rawValue:))
@@ -300,14 +336,22 @@ struct MenuBarItemsEditor: View {
         if let customLayout, customLayout == "single" || customLayout == "stacked" {
             pills.append(("lay", customLayout == "stacked" ? L("双行") : L("单行"), .orange))
         }
+        if let customLabelPos {
+            pills.append(("lpos", customLabelPos.title, .teal))
+        }
         if let customUnit { pills.append(("unit", customUnit, .blue)) }
         if let customWeight { pills.append(("w", customWeight.title, .indigo)) }
         if let customLabel {
             pills.append(("lbl", customLabel.isEmpty ? L("无标签") : customLabel, .teal))
         }
         if graph != .none {
-            let isGrad = (row["gradient"] as? Bool) == true
-            pills.append(("gr", isGrad ? "\(graph.title)·\(L("渐变"))" : graph.title, .purple))
+            let colorMode = Self.resolvedGraphColor(for: row)
+            let scaleMode = Self.resolvedGraphScale(for: row)
+            var parts = [graph.title]
+            if colorMode == .level { parts.append(L("按量")) }
+            else if colorMode == .gradient { parts.append(L("渐变")) }
+            if graph.hasWidth && scaleMode == .dynamic { parts.append(L("动态")) }
+            pills.append(("gr", parts.joined(separator: "·"), .purple))
         }
         return pills
     }
@@ -338,9 +382,11 @@ struct MenuBarItemsEditor: View {
                 settingsText(name, font: .system(size: 12, weight: .medium), style: .primary, lineLimit: 1)
                 ForEach(pills, id: \.id) { pill in
                     StatusPill(text: pill.text, color: pill.color)
+                        .transition(PanelMotion.badge(reduced: reduced))
                 }
                 Spacer(minLength: 4)
             }
+            .animation(PanelMotion.micro(reduced: reduced), value: pills.map(\.id))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain))

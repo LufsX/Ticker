@@ -9,7 +9,7 @@ extension MenuBarItemsEditor {
             inspectorMetricAndFormat(i, key: key, row: row, labelWidth: labelWidth)
             inspectorLayoutSection(i, key: key, row: row, labelWidth: labelWidth)
             inspectorFontSection(i, row: row, labelWidth: labelWidth)
-            inspectorGraphSection(i, row: row, labelWidth: labelWidth)
+            inspectorGraphSection(i, key: key, row: row, labelWidth: labelWidth)
         })
     }
 
@@ -72,10 +72,14 @@ extension MenuBarItemsEditor {
                 .font(.system(size: 11.5).monospaced())
                 if row["template"] != nil {
                     ActionButton(title: L("恢复默认")) {
-                        mutate(at: i) { $0.removeValue(forKey: "template") }
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            mutate(at: i) { $0.removeValue(forKey: "template") }
+                        }
                     }
+                    .transition(PanelMotion.badge(reduced: reduced))
                 }
             }
+            .animation(PanelMotion.quick(reduced: reduced), value: row["template"] != nil)
             erasedHStack(spacing: 4) {
                 settingsText(L("插入占位符"), font: .system(size: 10.5), style: .tertiary)
                     .frame(width: labelWidth, alignment: .leading)
@@ -121,14 +125,34 @@ extension MenuBarItemsEditor {
         let labelMeta = MetricFormat.label(key)
         let pairLead = networkPairLeadIndex(for: i, in: rows)
         let currentlyPaired = pairLead.map { isNetworkPaired(at: $0, in: rows) } ?? false
-        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        let labelHidden = (row["label"] as? String)?.isEmpty == true
+        let customLabelPos = (row["labelPosition"] as? String)?.lowercased()
+        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             if let pairLead {
-                choiceFormRow(L("网速排布"), width: labelWidth, choices: [("paired", L("合并两行")), ("split", L("拆成两列"))], selection: Binding(
-                    get: { currentlyPaired ? "paired" : "split" },
-                    set: { setNetworkPair($0 == "paired", at: pairLead) }
-                ))
+                FormRow(L("网速排布"), width: labelWidth) {
+                    ChoiceChipStrip(choices: [("paired", L("合并两行")), ("split", L("拆成两列"))], selection: Binding(
+                        get: { currentlyPaired ? "paired" : "split" },
+                        set: { setNetworkPair($0 == "paired", at: pairLead) }
+                    ), compact: true, animate: true)
+                    if currentlyPaired {
+                        ActionButton(title: L("上下互换"), icon: "arrow.up.arrow.down", mini: true) {
+                            swapNetworkPair(at: pairLead)
+                        }
+                        .transition(PanelMotion.badge(reduced: reduced))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .animation(PanelMotion.quick(reduced: reduced), value: currentlyPaired)
+                .padding(.bottom, 9)
             }
-            FormRow(L("底部标签"), width: labelWidth) {
+            StagedDisclosure(isExpanded: !currentlyPaired) {
+                choiceFormRow(L("标签位置"), width: labelWidth, choices: [("", L("跟随全局")), ("bottom", L("标签在下")), ("top", L("标签在上"))], selection: Binding(
+                    get: { (customLabelPos == "bottom" || customLabelPos == "top") ? (customLabelPos ?? "") : "" },
+                    set: { picked in mutate(at: i) { $0["labelPosition"] = picked.isEmpty ? nil : picked } }
+                ))
+                .padding(.bottom, 9)
+            }
+            FormRow(L("标签文案"), width: labelWidth) {
                 if row["label"] != nil {
                     TextField(L("留空隐藏"), text: Binding(
                         get: { row["label"] as? String ?? "" },
@@ -136,8 +160,10 @@ extension MenuBarItemsEditor {
                     ))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11.5))
+                    .transition(.opacity)
                 } else {
                     settingsText(currentlyPaired ? L("默认：合并网速") : L("默认：%@", labelMeta.caption), font: .caption, style: .tertiary)
+                        .transition(.opacity)
                     Spacer(minLength: 4)
                 }
                 SettingsSwitch(
@@ -149,11 +175,67 @@ extension MenuBarItemsEditor {
                             }
                         }
                     ),
-                    accessibilityLabel: L("自定义底部标签")
+                    accessibilityLabel: L("自定义标签文案")
                 )
             }
+            .animation(PanelMotion.quick(reduced: reduced), value: row["label"] != nil)
+            StagedDisclosure(isExpanded: !currentlyPaired && !labelHidden) {
+                labelFontControls(at: i, row: row, labelWidth: labelWidth)
+                    .padding(.top, 9)
+            }
         }
-        .padding(.top, 9))
+        .padding(.top, 9)
+        .padding(.bottom, 3))
+    }
+
+    @inline(never)
+    private func labelFontControls(at i: Int, row: Entry, labelWidth: CGFloat) -> AnyView {
+        let rawLabelFont = row["labelFontName"] as? String ?? ""
+        let rawLabelWeight = (row["labelFontWeight"] as? String)?.lowercased() ?? ""
+        let labelSize = row["labelFontSize"] as? Double ?? 0.0
+        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+            FormRow(L("标签字体"), width: labelWidth) {
+                FontFamilyPicker(
+                    selection: Binding(
+                        get: { rawLabelFont == "System-Bold" ? "System-Regular" : rawLabelFont },
+                        set: { picked in mutate(at: i) { $0["labelFontName"] = picked.isEmpty ? nil : picked } }
+                    ),
+                    allowInherit: true
+                )
+                Spacer(minLength: 0)
+            }
+
+            FormRow(L("标签样式"), width: labelWidth) {
+                Picker(L("标签字重"), selection: Binding(
+                    get: { rawLabelWeight },
+                    set: { picked in mutate(at: i) { $0["labelFontWeight"] = picked.isEmpty ? nil : picked } }
+                )) {
+                    Text(L("跟随默认")).tag("")
+                    Divider()
+                    ForEach(MenuBarFontWeight.allCases) { w in
+                        Text(w.title).tag(w.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 100)
+
+                Picker(L("标签字号"), selection: Binding(
+                    get: { labelSize },
+                    set: { picked in mutate(at: i) { $0["labelFontSize"] = picked == 0 ? nil : picked } }
+                )) {
+                    Text(L("跟随默认")).tag(0.0)
+                    ForEach([5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0, 10.5, 11.0], id: \.self) { sz in
+                        Text("\(cleanNumberString(sz)) pt").tag(sz)
+                    }
+                    if labelSize != 0 && ![5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0, 10.5, 11.0].contains(labelSize) {
+                        Text("\(cleanNumberString(labelSize)) pt").tag(labelSize)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 96)
+                Spacer(minLength: 0)
+            }
+        })
     }
 
     @inline(never)
@@ -223,7 +305,7 @@ extension MenuBarItemsEditor {
     }
 
     @inline(never)
-    private func inspectorGraphSection(_ i: Int, row: Entry, labelWidth: CGFloat) -> AnyView {
+    private func inspectorGraphSection(_ i: Int, key: String, row: Entry, labelWidth: CGFloat) -> AnyView {
         let graph = Self.resolvedGraph(for: row)
         return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             choiceFormRow(L("微图表"), width: labelWidth, choices: MenuBarGraph.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
@@ -233,32 +315,44 @@ extension MenuBarItemsEditor {
                     mutate(at: i) { entry in
                         entry["graph"] = option == .none ? nil : option.rawValue
                         entry["sparkline"] = option == .sparkline
+                        if option == .histogram && entry["graphColor"] == nil && entry["gradient"] == nil {
+                            entry["graphColor"] = MenuBarGraphColor.level.rawValue
+                        }
                     }
                 }
             ))
 
             StagedDisclosure(isExpanded: graph != .none) {
-                graphOptionsDisclosure(at: i, graph: graph, row: row, labelWidth: labelWidth)
+                graphOptionsDisclosure(at: i, key: key, graph: graph, row: row, labelWidth: labelWidth)
             }
         })
     }
 
     @inline(never)
-    private func graphOptionsDisclosure(at i: Int, graph: MenuBarGraph, row: Entry, labelWidth: CGFloat) -> AnyView {
-        let isGradient = (row["gradient"] as? Bool) == true
-        return AnyView(erasedVStack(alignment: .leading, spacing: 7) {
-            choiceFormRow(L("图表着色"), width: labelWidth, choices: [("mono", L("单色")), ("gradient", L("渐变"))], selection: Binding(
-                get: { isGradient ? "gradient" : "mono" },
+    private func graphOptionsDisclosure(at i: Int, key: String, graph: MenuBarGraph, row: Entry, labelWidth: CGFloat) -> AnyView {
+        let colorMode = Self.resolvedGraphColor(for: row)
+        let scaleMode = Self.resolvedGraphScale(for: row)
+        let paired = networkPairLeadIndex(for: i, in: rows).map { isNetworkPaired(at: $0, in: rows) } ?? false
+        let hasCaption = resolvedStacked(for: row) && !paired && (row["label"] as? String)?.isEmpty != true
+        let textEmpty = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate.isEmpty
+        let customW = (row["sparkWidth"] as? NSNumber)?.doubleValue
+        let customH = (row["graphHeight"] as? NSNumber)?.doubleValue
+        let customGap = (row["graphSpacing"] as? NSNumber)?.doubleValue
+        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+            choiceFormRow(L("图表着色"), width: labelWidth, choices: MenuBarGraphColor.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
+                get: { colorMode.rawValue },
                 set: { picked in
                     mutate(at: i) { entry in
-                        entry["gradient"] = picked == "gradient" ? true : nil
+                        entry["graphColor"] = picked
+                        entry.removeValue(forKey: "gradient")
                     }
                 }
             ))
 
-            if graph == .sparkline {
-                FormRow(L("曲线宽度"), width: labelWidth) {
-                    let widthVal = row["sparkWidth"] as? Double ?? 24.0
+            StagedDisclosure(isExpanded: graph.hasWidth) {
+                let defaultW = graph == .histogram ? 28.0 : 24.0
+                let widthVal = customW ?? defaultW
+                FormRow(L("图表宽度"), width: labelWidth) {
                     SmoothSlider(value: Binding(
                         get: { min(64, max(8, widthVal)) },
                         set: { v in mutate(at: i) { $0["sparkWidth"] = v.rounded() } }
@@ -267,9 +361,143 @@ extension MenuBarItemsEditor {
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(width: 36, alignment: .trailing)
+                    if customW != nil {
+                        ActionButton(title: L("自动"), mini: true) {
+                            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                mutate(at: i) { $0.removeValue(forKey: "sparkWidth") }
+                            }
+                        }
+                        .transition(PanelMotion.badge(reduced: reduced))
+                    }
+                }
+                .animation(PanelMotion.quick(reduced: reduced), value: customW != nil)
+                .padding(.top, 7)
+            }
+
+            FormRow(L("图表高度"), width: labelWidth) {
+                let graphSharesVertical = hasCaption && textEmpty
+                let defaultH: Double = {
+                    if paired { return 8 }
+                    switch graph {
+                    case .sparkline, .histogram: return graphSharesVertical ? 11 : 14
+                    case .bar: return graphSharesVertical ? 11 : 14
+                    case .ring: return graphSharesVertical ? 10 : 12
+                    case .none: return 14
+                    }
+                }()
+                let heightVal = customH ?? defaultH
+                SmoothSlider(value: Binding(
+                    get: { min(20, max(6, heightVal)) },
+                    set: { v in mutate(at: i) { $0["graphHeight"] = v.rounded() } }
+                ), range: 6...20, step: 1)
+                Text("\(Int(heightVal.rounded())) pt")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36, alignment: .trailing)
+                if customH != nil {
+                    ActionButton(title: L("自动"), mini: true) {
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            mutate(at: i) { $0.removeValue(forKey: "graphHeight") }
+                        }
+                    }
+                    .transition(PanelMotion.badge(reduced: reduced))
                 }
             }
+            .animation(PanelMotion.quick(reduced: reduced), value: customH != nil)
+            .padding(.top, 7)
+
+            StagedDisclosure(isExpanded: !textEmpty) {
+                let defaultGap: Double = hasCaption ? 2 : 0
+                let gapVal = customGap ?? defaultGap
+                FormRow(L("图表间距"), width: labelWidth) {
+                    SmoothSlider(value: Binding(
+                        get: { min(16, max(0, gapVal)) },
+                        set: { v in mutate(at: i) { $0["graphSpacing"] = v.rounded() } }
+                    ), range: 0...16, step: 1)
+                    Text("\(Int(gapVal.rounded())) pt")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, alignment: .trailing)
+                    if customGap != nil {
+                        ActionButton(title: L("自动"), mini: true) {
+                            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                mutate(at: i) { $0.removeValue(forKey: "graphSpacing") }
+                            }
+                        }
+                        .transition(PanelMotion.badge(reduced: reduced))
+                    }
+                }
+                .animation(PanelMotion.quick(reduced: reduced), value: customGap != nil)
+                .padding(.top, 7)
+            }
+
+            StagedDisclosure(isExpanded: graph.hasWidth) {
+                erasedVStack(alignment: .leading, spacing: 0) {
+                    choiceFormRow(L("量程模式"), width: labelWidth, choices: MenuBarGraphScale.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
+                        get: { scaleMode.rawValue },
+                        set: { picked in
+                            mutate(at: i) { entry in
+                                entry["graphScale"] = picked == MenuBarGraphScale.fixed.rawValue ? nil : picked
+                            }
+                        }
+                    ))
+
+                    StagedDisclosure(isExpanded: scaleMode == .fixed) {
+                        fixedBoundsRow(at: i, key: key, row: row, labelWidth: labelWidth)
+                            .padding(.top, 7)
+                    }
+                }
+                .padding(.top, 7)
+            }
         }
-        .padding(.top, 7))
+        .padding(.top, 7)
+        .padding(.bottom, 3))
+    }
+
+    @inline(never)
+    private func fixedBoundsRow(at i: Int, key: String, row: Entry, labelWidth: CGFloat) -> AnyView {
+        let unit = ThresholdUnit.forMetric(key)
+        let def = MenuDSL.defaultFixedBounds(key: key, kind: MetricFormat.formatKind(for: key))
+        let defLo = cleanNumberString(def.lo / unit.scale)
+        let defHi = cleanNumberString(def.hi / unit.scale)
+        let hasCustom = row["graphMin"] != nil || row["graphMax"] != nil
+        func boundBinding(_ fieldKey: String) -> Binding<Double?> {
+            Binding(
+                get: {
+                    guard let v = (row[fieldKey] as? NSNumber)?.doubleValue, v.isFinite else { return nil }
+                    return (v / unit.scale * 100).rounded() / 100
+                },
+                set: { displayVal in
+                    mutate(at: i) { entry in
+                        if let displayVal, displayVal.isFinite {
+                            entry[fieldKey] = displayVal * unit.scale
+                        } else {
+                            entry.removeValue(forKey: fieldKey)
+                        }
+                    }
+                }
+            )
+        }
+        return AnyView(FormRow(L("上下限"), width: labelWidth, spacing: 5) {
+            OptionalDoubleTextField(placeholder: defLo, value: boundBinding("graphMin"), width: 54)
+            settingsText("–", font: .system(size: 11), style: .secondary)
+            OptionalDoubleTextField(placeholder: defHi, value: boundBinding("graphMax"), width: 54)
+            if !unit.label.isEmpty {
+                settingsText(unit.label, font: .system(size: 11), style: .secondary)
+            }
+            if hasCustom {
+                ActionButton(title: L("恢复默认"), mini: true) {
+                    withAnimation(PanelMotion.quick(reduced: reduced)) {
+                        mutate(at: i) { entry in
+                            entry.removeValue(forKey: "graphMin")
+                            entry.removeValue(forKey: "graphMax")
+                        }
+                    }
+                }
+                .transition(PanelMotion.badge(reduced: reduced))
+            }
+            Spacer(minLength: 0)
+        }
+        .animation(PanelMotion.quick(reduced: reduced), value: hasCustom))
     }
 }

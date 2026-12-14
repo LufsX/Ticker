@@ -212,6 +212,7 @@ private struct BuiltinMenuPresetsGrid: View {
 private struct MenuTypographySection: View {
     let draft: SettingsDraft
     let labelWidth: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var resolvedFontWeight: MenuBarFontWeight {
         if let raw = (draft.value(forKey: "menubar.font.weight") as? String)?.lowercased(),
@@ -239,13 +240,18 @@ private struct MenuTypographySection: View {
 
     @inline(never)
     private var layoutAndSeparatorRows: AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        let layout = draft.value(forKey: "menubar.layout") as? String ?? "stacked"
+        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("排列方式"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
                     choices: [("stacked", L("双行标签")), ("single", L("单行紧凑"))],
                     selection: draft.stringBinding("menubar.layout", default: "stacked")
                 )
                 Spacer()
+            }
+
+            StagedDisclosure(isExpanded: layout == "stacked") {
+                stackedLabelRows
             }
 
             FormRow(L("分隔符"), width: labelWidth, primary: true) {
@@ -257,11 +263,70 @@ private struct MenuTypographySection: View {
                     )
                     if ![" | ", " · ", " ", ""].contains(sep.wrappedValue) {
                         StatusPill(text: L("自定义「%@」", sep.wrappedValue), color: .accentColor)
+                            .transition(PanelMotion.badge(reduced: reduced))
                     }
                 }
+                .animation(PanelMotion.micro(reduced: reduced), value: sep.wrappedValue)
                 Spacer()
             }
         })
+    }
+
+    @inline(never)
+    private var stackedLabelRows: AnyView {
+        let labelPos = Binding<String>(
+            get: { (draft.value(forKey: "menubar.labelPosition") as? String)?.lowercased() == "top" ? "top" : "bottom" },
+            set: { draft.setValue($0 == "bottom" ? nil : $0, forKey: "menubar.labelPosition") }
+        )
+        let labelFontName = Binding<String>(
+            get: {
+                let raw = draft.value(forKey: "menubar.labelFont.name") as? String ?? ""
+                return raw == "System-Bold" ? "System-Regular" : raw
+            },
+            set: { draft.setValue($0.isEmpty ? nil : $0, forKey: "menubar.labelFont.name") }
+        )
+        let labelFontWeight = Binding<String>(
+            get: { (draft.value(forKey: "menubar.labelFont.weight") as? String)?.lowercased() ?? "" },
+            set: { draft.setValue($0.isEmpty ? nil : $0, forKey: "menubar.labelFont.weight") }
+        )
+        let labelFontSize = Binding<Double>(
+            get: {
+                guard let text = draft.value(forKey: "menubar.labelFont.size") as? String, let v = Double(text), v.isFinite else { return 7.0 }
+                return min(11, max(5, v))
+            },
+            set: { draft.setValue(abs($0 - 7.0) < 0.01 ? nil : cleanNumberString($0, decimals: 1), forKey: "menubar.labelFont.size") }
+        )
+        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+            FormRow(L("标签位置"), width: labelWidth, primary: true) {
+                ChoiceChipStrip(
+                    choices: MenuBarLabelPosition.allCases.map { ($0.rawValue, $0.title) },
+                    selection: labelPos
+                )
+                Spacer()
+            }
+
+            FormRow(L("标签字体"), width: labelWidth, primary: true) {
+                FontFamilyPicker(selection: labelFontName, allowInherit: true)
+                Spacer(minLength: 0)
+            }
+
+            FormRow(L("标签字重"), width: labelWidth, primary: true) {
+                Picker(L("标签字重"), selection: labelFontWeight) {
+                    Text(L("跟随默认")).tag("")
+                    Divider()
+                    ForEach(MenuBarFontWeight.allCases) { w in
+                        Text(w.title).tag(w.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 100)
+                SmoothSlider(value: labelFontSize, range: 5...11, step: 0.5)
+                Text("\(cleanNumberString(labelFontSize.wrappedValue)) pt")
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .frame(width: 38, alignment: .trailing)
+            }
+        }
+        .padding(.bottom, 3))
     }
 
     @inline(never)

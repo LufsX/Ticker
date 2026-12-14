@@ -44,6 +44,7 @@ private final class MenuBarPreviewCache: ObservableObject {
     private var renderer = MenuBarRenderer(Config.Menu())
     private var runnerWidth = MenuBarRunner.width
     private var lastRGB: UInt32?
+    private var syntheticTrends: [String: (baseKey: Double, points: [MetricPoint])] = [:]
 
     typealias Output = (renderer: MenuBarRenderer, segments: [MenuBarSegment], runnerRGB: UInt32?,
                         playback: RunnerPreviewPlayback?, assetRequest: PreviewRunnerAsset?)
@@ -62,11 +63,12 @@ private final class MenuBarPreviewCache: ObservableObject {
         width: CGFloat,
         loadedAsset: (request: PreviewRunnerAsset, asset: MenuBarRunner.CustomAsset?)?
     ) -> Output {
-        if lastConfig != config || runnerWidth != width {
+        let configChanged = lastConfig != config
+        if configChanged || runnerWidth != width {
             runnerWidth = width
             renderer = MenuBarRenderer(config, previewRunnerWidth: width)
         }
-        if lastConfig != config {
+        if configChanged {
             lastConfig = config
             dsl = MenuDSL(config)
         }
@@ -133,12 +135,29 @@ private final class MenuBarPreviewCache: ObservableObject {
             )
         }
         var activeTrends = trends
-        for item in config.items where item.resolvedGraph == .sparkline {
-            if (activeTrends[item.metric]?.count ?? 0) < 2 {
+        for item in config.items where item.resolvedGraph.needsTrend {
+            let minNeeded = 12
+            if (activeTrends[item.metric]?.count ?? 0) < minNeeded {
                 let base = mergedValues[item.metric] ?? 40
-                let pattern: [Double] = [0.65, 0.78, 0.72, 0.90, 0.84, 1.05, 0.96, 1.0]
-                activeTrends[item.metric] = pattern.enumerated().map { idx, factor in
-                    MetricPoint(timestamp: Double(idx), value: max(0, base * factor), segment: 0)
+                let baseKey = (base * 10).rounded()
+                if let cached = syntheticTrends[item.metric], cached.baseKey == baseKey {
+                    activeTrends[item.metric] = cached.points
+                } else {
+                    let kind = MetricFormat.formatKind(for: item.metric)
+                    let pattern: [Double] = [0.22, 0.35, 0.52, 0.44, 0.68, 0.88, 0.60, 0.30, 0.48, 0.74, 0.92, 0.66, 0.42, 0.58, 0.82, 1.0]
+                    let isPct = kind == .percent || kind == .batteryHealth
+                    let totalPts = 60
+                    let generated: [MetricPoint] = (0..<totalPts).map { idx in
+                        let pos = Double(idx) / Double(totalPts - 1) * Double(pattern.count - 1)
+                        let lo = Int(floor(pos))
+                        let hi = min(pattern.count - 1, lo + 1)
+                        let frac = pos - Double(lo)
+                        let factor = pattern[lo] + (pattern[hi] - pattern[lo]) * frac
+                        let v = isPct ? min(100, max(0, base * factor * 1.15)) : base * factor
+                        return MetricPoint(timestamp: Double(idx), value: idx == totalPts - 1 ? base : v, segment: 0)
+                    }
+                    syntheticTrends[item.metric] = (baseKey, generated)
+                    activeTrends[item.metric] = generated
                 }
             }
         }
