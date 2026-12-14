@@ -243,6 +243,9 @@ final class PortsModel: ActivityActionModel {
         if scrollBuffer.deferIfScrolling(rows) { return }
         guard rows != snapshot || pendingFocusRow != nil else { return }
         snapshot = rows
+        if let rows {
+            reconcileRemovals(rows.lazy.map { ProcessRow.ID(pid: $0.pid, start: $0.start) })
+        }
         filter(scanCompleted: rows != nil)
     }
 

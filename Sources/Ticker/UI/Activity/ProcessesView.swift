@@ -227,8 +227,10 @@ private struct WindowProcessTable: View {
                 )
                 .equatable()
                 .id(item.id)
+                .transition(.opacity)
             }
         }
+        .animation(PanelMotion.reorder(reduced: reduced), value: model.processAction.removalRevision)
         .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision)
         .animation(PanelMotion.reorder(reduced: reduced), value: model.query))
     }
@@ -322,6 +324,7 @@ private struct ProcessList: View {
                     .transition(.opacity)
             }
         }
+        .animation(PanelMotion.reorder(reduced: reduced), value: model.processAction.removalRevision)
         .animation(PanelMotion.reorder(reduced: reduced), value: model.orderRevision))
     }
 
@@ -428,6 +431,7 @@ private func processGroupMembersList(
     AnyView(VStack(alignment: .leading, spacing: compact ? 5 : 4) {
         ForEach(members) { member in
             processGroupMemberRow(member: member, sortColumn: sortColumn, busy: busy, compact: compact, onEnd: onEnd)
+                .transition(.opacity)
         }
         if memberCount > 12 {
             Text(L("另有 %d 个较低占用实例", memberCount - 12))
@@ -488,6 +492,8 @@ private struct ProcessRowCard: View, Equatable {
                 .frame(height: 44)
                 expandableCardDrawer(isExpanded: expanded, radius: 9, padding: 9, freezeOnCollapse: true) {
                     expandedContent
+                        .id(item.isGroup)
+                        .transition(.opacity)
                 }
             }
         })
@@ -793,6 +799,7 @@ private struct WindowProcessInspector: View {
         AnyView(ZStack(alignment: .top) {
             if let item = selectedItem {
                 selectedInspector(for: item)
+                    .animation(PanelMotion.reorder(reduced: reduced), value: model.processAction.removalRevision)
                     .transition(.opacity)
             } else {
                 activityInspectorEmptyView(
@@ -955,7 +962,9 @@ private struct WindowProcessInspector: View {
         let busy = model.processAction.isBusy
         return activityInspectorScaffold(
             header: inspectorHeader(for: item),
-            body: inspectorScrollContent(for: item, busy: busy),
+            body: AnyView(inspectorScrollContent(for: item, busy: busy)
+                .id(item.isGroup)
+                .transition(.opacity)),
             footer: item.isGroup ? nil : inspectorFooter(
                 for: row,
                 isProtected: Killer.isProtected(pid: row.pid, start: row.start),

@@ -184,6 +184,7 @@ private struct PortList: View {
                 .transition(.opacity)
             }
         }
+        .animation(PanelMotion.reorder(reduced: reduced), value: model.processAction.removalRevision)
         .animation(PanelMotion.reorder(reduced: reduced), value: model.filters))
     }
 
@@ -505,8 +506,10 @@ private struct WindowPortTable: View {
                 )
                 .equatable()
                 .id(row.id)
+                .transition(.opacity)
             }
         }
+        .animation(PanelMotion.reorder(reduced: reduced), value: model.processAction.removalRevision)
         .animation(PanelMotion.reorder(reduced: reduced), value: model.filters)
         .animation(PanelMotion.reorder(reduced: reduced), value: model.sortRevision))
     }

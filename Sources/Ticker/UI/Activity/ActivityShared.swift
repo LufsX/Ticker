@@ -414,6 +414,14 @@ extension ActivityActionModel {
         activityRevealInFinder(path)
     }
 
+    func reconcileRemovals(_ liveIDs: some Sequence<ProcessRow.ID>) {
+        guard !processAction.pendingRemovals.isEmpty else { return }
+        let remaining = processAction.pendingRemovals.intersection(liveIDs)
+        guard remaining.count != processAction.pendingRemovals.count else { return }
+        processAction.pendingRemovals = remaining
+        processAction.removalRevision &+= 1
+    }
+
     func tickProcessAction(childCount: ((Int32) -> Int)? = nil) {
         guard processAction.waitingFor != nil else { return }
         var next = processAction
@@ -552,6 +560,9 @@ struct ActivityActionState: Equatable {
         let start: UInt64
     }
 
+    // A scan can arrive after waitingFor clears or the user selects another row.
+    fileprivate var pendingRemovals: Set<ProcessRow.ID> = []
+    fileprivate(set) var removalRevision = 0
     private var deadline: TimeInterval = 0
     private var treeTargets: [TreeTarget] = []
 
@@ -657,6 +668,7 @@ struct ActivityActionState: Equatable {
                 failureMessage = err.localizedDescription
             } else {
                 failureMessage = nil
+                pendingRemovals.formUnion(seen)
                 if !force {
                     trackedAfterSend = merged.map { TreeTarget(pid: $0.pid, start: $0.start) }
                 }
@@ -664,6 +676,7 @@ struct ActivityActionState: Equatable {
         } else {
             do {
                 try Killer.signal(pid: target.pid, start: target.start, force: force)
+                pendingRemovals.insert(.init(pid: target.pid, start: target.start))
                 failureMessage = nil
             } catch {
                 failureMessage = error.localizedDescription

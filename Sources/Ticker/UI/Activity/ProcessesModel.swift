@@ -455,6 +455,7 @@ final class ProcessesModel: ActivityActionModel {
         searchPathIndex = 0
         cachedChildCount = nil
         if let rows {
+            reconcileRemovals(rows.lazy.map(\.id))
             if totalProcessCount != rows.count { totalProcessCount = rows.count }
             if pathCache.count > rows.count + 32 {
                 let live = Set(rows.lazy.map(\.id))
