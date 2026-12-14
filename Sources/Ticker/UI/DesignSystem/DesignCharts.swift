@@ -411,7 +411,7 @@ enum ChartCurve {
     }
 
     @inline(never)
-    private static func traceSpline(
+    static func traceSpline(
         _ range: Range<Int>, point: (Int) -> CGPoint,
         move: (CGPoint) -> Void,
         line: (CGPoint) -> Void,

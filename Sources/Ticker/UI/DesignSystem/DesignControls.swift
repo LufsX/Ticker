@@ -52,6 +52,42 @@ struct DoubleTextField: View {
     }
 }
 
+struct OptionalDoubleTextField: View {
+    let placeholder: String
+    @Binding var value: Double?
+    var width: CGFloat = 54
+
+    @State private var rawText: String?
+    @FocusState private var focused: Bool
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(TextField(placeholder, text: Binding(
+            get: {
+                if let rawText, focused { return rawText }
+                guard let value, value.isFinite else { return "" }
+                return cleanNumberString(value)
+            },
+            set: { next in
+                rawText = next
+                let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    if value != nil { value = nil }
+                } else if let parsed = Double(trimmed), parsed.isFinite, value != parsed {
+                    value = parsed
+                }
+            }
+        ))
+        .focused($focused)
+        .onChange(of: focused) { _, isFocused in
+            if !isFocused { rawText = nil }
+        }
+        .textFieldStyle(.roundedBorder)
+        .frame(width: width)
+        .monospacedDigit())
+    }
+}
+
 struct ChoiceChipStrip: View {
     let choices: [(id: String, title: String)]
     @Binding var selection: String
@@ -437,7 +473,7 @@ private struct VerticalRevealLayout: Layout, Animatable {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard let first = subviews.first else { return .zero }
-        if progress >= 1 { return first.sizeThatFits(proposal) }
+        if progress >= 1 { return first.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) }
         let full = measuredSize(for: first, width: proposal.width, cache: &cache)
         return CGSize(width: full.width, height: max(0, (full.height * progress).rounded()))
     }
@@ -454,6 +490,15 @@ private struct VerticalRevealLayout: Layout, Animatable {
             anchor: .topLeading,
             proposal: ProposedViewSize(width: bounds.width, height: full.height)
         )
+    }
+}
+
+private struct DisclosureClipShape: Shape {
+    var animatableData: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let outset: CGFloat = animatableData >= 1 ? 24 : 0
+        return Path(rect.insetBy(dx: -24, dy: -outset))
     }
 }
 
@@ -520,7 +565,7 @@ struct StagedDisclosure: View {
                         .opacity(revealed ? 1 : 0)
                         .offset(y: (!reduced && !revealed) ? -6 : 0)
                 }
-                .clipped()
+                .clipShape(DisclosureClipShape(animatableData: revealed ? 1 : 0))
                 .allowsHitTesting(revealed)
                 .onAppear {
                     if freezeOnCollapse && isExpanded && cache == nil {
@@ -536,11 +581,13 @@ struct StagedDisclosure: View {
             animationGen &+= 1
             let gen = animationGen
             if expanded {
+                func reveal() {
+                    guard animationGen == gen else { return }
+                    withAnimation(PanelMotion.standard(reduced: reduced)) { revealed = true }
+                }
                 if mounted {
                     if freezeOnCollapse && cache == nil { cache = ContentCache() }
-                    withAnimation(PanelMotion.standard(reduced: reduced)) {
-                        revealed = true
-                    }
+                    reveal()
                 } else {
                     var tx = Transaction()
                     tx.disablesAnimations = true
@@ -548,12 +595,7 @@ struct StagedDisclosure: View {
                         if freezeOnCollapse { cache = ContentCache() }
                         mounted = true
                     }
-                    DispatchQueue.main.async {
-                        guard animationGen == gen else { return }
-                        withAnimation(PanelMotion.standard(reduced: reduced)) {
-                            revealed = true
-                        }
-                    }
+                    DispatchQueue.main.async { reveal() }
                 }
             } else if mounted {
                 guard revealed, (!freezeOnCollapse || cache?.last != nil) else {
