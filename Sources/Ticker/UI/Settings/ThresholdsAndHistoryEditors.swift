@@ -142,14 +142,14 @@ struct CurveWindowsEditor: View {
                 })
             }
 
-            AnyView(erasedHStack(spacing: 6) {
+            erasedHStack(spacing: 6) {
                 TextField(L("自定义（如 12h、14d、30d）"), text: $customInput)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 195)
                     .onSubmit(commitCustom)
                 ActionButton(title: L("添加"), action: commitCustom)
                     .disabled(parsedCustom.map { windows.contains($0) } ?? true)
-            })
+            }
         }
     }
 

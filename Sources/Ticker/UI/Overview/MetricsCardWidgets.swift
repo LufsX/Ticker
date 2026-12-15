@@ -61,7 +61,7 @@ struct CoreGridCanvas: View, Equatable {
 @inline(never)
 func batteryStatusStrip(state: Int, minutes: Double?, adapterWatts: Double? = nil) -> AnyView {
     let info = TickerMeta.batteryStateInfo(state)
-    return AnyView(HStack(spacing: 6) {
+    return AnyView(erasedHStack(spacing: 6) {
         StatusPill(text: info.label, color: info.color)
         if let minutes, minutes > 0 {
             let dur = L10n.duration(Int(minutes.rounded()) * 60)
@@ -80,7 +80,7 @@ func batteryStatusStrip(state: Int, minutes: Double?, adapterWatts: Double? = ni
 
 @inline(never)
 private func legendDot(color: Color, text: String) -> AnyView {
-    AnyView(HStack(spacing: 3.5) {
+    erasedHStack(spacing: 3.5) {
         Circle()
             .fill(color)
             .frame(width: 5.5, height: 5.5)
@@ -89,12 +89,12 @@ private func legendDot(color: Color, text: String) -> AnyView {
             .foregroundStyle(.secondary)
             .monospacedDigit()
             .lineLimit(1)
-    })
+    }
 }
 
 @inline(never)
 func cpuSummaryStrip(system: Double, user: Double, uptimeSeconds: Int) -> AnyView {
-    AnyView(HStack(spacing: 8) {
+    AnyView(erasedHStack(spacing: 8) {
         legendDot(color: .red, text: "\(L("系统")) \(Int(system.rounded()))%")
         legendDot(color: .blue, text: "\(L("用户")) \(Int(user.rounded()))%")
         Spacer(minLength: 4)
@@ -109,7 +109,7 @@ func cpuSummaryStrip(system: Double, user: Double, uptimeSeconds: Int) -> AnyVie
 
 @inline(never)
 func memoryLegendStrip() -> AnyView {
-    AnyView(HStack(spacing: 8) {
+    AnyView(erasedHStack(spacing: 8) {
         legendDot(color: .teal, text: L("应用"))
         legendDot(color: .orange, text: L("固定"))
         legendDot(color: .purple, text: L("压缩"))
@@ -149,19 +149,19 @@ struct ScrollHoverRowButton: View {
         self.label = label
     }
 
-    @inline(__always)
-    init<Content: View>(
+    @inline(never)
+    init(
         hoverID: String,
         hPad: CGFloat = 6,
         vPad: CGFloat = 3.5,
         radius: CGFloat = 6,
         hoverFill: Color = Color.primary.opacity(0.055),
         action: @escaping () -> Void,
-        @ViewBuilder label: @escaping (Bool) -> Content
+        @ErasedViewBuilder label: @escaping (Bool) -> AnyView
     ) {
         self.init(
             erasedHoverID: hoverID, hPad: hPad, vPad: vPad, radius: radius,
-            hoverFill: hoverFill, action: action, label: { AnyView(label($0)) }
+            hoverFill: hoverFill, action: action, label: label
         )
     }
 
@@ -190,9 +190,10 @@ struct SummaryMetricRow: View {
     let helpText: String
     let onTap: () -> Void
 
-    var body: some View {
-        ScrollHoverRowButton(hoverID: "summary:\(title)", action: onTap) { hovered in
-            HStack(spacing: 6) {
+    @inline(never)
+    var body: AnyView {
+        AnyView(ScrollHoverRowButton(hoverID: "summary:\(title)", action: onTap) { hovered in
+            erasedHStack(spacing: 6) {
                 Text(title)
                     .foregroundStyle(.secondary)
                 if hovered {
@@ -203,7 +204,7 @@ struct SummaryMetricRow: View {
                 }
                 Spacer(minLength: 4)
                 if let pillColor {
-                    HStack(spacing: 4) {
+                    erasedHStack(spacing: 4) {
                         StatusPill(text: trailingText, color: pillColor)
                         if let secondaryPillText {
                             StatusPill(text: secondaryPillText, color: pillColor)
@@ -218,7 +219,7 @@ struct SummaryMetricRow: View {
                 }
             }
         }
-        .help(helpText)
+        .help(helpText))
     }
 }
 
@@ -236,14 +237,15 @@ struct CardFooterActionRow: View {
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        ScrollHoverRowButton(
+    @inline(never)
+    var body: AnyView {
+        AnyView(ScrollHoverRowButton(
             hoverID: "footer:\(title)",
             vPad: 4,
             hoverFill: Color.accentColor.opacity(0.09),
             action: action
         ) { hovered in
-            HStack(spacing: 6) {
+            erasedHStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(hovered ? Color.accentColor : .secondary)
@@ -256,7 +258,7 @@ struct CardFooterActionRow: View {
                     .foregroundStyle(hovered ? Color.accentColor.opacity(0.9) : Color.secondary.opacity(0.55))
                     .offset(x: hovered && !reduced ? 1.5 : 0)
             }
-        }
+        })
     }
 }
 
@@ -287,9 +289,10 @@ struct MetricCardHeader: View {
     let toggle: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        ScrollHoverRowButton(hoverID: "card:\(meta.id)", vPad: 4, radius: 7, action: toggle) { hovered in
-            HStack(spacing: 7) {
+    @inline(never)
+    var body: AnyView {
+        AnyView(ScrollHoverRowButton(hoverID: "card:\(meta.id)", vPad: 4, radius: 7, action: toggle) { hovered in
+            erasedHStack(spacing: 7) {
                 SectionIconBadge(icon: meta.icon, tint: meta.tint)
                 Text(meta.title)
                     .font(.system(size: 12.5, weight: .semibold))
@@ -311,7 +314,7 @@ struct MetricCardHeader: View {
                     .rotationEffect(.degrees(collapsed ? -90 : 0))
             }
             .animation(PanelMotion.micro(reduced: reduced), value: badge)
-        }
+        })
     }
 }
 
@@ -356,10 +359,11 @@ struct InteractiveMetricRow: View, Equatable {
 
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let matchActive = isMatched && !reduced
-        ScrollHoverRowButton(hoverID: "metric:\(metricKey)", action: onTap) { hovered in
-            HStack(spacing: 6) {
+        return AnyView(ScrollHoverRowButton(hoverID: "metric:\(metricKey)", action: onTap) { hovered in
+            erasedHStack(spacing: 6) {
                 Text(label)
                     .foregroundStyle(subtle ? .secondary : .primary)
                     .lineLimit(1)
@@ -401,7 +405,7 @@ struct InteractiveMetricRow: View, Equatable {
                 }
             }
         }
-        .help(L("点击查看「%@」历史曲线", label))
+        .help(L("点击查看「%@」历史曲线", label)))
     }
 }
 

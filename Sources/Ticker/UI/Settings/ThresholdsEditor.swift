@@ -59,7 +59,7 @@ struct ThresholdsEditor: View {
         let current = rules
         let sortedKeys = current.keys.sorted()
 
-        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             if sortedKeys.isEmpty {
                 settingsText(L("暂无阈值规则"), font: .caption, style: .secondary)
             } else {
@@ -72,14 +72,14 @@ struct ThresholdsEditor: View {
             }
 
             addRuleBar(current: current)
-        })
+        }
         .onAppear { syncNewMetric(with: current) }
         .onChange(of: sortedKeys) { _, _ in syncNewMetric(with: rules) })
     }
 
     @inline(never)
     private func addRuleBar(current: [String: Entry]) -> AnyView {
-        AnyView(erasedHStack(spacing: 8) {
+        erasedHStack(spacing: 8) {
             CategorizedMetricPicker(label: L("指标"), selection: $newMetric, includeCores: false)
                 .labelsHidden()
                 .frame(maxWidth: 190)
@@ -94,7 +94,21 @@ struct ThresholdsEditor: View {
                 }
             }
             .disabled(current[newMetric] != nil)
-        })
+        }
+    }
+
+    @inline(never)
+    private static func sortStops(_ stops: inout [Config.Menu.Threshold.Stop], above: Bool) {
+        guard stops.count > 1 else { return }
+        for i in 1..<stops.count {
+            let key = stops[i]
+            var j = i - 1
+            while j >= 0 && (above ? stops[j].value > key.value : stops[j].value < key.value) {
+                stops[j + 1] = stops[j]
+                j -= 1
+            }
+            stops[j + 1] = key
+        }
     }
 
     @inline(never)
@@ -106,8 +120,9 @@ struct ThresholdsEditor: View {
         let opSymbol = parsed.direction == .above ? "≥" : "≤"
         let displayStops = parsed.stops.map { cleanNumberString($0.value / unit.scale) }.joined(separator: " · ")
         let summary = unit.label.isEmpty ? "\(opSymbol) \(displayStops)" : "\(opSymbol) \(displayStops) \(unit.label)"
-        let orderedStops = parsed.stops.sorted { parsed.direction == .above ? $0.value < $1.value : $0.value > $1.value }
-        let outOfOrder = zip(parsed.stops, orderedStops).contains { $0.value != $1.value }
+        var orderedStops = parsed.stops
+        Self.sortStops(&orderedStops, above: parsed.direction == .above)
+        let outOfOrder = parsed.stops.indices.contains { parsed.stops[$0].value != orderedStops[$0].value }
 
         return makeExpandableSettingsCard(
             expanded: expanded,
@@ -135,7 +150,7 @@ struct ThresholdsEditor: View {
         expanded: Bool,
         isHovered: Bool
     ) -> AnyView {
-        AnyView(AnyView(erasedHStack(spacing: 7) {
+        AnyView(erasedHStack(spacing: 7) {
             SettingsSwitch(isOn: Binding(
                 get: { parsed.enabled },
                 set: { on in editRule(metric) { $0.enabled = on } }
@@ -159,7 +174,7 @@ struct ThresholdsEditor: View {
                     syncNewMetric(with: edited)
                 }
             }
-        })
+        }
         .padding(horizontal: 9, vertical: 8)
         .settingsScrollHover(metric, hovered: $hoveredMetric))
     }
@@ -222,7 +237,7 @@ struct ThresholdsEditor: View {
         let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 56
         let opSymbol = parsed.direction == .above ? "≥" : "≤"
 
-        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        return erasedVStack(alignment: .leading, spacing: 9) {
             ThresholdRampBar(baseHex: parsed.baseColor, stopColors: orderedStops.map(\.color), smooth: parsed.mode == .smooth, height: 8)
                 .equatable()
 
@@ -238,7 +253,7 @@ struct ThresholdsEditor: View {
                             let dir = Config.Menu.Threshold.Direction(rawValue: next) ?? .above
                             editRule(metric) { rule in
                                 rule.direction = dir
-                                rule.stops.sort { dir == .above ? $0.value < $1.value : $0.value > $1.value }
+                                Self.sortStops(&rule.stops, above: dir == .above)
                             }
                         }
                     ),
@@ -269,12 +284,12 @@ struct ThresholdsEditor: View {
             SettingsDivider()
             baseColorRow(metric: metric, baseColor: parsed.baseColor, labelWidth: labelWidth)
             stopsSection(metric: metric, parsed: parsed, opSymbol: opSymbol, unit: unit, outOfOrder: outOfOrder)
-        })
+        }
     }
 
     @inline(never)
     private func quickSchemesRow(metric: String, labelWidth: CGFloat) -> AnyView {
-        AnyView(erasedHStack(alignment: .top, spacing: 8) {
+        erasedHStack(alignment: .top, spacing: 8) {
             SettingsFieldLabel(title: L("快捷配色"), width: labelWidth)
                 .padding(.top, 3)
             FlowChipRow(spacing: 4) {
@@ -285,12 +300,12 @@ struct ThresholdsEditor: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-        })
+        }
     }
 
     @inline(never)
     private func baseColorRow(metric: String, baseColor: String?, labelWidth: CGFloat) -> AnyView {
-        AnyView(erasedHStack(spacing: 8) {
+        erasedHStack(spacing: 8) {
             SettingsFieldLabel(title: L("默认底色"), width: labelWidth, weight: .medium)
 
             if let hex = baseColor {
@@ -312,7 +327,7 @@ struct ThresholdsEditor: View {
             .font(.system(size: 10.5))
             .buttonStyle(.plain)
             .foregroundStyle(Color.accentColor)
-        })
+        }
     }
 
     @inline(never)
@@ -351,7 +366,7 @@ struct ThresholdsEditor: View {
         unit: ThresholdUnit,
         outOfOrder: Bool
     ) -> AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 6) {
+        erasedVStack(alignment: .leading, spacing: 6) {
             HStack {
                 settingsText(L("阈值色档 (%d/8)", parsed.stops.count), font: .system(size: 11, weight: .medium), style: .secondary)
                 Spacer()
@@ -359,8 +374,7 @@ struct ThresholdsEditor: View {
                     ActionButton(title: L("按数值排序"), icon: "arrow.up.arrow.down", mini: true) {
                         withAnimation(PanelMotion.quick(reduced: reduced)) {
                             editRule(metric) { rule in
-                                let above = rule.direction == .above
-                                rule.stops.sort { above ? $0.value < $1.value : $0.value > $1.value }
+                                Self.sortStops(&rule.stops, above: rule.direction == .above)
                             }
                         }
                     }
@@ -383,7 +397,7 @@ struct ThresholdsEditor: View {
                     appendStop(for: metric, unit: unit)
                 }
             }
-        })
+        }
     }
 
     @inline(never)
@@ -396,7 +410,7 @@ struct ThresholdsEditor: View {
         canRemove: Bool
     ) -> AnyView {
         let fallbackHex = Self.stopPalette[index % Self.stopPalette.count]
-        return AnyView(erasedHStack(spacing: 6) {
+        return erasedHStack(spacing: 6) {
             settingsText(opSymbol, font: .system(size: 11.5, weight: .semibold, design: .monospaced), style: .secondary)
                 .frame(width: 12)
 
@@ -456,6 +470,6 @@ struct ThresholdsEditor: View {
                     }
                 }
             }
-        })
+        }
     }
 }

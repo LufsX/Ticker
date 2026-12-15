@@ -405,7 +405,7 @@ struct MenuBarPreviewCard: View {
             totalWidth > max(0, min(available - 180, available * 0.55))
         } ?? false
         return AnyView(AnyView(SurfaceCard(padding: 10, cornerRadius: 10, highlighted: true) {
-            VStack(alignment: .leading, spacing: 8) {
+            erasedVStack(alignment: .leading, spacing: 8) {
                 previewHeaderBar(
                     totalWidth: totalWidth, widest: widest,
                     previewRunnerState: previewRunnerState,
@@ -471,7 +471,7 @@ struct MenuBarPreviewCard: View {
         notchAvailable: CGFloat?,
         exceedsNotchSafeWidth: Bool
     ) -> AnyView {
-        AnyView(AnyView(HStack(spacing: 5) {
+        AnyView(erasedHStack(spacing: 5) {
             previewHeaderTitle(totalWidth: totalWidth, widest: widest, exceedsNotchSafeWidth: exceedsNotchSafeWidth)
                 .layoutPriority(2)
             if exceedsNotchSafeWidth, let available = notchAvailable {
@@ -487,7 +487,7 @@ struct MenuBarPreviewCard: View {
             Spacer(minLength: 2)
             previewHeaderControls(hasThresholds: hasThresholds)
                 .layoutPriority(2)
-        })
+        }
         .animation(PanelMotion.standard(reduced: reduced), value: previewRunnerState)
         .animation(PanelMotion.micro(reduced: reduced), value: exceedsNotchSafeWidth))
     }
@@ -496,7 +496,7 @@ struct MenuBarPreviewCard: View {
     private func previewHeaderTitle(totalWidth: CGFloat, widest: CGFloat?, exceedsNotchSafeWidth: Bool) -> AnyView {
         let estimate = L("约 %d pt", Int(totalWidth.rounded()))
         let detail = widest.map { L("最宽分组约 %d pt，含系统间距共约 %d pt", Int($0.rounded()), Int(totalWidth.rounded())) }
-        return AnyView(HStack(spacing: 5) {
+        return erasedHStack(spacing: 5) {
             SectionIconBadge(icon: "eye.fill", tint: .accentColor)
             Text(L("菜单栏预览"))
                 .font(.system(size: 12.5, weight: .semibold))
@@ -505,7 +505,7 @@ struct MenuBarPreviewCard: View {
             StatusPill(text: estimate, color: exceedsNotchSafeWidth ? .orange : .secondary)
                 .help(detail ?? estimate)
                 .accessibilityLabel(detail ?? estimate)
-        })
+        }
     }
 
     @inline(never)
@@ -525,7 +525,7 @@ struct MenuBarPreviewCard: View {
         AnyView(Button {
             withAnimation(PanelMotion.micro(reduced: reduced)) { draft.previewRunnerState = nil }
         } label: {
-            HStack(spacing: 3) {
+            erasedHStack(spacing: 3) {
                 Image(systemName: "eye.fill")
                     .font(.system(size: 8.5, weight: .semibold))
                 Text(previewState)
@@ -545,25 +545,25 @@ struct MenuBarPreviewCard: View {
 
     @inline(never)
     private func previewHeaderControls(hasThresholds: Bool) -> AnyView {
-        AnyView(HStack(spacing: 5) {
+        erasedHStack(spacing: 5) {
             if hasThresholds {
                 alertChip(title: L("警告"), icon: "exclamationmark.triangle.fill", tint: .orange, level: .warn, help: L("预览警告色"))
                 alertChip(title: L("严重"), icon: "flame.fill", tint: .red, level: .crit, help: L("预览严重色"))
             }
-            HStack(spacing: 2) {
+            erasedHStack(spacing: 2) {
                 backdropButton(isDark: true, icon: "moon.fill", helpText: L("深色背景"))
                 backdropButton(isDark: false, icon: "sun.max.fill", helpText: L("浅色背景"))
             }
             .padding(2)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        })
+        }
     }
 
     @inline(never)
     private func previewBarStrip(_ preview: MenuBarPreviewCache.Output) -> AnyView {
         AnyView(GeometryReader { geo in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Self.slotGap) {
+                erasedHStack(spacing: Self.slotGap) {
                     Spacer(minLength: 10)
                     ForEach(preview.slots, id: \.id) { slot in
                         if slot.renderer.width * displayScale <= 16384 {
@@ -600,8 +600,7 @@ struct MenuBarPreviewCard: View {
             dark: darkBackdrop
         )
         .frame(width: slot.renderer.width, height: MenuBarRenderer.barHeight)
-        .padding(.leading, CGFloat(slot.config.leftPadding))
-        .padding(.trailing, CGFloat(slot.config.rightPadding))
+        .padding(EdgeInsets(top: 0, leading: CGFloat(slot.config.leftPadding), bottom: 0, trailing: CGFloat(slot.config.rightPadding)))
         .frame(height: 24)
         .allowsHitTesting(false))
         return AnyView(PreviewSlotButton(samples: samples, id: slot.id, help: slot.help, dark: darkBackdrop, drawing: drawing))
@@ -609,7 +608,7 @@ struct MenuBarPreviewCard: View {
 
     @inline(never)
     private var previewSystemTray: AnyView {
-        AnyView(HStack(spacing: 8) {
+        AnyView(erasedHStack(spacing: 8) {
             Image(systemName: "wifi")
             Image(systemName: "battery.75percent")
             Text("12:30").monospacedDigit()
@@ -621,13 +620,13 @@ struct MenuBarPreviewCard: View {
 
     @inline(never)
     private var previewStripBackdrop: AnyView {
-        AnyView(ZStack {
+        erasedZStack {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(LinearGradient(colors: [Color(red: 0.89, green: 0.91, blue: 0.95), Color(red: 0.94, green: 0.95, blue: 0.97)], startPoint: .leading, endPoint: .trailing))
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(LinearGradient(colors: [Color(red: 0.13, green: 0.15, blue: 0.20), Color(red: 0.17, green: 0.19, blue: 0.24)], startPoint: .leading, endPoint: .trailing))
                 .opacity(darkBackdrop ? 1 : 0)
-        })
+        }
     }
 
     @inline(never)
@@ -662,7 +661,7 @@ struct MenuBarPreviewCard: View {
                 alertLevel = active ? .none : level
             }
         } label: {
-            HStack(spacing: 3) {
+            erasedHStack(spacing: 3) {
                 Image(systemName: icon)
                     .font(.system(size: 9.5, weight: .semibold))
                 Text(title)

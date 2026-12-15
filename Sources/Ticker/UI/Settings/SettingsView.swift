@@ -138,7 +138,7 @@ struct SettingsView: View {
 
     @inline(never)
     private var windowLayout: AnyView {
-        AnyView(erasedHStack(spacing: 0) {
+        erasedHStack(spacing: 0) {
             SettingsCategorySelector(style: .sidebar, category: $category, categoryDirection: $categoryDirection)
                 .frame(width: 184)
                 .frame(maxHeight: .infinity, alignment: .top)
@@ -158,20 +158,20 @@ struct SettingsView: View {
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        })
+        }
     }
 
     private var mainStage: AnyView {
         if draft.repair {
             return AnyView(repairView.frame(maxWidth: .infinity, maxHeight: .infinity))
         }
-        return AnyView(erasedVStack(spacing: 0) {
+        return erasedVStack(spacing: 0) {
             SettingsCategorySelector(style: .bar, category: $category, categoryDirection: $categoryDirection)
                 .zIndex(2)
             SettingsDivider(opacity: 0.5)
                 .zIndex(2)
             settingsContentStage(constrainedWidth: nil, horizontalPadding: 12, verticalPadding: 12, verticalTransition: false)
-        })
+        }
     }
 
     @inline(never)
@@ -186,8 +186,8 @@ struct SettingsView: View {
             : PanelMotion.slide(direction: categoryDirection, distance: 14, reduced: reduced)
         let activeCategory = category
         let showPreview = activeCategory == .menu
-        return AnyView(ZStack(alignment: .top) {
-            ScrollViewReader { proxy in
+        return AnyView(erasedZStack(alignment: .top) {
+            AnyView(ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: verticalTransition ? 12 : 10) {
                         if showPreview {
@@ -217,7 +217,7 @@ struct SettingsView: View {
                         draft.pendingFocus = nil
                     }
                 }
-            }
+            })
             .id(activeCategory)
             .transition(transition)
             .disabled(!draft.loaded)
@@ -235,7 +235,7 @@ struct SettingsView: View {
                     .padding(horizontal: horizontalPadding, vertical: 8)
                     .frame(maxWidth: .infinity, alignment: .center)
                     SettingsDivider()
-                })
+                }
                 .background(
                     Color(nsColor: .windowBackgroundColor)
                         .opacity(colorScheme == .light ? 0.88 : 0.78)
@@ -246,7 +246,7 @@ struct SettingsView: View {
                     if next > 20, abs(next - previewSamples.headerHeight) > 0.5 {
                         previewSamples.headerHeight = next
                     }
-                }
+                })
                 .opacity(showPreview ? 1 : 0)
                 .offset(y: showPreview || reduced ? 0 : -12)
                 .allowsHitTesting(showPreview)
@@ -310,14 +310,14 @@ struct SettingsView: View {
         )
     }
 
-    @inline(__always)
-    func sectionCard<Content: View>(
+    @inline(never)
+    func sectionCard(
         title: String,
         icon: String,
         subtitle: String? = nil,
-        @ViewBuilder content: () -> Content
+        @ErasedViewBuilder content: () -> AnyView
     ) -> SurfaceCard {
-        makeSettingsSectionCard(title: title, icon: icon, subtitle: subtitle, bodyContent: AnyView(content()))
+        makeSettingsSectionCard(title: title, icon: icon, subtitle: subtitle, bodyContent: content())
     }
 }
 
@@ -452,7 +452,7 @@ private struct SettingsCategorySelector: View {
     private func itemLabel(_ item: SettingsCategory, selected: Bool, isHovered: Bool, isSidebar: Bool) -> AnyView {
         if isSidebar {
             let titleColor: Color = selected ? .primary : (isHovered ? .primary.opacity(0.9) : .secondary)
-            return AnyView(erasedHStack(spacing: 9) {
+            return erasedHStack(spacing: 9) {
                 Image(systemName: item.icon)
                     .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
@@ -462,7 +462,7 @@ private struct SettingsCategorySelector: View {
                     .foregroundStyle(titleColor)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-            })
+            }
         }
         return AnyView(erasedHStack(spacing: 3.5) {
             Image(systemName: item.icon)

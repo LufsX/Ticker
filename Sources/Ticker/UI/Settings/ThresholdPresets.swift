@@ -291,13 +291,13 @@ struct ThresholdRampBar: View, Equatable {
             return list.isEmpty ? [Color.primary.opacity(0.22)] : list
         }()
 
-        Group {
+        erasedGroup {
             if smooth && palette.count >= 2 {
                 LinearGradient(colors: palette, startPoint: .leading, endPoint: .trailing)
             } else {
                 erasedHStack(spacing: 1) {
-                    ForEach(Array(palette.enumerated()), id: \.offset) { _, color in
-                        color
+                    ForEach(palette.indices, id: \.self) { idx in
+                        palette[idx]
                     }
                 }
             }

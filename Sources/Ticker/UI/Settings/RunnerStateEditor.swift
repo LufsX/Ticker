@@ -10,13 +10,13 @@ extension RunnerSettingsSection {
         let ids = resolvedRowIDs(for: rows.count)
         let pack = store.basePetPack
 
-        return AnyView(AnyView(VStack(alignment: .leading, spacing: 9) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             pinnedStateBanner
 
             defaultFallbackCard
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 5) {
+            erasedVStack(alignment: .leading, spacing: 6) {
+                erasedHStack(spacing: 5) {
                     settingsText(L("按条件自动切换"), font: .system(size: 11.5, weight: .semibold), style: .secondary)
                     if !rows.isEmpty {
                         StatusPill(text: L("%d 条规则", rows.count), color: .secondary)
@@ -32,9 +32,9 @@ extension RunnerSettingsSection {
 
                 if rows.isEmpty, let pack {
                     CardBox(radius: 8, fill: Color.accentColor.opacity(0.08), stroke: Color.accentColor.opacity(0.28), hPad: 9, vPad: 9) {
-                        HStack(spacing: 8) {
+                        erasedHStack(spacing: 8) {
                             settingsSymbol("sparkles", font: .system(size: 12), tint: Color.accentColor)
-                            VStack(alignment: .leading, spacing: 1) {
+                            erasedVStack(alignment: .leading, spacing: 1) {
                                 Text(L("已加载宠物包「%@」", pack.displayName))
                                     .font(.system(size: 11.5, weight: .semibold))
                                 settingsText(L("可一键生成高负载、高温、休眠等推荐规则"), font: .caption2, style: .secondary)
@@ -49,8 +49,8 @@ extension RunnerSettingsSection {
                 }
 
                 if !rows.isEmpty {
-                    let pairedRows = Array(zip(ids, rows.indices))
-                    VStack(alignment: .leading, spacing: 6) {
+                    let pairedRows = (0..<min(ids.count, rows.count)).map { (ids[$0], $0) }
+                    erasedVStack(alignment: .leading, spacing: 6) {
                         ForEach(pairedRows, id: \.0) { id, idx in
                             stateCard(index: idx, id: id, row: rows[idx], total: rows.count)
                                 .transition(PanelMotion.card(reduced: reduced))
@@ -75,7 +75,7 @@ extension RunnerSettingsSection {
 
                 quickAddBar(pack: pack)
             }
-        })
+        }
         .onAppear {
             if ui.rowIDs.count != ids.count { ui.rowIDs = ids }
         }
@@ -100,9 +100,9 @@ extension RunnerSettingsSection {
                 hPad: 9,
                 vPad: 7
             ) {
-                HStack(spacing: 8) {
+                erasedHStack(spacing: 8) {
                     settingsSymbol("pin.fill", font: .system(size: 11, weight: .semibold), tint: Color.accentColor)
-                    VStack(alignment: .leading, spacing: 1) {
+                    erasedVStack(alignment: .leading, spacing: 1) {
                         Text(L("当前已临时锁定为「%@」", displayTitle))
                             .font(.system(size: 11.5, weight: .semibold))
                             .lineLimit(1)
@@ -121,13 +121,13 @@ extension RunnerSettingsSection {
 
     @inline(never)
     private func quickAddBar(pack: PetPackManifest?) -> AnyView {
-        AnyView(HStack(spacing: 5) {
+        AnyView(erasedHStack(spacing: 5) {
             ActionButton(title: L("添加状态"), icon: "plus.circle.fill", prominent: true) {
                 appendState(preset: .highCPU)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+                erasedHStack(spacing: 4) {
                     quickPresetChip(L("+ 高温"), preset: .highTemp)
                     quickPresetChip(L("+ GPU"), preset: .highGPU)
                     quickPresetChip(L("+ 空闲休眠"), preset: .idleSleep)

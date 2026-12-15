@@ -93,7 +93,7 @@ struct PanelCardsEditor: View {
     var body: AnyView {
         let list = orderedCards
         let hiddenMetrics = hiddenMetricsSet
-        return AnyView(erasedVStack(alignment: .leading, spacing: 5) {
+        return erasedVStack(alignment: .leading, spacing: 5) {
             ForEach(list, id: \.self) { id in
                 let i = list.firstIndex(of: id) ?? 0
                 let meta = TickerMeta.card(id)
@@ -110,7 +110,7 @@ struct PanelCardsEditor: View {
                         onMove: moveCard
                     )
             }
-        })
+        }
     }
 
     @inline(never)
@@ -206,7 +206,7 @@ struct PanelCardsEditor: View {
 
     @inline(never)
     private func panelCardActions(id: String, index i: Int, total: Int, hasParams: Bool, expanded: Bool) -> AnyView {
-        AnyView(erasedHStack(spacing: 2) {
+        erasedHStack(spacing: 2) {
             ReorderStepButtons(index: i, total: total, onMove: moveCard)
             if hasParams {
                 SettingsInspectorButton(
@@ -218,7 +218,7 @@ struct PanelCardsEditor: View {
                     }
                 }
             }
-        })
+        }
     }
 
     @inline(never)
@@ -230,7 +230,7 @@ struct PanelCardsEditor: View {
         cardVisible: Bool
     ) -> AnyView {
         let shownCount = params.count - hiddenCount
-        return AnyView(erasedVStack(alignment: .leading, spacing: 7) {
+        return erasedVStack(alignment: .leading, spacing: 7) {
             erasedHStack(spacing: 6) {
                 settingsText(L("显示参数"), font: .system(size: 11, weight: .semibold), style: .secondary)
                 StatusPill(text: "\(shownCount)/\(params.count)", color: hiddenCount > 0 ? .orange : .secondary)
@@ -252,7 +252,7 @@ struct PanelCardsEditor: View {
                 }
             }
             .opacity(cardVisible ? 1 : 0.6)
-        })
+        }
     }
 }
 

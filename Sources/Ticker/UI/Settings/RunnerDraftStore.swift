@@ -224,7 +224,7 @@ struct AsyncRunnerIconBadge: View {
             MenuBarRunner.cachedCustom(path: $0.path, animation: $0.animation, thumbnailOnly: $0.thumbnailOnly, maximumSpriteWidth: $0.maximumSpriteWidth)
                 ?? (activePlay ? MenuBarRunner.cachedCustom(path: $0.path, animation: $0.animation, thumbnailOnly: true) : nil)
         } : nil
-        Group {
+        erasedGroup {
             if let first = current?.image ?? cached?.frames.first ?? fallbackImage {
                 let frames = activePlay ? (current?.frames ?? cached?.frames ?? []) : []
                 RunnerAssetThumb(

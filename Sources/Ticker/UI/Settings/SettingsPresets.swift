@@ -26,6 +26,21 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
         }
     }
 
+    @inline(never)
+    private static func appendItem(
+        _ items: inout [Config.Menu.Item],
+        metric: String,
+        template: String? = nil,
+        sparkWidth: Double? = nil
+    ) {
+        items.append(Config.Menu.Item(
+            metric: metric,
+            template: template,
+            sparkline: sparkWidth != nil ? true : nil,
+            sparkWidth: sparkWidth
+        ))
+    }
+
     func makeMenu() -> Config.Menu {
         var menu = Config.Menu()
         switch self {
@@ -38,11 +53,12 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
             menu.leftPadding = 2
             menu.rightPadding = 2
             menu.itemSpacing = 3
-            menu.items = [
-                Config.Menu.Item(metric: "cpu.usage", template: "CPU {v}%"),
-                Config.Menu.Item(metric: "mem.pct", template: "MEM {v}%"),
-                Config.Menu.Item(metric: "net.down", template: "↓ {v} {u}"),
-            ]
+            var items: [Config.Menu.Item] = []
+            items.reserveCapacity(3)
+            Self.appendItem(&items, metric: "cpu.usage", template: "CPU {v}%")
+            Self.appendItem(&items, metric: "mem.pct", template: "MEM {v}%")
+            Self.appendItem(&items, metric: "net.down", template: "↓ {v} {u}")
+            menu.items = items
         case .developerFull:
             menu.layout = "stacked"
             menu.font = Config.Menu.Font(name: "System-Regular", size: 11)
@@ -50,15 +66,12 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
             menu.leftPadding = 1
             menu.rightPadding = 1
             menu.itemSpacing = 2
-            menu.items = [
-                Config.Menu.Item(metric: "cpu.usage"),
-                Config.Menu.Item(metric: "gpu.usage"),
-                Config.Menu.Item(metric: "mem.pct"),
-                Config.Menu.Item(metric: "temp.cpu"),
-                Config.Menu.Item(metric: "power.total"),
-                Config.Menu.Item(metric: "net.up"),
-                Config.Menu.Item(metric: "net.down"),
-            ]
+            var items: [Config.Menu.Item] = []
+            items.reserveCapacity(7)
+            for metric in "cpu.usage,gpu.usage,mem.pct,temp.cpu,power.total,net.up,net.down".split(separator: ",") {
+                Self.appendItem(&items, metric: String(metric))
+            }
+            menu.items = items
         case .sparklineCompact:
             menu.layout = "single"
             menu.font = Config.Menu.Font(name: "System-Regular", size: 11)
@@ -66,11 +79,12 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
             menu.leftPadding = 2
             menu.rightPadding = 2
             menu.itemSpacing = 3
-            menu.items = [
-                Config.Menu.Item(metric: "cpu.usage", template: "CPU {v}%", sparkline: true, sparkWidth: 26),
-                Config.Menu.Item(metric: "mem.pct", template: "MEM {v}%", sparkline: true, sparkWidth: 22),
-                Config.Menu.Item(metric: "net.down", template: "↓ {v} {u}", sparkline: true, sparkWidth: 24),
-            ]
+            var items: [Config.Menu.Item] = []
+            items.reserveCapacity(3)
+            Self.appendItem(&items, metric: "cpu.usage", template: "CPU {v}%", sparkWidth: 26)
+            Self.appendItem(&items, metric: "mem.pct", template: "MEM {v}%", sparkWidth: 22)
+            Self.appendItem(&items, metric: "net.down", template: "↓ {v} {u}", sparkWidth: 24)
+            menu.items = items
         }
         return menu
     }

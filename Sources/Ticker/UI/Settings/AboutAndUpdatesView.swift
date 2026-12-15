@@ -115,13 +115,13 @@ struct AboutAndUpdatesView: View {
     var body: AnyView {
         let ver = AppVersion.current
         let labelWidth: CGFloat = L10n.resolved == .en ? 96 : 64
-        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             headerSection(displayVersion: ver.display)
             SettingsDivider()
             updateSourceControls(labelWidth: labelWidth)
             SettingsDivider()
             autoUpdateControls
-        })
+        }
         .onReceive(updater.$state) { next in
             if Self.isBannerState(next) {
                 ui.lastBannerState = next
@@ -142,7 +142,7 @@ struct AboutAndUpdatesView: View {
 
     @inline(never)
     private func headerSection(displayVersion: String) -> AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+        erasedVStack(alignment: .leading, spacing: 0) {
             erasedHStack(alignment: .center, spacing: 10) {
                 erasedVStack(alignment: .leading, spacing: 2) {
                     versionTitleRow(displayVersion: displayVersion)
@@ -162,7 +162,7 @@ struct AboutAndUpdatesView: View {
                 }
             }
             .animation(PanelMotion.standard(reduced: reduced), value: bannerStateKey)
-        })
+        }
     }
 
     @inline(never)
@@ -254,7 +254,7 @@ struct AboutAndUpdatesView: View {
         switch state {
         case .available(let release):
             let canInstall = updater.canInstallInPlace
-            return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+            return erasedVStack(alignment: .leading, spacing: 8) {
                 erasedHStack(alignment: .center, spacing: 6) {
                     StatusPill(text: release.isNightly ? "Nightly" : L("新版"), color: .accentColor)
                     Text(release.version)
@@ -301,10 +301,10 @@ struct AboutAndUpdatesView: View {
                         updater.install(release, mirror: selectedMirror)
                     }
                 }
-            })
+            }
 
         case .downloading(let release, let mirrorName, let progress):
-            return AnyView(erasedVStack(alignment: .leading, spacing: 6) {
+            return erasedVStack(alignment: .leading, spacing: 6) {
                 erasedHStack(spacing: 6) {
                     Text(L("正在通过 %@ 下载 %@…", mirrorName, release.version))
                         .font(.caption)
@@ -318,10 +318,10 @@ struct AboutAndUpdatesView: View {
                         .fixedSize()
                 }
                 MiniProgressBar(fraction: Double(progress) / 100, tint: .accentColor)
-            })
+            }
 
         case .installing(let version):
-            return AnyView(erasedHStack(spacing: 7) {
+            return erasedHStack(spacing: 7) {
                 ProgressView()
                     .controlSize(.small)
                     .scaleEffect(0.72)
@@ -332,10 +332,10 @@ struct AboutAndUpdatesView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
-            })
+            }
 
         case .readyToRelaunch(let version):
-            return AnyView(erasedHStack(alignment: .center, spacing: 8) {
+            return erasedHStack(alignment: .center, spacing: 8) {
                 erasedVStack(alignment: .leading, spacing: 3) {
                     erasedHStack(spacing: 6) {
                         StatusPill(text: L("已就绪"), color: .green)
@@ -355,10 +355,10 @@ struct AboutAndUpdatesView: View {
                 ActionButton(title: L("立即重启"), icon: "arrow.clockwise.circle", prominent: true) {
                     updater.relaunchReadyUpdate()
                 }
-            })
+            }
 
         case .failed(let message, let releaseURL):
-            return AnyView(erasedHStack(spacing: 7) {
+            return erasedHStack(spacing: 7) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.orange)
@@ -373,7 +373,7 @@ struct AboutAndUpdatesView: View {
                         NSWorkspace.shared.open(releaseURL)
                     }
                 }
-            })
+            }
 
         default:
             return AnyView(EmptyView())
@@ -420,7 +420,7 @@ struct AboutAndUpdatesView: View {
     @inline(never)
     private var autoUpdateControls: AnyView {
         let canInstall = updater.canInstallInPlace
-        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+        return erasedVStack(alignment: .leading, spacing: 0) {
             SwitchRow(
                 title: L("自动检查更新"),
                 detail: L("每天最多检查一次，发现新版时提醒"),
@@ -439,7 +439,7 @@ struct AboutAndUpdatesView: View {
                 .opacity(canInstall ? 1 : 0.6)
                 .padding(.top, 9)
             }
-        })
+        }
     }
 
     private func copyVersion(_ value: String) {

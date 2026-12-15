@@ -183,7 +183,7 @@ struct TestNotificationControl: View {
 
     @inline(never)
     var body: AnyView {
-        return AnyView(erasedVStack(alignment: .leading, spacing: 6) {
+        return erasedVStack(alignment: .leading, spacing: 6) {
             erasedHStack(spacing: 8) {
                 ActionButton(title: sending ? L("发送中…") : L("发送测试通知"), icon: "paperplane") {
                     guard !sending else { return }
@@ -204,7 +204,7 @@ struct TestNotificationControl: View {
                 }
                 Spacer(minLength: 0)
             }
-        })
+        }
     }
 }
 
@@ -226,11 +226,12 @@ struct SavedMenuPresetsSection: View {
         return parts.dropFirst().reduce(parts[0]) { L("%@、%@", $0, $1) }
     }
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let list = draft.savedMenuPresets
         let trimmed = presetName.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        erasedVStack(alignment: .leading, spacing: 7) {
+        return erasedVStack(alignment: .leading, spacing: 7) {
             erasedVStack(alignment: .leading, spacing: 1.5) {
                 settingsText(L("我的预设"), font: .system(size: 11, weight: .semibold), style: .secondary)
                 settingsText(L("同时保存菜单栏与动态图标，保存设置后可在状态栏右键快速切换"), font: .caption2, style: .secondary)
@@ -256,7 +257,7 @@ struct SavedMenuPresetsSection: View {
                     }
                 }
             } else {
-                HStack {
+                erasedHStack {
                     ActionButton(title: L("存为预设"), icon: "bookmark.fill") {
                         withAnimation(PanelMotion.quick(reduced: reduced)) {
                             showSaveField = true
@@ -356,17 +357,15 @@ private func _expandableCardDrawer(isExpanded: Bool, radius: CGFloat, padding: C
     }
 }
 
-@inline(__always)
-func expandableCardDrawer<Content: View>(
+@inline(never)
+func expandableCardDrawer(
     isExpanded: Bool,
     radius: CGFloat = 9,
     padding: CGFloat = 10,
     freezeOnCollapse: Bool = false,
-    @ViewBuilder content: @escaping () -> Content
+    @ErasedViewBuilder content: @escaping () -> AnyView
 ) -> StagedDisclosure {
-    _expandableCardDrawer(isExpanded: isExpanded, radius: radius, padding: padding, freezeOnCollapse: freezeOnCollapse) {
-        AnyView(content())
-    }
+    _expandableCardDrawer(isExpanded: isExpanded, radius: radius, padding: padding, freezeOnCollapse: freezeOnCollapse, content: content)
 }
 
 @inline(never)
@@ -685,12 +684,12 @@ func makeExpandableSettingsCard(
         fill: fill,
         stroke: stroke,
         lineWidth: lineWidth,
-        content: AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+        content: AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             header
             if let drawer {
                 _expandableCardDrawer(isExpanded: expanded, radius: radius, padding: drawerPadding, content: drawer)
             }
-        })
+        }
         .animation(PanelMotion.micro(reduced: reduced), value: hovered))
     )
 }
@@ -706,20 +705,56 @@ private struct SettingsScrollHoverModifier: ViewModifier {
     }
 }
 
+@inline(never)
+private func _settingsReorderable(
+    _ content: AnyView,
+    payload: String,
+    dragTitle: String,
+    dragIcon: String,
+    elevated: Bool,
+    isDropTarget: Bool,
+    updateDropTarget: @escaping (Bool?) -> Void,
+    allPayloads: @escaping () -> [String],
+    onMove: @escaping (Int, Int) -> Void
+) -> AnyView {
+    AnyView(content
+        .zIndex(elevated || isDropTarget ? 2 : 0)
+        .draggable(payload) { settingsDragPill(dragTitle, icon: dragIcon) }
+        .dropDestination(for: String.self) { payloads, _ in
+            updateDropTarget(nil)
+            let list = allPayloads()
+            guard let first = payloads.first,
+                  let src = list.firstIndex(of: first),
+                  let dst = list.firstIndex(of: payload) else { return false }
+            onMove(src, dst)
+            return true
+        } isTargeted: { targeted in
+            updateDropTarget(targeted)
+        })
+}
+
+@inline(never)
+private func _settingsScrollHover(_ content: AnyView, onChange: @escaping (Bool) -> Void) -> AnyView {
+    AnyView(content.modifier(SettingsScrollHoverModifier(onChange: onChange)))
+}
+
 extension View {
-    func settingsScrollHover<ID: Equatable>(_ id: ID, hovered: Binding<ID?>) -> some View {
-        modifier(SettingsScrollHoverModifier { over in
+    @inline(__always)
+    func settingsScrollHover<ID: Equatable>(_ id: ID, hovered: Binding<ID?>) -> AnyView {
+        _settingsScrollHover(AnyView(self)) { over in
             if over { hovered.wrappedValue = id }
             else if hovered.wrappedValue == id { hovered.wrappedValue = nil }
-        })
+        }
     }
 
-    func settingsScrollHover(isHovered: Binding<Bool>) -> some View {
-        modifier(SettingsScrollHoverModifier { over in
+    @inline(__always)
+    func settingsScrollHover(isHovered: Binding<Bool>) -> AnyView {
+        _settingsScrollHover(AnyView(self)) { over in
             if isHovered.wrappedValue != over { isHovered.wrappedValue = over }
-        })
+        }
     }
 
+    @inline(__always)
     func settingsReorderable<ID: Equatable>(
         id: ID,
         payload: String,
@@ -729,22 +764,25 @@ extension View {
         dropTarget: Binding<ID?>,
         allPayloads: @escaping () -> [String],
         onMove: @escaping (Int, Int) -> Void
-    ) -> some View {
-        self
-            .zIndex(elevated || dropTarget.wrappedValue == id ? 2 : 0)
-            .draggable(payload) { settingsDragPill(dragTitle, icon: dragIcon) }
-            .dropDestination(for: String.self) { payloads, _ in
-                dropTarget.wrappedValue = nil
-                let list = allPayloads()
-                guard let first = payloads.first,
-                      let src = list.firstIndex(of: first),
-                      let dst = list.firstIndex(of: payload) else { return false }
-                onMove(src, dst)
-                return true
-            } isTargeted: { targeted in
-                if targeted { dropTarget.wrappedValue = id }
-                else if dropTarget.wrappedValue == id { dropTarget.wrappedValue = nil }
-            }
+    ) -> AnyView {
+        _settingsReorderable(
+            AnyView(self),
+            payload: payload,
+            dragTitle: dragTitle,
+            dragIcon: dragIcon,
+            elevated: elevated,
+            isDropTarget: dropTarget.wrappedValue == id,
+            updateDropTarget: { state in
+                switch state {
+                case nil: dropTarget.wrappedValue = nil
+                case true?: dropTarget.wrappedValue = id
+                case false?:
+                    if dropTarget.wrappedValue == id { dropTarget.wrappedValue = nil }
+                }
+            },
+            allPayloads: allPayloads,
+            onMove: onMove
+        )
     }
 }
 
@@ -787,12 +825,12 @@ struct HotkeyRecorderControl: View {
 
     @inline(never)
     var body: AnyView {
-        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 6) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 6) {
             erasedHStack(spacing: 8) {
                 Button {
                     if recording { stopRecording() } else { startRecording() }
                 } label: {
-                    AnyView(erasedHStack(spacing: 5) {
+                    erasedHStack(spacing: 5) {
                         if recording {
                             Circle().fill(Color.accentColor).frame(width: 7, height: 7)
                             Text(L("按下组合键（Esc 取消）"))
@@ -810,7 +848,7 @@ struct HotkeyRecorderControl: View {
                         }
                         Spacer(minLength: 4)
                         settingsText(recording ? L("录制中") : L("更改"), font: .caption, style: .secondary)
-                    })
+                    }
                     .padding(horizontal: 10, vertical: 7)
                     .cardSurface(
                         radius: 8,
@@ -845,7 +883,7 @@ struct HotkeyRecorderControl: View {
                 Text(L("当前快捷键「%@」格式不受支持，请重新录制。", spec)).font(.caption).foregroundStyle(.red)
                     .transition(.opacity)
             }
-        })
+        }
         .animation(PanelMotion.quick(reduced: reduced), value: recording)
         .animation(PanelMotion.quick(reduced: reduced), value: spec.isEmpty)
         .animation(PanelMotion.quick(reduced: reduced), value: hint)

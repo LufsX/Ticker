@@ -97,7 +97,7 @@ struct ChoiceChipStrip: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(HStack(spacing: compact ? 4 : 5) {
+        erasedHStack(spacing: compact ? 4 : 5) {
             ForEach(choices, id: \.id) { choice in
                 FilterChipButton(title: choice.title, active: selection == choice.id, compact: compact) {
                     if animate {
@@ -107,7 +107,7 @@ struct ChoiceChipStrip: View {
                     }
                 }
             }
-        })
+        }
     }
 }
 
@@ -139,15 +139,14 @@ struct FormRow: View {
         self.content = content
     }
 
-    @inline(__always)
-    init<Content: View>(
+    init(
         _ label: String,
         width: CGFloat,
         spacing: CGFloat = 8,
         primary: Bool = false,
         alignment: VerticalAlignment = .center,
         labelTopPadding: CGFloat = 0,
-        @ViewBuilder content: () -> Content
+        @ErasedViewBuilder content: () -> AnyView
     ) {
         self.init(
             erasedLabel: label,
@@ -156,20 +155,20 @@ struct FormRow: View {
             primary: primary,
             alignment: alignment,
             labelTopPadding: labelTopPadding,
-            content: AnyView(content())
+            content: content()
         )
     }
 
     @inline(never)
     var body: AnyView {
-        AnyView(HStack(alignment: alignment, spacing: spacing) {
+        erasedHStack(alignment: alignment, spacing: spacing) {
             Text(label)
                 .font(.system(size: primary ? 12 : 11.5))
                 .foregroundStyle(primary ? Color.primary : Color.secondary)
                 .frame(width: width, alignment: .leading)
                 .padding(.top, labelTopPadding)
             content
-        })
+        }
     }
 }
 
@@ -181,8 +180,8 @@ struct SwitchRow: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(HStack(alignment: .center, spacing: mini ? 8 : 12) {
-            VStack(alignment: .leading, spacing: 1) {
+        erasedHStack(alignment: .center, spacing: mini ? 8 : 12) {
+            erasedVStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: mini ? 11.5 : 12))
                 if let detail, !detail.isEmpty {
                     Text(detail).font(mini ? .caption2 : .caption).foregroundStyle(.secondary)
@@ -194,7 +193,7 @@ struct SwitchRow: View {
                 .toggleStyle(.switch)
                 .controlSize(mini ? .mini : .small)
                 .accessibilityLabel(title)
-        })
+        }
     }
 }
 
@@ -301,7 +300,7 @@ struct CopyActionButton: View {
     @inline(never)
     var body: AnyView {
         AnyView(Button(action: performCopy) {
-            HStack(spacing: mini ? 3.5 : 4.5) {
+            erasedHStack(spacing: mini ? 3.5 : 4.5) {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .foregroundStyle(copied ? Color.green : Color.primary)
                     .contentTransition(.symbolEffect(.replace))
@@ -379,7 +378,7 @@ struct FilterChipButton: View {
     @inline(never)
     var body: AnyView {
         AnyView(Button(action: action) {
-            AnyView(HStack(spacing: compact ? 3 : 4) {
+            erasedHStack(spacing: compact ? 3 : 4) {
                 if let icon {
                     Image(systemName: icon)
                         .font(.system(size: compact ? 9.5 : 10, weight: .semibold))
@@ -387,7 +386,7 @@ struct FilterChipButton: View {
                 Text(title)
                     .font(.system(size: compact ? 11 : 11.5, weight: active ? .semibold : .medium))
                     .lineLimit(1)
-            })
+            }
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(active ? Color.accentColor : (hovered ? Color.primary : Color.secondary))
             .padding(horizontal: compact ? 6.5 : 8, vertical: compact ? 3.5 : 4)
@@ -421,7 +420,7 @@ struct EmptyStateView: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(VStack(spacing: 8) {
+        AnyView(erasedVStack(spacing: 8) {
             iconBadge
             Text(title)
                 .font(.system(size: 13, weight: .medium))
@@ -526,9 +525,9 @@ struct StagedDisclosure: View {
         _cache = State(initialValue: nil)
     }
 
-    @inline(__always)
-    init<Content: View>(isExpanded: Bool, freezeOnCollapse: Bool = false, @ViewBuilder content: @escaping () -> Content) {
-        self.init(erasedIsExpanded: isExpanded, freezeOnCollapse: freezeOnCollapse, content: { AnyView(content()) })
+    @inline(never)
+    init(isExpanded: Bool, freezeOnCollapse: Bool = false, @ErasedViewBuilder content: @escaping () -> AnyView) {
+        self.init(erasedIsExpanded: isExpanded, freezeOnCollapse: freezeOnCollapse, content: content)
     }
 
     private func unmountImmediately() {
@@ -630,7 +629,7 @@ struct SmoothSlider: View {
             let knob: CGFloat = 12
             let travel = max(1, geo.size.width - knob)
             let active = hovered || dragging
-            AnyView(ZStack(alignment: .leading) {
+            erasedZStack(alignment: .leading) {
                 Capsule(style: .continuous)
                     .fill(Color.primary.opacity(0.11))
                     .frame(height: 4)
@@ -647,7 +646,7 @@ struct SmoothSlider: View {
                     .offset(x: fraction * travel)
                     .animation(PanelMotion.tactile(reduced: reduced), value: active)
                     .animation(dragging || reduced ? nil : PanelMotion.tactile(reduced: false), value: fraction)
-            })
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
@@ -673,7 +672,7 @@ struct IssueBanner: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(HStack(spacing: 8) {
+        AnyView(erasedHStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 12))
                 .foregroundStyle(.orange)
@@ -704,8 +703,7 @@ func issueBannerDisclosure(
     return AnyView(StagedDisclosure(isExpanded: activeIssue != nil, freezeOnCollapse: true) {
         if let message = activeIssue {
             IssueBanner(message: message, actionTitle: L("查看设置"), action: onOpenSettings)
-                .padding(.horizontal, hPad)
-                .padding(.top, topPad)
+                .padding(horizontal: hPad, top: topPad)
         }
     })
 }

@@ -24,7 +24,7 @@ struct DashboardView: View {
     @inline(never)
     var body: AnyView {
         let scheme = model.colorScheme
-        return AnyView(ZStack {
+        return AnyView(erasedZStack {
             WindowGlassBackground()
                 .ignoresSafeArea()
 
@@ -63,7 +63,7 @@ struct DashboardView: View {
 
     @inline(never)
     private func fullWindowView(scheme: ColorScheme) -> AnyView {
-        AnyView(VStack(spacing: 0) {
+        erasedVStack(spacing: 0) {
             topNavigationBar(scheme: scheme)
             Divider().opacity(0.38)
 
@@ -75,14 +75,14 @@ struct DashboardView: View {
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
                 .background(DashboardPalette.canvasTint(scheme))
-        })
+        }
     }
 
     // MARK: - Top Navigation Bar (Clean, Centered Tabs Aligned with Traffic Lights)
 
     @inline(never)
     private func topBarLeading() -> AnyView {
-        AnyView(ZStack(alignment: .leading) {
+        AnyView(erasedZStack(alignment: .leading) {
             WindowDragArea()
             Text("Ticker")
                 .font(.system(size: 13, weight: .semibold))
@@ -95,7 +95,7 @@ struct DashboardView: View {
 
     @inline(never)
     private func topBarTabs(isDark: Bool) -> AnyView {
-        AnyView(HStack(spacing: 4) {
+        AnyView(erasedHStack(spacing: 4) {
             ForEach(DashboardPage.allCases) { item in
                 topTabButton(item, isDark: isDark)
             }
@@ -121,7 +121,7 @@ struct DashboardView: View {
 
     @inline(never)
     private func topBarTrailing() -> AnyView {
-        AnyView(HStack(spacing: 6) {
+        AnyView(erasedHStack(spacing: 6) {
             WindowDragArea()
             if model.page != .dashboard {
                 if model.isPinned {
@@ -142,7 +142,7 @@ struct DashboardView: View {
     @inline(never)
     private func topNavigationBar(scheme: ColorScheme) -> AnyView {
         let isDark = scheme == .dark
-        return AnyView(HStack(spacing: 0) {
+        return AnyView(erasedHStack(spacing: 0) {
             topBarLeading()
             topBarTabs(isDark: isDark)
             topBarTrailing()
@@ -161,7 +161,7 @@ struct DashboardView: View {
         return AnyView(Button {
             onSelectPage(item, false)
         } label: {
-            HStack(spacing: 5) {
+            erasedHStack(spacing: 5) {
                 Text(item.title)
                     .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                     .foregroundStyle(titleColor)
@@ -199,7 +199,7 @@ struct DashboardView: View {
     @inline(never)
     private var stageContent: AnyView {
         let transition = PanelMotion.slide(direction: model.direction, distance: 12, reduced: reduced)
-        return AnyView(ZStack(alignment: .topLeading) {
+        return AnyView(erasedZStack(alignment: .topLeading) {
             pageBody(for: model.page)
                 .id(model.page)
                 .transition(transition)
@@ -317,7 +317,7 @@ private struct DashboardOverviewPage: View {
 
     @inline(never)
     private func bottomSectionView() -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 0) {
+        erasedVStack(alignment: .leading, spacing: 0) {
             DashboardBottomStripHost(
                 telemetry: telemetry,
                 hoverState: hoverState,
@@ -325,7 +325,7 @@ private struct DashboardOverviewPage: View {
             )
 
             StagedDisclosure(isExpanded: model.showProcesses) {
-                VStack(alignment: .leading, spacing: 10) {
+                erasedVStack(alignment: .leading, spacing: 10) {
                     Divider().opacity(0.35)
                     DashboardOptionalProcessesStrip(
                         processes: controller.ensureProcesses(),
@@ -335,22 +335,20 @@ private struct DashboardOverviewPage: View {
                 }
                 .padding(.top, 11)
             }
-        })
+        }
     }
 
     @inline(never)
     var body: AnyView {
         AnyView(ScrollView {
-            VStack(alignment: .leading, spacing: 11) {
+            erasedVStack(alignment: .leading, spacing: 11) {
                 deviceStripView()
                 Divider().opacity(0.38)
                 mainColumnsView()
                 Divider().opacity(0.38)
                 bottomSectionView()
             }
-            .padding(.horizontal, 22)
-            .padding(.top, 10)
-            .padding(.bottom, model.showProcesses ? 20 : 12)
+            .padding(horizontal: 22, top: 10, bottom: model.showProcesses ? 20 : 12)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .trackScrollActivity(scrollTracker)
         }
@@ -434,7 +432,7 @@ private struct DashboardMiniSegmented: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(HStack(spacing: 1) {
+        AnyView(erasedHStack(spacing: 1) {
             ForEach(titles.indices, id: \.self) { idx in
                 segmentButton(idx: idx)
             }
@@ -462,7 +460,7 @@ private struct DashboardDeviceStrip: View {
 
     @inline(never)
     private var chipHeader: AnyView {
-        AnyView(HStack(alignment: .firstTextBaseline, spacing: 8) {
+        AnyView(erasedHStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(chip.brand)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.primary)
@@ -487,7 +485,7 @@ private struct DashboardDeviceStrip: View {
 
     @inline(never)
     private var controlBar: AnyView {
-        AnyView(HStack(spacing: 6) {
+        erasedHStack(spacing: 6) {
             DashboardMiniSegmented(
                 titles: ["60s", "5m"],
                 selectedIndex: curveWindow <= 60 ? 0 : 1,
@@ -525,16 +523,16 @@ private struct DashboardDeviceStrip: View {
             )
 
             DashboardControlButton(icon: "pip.enter", help: L("迷你悬浮窗"), action: onEnterCompactHUD)
-        })
+        }
     }
 
     @inline(never)
     var body: AnyView {
-        AnyView(HStack(alignment: .center, spacing: 10) {
+        erasedHStack(alignment: .center, spacing: 10) {
             chipHeader
             Spacer(minLength: 12)
             controlBar
-        })
+        }
     }
 }
 
@@ -556,7 +554,7 @@ private struct DashboardControlButton: View {
         return AnyView(Button(action: action) {
             Group {
                 if let label {
-                    HStack(spacing: 4.5) {
+                    erasedHStack(spacing: 4.5) {
                         Image(systemName: icon)
                             .font(.system(size: 9.5, weight: .semibold))
                             .contentTransition(.symbolEffect(.replace))
@@ -636,7 +634,7 @@ private struct DashboardMainColumns: View {
 
     @inline(never)
     private func processorHeader(cpuTotal: Double) -> AnyView {
-        AnyView(HStack(alignment: .center, spacing: 8) {
+        AnyView(erasedHStack(alignment: .center, spacing: 8) {
             Text(L("处理器"))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
@@ -734,17 +732,14 @@ private struct DashboardMainColumns: View {
 
     @inline(never)
     private func timeAxisRow(start: String, leading: CGFloat, trailing: CGFloat, bottom: CGFloat) -> AnyView {
-        AnyView(HStack {
+        AnyView(erasedHStack {
             Text(start)
             Spacer()
             Text(L("现在"))
         }
         .font(.system(size: 9.5).monospacedDigit())
         .foregroundStyle(.tertiary)
-        .padding(.leading, leading)
-        .padding(.trailing, trailing)
-        .padding(.top, 2)
-        .padding(.bottom, bottom))
+        .padding(EdgeInsets(top: 2, leading: leading, bottom: bottom, trailing: trailing)))
     }
 
     @inline(never)
@@ -768,7 +763,7 @@ private struct DashboardMainColumns: View {
             hoverTarget: .gpu,
             showDivider: false
         )
-        return AnyView(VStack(alignment: .leading, spacing: 0) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             processorHeader(cpuTotal: cpuTotal)
             ForEach(specs) { spec in
                 if spec.showDivider { Divider().opacity(0.32) }
@@ -788,7 +783,7 @@ private struct DashboardMainColumns: View {
 
     @inline(never)
     private func powerHeader() -> AnyView {
-        AnyView(HStack(alignment: .firstTextBaseline) {
+        AnyView(erasedHStack(alignment: .firstTextBaseline) {
             Text(L("功耗"))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
@@ -807,7 +802,7 @@ private struct DashboardMainColumns: View {
         axisStart: String
     ) -> AnyView {
         let win = Double(curveWindow)
-        return AnyView(VStack(spacing: 5) {
+        return AnyView(erasedVStack(spacing: 5) {
             InlinePowerRow(
                 label: "CPU", watts: (vals["cpu.power"] ?? 0) / 1000, points: recent["cpu.power"] ?? [],
                 tint: DashboardPalette.perfBlue(scheme), minCeiling: 10, windowSeconds: win,
@@ -837,7 +832,7 @@ private struct DashboardMainColumns: View {
         let sysPower = vals["battery.systemLoad"]
         let computePower = vals["power.total"]
         let win = Double(curveWindow)
-        return AnyView(VStack(alignment: .leading, spacing: 0) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             powerHeader()
             if sysPower != nil {
                 PowerChartRow(
@@ -866,7 +861,7 @@ private struct DashboardMainColumns: View {
         let showFreq = processorMode == .frequency
         let axisStart = curveWindow <= 60 ? "-60s" : "-5m"
 
-        return AnyView(HStack(alignment: .top, spacing: 22) {
+        return AnyView(erasedHStack(alignment: .top, spacing: 22) {
             leftColumn(snap: snap, vals: vals, recent: recent, showFreq: showFreq, axisStart: axisStart)
             Divider().opacity(0.4)
             rightColumn(vals: vals, recent: recent, axisStart: axisStart)

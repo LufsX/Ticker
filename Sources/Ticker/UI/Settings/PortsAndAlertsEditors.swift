@@ -27,7 +27,7 @@ struct ExcludedPortsEditor: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+        erasedVStack(alignment: .leading, spacing: 8) {
             if ports.isEmpty {
                 settingsText(L("暂无排除端口"), font: .caption, style: .secondary)
             } else {
@@ -39,19 +39,19 @@ struct ExcludedPortsEditor: View {
             }
 
             addPortBar
-        })
+        }
     }
 
     @inline(never)
     private var addPortBar: AnyView {
-        AnyView(erasedHStack(spacing: 6) {
+        erasedHStack(spacing: 6) {
             TextField(L("输入端口号 (0–65535)"), text: $input)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 165)
                 .onSubmit(addPort)
             ActionButton(title: L("添加排除"), action: addPort)
                 .disabled(Int(input.trimmingCharacters(in: .whitespaces)).map { !(0...65535).contains($0) } ?? true)
-        })
+        }
     }
 }
 
@@ -123,7 +123,7 @@ struct AlertsEditor: View {
     var body: AnyView {
         let list = rules
         let ids = resolvedIDs(for: list.count)
-        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             AlertMuteControlBar()
 
             if list.isEmpty {
@@ -146,7 +146,7 @@ struct AlertsEditor: View {
             SettingsDivider()
 
             AlertHistorySection()
-        })
+        }
         .onAppear { if rowIDs.count != list.count { rowIDs = resolvedIDs(for: list.count) } }
         .onChange(of: list.count) { _, newCount in if rowIDs.count != newCount { rowIDs = resolvedIDs(for: newCount) } })
     }
@@ -187,18 +187,18 @@ struct AlertsEditor: View {
             stroke: Color.primary.opacity(0.08),
             hPad: 9,
             vPad: 9,
-            content: AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+            content: erasedVStack(alignment: .leading, spacing: 8) {
                 alertCardHeader(i, row: row)
                 alertConditionRow(i, metric: metric, unit: unit, row: row)
                 alertDurationRow(i, row: row)
                 alertOptionsRow(i, row: row)
-            })
+            }
         )
     }
 
     @inline(never)
     private func alertCardHeader(_ i: Int, row: Entry) -> AnyView {
-        AnyView(erasedHStack(spacing: 6) {
+        erasedHStack(spacing: 6) {
             Image(systemName: "bell.badge.fill")
                 .font(.system(size: 11))
                 .foregroundStyle(.orange)
@@ -207,12 +207,12 @@ struct AlertsEditor: View {
                 .lineLimit(2)
             Spacer()
             EditorIconButton(systemName: "trash", help: L("删除规则"), destructive: true) { remove(at: i) }
-        })
+        }
     }
 
     @inline(never)
     private func alertConditionRow(_ i: Int, metric: String, unit: ThresholdUnit, row: Entry) -> AnyView {
-        AnyView(erasedHStack(spacing: 6) {
+        erasedHStack(spacing: 6) {
             CategorizedMetricPicker(label: L("指标"), selection: Binding(
                 get: { metric },
                 set: { setAlertMetric(at: i, from: metric, to: $0) }
@@ -240,12 +240,12 @@ struct AlertsEditor: View {
                 }
             }
             Spacer(minLength: 0)
-        })
+        }
     }
 
     @inline(never)
     private func alertDurationRow(_ i: Int, row: Entry) -> AnyView {
-        AnyView(erasedHStack(spacing: 6) {
+        erasedHStack(spacing: 6) {
             settingsText(L("持续时间"), font: .system(size: 11), style: .secondary)
             SettingsDurationControls(
                 value: Binding(
@@ -257,12 +257,12 @@ struct AlertsEditor: View {
                 hintFont: .caption,
                 spacing: 6
             )
-        })
+        }
     }
 
     @inline(never)
     private func alertOptionsRow(_ i: Int, row: Entry) -> AnyView {
-        AnyView(erasedHStack(spacing: 10) {
+        erasedHStack(spacing: 10) {
             erasedHStack(spacing: 4) {
                 settingsText(L("冷却"), font: .system(size: 11), style: .secondary)
                 DoubleTextField(placeholder: "0", value: Binding(
@@ -281,7 +281,7 @@ struct AlertsEditor: View {
             boolToggle(L("恢复通知"), key: "notifyRecovery", at: i, row: row)
             boolToggle(L("提示音"), key: "sound", at: i, row: row)
             Spacer(minLength: 0)
-        })
+        }
     }
 }
 
@@ -355,12 +355,12 @@ private struct AlertHistorySection: View {
     @inline(never)
     var body: AnyView {
         let records = center.records
-        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+        return erasedVStack(alignment: .leading, spacing: 0) {
             historyHeader(recordsCount: records.count)
             StagedDisclosure(isExpanded: expanded) {
                 historyListView(records)
             }
-        })
+        }
     }
 
     @inline(never)
@@ -422,7 +422,7 @@ private struct AlertHistorySection: View {
             stroke: Color.primary.opacity(0.065),
             hPad: 8,
             vPad: 6,
-            content: AnyView(erasedHStack(alignment: .top, spacing: 7) {
+            content: erasedHStack(alignment: .top, spacing: 7) {
                 Image(systemName: entry.isRecovery ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.system(size: 10.5))
                     .foregroundStyle(entry.isRecovery ? Color.green : Color.orange)
@@ -437,7 +437,7 @@ private struct AlertHistorySection: View {
                         settingsText(entry.body, font: .system(size: 10.5), style: .secondary, lineLimit: 2)
                     }
                 }
-            })
+            }
         ))
     }
 }

@@ -100,7 +100,7 @@ extension SettingsView {
     private var panelAutoCloseContent: AnyView {
         let idleSec = draft.doubleBinding("panel.autoCloseIdleSeconds", default: 60)
         let idleEnabled = idleSec.wrappedValue > 0
-        return AnyView(erasedVStack(alignment: .leading, spacing: 10) {
+        return erasedVStack(alignment: .leading, spacing: 10) {
             toggleRow(L("点击外部关闭"), detail: L("关闭后弹窗不会因点击外部收起"), key: "panel.closeOnClickOutside")
             SettingsDivider()
             erasedVStack(alignment: .leading, spacing: 0) {
@@ -116,7 +116,7 @@ extension SettingsView {
                     panelIdleDisclosure(idleSec: idleSec)
                 }
             }
-        })
+        }
     }
 
     @inline(never)
@@ -152,7 +152,7 @@ extension SettingsView {
     ) -> AnyView {
         let binding = draft.doubleBinding(key, default: defaultValue)
         let displayed = Int(max(minDisplay, binding.wrappedValue).rounded())
-        return AnyView(erasedVStack(alignment: .leading, spacing: 6) {
+        return erasedVStack(alignment: .leading, spacing: 6) {
             erasedHStack(spacing: 8) {
                 SettingsFieldLabel(title: title, width: 34, size: 11.5, weight: .medium)
                 SmoothSlider(value: Binding(
@@ -171,7 +171,7 @@ extension SettingsView {
                 ),
                 compact: true
             )
-        })
+        }
     }
 
 }
@@ -224,7 +224,7 @@ private struct MenuTypographySection: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        erasedVStack(alignment: .leading, spacing: 9) {
             layoutAndSeparatorRows
             fontRows
             SettingsDivider()
@@ -235,13 +235,13 @@ private struct MenuTypographySection: View {
             }
             SettingsDivider()
             SwitchRow(title: L("空闲时隐藏"), detail: L("60 秒无操作后收起为圆点"), isOn: draft.boolBinding("menubar.hideWhenIdle"))
-        })
+        }
     }
 
     @inline(never)
     private var layoutAndSeparatorRows: AnyView {
         let layout = draft.value(forKey: "menubar.layout") as? String ?? "stacked"
-        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        return erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("排列方式"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
                     choices: [("stacked", L("双行标签")), ("single", L("单行紧凑"))],
@@ -269,7 +269,7 @@ private struct MenuTypographySection: View {
                 .animation(PanelMotion.micro(reduced: reduced), value: sep.wrappedValue)
                 Spacer()
             }
-        })
+        }
     }
 
     @inline(never)
@@ -331,7 +331,7 @@ private struct MenuTypographySection: View {
 
     @inline(never)
     private var fontRows: AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("默认字体"), width: labelWidth, primary: true) {
                 FontFamilyPicker(selection: Binding(
                     get: {
@@ -360,7 +360,7 @@ private struct MenuTypographySection: View {
                     .font(.system(size: 11.5).monospacedDigit())
                     .frame(width: 40, alignment: .trailing)
             }
-        })
+        }
     }
 }
 

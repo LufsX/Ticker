@@ -100,8 +100,8 @@ extension HistoryPlot {
                 fitGeneration: fitGeneration
             )
 
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
+            erasedVStack(alignment: .leading, spacing: 10) {
+                erasedHStack(spacing: 6) {
                     statTile(
                         title: hoverPoint == nil ? (snapshot.currentValue == nil ? L("末点") : L("当前")) : (ageSeconds == 0 ? L("最新") : L10n.ago(ageSeconds)),
                         value: MetricFormat.display(key, hoverPoint?.value ?? snapshot.currentValue ?? last.value),
@@ -116,7 +116,7 @@ extension HistoryPlot {
                 .animation(PanelMotion.standard(reduced: reduced), value: statSwitchKey)
 
                 SurfaceCard(padding: 10, cornerRadius: 10) {
-                    VStack(alignment: .leading, spacing: 6) {
+                    erasedVStack(alignment: .leading, spacing: 6) {
                         plotHeader()
 
                         AnyView(GeometryReader { geo in
@@ -257,15 +257,15 @@ extension HistoryPlot {
         @inline(never)
         private func plotLegend(hoverPoint: MetricPoint?, hoverOverlay: MetricPoint?, activeSample: MetricPoint) -> AnyView {
             let badge = PanelMotion.badge(reduced: reduced)
-            return AnyView(HStack(spacing: 8) {
+            return AnyView(erasedHStack(spacing: 8) {
                 if let ovKey = overlayMetric {
-                    HStack(spacing: 8) {
-                        HStack(spacing: 4) {
+                    erasedHStack(spacing: 8) {
+                        erasedHStack(spacing: 4) {
                             Capsule(style: .continuous).fill(tint).frame(width: 10, height: 2)
                             Text(MetricFormat.label(key).name).lineLimit(1)
                         }
-                        HStack(spacing: 4) {
-                            HStack(spacing: 2) {
+                        erasedHStack(spacing: 4) {
+                            erasedHStack(spacing: 2) {
                                 Capsule(style: .continuous).fill(overlayColor).frame(width: 4.5, height: 2)
                                 Capsule(style: .continuous).fill(overlayColor).frame(width: 4.5, height: 2)
                             }
@@ -281,7 +281,7 @@ extension HistoryPlot {
                             }
                         }
                         if hasAnySpread && !AxisScale.isDiscreteMetric(key) {
-                            HStack(spacing: 3) {
+                            erasedHStack(spacing: 3) {
                                 RoundedRectangle(cornerRadius: 1.5).fill(tint.opacity(0.24)).frame(width: 9, height: 5.5)
                                 Text(L("峰谷"))
                             }
@@ -290,17 +290,17 @@ extension HistoryPlot {
                     .foregroundStyle(.secondary)
                     .transition(badge)
                 } else if key == "cpu.usage" && !snapshot.secondaryPoints.isEmpty {
-                    HStack(spacing: 7) {
-                        HStack(spacing: 3) {
+                    erasedHStack(spacing: 7) {
+                        erasedHStack(spacing: 3) {
                             Circle().fill(Color.red).frame(width: 5.5, height: 5.5)
                             Text(L("系统"))
                         }
-                        HStack(spacing: 3) {
+                        erasedHStack(spacing: 3) {
                             Circle().fill(tint).frame(width: 5.5, height: 5.5)
                             Text(L("用户"))
                         }
                         if hasAnySpread {
-                            HStack(spacing: 3) {
+                            erasedHStack(spacing: 3) {
                                 RoundedRectangle(cornerRadius: 1.5).fill(tint.opacity(0.24)).frame(width: 9, height: 5.5)
                                 Text(L("峰谷"))
                             }
@@ -309,7 +309,7 @@ extension HistoryPlot {
                     .foregroundStyle(.secondary)
                     .transition(badge)
                 } else if hasAnySpread && !AxisScale.isDiscreteMetric(key) {
-                    HStack(spacing: 4) {
+                    erasedHStack(spacing: 4) {
                         RoundedRectangle(cornerRadius: 1.5).fill(tint.opacity(0.28)).frame(width: 10, height: 6)
                         Text(L("阴影为时段峰谷"))
                     }
@@ -324,8 +324,7 @@ extension HistoryPlot {
             .animation(PanelMotion.standard(reduced: reduced), value: "\(key)-\(seconds)-\(overlaySnapshot?.metric ?? "")")
             .font(.system(size: 10))
             .foregroundStyle(.tertiary)
-            .padding(.leading, geom.plotLeft)
-            .padding(.trailing, geom.rightReserve))
+            .padding(EdgeInsets(top: 0, leading: geom.plotLeft, bottom: 0, trailing: geom.rightReserve)))
         }
 
         @inline(never)
@@ -334,8 +333,8 @@ extension HistoryPlot {
             let showSpread = point.hasSpread && !discrete
             let timeText = TimeAxisFormat.hoverTime(pointTimestamp: point.timestamp, snapshot: snapshot, effectiveSpan: effectiveSpan)
             let showOverlay = overlaySnapshot != nil && overlay != nil
-            return AnyView(VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 5) {
+            return AnyView(erasedVStack(alignment: .leading, spacing: 2.5) {
+                erasedHStack(spacing: 5) {
                     if showOverlay {
                         Circle().fill(tint).frame(width: 5.5, height: 5.5)
                         Text(MetricFormat.label(key).name)
@@ -356,7 +355,7 @@ extension HistoryPlot {
                     }
                 }
                 if let ovSnap = overlaySnapshot, let ovPt = overlay {
-                    HStack(spacing: 5) {
+                    erasedHStack(spacing: 5) {
                         Circle().fill(overlayColor).frame(width: 5.5, height: 5.5)
                         Text(MetricFormat.label(ovSnap.metric).name)
                             .font(.system(size: 9.5, weight: .medium))
@@ -370,12 +369,12 @@ extension HistoryPlot {
                 if overlaySnapshot == nil, key == "cpu.usage", let secondary {
                     let sys = min(point.value, max(0, secondary.value))
                     let usr = max(0, point.value - sys)
-                    HStack(spacing: 6) {
-                        HStack(spacing: 3) {
+                    erasedHStack(spacing: 6) {
+                        erasedHStack(spacing: 3) {
                             Circle().fill(Color.red).frame(width: 5, height: 5)
                             Text("\(L("系统")) \(Int(sys.rounded()))%")
                         }
-                        HStack(spacing: 3) {
+                        erasedHStack(spacing: 3) {
                             Circle().fill(tint).frame(width: 5, height: 5)
                             Text("\(L("用户")) \(Int(usr.rounded()))%")
                         }
@@ -430,8 +429,8 @@ extension HistoryPlot {
         @inline(never)
         private func statTile(title: String, value: String, accent: Color = .primary,
                               highlighted: Bool = false, dotColor: Color? = nil) -> AnyView {
-            AnyView(VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 4) {
+            AnyView(erasedVStack(alignment: .leading, spacing: 2.5) {
+                erasedHStack(spacing: 4) {
                     if let dotColor {
                         Circle().fill(dotColor).frame(width: 5, height: 5)
                     }
@@ -459,9 +458,9 @@ extension HistoryPlot {
 
         @inline(never)
         private func plotHeader() -> AnyView {
-            AnyView(HStack(spacing: 6) {
+            AnyView(erasedHStack(spacing: 6) {
                 if showTitle {
-                    HStack(spacing: 6) {
+                    erasedHStack(spacing: 6) {
                         Circle()
                             .fill(tint)
                             .frame(width: 7, height: 7)
@@ -499,7 +498,7 @@ extension HistoryPlot {
                             hoverTimestamp = nil
                         }
                     } label: {
-                        HStack(spacing: 3) {
+                        erasedHStack(spacing: 3) {
                             Image(systemName: fitToData ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                                 .font(.system(size: 8.5, weight: .semibold))
                             Text(fitToData ? L("完整窗口") : L("适配已有"))

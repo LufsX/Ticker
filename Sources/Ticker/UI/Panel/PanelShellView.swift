@@ -212,10 +212,11 @@ private struct PanelHeaderBar: View {
     @State private var hoveredTab: PanelPage?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let pages = PanelPage.allCases
         let selectedIndex = pages.firstIndex(of: page) ?? 0
-        ZStack(alignment: .leading) {
+        return AnyView(erasedZStack(alignment: .leading) {
             GeometryReader { geo in
                 let spacing: CGFloat = 3
                 let slotWidth = max(1, (geo.size.width - spacing * CGFloat(pages.count - 1)) / CGFloat(pages.count))
@@ -274,6 +275,6 @@ private struct PanelHeaderBar: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding(3)
         .background(SegmentSurface(radius: 9.5))
-        .padding(horizontal: 10, vertical: 8)
+        .padding(horizontal: 10, vertical: 8))
     }
 }

@@ -200,7 +200,7 @@ struct MenuBarItemsEditor: View {
         let currentRows = rows
         let ids = resolvedIDs(for: currentRows.count)
         let existing = Set(currentRows.compactMap { $0["metric"] as? String })
-        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             if slots.count > 1 {
                 erasedHStack(spacing: 5) {
                     settingsSymbol("command", font: .system(size: 10, weight: .medium), style: .secondary)
@@ -218,7 +218,7 @@ struct MenuBarItemsEditor: View {
                 pendingCard(pendingGroupID, existing: existing).transition(PanelMotion.card(reduced: reduced))
             }
             addMetricBar(existingMetrics: existing)
-        })
+        }
         .onAppear { syncIDs(ids) }
         .onChange(of: currentRows.count) { _, _ in syncIDs(ids) }
         .onChange(of: slots.map(\.slotID)) { _, ids in
@@ -329,14 +329,17 @@ struct MenuBarItemsEditor: View {
     }
 
     @inline(never)
-    private func iconMenu(_ icon: String, help: String, @ErasedViewBuilder content: () -> AnyView) -> AnyView {
-        let items = content()
-        return AnyView(Menu { items } label: {
+    private func makeIconMenu(_ icon: String, help: String, items: AnyView) -> AnyView {
+        AnyView(Menu { items } label: {
             settingsSymbol(icon, font: .system(size: 11, weight: .medium), style: .secondary)
                 .frame(width: 20, height: 20).contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .fixedSize().help(help).accessibilityLabel(help))
+    }
+
+    private func iconMenu(_ icon: String, help: String, @ErasedViewBuilder content: () -> AnyView) -> AnyView {
+        makeIconMenu(icon, help: help, items: content())
     }
 
     @inline(never)
@@ -375,24 +378,26 @@ struct MenuBarItemsEditor: View {
     private func groupRows(_ group: MenuBarSlotSpec, entries: [Entry], ids: [UUID]) -> AnyView {
         let pairs = group.networkPairs
         return AnyView(ForEach(group.indices, id: \.self) { i in
-            if entries.indices.contains(i) {
-                let rowID = ids[i]
-                let key = entries[i]["metric"] as? String ?? ""
-                let name = key == Config.Menu.Item.runnerMetric ? L("动态图标") : MetricFormat.label(key).name
-                itemCard(i, id: rowID, key: key, name: name, row: entries[i], group: group)
-                    .id(rowID)
-                    .transition(PanelMotion.card(reduced: reduced))
-                    .settingsReorderable(
-                        id: rowID,
-                        payload: rowID.uuidString,
-                        dragTitle: name,
-                        elevated: expandedID == rowID,
-                        dropTarget: $dropTargetID,
-                        allPayloads: { ids.map(\.uuidString) },
-                        onMove: { moveItem(from: $0, into: group.slotID, before: $1) }
-                    )
-                if let pair = pairs.first(where: { $0.lead == i }) {
-                    networkPairConnector(pair)
+            erasedGroup {
+                if entries.indices.contains(i) {
+                    let rowID = ids[i]
+                    let key = entries[i]["metric"] as? String ?? ""
+                    let name = key == Config.Menu.Item.runnerMetric ? L("动态图标") : MetricFormat.label(key).name
+                    itemCard(i, id: rowID, key: key, name: name, row: entries[i], group: group)
+                        .id(rowID)
+                        .transition(PanelMotion.card(reduced: reduced))
+                        .settingsReorderable(
+                            id: rowID,
+                            payload: rowID.uuidString,
+                            dragTitle: name,
+                            elevated: expandedID == rowID,
+                            dropTarget: $dropTargetID,
+                            allPayloads: { ids.map(\.uuidString) },
+                            onMove: { moveItem(from: $0, into: group.slotID, before: $1) }
+                        )
+                    if let pair = pairs.first(where: { $0.lead == i }) {
+                        networkPairConnector(pair)
+                    }
                 }
             }
         })
@@ -585,7 +590,7 @@ struct MenuBarItemsEditor: View {
     @inline(never)
     private func itemCardHeader(_ i: Int, id rowID: UUID, key: String, name: String, row: Entry, expanded: Bool, group: MenuBarSlotSpec) -> AnyView {
         let runner = key == Config.Menu.Item.runnerMetric
-        return AnyView(AnyView(erasedHStack(spacing: 7) {
+        return AnyView(erasedHStack(spacing: 7) {
             SettingsDragHandle(help: L("拖拽调整顺序"))
             if runner {
                 RunnerItemLabel(draft: draft, name: name)
@@ -598,7 +603,7 @@ struct MenuBarItemsEditor: View {
             }
             itemCardActions(i, id: rowID, expanded: expanded, group: group, runner: runner)
                 .fixedSize()
-        })
+        }
         .padding(horizontal: 9, vertical: 7))
     }
 
@@ -633,7 +638,7 @@ struct MenuBarItemsEditor: View {
 
     @inline(never)
     private func itemCardActions(_ i: Int, id rowID: UUID, expanded: Bool, group: MenuBarSlotSpec, runner: Bool) -> AnyView {
-        AnyView(erasedHStack(spacing: 3) {
+        erasedHStack(spacing: 3) {
             ReorderStepButtons(index: group.indices.firstIndex(of: i) ?? 0, total: group.indices.count) { source, destination in
                 let before = destination > source ? destination + 1 : destination
                 let target = group.indices.indices.contains(before) ? group.indices[before] : nil
@@ -657,7 +662,7 @@ struct MenuBarItemsEditor: View {
                     }
                 }
             }
-        })
+        }
     }
 }
 

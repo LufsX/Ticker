@@ -90,19 +90,56 @@ enum ErasedViewBuilder {
 }
 
 @inline(never)
+private func makeErasedVStack(
+    alignment: HorizontalAlignment,
+    spacing: CGFloat?,
+    body: AnyView
+) -> AnyView {
+    AnyView(VStack(alignment: alignment, spacing: spacing) { body })
+}
+
 func erasedVStack(
     alignment: HorizontalAlignment = .center,
     spacing: CGFloat? = nil,
     @ErasedViewBuilder content: () -> AnyView
-) -> VStack<AnyView> {
-    VStack(alignment: alignment, spacing: spacing, content: content)
+) -> AnyView {
+    makeErasedVStack(alignment: alignment, spacing: spacing, body: content())
 }
 
 @inline(never)
+private func makeErasedHStack(
+    alignment: VerticalAlignment,
+    spacing: CGFloat?,
+    body: AnyView
+) -> AnyView {
+    AnyView(HStack(alignment: alignment, spacing: spacing) { body })
+}
+
 func erasedHStack(
     alignment: VerticalAlignment = .center,
     spacing: CGFloat? = nil,
     @ErasedViewBuilder content: () -> AnyView
-) -> HStack<AnyView> {
-    HStack(alignment: alignment, spacing: spacing, content: content)
+) -> AnyView {
+    makeErasedHStack(alignment: alignment, spacing: spacing, body: content())
+}
+
+@inline(never)
+private func makeErasedZStack(
+    alignment: Alignment,
+    body: AnyView
+) -> AnyView {
+    AnyView(ZStack(alignment: alignment) { body })
+}
+
+func erasedZStack(
+    alignment: Alignment = .center,
+    @ErasedViewBuilder content: () -> AnyView
+) -> AnyView {
+    makeErasedZStack(alignment: alignment, body: content())
+}
+
+func erasedGroup(
+    @ErasedViewBuilder content: () -> AnyView
+) -> AnyView {
+    content()
 }

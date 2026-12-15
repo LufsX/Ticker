@@ -87,7 +87,7 @@ extension SettingsView {
         let fallbackText = cleanNumberString(fallback, decimals: 2)
         let text = draft.stringBinding(key, default: fallbackText)
         let num = draft.doubleBinding(key, default: fallback)
-        return AnyView(erasedHStack(spacing: 8) {
+        return erasedHStack(spacing: 8) {
             erasedVStack(alignment: .leading, spacing: 1.5) {
                 Text(title).font(.system(size: 12, weight: .medium))
                 settingsText(detail, font: .caption, style: .secondary)
@@ -101,7 +101,7 @@ extension SettingsView {
             Stepper(title, value: num, in: intervals, step: 0.25)
                 .labelsHidden()
             settingsText(L("秒"), font: .caption, style: .secondary)
-        })
+        }
     }
 
     // MARK: Activity Tab

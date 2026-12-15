@@ -28,7 +28,8 @@ private final class DetachedPopover: NSObject, NSPopoverDelegate {
         }
     }
 
-    func toggle<Content: View>(from view: NSView?, @ViewBuilder content: () -> Content) {
+    @inline(never)
+    func toggle(from view: NSView?, @ErasedViewBuilder content: () -> AnyView) {
         guard let view, view.window != nil else { return }
         if popover?.isShown == true, anchor === view {
             close()
@@ -40,7 +41,7 @@ private final class DetachedPopover: NSObject, NSPopoverDelegate {
         next.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         next.delegate = self
         next.appearance = view.effectiveAppearance
-        let controller = NSHostingController(rootView: AnyView(content()))
+        let controller = NSHostingController(rootView: content())
         controller.sizingOptions = [.preferredContentSize]
         next.contentViewController = controller
         popover = next
@@ -209,7 +210,7 @@ private struct FontBrowserPopover: View {
     @inline(never)
     var body: AnyView {
         let matches = search.isEmpty ? allFamilies : allFamilies.filter { $0.localizedCaseInsensitiveContains(search) }
-        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             TextField(L("搜索系统字体…"), text: $search)
                 .textFieldStyle(.roundedBorder)
             ScrollView {
@@ -220,7 +221,7 @@ private struct FontBrowserPopover: View {
                         Button {
                             onSelect(family)
                         } label: {
-                            HStack {
+                            erasedHStack {
                                 Text(family).font(.system(size: 12))
                                 Spacer()
                                 if isSelected {
@@ -245,7 +246,7 @@ private struct FontBrowserPopover: View {
                 .stabilizeVerticalScroll()
             }
             .frame(width: 220, height: 220)
-        })
+        }
         .padding(10)
         .focusEffectDisabled()
         .onDisappear { hovered = nil })
@@ -264,7 +265,7 @@ private struct ColorPalettePopover: View {
 
     @inline(never)
     var body: AnyView {
-        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             settingsText(L("常用告警色"), font: .caption, style: .secondary)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(22), spacing: 6), count: 5), spacing: 6) {
                 ForEach(swatches, id: \.self) { code in
@@ -296,7 +297,7 @@ private struct ColorPalettePopover: View {
                 }
             ), supportsOpacity: false)
             .font(.caption)
-        })
+        }
         .padding(10)
         .frame(width: 164)
         .focusEffectDisabled()

@@ -784,8 +784,7 @@ private struct DashboardHoverButton: View {
         self.content = content
     }
 
-    @inline(__always)
-    init<Content: View>(
+    init(
         vPad: CGFloat,
         hPad: CGFloat = 4,
         radius: CGFloat = 6,
@@ -793,11 +792,11 @@ private struct DashboardHoverButton: View {
         pressScale: CGFloat? = nil,
         onTap: @escaping () -> Void,
         onHover: @escaping (Bool) -> Void,
-        @ViewBuilder content: () -> Content
+        @ErasedViewBuilder content: () -> AnyView
     ) {
         self.init(
             erasedVPad: vPad, hPad: hPad, radius: radius, hoverAlpha: hoverAlpha,
-            pressScale: pressScale, onTap: onTap, onHover: onHover, content: AnyView(content())
+            pressScale: pressScale, onTap: onTap, onHover: onHover, content: content()
         )
     }
 
@@ -846,16 +845,16 @@ struct ProcessorClusterRow: View {
         let freqText = freqMHz.map(formatGroupedInt) ?? "—"
 
         return AnyView(DashboardHoverButton(vPad: 7, onTap: onTap, onHover: onHoverChange) {
-            HStack(alignment: .center, spacing: 14) {
-                AnyView(VStack(alignment: .leading, spacing: 2.5) {
+            erasedHStack(alignment: .center, spacing: 14) {
+                erasedVStack(alignment: .leading, spacing: 2.5) {
                     Text(title)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
 
-                    Group {
+                    erasedGroup {
                         if showFrequency {
-                            HStack(alignment: .lastTextBaseline, spacing: 2.5) {
+                            erasedHStack(alignment: .lastTextBaseline, spacing: 2.5) {
                                 Text(freqText)
                                     .font(.system(size: 19.5, weight: .semibold).monospacedDigit())
                                     .foregroundStyle(.primary)
@@ -891,7 +890,7 @@ struct ProcessorClusterRow: View {
                             .frame(height: 3.5)
                             .padding(.top, 3)
                     }
-                })
+                }
                 .animation(PanelMotion.tactile(reduced: reduced), value: showFrequency)
                 .frame(width: 96, alignment: .leading)
 
@@ -927,23 +926,23 @@ struct DashboardMemorySection: View {
             let info = TickerMeta.pressureInfo(pressure)
             return (L("内存压力：%@", info.label), info.color)
         }()
-        return AnyView(HStack(alignment: .center, spacing: 6) {
+        return erasedHStack(alignment: .center, spacing: 6) {
             Text(L("统一内存"))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
             Spacer(minLength: 6)
-            HStack(spacing: 4) {
+            erasedHStack(spacing: 4) {
                 StatusPill(text: pressureDisplay.text, color: pressureDisplay.color)
                 if let pressurePct {
                     StatusPill(text: "\(Int(pressurePct.rounded()))%", color: pressureDisplay.color)
                 }
             }
-        })
+        }
     }
 
     @inline(never)
     private func usageRow(usedGB: Double, totalGB: Int, pct: Double) -> AnyView {
-        AnyView(HStack(alignment: .lastTextBaseline, spacing: 5) {
+        erasedHStack(alignment: .lastTextBaseline, spacing: 5) {
             Text(String(format: "%.1f", usedGB))
                 .font(.system(size: 24, weight: .semibold).monospacedDigit())
                 .foregroundStyle(.primary)
@@ -954,13 +953,13 @@ struct DashboardMemorySection: View {
             Text(formatPercent(pct))
                 .font(.system(size: 14, weight: .medium).monospacedDigit())
                 .foregroundStyle(.secondary)
-        })
+        }
     }
 
     @inline(never)
     private func swapRow(swapUsed: Double) -> AnyView {
         let swapHigh = swapUsed >= 1_000_000_000
-        return AnyView(HStack(alignment: .firstTextBaseline) {
+        return AnyView(erasedHStack(alignment: .firstTextBaseline) {
             Text(L("交换空间"))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -989,7 +988,7 @@ struct DashboardMemorySection: View {
         let totalGB = Int((total / bytesPerGiB).rounded())
 
         return AnyView(DashboardHoverButton(vPad: 4, hoverAlpha: 0.03, onTap: { onInspect("mem.used") }, onHover: onHoverChange) {
-            VStack(alignment: .leading, spacing: 8) {
+            erasedVStack(alignment: .leading, spacing: 8) {
                 headerRow(pressure: pressure, pressurePct: pressurePct)
                 usageRow(usedGB: usedGB, totalGB: totalGB, pct: pct)
                 SegmentedProgressBar(
@@ -1026,7 +1025,7 @@ struct PowerChartRow: View {
 
     @inline(never)
     private func headerRow(stats: (avg: Double, max: Double)?) -> AnyView {
-        AnyView(HStack(alignment: .firstTextBaseline, spacing: 8) {
+        erasedHStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -1037,13 +1036,13 @@ struct PowerChartRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-        })
+        }
     }
 
     @inline(never)
     private func chartRow() -> AnyView {
-        AnyView(HStack(alignment: .bottom, spacing: 14) {
-            HStack(alignment: .lastTextBaseline, spacing: 5) {
+        erasedHStack(alignment: .bottom, spacing: 14) {
+            erasedHStack(alignment: .lastTextBaseline, spacing: 5) {
                 Text(currentWatts.map { String(format: "%.2f", $0) } ?? "—")
                     .font(.system(size: 32, weight: .bold).monospacedDigit())
                     .foregroundStyle(valueColor)
@@ -1069,7 +1068,7 @@ struct PowerChartRow: View {
                 windowSeconds: windowSeconds
             )
             .frame(height: 70)
-        })
+        }
     }
 
     @inline(never)
@@ -1085,7 +1084,7 @@ struct PowerChartRow: View {
         }()
 
         return AnyView(DashboardHoverButton(vPad: 7, onTap: onTap, onHover: onHoverChange) {
-            VStack(alignment: .leading, spacing: 6) {
+            erasedVStack(alignment: .leading, spacing: 6) {
                 headerRow(stats: stats)
                 chartRow()
             }
@@ -1106,7 +1105,7 @@ struct InlinePowerRow: View {
     @inline(never)
     var body: AnyView {
         AnyView(DashboardHoverButton(vPad: 3, radius: 5, onTap: onTap, onHover: onHoverChange) {
-            HStack(alignment: .center, spacing: 10) {
+            erasedHStack(alignment: .center, spacing: 10) {
                 Text(label)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -1163,8 +1162,8 @@ struct DashboardBottomModules: View {
     @inline(never)
     private func thermalModule(vals: [String: Double]) -> AnyView {
         let fanRPM = vals["fan.rpm"]
-        return AnyView(VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 7) {
+            erasedHStack(spacing: 6) {
                 Text(L("温度"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary)
@@ -1174,7 +1173,7 @@ struct DashboardBottomModules: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            HStack(spacing: 14) {
+            erasedHStack(spacing: 14) {
                 DashboardThermalCell(label: "CPU", value: vals["temp.cpu"]) { onInspect("temp.cpu") }
                 DashboardThermalCell(label: "GPU", value: vals["temp.gpu"]) { onInspect("temp.gpu") }
                 DashboardThermalCell(label: "SoC", value: vals["temp.soc"]) { onInspect("temp.soc") }
@@ -1284,7 +1283,7 @@ struct DashboardBottomModules: View {
     var body: AnyView {
         let vals = snapshot?.values ?? [:]
         let modules = compactModules(vals: vals)
-        return AnyView(HStack(alignment: .top, spacing: 10) {
+        return AnyView(erasedHStack(alignment: .top, spacing: 10) {
             thermalModule(vals: vals)
             ForEach(modules) { mod in
                 Divider().opacity(0.38).padding(.vertical, 4)
@@ -1318,7 +1317,7 @@ private struct DashboardThermalCell: View {
     @inline(never)
     var body: AnyView {
         AnyView(Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 2) {
+            erasedVStack(alignment: .leading, spacing: 2) {
                 Text(label)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(hovered ? Color.accentColor : .secondary)
@@ -1353,11 +1352,11 @@ private struct DashboardCompactModule: View {
     @inline(never)
     var body: AnyView {
         AnyView(DashboardHoverButton(vPad: 5, hPad: 6, pressScale: 0.985, onTap: onTap, onHover: onHoverChange) {
-            VStack(alignment: .leading, spacing: 5) {
+            erasedVStack(alignment: .leading, spacing: 5) {
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary)
-                VStack(alignment: .leading, spacing: 3) {
+                erasedVStack(alignment: .leading, spacing: 3) {
                     Text(value)
                         .font(.system(size: valueSize, weight: valueWeight).monospacedDigit())
                         .foregroundStyle(.primary)
@@ -1425,8 +1424,7 @@ private struct ActiveInspectorPillBody: View {
                 )
             )
             .shadow(color: Color.black.opacity(scheme == .dark ? 0.34 : 0.10), radius: 10, x: 0, y: 4)
-            .padding(.horizontal, 22)
-            .padding(.bottom, 10))
+            .padding(horizontal: 22, bottom: 10))
     }
 
     @inline(never)
@@ -1593,13 +1591,13 @@ struct DashboardOptionalProcessesStrip: View {
 
     @inline(never)
     private func headerRow() -> AnyView {
-        AnyView(HStack {
+        erasedHStack {
             Text(L("Top 进程"))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.primary)
             Spacer(minLength: 4)
             Button(action: onViewAll) {
-                HStack(spacing: 2) {
+                erasedHStack(spacing: 2) {
                     Text(L("查看全部"))
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
@@ -1608,7 +1606,7 @@ struct DashboardOptionalProcessesStrip: View {
                 .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-        })
+        }
     }
 
     @inline(never)
@@ -1616,7 +1614,7 @@ struct DashboardOptionalProcessesStrip: View {
         AnyView(Button {
             onSelectProcess(item.primary)
         } label: {
-            HStack(spacing: 6) {
+            erasedHStack(spacing: 6) {
                 Text(item.name)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.primary)
@@ -1640,20 +1638,20 @@ struct DashboardOptionalProcessesStrip: View {
     @inline(never)
     var body: AnyView {
         let top = processes.topCPUItems
-        return AnyView(VStack(alignment: .leading, spacing: 6) {
+        return erasedVStack(alignment: .leading, spacing: 6) {
             headerRow()
             if top.isEmpty {
                 Text(L("正在采集进程数据…"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             } else {
-                HStack(spacing: 12) {
+                erasedHStack(spacing: 12) {
                     ForEach(top) { item in
                         processButton(item)
                     }
                 }
             }
-        })
+        }
     }
 }
 
@@ -1718,7 +1716,7 @@ struct DashboardCompactHUDView: View {
         let cpu = vals["cpu.usage"]
         let gpu = vals["gpu.usage"]
         let memPct = vals["mem.pct"]
-        return AnyView(HStack(spacing: 10) {
+        return erasedHStack(spacing: 10) {
             HUDProgressMetricCell(
                 title: "CPU",
                 value: cpu.map { formatPercent($0) } ?? "—",
@@ -1742,7 +1740,7 @@ struct DashboardCompactHUDView: View {
                 fraction: (memPct ?? 0) / 100,
                 tint: TickerMeta.loadColor(percent: memPct ?? 0, base: .teal)
             )
-        })
+        }
     }
 
     @inline(never)
@@ -1752,7 +1750,7 @@ struct DashboardCompactHUDView: View {
         let computePower = vals["power.total"]
         let netDown = vals["net.down"] ?? 0
         let netUp = vals["net.up"] ?? 0
-        return AnyView(HStack(spacing: 10) {
+        return erasedHStack(spacing: 10) {
             HUDCompactValueCell(
                 title: L("温度"),
                 value: cpuTemp.map { "\(Int($0.rounded()))°C" } ?? "—",
@@ -1774,7 +1772,7 @@ struct DashboardCompactHUDView: View {
                 valueColor: .primary,
                 subtitle: "↑ \(MetricFormat.display("net.up", netUp))"
             )
-        })
+        }
     }
 
     @inline(never)
@@ -1782,11 +1780,11 @@ struct DashboardCompactHUDView: View {
         let vals = telemetry.snapshot?.values ?? [:]
         let throttle = thermalThrottleBadgeInfo(vals["thermal.state"])
 
-        return AnyView(VStack(spacing: 0) {
+        return AnyView(erasedVStack(spacing: 0) {
             hudTopBar(throttle: throttle)
             Divider().opacity(0.32)
 
-            VStack(alignment: .leading, spacing: 5.5) {
+            erasedVStack(alignment: .leading, spacing: 5.5) {
                 progressMetricsRow(vals: vals)
                 Divider().opacity(0.28)
                 valueMetricsRow(vals: vals)
@@ -1801,9 +1799,9 @@ struct DashboardCompactHUDView: View {
     @inline(never)
     private func hudTitleArea(throttle: ThermalThrottleBadge?) -> AnyView {
         let dotColor: Color = throttle?.color ?? (isPaused ? .orange : .green)
-        return AnyView(ZStack(alignment: .leading) {
+        return AnyView(erasedZStack(alignment: .leading) {
             WindowDragArea(onDoubleClick: onExitHUD)
-            HStack(spacing: 5.5) {
+            erasedHStack(spacing: 5.5) {
                 Circle()
                     .fill(dotColor)
                     .frame(width: 6, height: 6)
@@ -1829,7 +1827,7 @@ struct DashboardCompactHUDView: View {
 
     @inline(never)
     private func hudActionButtons() -> AnyView {
-        AnyView(HStack(spacing: 3) {
+        AnyView(erasedHStack(spacing: 3) {
             HUDIconButton(
                 icon: isPaused ? "play.fill" : "pause.fill",
                 tint: isPaused ? .orange : nil,
@@ -1854,7 +1852,7 @@ struct DashboardCompactHUDView: View {
 
     @inline(never)
     private func hudTopBar(throttle: ThermalThrottleBadge?) -> AnyView {
-        AnyView(HStack(spacing: 6) {
+        AnyView(erasedHStack(spacing: 6) {
             hudTitleArea(throttle: throttle)
             hudActionButtons()
         }
@@ -1938,8 +1936,8 @@ private struct HUDProgressMetricCell: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 3.5) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 3.5) {
+            erasedHStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(title)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -1966,7 +1964,7 @@ private struct HUDCompactValueCell: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 1.5) {
+        AnyView(erasedVStack(alignment: .leading, spacing: 1.5) {
             Text(title)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)

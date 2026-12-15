@@ -303,17 +303,17 @@ struct MetricsPanel: View {
         return metricCard(card, value: reading.value, hero: reading.text, heroColor: reading.tint)
     }
 
-    private func collapsibleCard<Content: View>(
+    private func collapsibleCard(
         _ id: String,
         hero: String?,
         heroColor: Color,
         badge: ThermalThrottleBadge? = nil,
-        @ViewBuilder content: @escaping () -> Content
+        @ErasedViewBuilder content: @escaping () -> AnyView
     ) -> SurfaceCard {
         let meta = TickerMeta.card(id)
         let collapsed = model.collapsedCards.contains(id)
         return SurfaceCard(padding: 8, cornerRadius: 10) {
-            VStack(alignment: .leading, spacing: collapsed ? 0 : 6) {
+            erasedVStack(alignment: .leading, spacing: collapsed ? 0 : 6) {
                 MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed, badge: badge) {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed(id, reduced: reduced) }
                 }
@@ -325,13 +325,12 @@ struct MetricsPanel: View {
     private func bluetoothCard(devices: [BluetoothDeviceBattery]) -> SurfaceCard {
         let minPct = devices.map(\.minPercent).min() ?? 100
         return collapsibleCard("bluetooth", hero: "\(minPct)%", heroColor: TickerMeta.batteryColor(percent: Double(minPct))) {
-            VStack(alignment: .leading, spacing: 4) {
+            erasedVStack(alignment: .leading, spacing: 4) {
                 ForEach(devices) { device in
                     bluetoothDeviceRow(device)
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.bottom, 2)
+            .padding(horizontal: 6, bottom: 2)
         }
     }
 
@@ -372,7 +371,7 @@ struct MetricsPanel: View {
     private func metricCard(_ id: String, value: Double?, hero: String?, heroColor: Color) -> SurfaceCard {
         let badge = (id == "thermal" || id == "cpu") ? thermalThrottleBadgeInfo(snapshot?.values["thermal.state"]) : nil
         return collapsibleCard(id, hero: hero, heroColor: heroColor, badge: badge) {
-            VStack(alignment: .leading, spacing: 2) {
+            erasedVStack(alignment: .leading, spacing: 2) {
                 metricCardRows(id, value: value, heroColor: heroColor)
             }
         }
@@ -383,8 +382,7 @@ struct MetricsPanel: View {
     @inline(never)
     private func miniCardBar(fraction: Double, tint: Color) -> AnyView {
         AnyView(MiniProgressBar(fraction: fraction, tint: tint, height: 4.5)
-            .padding(.horizontal, 6)
-            .padding(.bottom, 3))
+            .padding(horizontal: 6, bottom: 3))
     }
 
     @inline(never)
@@ -392,7 +390,7 @@ struct MetricsPanel: View {
         switch card {
         case "cpu": return cpuCardRows(value: value, heroColor: heroColor)
         case "gpu":
-            return AnyView(Group {
+            return erasedGroup {
                 if show("gpu.bar"), let usage = value { miniCardBar(fraction: usage / 100, tint: heroColor) }
                 if show("gpu.usage") { metricRow("gpu.usage", label: L("图形占用"), percent: true, tint: heroColor) }
                 if show("gpu.renderer") { detailRow("gpu.renderer", label: L("GPU 渲染占用")) }
@@ -415,22 +413,22 @@ struct MetricsPanel: View {
                 if show("gpu.freq") { detailRow("gpu.freq", label: L("GPU 频率")) }
                 if show("gpu.power") { metricRow("gpu.power", label: L("GPU 功耗"), tint: .purple, subtle: true) }
                 if show("ane.power") { detailRow("ane.power", label: L("神经引擎功耗")) }
-            })
+            }
         case "memory": return memoryCardRows(value: value, heroColor: heroColor)
         case "swap":
-            return AnyView(Group {
+            return erasedGroup {
                 if show("swap.used") { metricRow("swap.used", label: L("已用交换"), tint: .indigo) }
                 if show("swap.total") { detailRow("swap.total", label: L("交换总量")) }
-            })
+            }
         case "network":
-            return AnyView(Group {
+            return erasedGroup {
                 if show("net.down") { metricRow("net.down", label: L("下行速率"), tint: .cyan) }
                 if show("net.up") { metricRow("net.up", label: L("上行速率"), tint: .blue) }
                 detailRows("net.sessionDown=本次累计下行|net.sessionUp=本次累计上行")
                 if show("net.interface") { ActiveNetworkRow(info: model.activeNetwork, tick: networkTick) }
-            })
+            }
         case "thermal":
-            return AnyView(Group {
+            return erasedGroup {
                 if show("temp.cpu") { metricRow("temp.cpu", label: L("CPU 芯片"), tint: heroColor) }
                 if show("temp.gpu") { metricRow("temp.gpu", label: L("GPU 传感器"), tint: .orange) }
                 detailRows("temp.soc=SoC 封装|temp.ane=神经引擎|power.total=总计算功耗|dram.power=DRAM 功耗")
@@ -438,14 +436,14 @@ struct MetricsPanel: View {
                     overviewDivider().padding(.top, 2)
                     AllSensorsDisclosure(tick: Int((snapshot?.timestamp ?? 0) / 5))
                 }
-            })
+            }
         case "fan":
-            return AnyView(Group {
+            return erasedGroup {
                 if show("fan.rpm") { metricRow("fan.rpm", label: L("当前转速"), tint: .mint) }
                 detailRows("fan.target=目标转速|fan.min=最低转速|fan.max=最高转速")
-            })
+            }
         case "disk":
-            return AnyView(Group {
+            return erasedGroup {
                 if show("disk.bar"), let total = snapshot?.values["disk.total"], total > 0, let free = value {
                     miniCardBar(fraction: (total - free) / total, tint: heroColor)
                 }
@@ -455,7 +453,7 @@ struct MetricsPanel: View {
                 }
                 detailRows("disk.read=读取速率|disk.write=写入速率")
                 if show("disk.volumes") { MountedVolumesStrip(volumes: model.mountedVolumes) }
-            })
+            }
         case "battery": return batteryCardRows(value: value, heroColor: heroColor)
         default: return AnyView(EmptyView())
         }
@@ -464,7 +462,7 @@ struct MetricsPanel: View {
     @inline(never)
     private func cpuCardRows(value: Double?, heroColor: Color) -> AnyView {
         let coreKeys = model.coreKeys
-        return AnyView(Group {
+        return erasedGroup {
             if show("cpu.summary") {
                 if let user = snapshot?.values["cpu.user"], let sys = snapshot?.values["cpu.system"] {
                     SegmentedProgressBar(
@@ -476,8 +474,7 @@ struct MetricsPanel: View {
                     )
                     .padding(.horizontal, 6)
                     cpuSummaryStrip(system: sys, user: user, uptimeSeconds: OverviewExtras.systemUptimeSeconds())
-                        .padding(.horizontal, 6)
-                        .padding(.bottom, 2)
+                        .padding(horizontal: 6, bottom: 2)
                 } else if let usage = value {
                     miniCardBar(fraction: usage / 100, tint: heroColor)
                 }
@@ -504,8 +501,7 @@ struct MetricsPanel: View {
                 let percents = coreKeys.map { Int((snapshot?.values[$0] ?? 0).rounded()) }
                 CoreGridCanvas(percents: percents)
                     .equatable()
-                    .padding(.horizontal, 6)
-                    .padding(.top, 4)
+                    .padding(horizontal: 6, top: 4)
             }
             if show("cpu.processes") {
                 overviewDivider().padding(.top, 4)
@@ -513,12 +509,12 @@ struct MetricsPanel: View {
                     onInspectProcesses(.cpu)
                 }
             }
-        })
+        }
     }
 
     @inline(never)
     private func memoryCardRows(value: Double?, heroColor: Color) -> AnyView {
-        AnyView(Group {
+        erasedGroup {
             if show("mem.bar") {
                 if let total = snapshot?.values["mem.total"], total > 0,
                    snapshot?.values["mem.app"] != nil || snapshot?.values["mem.wired"] != nil || snapshot?.values["mem.compressed"] != nil {
@@ -535,8 +531,7 @@ struct MetricsPanel: View {
                     )
                     .padding(.horizontal, 6)
                     memoryLegendStrip()
-                        .padding(.horizontal, 6)
-                        .padding(.bottom, 2)
+                        .padding(horizontal: 6, bottom: 2)
                 } else if let pct = value {
                     miniCardBar(fraction: pct / 100, tint: heroColor)
                 }
@@ -567,12 +562,12 @@ struct MetricsPanel: View {
                     onInspectProcesses(.memory)
                 }
             }
-        })
+        }
     }
 
     @inline(never)
     private func batteryCardRows(value: Double?, heroColor: Color) -> AnyView {
-        AnyView(Group {
+        erasedGroup {
             if show("battery.bar"), let pct = value { miniCardBar(fraction: pct / 100, tint: heroColor) }
             if show("battery.status"), let state = snapshot?.values["battery.state"] {
                 batteryStatusStrip(
@@ -588,7 +583,7 @@ struct MetricsPanel: View {
                let maxCap = snapshot?.values["battery.maxCap"],
                let designCap = snapshot?.values["battery.designCap"],
                maxCap > 0, designCap > 0 {
-                HStack(spacing: 6) {
+                erasedHStack(spacing: 6) {
                     Text(L("最大容量"))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
@@ -599,7 +594,7 @@ struct MetricsPanel: View {
                 }
                 .padding(horizontal: 6, vertical: 3.5)
             }
-        })
+        }
     }
 
     @inline(never)
@@ -653,7 +648,7 @@ struct MetricsPanel: View {
     private func detailRow(_ key: String, label: String) -> AnyView {
         guard let value = snapshot?.values[key] else { return AnyView(EmptyView()) }
         if MetricsStore.isStaticMetadataKey(key) {
-            return AnyView(HStack(spacing: 6) {
+            return AnyView(erasedHStack(spacing: 6) {
                 Text(label)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

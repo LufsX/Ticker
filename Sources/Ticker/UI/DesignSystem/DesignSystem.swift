@@ -355,48 +355,88 @@ private struct EnvironmentScrollHoverModifier: ViewModifier {
     }
 }
 
-extension View {
-    func padding(horizontal: CGFloat, vertical: CGFloat) -> some View {
-        padding(EdgeInsets(top: vertical, leading: horizontal, bottom: vertical, trailing: horizontal))
-    }
+@MainActor @inline(never)
+private func _stabilizeVerticalScroll(_ content: AnyView) -> AnyView {
+    AnyView(content.background(
+        ScrollActivityMonitor(tracker: nil)
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+    ))
+}
 
-    @MainActor
-    func stabilizeVerticalScroll() -> some View {
-        background(
-            ScrollActivityMonitor(tracker: nil)
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-        )
-    }
-
-    @MainActor
-    func trackScrollActivity(
-        _ tracker: ScrollRowHoverTracker,
-        savedOffset: (() -> CGFloat)? = nil,
-        onOffsetChanged: ((CGFloat) -> Void)? = nil
-    ) -> some View {
-        background(
+@MainActor @inline(never)
+private func _trackScrollActivity(
+    _ content: AnyView,
+    tracker: ScrollRowHoverTracker,
+    savedOffset: (() -> CGFloat)?,
+    onOffsetChanged: ((CGFloat) -> Void)?
+) -> AnyView {
+    AnyView(content
+        .background(
             ScrollActivityMonitor(tracker: tracker, savedOffset: savedOffset, onOffsetChanged: onOffsetChanged)
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
         )
         .environment(\.scrollRowHoverTracker, tracker)
-        .onDisappear(perform: tracker.reset)
-    }
+        .onDisappear(perform: tracker.reset))
+}
 
-    @MainActor
-    func onScrollRowHover(_ tracker: ScrollRowHoverTracker, id: AnyHashable, isHovered: Binding<Bool>) -> some View {
-        onHover { over in
+@MainActor @inline(never)
+private func _onScrollRowHover(
+    _ content: AnyView,
+    tracker: ScrollRowHoverTracker,
+    id: AnyHashable,
+    isHovered: Binding<Bool>
+) -> AnyView {
+    AnyView(content
+        .onHover { over in
             tracker.rowHover(id: id, isHovered: isHovered, hovering: over)
         }
         .onDisappear {
             tracker.rowHover(id: id, isHovered: isHovered, hovering: false)
-        }
+        })
+}
+
+@MainActor @inline(never)
+private func _onEnvironmentScrollHover(
+    _ content: AnyView,
+    id: AnyHashable,
+    isHovered: Binding<Bool>
+) -> AnyView {
+    AnyView(content.modifier(EnvironmentScrollHoverModifier(id: id, isHovered: isHovered)))
+}
+
+extension View {
+    func padding(horizontal: CGFloat, vertical: CGFloat) -> some View {
+        padding(EdgeInsets(top: vertical, leading: horizontal, bottom: vertical, trailing: horizontal))
     }
 
-    @MainActor
-    func onEnvironmentScrollHover(id: AnyHashable, isHovered: Binding<Bool>) -> some View {
-        modifier(EnvironmentScrollHoverModifier(id: id, isHovered: isHovered))
+    func padding(horizontal: CGFloat, top: CGFloat = 0, bottom: CGFloat = 0) -> some View {
+        padding(EdgeInsets(top: top, leading: horizontal, bottom: bottom, trailing: horizontal))
+    }
+
+    @MainActor @inline(__always)
+    func stabilizeVerticalScroll() -> AnyView {
+        _stabilizeVerticalScroll(AnyView(self))
+    }
+
+    @MainActor @inline(__always)
+    func trackScrollActivity(
+        _ tracker: ScrollRowHoverTracker,
+        savedOffset: (() -> CGFloat)? = nil,
+        onOffsetChanged: ((CGFloat) -> Void)? = nil
+    ) -> AnyView {
+        _trackScrollActivity(AnyView(self), tracker: tracker, savedOffset: savedOffset, onOffsetChanged: onOffsetChanged)
+    }
+
+    @MainActor @inline(__always)
+    func onScrollRowHover(_ tracker: ScrollRowHoverTracker, id: AnyHashable, isHovered: Binding<Bool>) -> AnyView {
+        _onScrollRowHover(AnyView(self), tracker: tracker, id: id, isHovered: isHovered)
+    }
+
+    @MainActor @inline(__always)
+    func onEnvironmentScrollHover(id: AnyHashable, isHovered: Binding<Bool>) -> AnyView {
+        _onEnvironmentScrollHover(AnyView(self), id: id, isHovered: isHovered)
     }
 }
 
@@ -817,14 +857,26 @@ struct RoundedCardSurface: View {
     }
 }
 
+@inline(never)
+private func _cardSurface(
+    _ content: AnyView,
+    radius: CGFloat,
+    fill: Color,
+    stroke: Color,
+    lineWidth: CGFloat
+) -> AnyView {
+    AnyView(content.background(RoundedCardSurface(radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth)))
+}
+
 extension View {
+    @inline(__always)
     func cardSurface(
         radius: CGFloat = 8,
         fill: Color = Color.primary.opacity(0.035),
         stroke: Color = Color.primary.opacity(0.07),
         lineWidth: CGFloat = 0.75
-    ) -> some View {
-        background(RoundedCardSurface(radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth))
+    ) -> AnyView {
+        _cardSurface(AnyView(self), radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth)
     }
 }
 
@@ -906,8 +958,7 @@ struct CardBox: View {
         self.content = content
     }
 
-    @inline(__always)
-    init<Content: View>(
+    init(
         radius: CGFloat = 8,
         fill: Color = Color.primary.opacity(0.035),
         stroke: Color = Color.primary.opacity(0.07),
@@ -915,7 +966,7 @@ struct CardBox: View {
         hPad: CGFloat = 0,
         vPad: CGFloat = 0,
         expandWidth: Bool = false,
-        @ViewBuilder content: () -> Content
+        @ErasedViewBuilder content: () -> AnyView
     ) {
         self.init(
             erasedRadius: radius,
@@ -925,7 +976,7 @@ struct CardBox: View {
             hPad: hPad,
             vPad: vPad,
             expandWidth: expandWidth,
-            content: AnyView(content())
+            content: content()
         )
     }
 
@@ -958,14 +1009,13 @@ struct SurfaceCard: View {
         self.content = content
     }
 
-    @inline(__always)
-    init<Content: View>(
+    init(
         padding: CGFloat = 10,
         cornerRadius: CGFloat = 10,
         highlighted: Bool = false,
-        @ViewBuilder content: () -> Content
+        @ErasedViewBuilder content: () -> AnyView
     ) {
-        self.init(erasedPadding: padding, cornerRadius: cornerRadius, highlighted: highlighted, content: AnyView(content()))
+        self.init(erasedPadding: padding, cornerRadius: cornerRadius, highlighted: highlighted, content: content())
     }
 
     @inline(never)

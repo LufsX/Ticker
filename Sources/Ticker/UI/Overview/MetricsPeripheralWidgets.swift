@@ -4,17 +4,16 @@ import SwiftUI
 struct MountedVolumesStrip: View {
     let volumes: [MountedVolumeInfo]
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    var body: AnyView {
+        erasedVStack(alignment: .leading, spacing: 0) {
             StagedDisclosure(isExpanded: !volumes.isEmpty) {
-                VStack(alignment: .leading, spacing: 4) {
+                erasedVStack(alignment: .leading, spacing: 4) {
                     overviewDivider()
                         .padding(.top, 2)
                     Text(L("外接卷"))
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 6)
-                        .padding(.top, 2)
+                        .padding(horizontal: 6, top: 2)
                     ForEach(volumes) { vol in
                         MountedVolumeRow(volume: vol)
                             .padding(.horizontal, 6)
@@ -31,9 +30,9 @@ struct MountedVolumeRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
-    var body: some View {
+    var body: AnyView {
         let tint = TickerMeta.diskUsageColor(fraction: volume.usedFraction)
-        Button {
+        return AnyView(Button {
             NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: volume.path)
         } label: {
             CardBox(
@@ -44,8 +43,8 @@ struct MountedVolumeRow: View {
                 hPad: 7,
                 vPad: 5
             ) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
+                erasedVStack(alignment: .leading, spacing: 3) {
+                    erasedHStack(spacing: 5) {
                         Image(systemName: volume.isInternal ? "internaldrive" : "externaldrive")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
@@ -68,7 +67,7 @@ struct MountedVolumeRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(L("在访达中显示"))
+        .help(L("在访达中显示")))
     }
 }
 
@@ -81,14 +80,15 @@ struct AllSensorsDisclosure: View {
     @State private var pendingScan: DispatchWorkItem?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    @inline(never)
+    var body: AnyView {
+        AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             ScrollHoverRowButton(hoverID: "thermal:sensors", vPad: 4) {
                 withAnimation(PanelMotion.snappy(reduced: reduced)) {
                     expanded.toggle()
                 }
             } label: { hovered in
-                HStack(spacing: 5) {
+                erasedHStack(spacing: 5) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(.tertiary)
@@ -112,8 +112,7 @@ struct AllSensorsDisclosure: View {
 
             StagedDisclosure(isExpanded: expanded) {
                 sensorsDrawerCard
-                    .padding(.horizontal, 6)
-                    .padding(.top, 4)
+                    .padding(horizontal: 6, top: 4)
             }
         }
         .onAppear { if expanded { startReading() } }
@@ -121,13 +120,13 @@ struct AllSensorsDisclosure: View {
         .onChange(of: expanded) { _, isNowOpen in
             if isNowOpen { startReading() } else { stopReading() }
         }
-        .onChange(of: tick) { _, _ in reload() }
+        .onChange(of: tick) { _, _ in reload() })
     }
 
     @inline(never)
     private var sensorsDrawerCard: CardBox {
         CardBox(radius: 7, fill: Color.primary.opacity(0.03), stroke: Color.primary.opacity(0.06), lineWidth: 0.5, hPad: 7, vPad: 7, expandWidth: true) {
-            VStack(alignment: .leading, spacing: 4) {
+            erasedVStack(alignment: .leading, spacing: 4) {
                 if !loaded {
                     Text(L("正在读取传感器…"))
                         .font(.system(size: 10.5))
@@ -142,7 +141,7 @@ struct AllSensorsDisclosure: View {
                     let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
                         ForEach(sensors) { reading in
-                            HStack(spacing: 4) {
+                            erasedHStack(spacing: 4) {
                                 Text(reading.name)
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
@@ -190,7 +189,7 @@ struct AllSensorsDisclosure: View {
 
 @inline(never)
 func bluetoothDeviceRow(_ device: BluetoothDeviceBattery) -> AnyView {
-    AnyView(HStack(spacing: 6) {
+    AnyView(erasedHStack(spacing: 6) {
         Image(systemName: device.icon)
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(.secondary)
@@ -200,7 +199,7 @@ func bluetoothDeviceRow(_ device: BluetoothDeviceBattery) -> AnyView {
             .foregroundStyle(.primary)
             .lineLimit(1)
         Spacer(minLength: 4)
-        HStack(spacing: 4) {
+        erasedHStack(spacing: 4) {
             ForEach(Array(device.parts.enumerated()), id: \.offset) { _, part in
                 let color = TickerMeta.batteryColor(percent: Double(part.percent))
                 let text = part.label.map { "\($0) \(part.percent)%" } ?? "\(part.percent)%"
@@ -218,14 +217,15 @@ struct ActiveNetworkRow: View {
     @State private var ipHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    @inline(never)
+    var body: AnyView {
+        AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             StagedDisclosure(isExpanded: info != nil) {
                 if let info {
-                    VStack(alignment: .leading, spacing: 0) {
+                    erasedVStack(alignment: .leading, spacing: 0) {
                         overviewDivider()
                             .padding(.top, 2)
-                        AnyView(HStack(spacing: 6) {
+                        erasedHStack(spacing: 6) {
                             Text(info.interface)
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(.secondary)
@@ -244,7 +244,7 @@ struct ActiveNetworkRow: View {
                                     copied = true
                                 }
                             } label: {
-                                HStack(spacing: 4) {
+                                erasedHStack(spacing: 4) {
                                     Text(info.ip)
                                         .font(.system(size: 11, design: .monospaced))
                                         .foregroundStyle(ipHovered ? .primary : .secondary)
@@ -267,9 +267,8 @@ struct ActiveNetworkRow: View {
                                 }
                             }
                             .help(copied ? L("已复制") : L("复制本机 IP"))
-                        })
-                        .padding(.horizontal, 6)
-                        .padding(.top, 4)
+                        }
+                        .padding(horizontal: 6, top: 4)
                         .animation(PanelMotion.snappy(reduced: reduced), value: info.vpnActive)
                     }
                 }
@@ -279,6 +278,6 @@ struct ActiveNetworkRow: View {
             if copied {
                 withAnimation(PanelMotion.quick(reduced: reduced)) { copied = false }
             }
-        }
+        })
     }
 }

@@ -38,7 +38,7 @@ extension MenuBarItemsEditor {
             updateGroup(id) { $0["name"] = value.isEmpty ? nil : value }
         })
         let inherit = ("inherit", L("默认"))
-        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+        return erasedVStack(alignment: .leading, spacing: 8) {
             FormRow(L("分组名称"), width: width) {
                 TextField(group.automaticTitle, text: name).textFieldStyle(.roundedBorder)
                 if !name.wrappedValue.isEmpty {
@@ -61,7 +61,7 @@ extension MenuBarItemsEditor {
                     }
                 }
             }
-        })
+        }
     }
 
     @inline(never)
@@ -69,7 +69,7 @@ extension MenuBarItemsEditor {
         let selection = Binding(get: { group.clickAction }, set: { action in
             updateGroup(group.slotID) { $0["clickAction"] = action == .metrics ? nil : action.rawValue }
         })
-        return AnyView(erasedVStack(alignment: .leading, spacing: 4) {
+        return erasedVStack(alignment: .leading, spacing: 4) {
             FormRow(L("点击行为"), width: width) {
                 Picker(L("点击行为"), selection: selection) {
                     ForEach(MenuBarClickAction.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -84,7 +84,7 @@ extension MenuBarItemsEditor {
                     ?? L("点击打开%@", group.resolvedAction.title), font: .system(size: 11), style: .secondary, lineLimit: 1)
                     .padding(.leading, width + 8)
             }
-        })
+        }
     }
 
     @inline(never)
@@ -107,7 +107,7 @@ extension MenuBarItemsEditor {
                 updateGroup(id) { $0[key] = value }
             })
         }
-        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+        return erasedVStack(alignment: .leading, spacing: 0) {
             choiceFormRow(L("间距"), width: width, choices: [("global", L("默认")), ("custom", L("自定义"))], selection: mode)
             StagedDisclosure(isExpanded: custom) {
                 let global = draft.menuLayoutConfig()
@@ -117,7 +117,7 @@ extension MenuBarItemsEditor {
                     menuSpacingSlider(L("项间距"), spacing("itemSpacing", fallback: global.itemSpacing))
                 }.padding(.top, 7)
             }
-        })
+        }
     }
 
     @inline(never)
@@ -133,25 +133,25 @@ extension MenuBarItemsEditor {
                 else { fields[field] = value }
             }
         })
-        return AnyView(erasedVStack(alignment: .leading, spacing: 3) {
+        return erasedVStack(alignment: .leading, spacing: 3) {
             choiceFormRow(title, width: width, choices: choices, selection: selection)
             if let custom {
                 settingsText(L("自定义「%@」", custom), font: .system(size: 11), style: .secondary, lineLimit: 1)
                     .padding(.leading, width + 8)
             }
-        })
+        }
     }
 
     @inline(never)
     func itemInspector(_ i: Int, row: Entry) -> AnyView {
         let key = row["metric"] as? String ?? ""
         let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 68
-        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        return erasedVStack(alignment: .leading, spacing: 9) {
             inspectorMetricAndFormat(i, key: key, row: row, labelWidth: labelWidth)
             inspectorLayoutSection(i, key: key, row: row, labelWidth: labelWidth)
             inspectorFontSection(i, row: row, labelWidth: labelWidth)
             inspectorGraphSection(i, key: key, row: row, labelWidth: labelWidth)
-        })
+        }
     }
 
     @inline(never)
@@ -173,7 +173,7 @@ extension MenuBarItemsEditor {
     private func inspectorMetricAndFormat(_ i: Int, key: String, row: Entry, labelWidth: CGFloat) -> AnyView {
         let units = MetricFormat.unitChoices(for: key)
 
-        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        return erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("监控指标"), width: labelWidth) {
                 CategorizedMetricPicker(label: L("监控指标"), selection: metricBinding(at: i))
                     .labelsHidden()
@@ -184,7 +184,7 @@ extension MenuBarItemsEditor {
             }
 
             formatSection(at: i, key: key, row: row, labelWidth: labelWidth)
-        })
+        }
     }
 
     @inline(never)
@@ -203,7 +203,7 @@ extension MenuBarItemsEditor {
     @inline(never)
     private func formatSection(at i: Int, key: String, row: Entry, labelWidth: CGFloat) -> AnyView {
         let currentTemplate = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate
-        return AnyView(erasedVStack(alignment: .leading, spacing: 5) {
+        return erasedVStack(alignment: .leading, spacing: 5) {
             FormRow(L("显示格式"), width: labelWidth, spacing: 6) {
                 TextField(L("例如 {v}{u}"), text: Binding(
                     get: { currentTemplate },
@@ -233,7 +233,7 @@ extension MenuBarItemsEditor {
                     }
                 }
             }
-        })
+        }
     }
 
     @inline(never)
@@ -249,7 +249,7 @@ extension MenuBarItemsEditor {
         let customLayout = (row["layout"] as? String)?.lowercased()
         let itemIsStacked = resolvedStacked(for: row)
 
-        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+        return erasedVStack(alignment: .leading, spacing: 0) {
             choiceFormRow(L("布局样式"), width: labelWidth, choices: [("", L("跟随全局")), ("single", L("单行")), ("stacked", L("双行"))], selection: Binding(
                 get: { (customLayout == "single" || customLayout == "stacked") ? (customLayout ?? "") : "" },
                 set: { picked in mutate(at: i) { $0["layout"] = picked.isEmpty ? nil : picked } }
@@ -258,7 +258,7 @@ extension MenuBarItemsEditor {
             StagedDisclosure(isExpanded: itemIsStacked) {
                 stackedLayoutDetails(at: i, key: key, row: row, labelWidth: labelWidth)
             }
-        })
+        }
     }
 
     @inline(never)
@@ -334,7 +334,7 @@ extension MenuBarItemsEditor {
         let rawLabelFont = row["labelFontName"] as? String ?? ""
         let rawLabelWeight = (row["labelFontWeight"] as? String)?.lowercased() ?? ""
         let labelSize = row["labelFontSize"] as? Double ?? 0.0
-        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        return erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("标签字体"), width: labelWidth) {
                 FontFamilyPicker(
                     selection: Binding(
@@ -376,12 +376,12 @@ extension MenuBarItemsEditor {
                 .frame(width: 96)
                 Spacer(minLength: 0)
             }
-        })
+        }
     }
 
     @inline(never)
     private func inspectorFontSection(_ i: Int, row: Entry, labelWidth: CGFloat) -> AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("字体覆写"), width: labelWidth) {
                 let rawFontName = row["fontName"] as? String ?? ""
                 FontFamilyPicker(
@@ -399,7 +399,7 @@ extension MenuBarItemsEditor {
                 fontSizePicker(at: i, row: row)
                 Spacer(minLength: 0)
             }
-        })
+        }
     }
 
     @inline(never)
@@ -448,7 +448,7 @@ extension MenuBarItemsEditor {
     @inline(never)
     private func inspectorGraphSection(_ i: Int, key: String, row: Entry, labelWidth: CGFloat) -> AnyView {
         let graph = Self.resolvedGraph(for: row)
-        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+        return erasedVStack(alignment: .leading, spacing: 0) {
             choiceFormRow(L("微图表"), width: labelWidth, choices: MenuBarGraph.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
                 get: { graph.rawValue },
                 set: { raw in
@@ -466,7 +466,7 @@ extension MenuBarItemsEditor {
             StagedDisclosure(isExpanded: graph != .none) {
                 graphOptionsDisclosure(at: i, key: key, graph: graph, row: row, labelWidth: labelWidth)
             }
-        })
+        }
     }
 
     @inline(never)

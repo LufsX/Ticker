@@ -44,7 +44,7 @@ struct RunnerSettingsSection: View {
         let libraryRequest = enabled && (ui.tab == .library || (ui.tab == .states && (ui.defaultExpanded || ui.expandedStateID != nil)))
             ? ui.libraryRevision : nil
         let countRequest = enabled && libraryRequest == nil && ui.loadedLibraryRevision != ui.libraryRevision ? ui.libraryRevision : nil
-        return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             headerRow(enabled: enabled)
             if !enabled {
                 RunnerPositionRow(draft: draft, previewSamples: previewSamples, labelWidth: labelWidth, enabled: false)
@@ -67,7 +67,7 @@ struct RunnerSettingsSection: View {
                 }
                 .padding(.top, 9)
             }
-        })
+        }
         .onAppear {
             if store.states.isEmpty { ui.defaultExpanded = true }
         }
@@ -94,7 +94,7 @@ struct RunnerSettingsSection: View {
 
     @inline(never)
     private func headerRow(enabled: Bool) -> AnyView {
-        AnyView(erasedHStack(alignment: .center, spacing: 8) {
+        erasedHStack(alignment: .center, spacing: 8) {
             erasedVStack(alignment: .leading, spacing: 1.5) {
                 Text(L("启用动态图标"))
                     .font(.system(size: 12, weight: .medium))
@@ -124,7 +124,7 @@ struct RunnerSettingsSection: View {
                     }
                 }
             ), mini: false)
-        })
+        }
     }
 
     @inline(never)
@@ -177,7 +177,7 @@ struct RunnerSettingsSection: View {
         let items = RunnerTab.allCases
         let selectedIndex = items.firstIndex(of: ui.tab) ?? 0
         let spacing: CGFloat = 3
-        return AnyView(ZStack(alignment: .leading) {
+        return AnyView(erasedZStack(alignment: .leading) {
             SlidingTrackHighlight(
                 count: items.count,
                 selectedIndex: selectedIndex,
@@ -254,7 +254,7 @@ struct RunnerSettingsSection: View {
 
     @inline(never)
     private var libraryTab: AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        erasedVStack(alignment: .leading, spacing: 9) {
             libraryDropZone
 
             if let importError = ui.importError {
@@ -277,13 +277,13 @@ struct RunnerSettingsSection: View {
                     }
                 }
             }
-        })
+        }
     }
 
     @inline(never)
     private var libraryDropZone: AnyView {
         @Bindable var ui = ui
-        return AnyView(AnyView(erasedVStack(spacing: 7) {
+        return AnyView(erasedVStack(spacing: 7) {
             Image(systemName: ui.dropTargeted ? "arrow.down.doc.fill" : "square.and.arrow.down.on.square")
                 .font(.system(size: 18))
                 .foregroundStyle(ui.dropTargeted ? Color.accentColor : Color.secondary)
@@ -302,7 +302,7 @@ struct RunnerSettingsSection: View {
                 }
             }
             .padding(.top, 2)
-        })
+        }
         .frame(maxWidth: .infinity)
         .padding(horizontal: 10, vertical: 12)
         .background(
@@ -331,7 +331,7 @@ struct RunnerSettingsSection: View {
             stroke: usage.isDefault ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08),
             hPad: 9,
             vPad: 7,
-            content: AnyView(AnyView(erasedHStack(spacing: 9) {
+            content: AnyView(erasedHStack(spacing: 9) {
                 AsyncRunnerIconBadge(
                     style: RunnerStyle.custom.rawValue,
                     path: item.storedPath,
@@ -348,14 +348,14 @@ struct RunnerSettingsSection: View {
                 libraryRowMeta(item, isDefault: usage.isDefault, stateCount: usage.stateCount, inUse: inUse)
                 Spacer(minLength: 4)
                 libraryRowActions(item, isDefault: usage.isDefault, inUse: inUse)
-            })
+            }
             .animation(PanelMotion.quick(reduced: reduced), value: usage.isDefault))
         )
     }
 
     @inline(never)
     private func libraryRowMeta(_ item: MenuBarRunner.LibraryEntry, isDefault: Bool, stateCount: Int, inUse: Bool) -> AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 2) {
+        erasedVStack(alignment: .leading, spacing: 2) {
             erasedHStack(spacing: 5) {
                 Text(item.displayName)
                     .font(.system(size: 12, weight: .semibold))
@@ -378,12 +378,12 @@ struct RunnerSettingsSection: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
             }
-        })
+        }
     }
 
     @inline(never)
     private func libraryRowActions(_ item: MenuBarRunner.LibraryEntry, isDefault: Bool, inUse: Bool) -> AnyView {
-        AnyView(erasedHStack(spacing: 9) {
+        erasedHStack(spacing: 9) {
             CopyActionButton(title: L("复制 ID"), mini: true) { item.cliID }
                 .help(L("复制图标 ID（%@），可用于命令行 --icon 参数", item.cliID))
 
@@ -405,7 +405,7 @@ struct RunnerSettingsSection: View {
             ) {
                 deleteLibraryItem(item)
             }
-        })
+        }
     }
 
     @inline(never)
@@ -427,20 +427,20 @@ struct RunnerSettingsSection: View {
 
     @inline(never)
     private var appearanceTab: AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 10) {
+        erasedVStack(alignment: .leading, spacing: 10) {
             RunnerPositionRow(draft: draft, previewSamples: previewSamples, labelWidth: labelWidth, enabled: true)
             settingsText(L("在下方「显示项目」中拖拽动态图标可调整分组与顺序"), font: .caption2, style: .secondary)
             SettingsDivider(opacity: 0.4)
             appearanceColorSection
             SettingsDivider(opacity: 0.4)
             appearanceCLISection
-        })
+        }
     }
 
     @inline(never)
     private var appearanceColorSection: AnyView {
         let colorMode = RunnerColorMode.mode(for: store.rawColor, defaultTag: "threshold")
-        return AnyView(erasedVStack(alignment: .leading, spacing: 6) {
+        return erasedVStack(alignment: .leading, spacing: 6) {
             FormRow(L("默认颜色"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
                     choices: [("threshold", L("跟随阈值")), ("system", L("跟随系统")), ("custom", L("自定义"))],
@@ -468,12 +468,12 @@ struct RunnerSettingsSection: View {
                 .transition(.opacity)
             }
             settingsText(L("仅对内置图标和开启「单色模板」的剪影生效，全彩宠物包保留原色"), font: .caption2, style: .secondary)
-        })
+        }
     }
 
     @inline(never)
     private var appearanceCLISection: AnyView {
-        AnyView(erasedVStack(alignment: .leading, spacing: 5) {
+        erasedVStack(alignment: .leading, spacing: 5) {
             HStack {
                 settingsText(L("命令行切换状态"), font: .system(size: 11, weight: .medium), style: .secondary)
                 Spacer()
@@ -485,7 +485,7 @@ struct RunnerSettingsSection: View {
                 .padding(horizontal: 8, vertical: 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        })
+        }
     }
 
 

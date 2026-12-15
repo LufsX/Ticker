@@ -18,6 +18,7 @@
 - Fixed lag when toggling or switching options in the animated icon settings.
 - Fixed the delay when switching the menu bar popover between groups.
 - Lower background monitoring energy use and memory footprint.
+- Smaller app bundle and lighter UI rendering.
 
 ### 2026-12-12
 
