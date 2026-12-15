@@ -28,58 +28,83 @@ enum MenuBarGrouping {
         return (1...maxExtraGroups).map { "g\($0)" }.first { !used.contains($0) }
     }
 
+    private struct NormalizedStep {
+        let sourceIndex: Int?
+        let group: String?
+        let groupChanged: Bool
+    }
+
     // Preserve unknown fields on metric rows while giving drafts, presets and runtime
     // configurations identical indices. Only the first Runner reserves a group.
-    private static func normalize<Row>(
-        _ rows: [Row], enabled: Bool, standalone: Bool, trailing: Bool,
-        isRunner: (Row) -> Bool, group: (Row) -> String?,
-        setGroup: (inout Row, String?) -> Void, makeRunner: (String?) -> Row
-    ) -> [Row] {
+    @inline(never)
+    private static func normalizePlan(
+        _ meta: [(isRunner: Bool, group: String?)],
+        enabled: Bool, standalone: Bool, trailing: Bool
+    ) -> [NormalizedStep] {
         var extras: [String] = []
         var found = false
-        var result: [Row] = []
-        result.reserveCapacity(rows.count + 1)
-        for var row in rows {
-            let icon = isRunner(row)
-            if icon && found { continue }
-            let raw = group(row)
-            var id = extraID(raw)
+        var steps: [NormalizedStep] = []
+        steps.reserveCapacity(meta.count + 1)
+        for (i, row) in meta.enumerated() {
+            if row.isRunner && found { continue }
+            var id = extraID(row.group)
             if let extra = id, !extras.contains(extra) {
                 if extras.count < maxExtraGroups { extras.append(extra) }
                 else { id = nil }
             }
-            if icon {
+            if row.isRunner {
                 found = true
-                row = makeRunner(id)
-            } else if raw != id { setGroup(&row, id) }
-            result.append(row)
+                steps.append(NormalizedStep(sourceIndex: nil, group: id, groupChanged: true))
+            } else {
+                steps.append(NormalizedStep(sourceIndex: i, group: id, groupChanged: row.group != id))
+            }
         }
         let separate = standalone && !extras.contains(legacyRunnerGroup)
-        guard !found, enabled || separate else { return result }
+        guard !found, enabled || separate else { return steps }
         // Retain the legacy autosave name and group options. Once materialized,
         // this ID behaves exactly like any other user-defined extra group.
         if separate && extras.count < maxExtraGroups {
-            result.append(makeRunner(legacyRunnerGroup))
+            steps.append(NormalizedStep(sourceIndex: nil, group: legacyRunnerGroup, groupChanged: true))
         } else {
-            let first = result.contains { group($0) == nil } ? nil : extras.first
-            let index = trailing ? (result.lastIndex { group($0) == first }.map { $0 + 1 } ?? 0)
-                                 : (result.firstIndex { group($0) == first } ?? 0)
-            result.insert(makeRunner(first), at: index)
+            let first = steps.contains { $0.group == nil } ? nil : extras.first
+            let index = trailing ? (steps.lastIndex { $0.group == first }.map { $0 + 1 } ?? 0)
+                                 : (steps.firstIndex { $0.group == first } ?? 0)
+            steps.insert(NormalizedStep(sourceIndex: nil, group: first, groupChanged: true), at: index)
         }
-        return result
+        return steps
     }
 
     static func normalized(_ items: [Item], runner: Config.Menu.Runner? = nil,
                            options: [String: Config.Menu.GroupOption]? = nil) -> [Item] {
-        normalize(items, enabled: runner?.enabled == true, standalone: runner?.standalone ?? (options?[legacyRunnerGroup] != nil),
-                  trailing: runner?.position == "trailing", isRunner: { $0.isRunner }, group: { $0.group },
-                  setGroup: { $0.group = $1 }, makeRunner: { Item(metric: Item.runnerMetric, group: $0) })
+        let steps = normalizePlan(
+            items.map { ($0.isRunner, $0.group) },
+            enabled: runner?.enabled == true,
+            standalone: runner?.standalone ?? (options?[legacyRunnerGroup] != nil),
+            trailing: runner?.position == "trailing"
+        )
+        return steps.map { step in
+            guard let idx = step.sourceIndex else {
+                return Item(metric: Item.runnerMetric, group: step.group)
+            }
+            var item = items[idx]
+            if step.groupChanged { item.group = step.group }
+            return item
+        }
     }
 
     static func normalizedRows(_ rows: [Entry], enabled: Bool, standalone: Bool, trailing: Bool) -> [Entry] {
-        normalize(rows, enabled: enabled, standalone: standalone, trailing: trailing,
-                  isRunner: { $0["metric"] as? String == Item.runnerMetric }, group: { $0["group"] as? String },
-                  setGroup: { $0["group"] = $1 }, makeRunner: { Item(metric: Item.runnerMetric, group: $0).toDict() })
+        let steps = normalizePlan(
+            rows.map { ($0["metric"] as? String == Item.runnerMetric, $0["group"] as? String) },
+            enabled: enabled, standalone: standalone, trailing: trailing
+        )
+        return steps.map { step in
+            guard let idx = step.sourceIndex else {
+                return Item(metric: Item.runnerMetric, group: step.group).toDict()
+            }
+            var row = rows[idx]
+            if step.groupChanged { row["group"] = step.group }
+            return row
+        }
     }
 
     static func slots(for menu: Config.Menu) -> [MenuBarSlotSpec] {

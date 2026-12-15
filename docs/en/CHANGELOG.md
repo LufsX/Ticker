@@ -17,6 +17,7 @@
 - Unified the wording and terms across menu bar settings.
 - Fixed lag when toggling or switching options in the animated icon settings.
 - Fixed the delay when switching the menu bar popover between groups.
+- Lower background monitoring energy use and memory footprint.
 
 ### 2026-12-12
 

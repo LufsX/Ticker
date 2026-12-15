@@ -250,19 +250,28 @@ final class L10n: ObservableObject {
         return string("10 秒均值")
     }
 
+    @inline(never)
+    private static func axisTicks(
+        _ v0: Double, _ l0: String,
+        _ v1: Double, _ l1: String,
+        _ v2: Double, _ l2: String
+    ) -> [(Double, String)] {
+        [(v0, l0), (v1, l1), (v2, l2)]
+    }
+
     static func pressureAxisTicks() -> [(Double, String)] {
         switch resolved {
-        case .en: return [(1, "Norm"), (2, "Warn"), (4, "Crit")]
-        case .zhHant: return [(1, "正常"), (2, "警告"), (4, "嚴重")]
-        case .zhHans: return [(1, "正常"), (2, "警告"), (4, "严重")]
+        case .en: return axisTicks(1, "Norm", 2, "Warn", 4, "Crit")
+        case .zhHant: return axisTicks(1, "正常", 2, "警告", 4, "嚴重")
+        case .zhHans: return axisTicks(1, "正常", 2, "警告", 4, "严重")
         }
     }
 
     static func batteryStateAxisTicks() -> [(Double, String)] {
         switch resolved {
-        case .en: return [(0, "Battery"), (1, "Charge"), (2, "AC")]
-        case .zhHant: return [(0, "使用電池"), (1, "充電中"), (2, "電源供電")]
-        case .zhHans: return [(0, "使用电池"), (1, "充电中"), (2, "电源供电")]
+        case .en: return axisTicks(0, "Battery", 1, "Charge", 2, "AC")
+        case .zhHant: return axisTicks(0, "使用電池", 1, "充電中", 2, "電源供電")
+        case .zhHans: return axisTicks(0, "使用电池", 1, "充电中", 2, "电源供电")
         }
     }
 

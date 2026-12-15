@@ -136,7 +136,10 @@ final class Sampler {
             self.lastHistoryPush = -.infinity
             let snapshot = self.store.historySnapshot(for: metric, window: window)
             self.lastHistoryPush = MetricsStore.monotonicNow()
-            self.flush(MainDelivery(selectedHistory: { deliver(snapshot) }))
+            self.enqueueDelivery {
+                $0.selectedHistory = { deliver(snapshot) }
+                $0.sample?.history = nil
+            }
         }
     }
 
@@ -147,11 +150,19 @@ final class Sampler {
             self.historyWindow = window
             self.refreshFastSamplingDemand()
             guard let clean else {
-                self.flush(MainDelivery(selectedOverlay: { deliver(nil) }))
+                self.enqueueDelivery {
+                    $0.selectedOverlay = { deliver(nil) }
+                    $0.deliverHistoryOverlay = false
+                    $0.historyOverlay = nil
+                }
                 return
             }
             let snapshot = self.store.historySnapshot(for: clean, window: window)
-            self.flush(MainDelivery(selectedOverlay: { deliver(snapshot) }))
+            self.enqueueDelivery {
+                $0.selectedOverlay = { deliver(snapshot) }
+                $0.deliverHistoryOverlay = false
+                $0.historyOverlay = nil
+            }
         }
     }
 
@@ -549,14 +560,20 @@ final class Sampler {
             if refreshHistory {
                 self.lastDashHistoryPush = MetricsStore.monotonicNow()
                 let snapshot = self.store.historySnapshot(for: next.historyMetric, window: next.historyWindow)
-                self.flush(MainDelivery(dashHistory: snapshot))
+                self.enqueueDelivery { $0.dashHistory = snapshot }
             }
             if refreshOverlay {
                 if let overlayMetric = next.historyOverlayMetric, !overlayMetric.isEmpty {
                     let overlaySnap = self.store.historySnapshot(for: overlayMetric, window: next.historyWindow)
-                    self.flush(MainDelivery(deliverDashHistoryOverlay: true, dashHistoryOverlay: overlaySnap))
+                    self.enqueueDelivery {
+                        $0.deliverDashHistoryOverlay = true
+                        $0.dashHistoryOverlay = overlaySnap
+                    }
                 } else if previousOverlay != nil {
-                    self.flush(MainDelivery(deliverDashHistoryOverlay: true))
+                    self.enqueueDelivery {
+                        $0.deliverDashHistoryOverlay = true
+                        $0.dashHistoryOverlay = nil
+                    }
                 }
             }
         }
@@ -665,7 +682,7 @@ final class Sampler {
     private func scanPorts(now: Double, forced: Bool = false) {
         let rows = readPorts()
         lastScan = now
-        flush(MainDelivery(ports: (rows, forced)))
+        enqueueDelivery { $0.ports = (rows, forced || $0.ports?.forced == true) }
     }
 
     private func scanProcesses(now: Double, forced: Bool = false) {
@@ -674,7 +691,7 @@ final class Sampler {
         // One earlier follow-up supplies the first CPU delta. Explicit refreshes run once.
         needsProcessDelta = needsDelta && !forced && rows != nil
         lastProcessScan = now
-        flush(MainDelivery(processes: (rows, forced)))
+        enqueueDelivery { $0.processes = (rows ?? $0.processes?.rows, forced || $0.processes?.forced == true) }
     }
     var onConfig: ((Config, String?) -> Void)?
     var onSample: (([String:Double], [String:[MetricPoint]], Bool, ResolvedRunner?, Bool, PanelSnapshot?, HistorySnapshot?) -> Void)?
@@ -714,8 +731,9 @@ final class Sampler {
     func stop() {
         queue.sync {
             self.stopped = true
+            self.fireDelivery.reset()
             self.deliveryLock.withLock {
-                self.pendingDelivery = MainDelivery(alerts: self.pendingDelivery.alerts)
+                self.pendingDelivery.reset(keepingAlerts: true)
             }
             self.cancelConfigWatchers()
             self.timer.cancel()
@@ -870,7 +888,7 @@ final class Sampler {
 
     private static let runnerCoalescingWindow = 0.03
 
-    private struct MainDelivery {
+    private final class MainDelivery {
         var sample: (values: [String: Double], trends: [String: [MetricPoint]], idle: Bool, runner: ResolvedRunner?, menuDue: Bool, snapshot: PanelSnapshot?, history: HistorySnapshot?)?
         var deliverHistoryOverlay = false
         var historyOverlay: HistorySnapshot?
@@ -887,7 +905,24 @@ final class Sampler {
         var selectedHistory: (() -> Void)?
         var selectedOverlay: (() -> Void)?
 
-        mutating func merge(_ newer: MainDelivery) {
+        func reset(keepingAlerts: Bool = false) {
+            sample = nil
+            deliverHistoryOverlay = false
+            historyOverlay = nil
+            dashSnapshot = nil
+            dashHistory = nil
+            deliverDashHistoryOverlay = false
+            dashHistoryOverlay = nil
+            if !keepingAlerts { alerts.removeAll(keepingCapacity: alerts.capacity <= 16) }
+            ports = nil
+            processes = nil
+            runnerFrame = nil
+            previewFrame = nil
+            selectedHistory = nil
+            selectedOverlay = nil
+        }
+
+        func merge(_ newer: MainDelivery) {
             if var next = newer.sample {
                 if let prior = sample {
                     next.history = next.history ?? prior.history
@@ -921,7 +956,7 @@ final class Sampler {
             if let next = newer.processes { processes = (next.rows ?? processes?.rows, next.forced || processes?.forced == true) }
             if let next = newer.runnerFrame { runnerFrame = next }
             if let next = newer.previewFrame { previewFrame = next }
-            alerts.append(contentsOf: newer.alerts)
+            if !newer.alerts.isEmpty { alerts.append(contentsOf: newer.alerts) }
         }
 
         var isEmpty: Bool {
@@ -931,16 +966,19 @@ final class Sampler {
         }
     }
 
+    private var fireDelivery = MainDelivery()
+
     private func fire() {
         guard !effectivelyPaused else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
-        var delivery = MainDelivery()
+        let delivery = fireDelivery
+        delivery.reset()
         let sampleDue = uptime >= lastTick + interval - (runnerActive ? Self.runnerCoalescingWindow : 0.005)
         if sampleDue {
             lastTick = uptime
-            sample(uptime: uptime, into: &delivery)
+            sample(uptime: uptime, into: delivery)
             if effectivelyPaused {
-                flush(delivery)
+                flushFireDelivery()
                 return
             }
         }
@@ -969,18 +1007,36 @@ final class Sampler {
             previewFrame = playback.playsBadges ? previewFrame + 1 : (previewFrame + 1) % playback.timing.count
             delivery.previewFrame = (previewFrame, deliverPreviewFrame)
         }
-        flush(delivery)
+        flushFireDelivery()
         scheduleNextTick(refreshCadence: sampleDue, now: sampleDue ? nil : uptime)
     }
 
     private let deliveryLock = NSLock()
     private var pendingDelivery = MainDelivery()
+    private var spareDelivery: MainDelivery? = MainDelivery()
     private var deliveryScheduled = false
 
-    private func flush(_ delivery: MainDelivery) {
-        guard !stopped, !delivery.isEmpty else { return }
+    private func enqueueDelivery(_ mutate: (MainDelivery) -> Void) {
+        guard !stopped else { return }
         let schedule = deliveryLock.withLock {
-            pendingDelivery.merge(delivery)
+            mutate(pendingDelivery)
+            guard !pendingDelivery.isEmpty, !deliveryScheduled else { return false }
+            deliveryScheduled = true
+            return true
+        }
+        if schedule { scheduleMainDelivery() }
+    }
+
+    private func flushFireDelivery() {
+        guard !stopped else { fireDelivery.reset(); return }
+        guard !fireDelivery.isEmpty else { return }
+        let schedule = deliveryLock.withLock {
+            if pendingDelivery.isEmpty {
+                swap(&pendingDelivery, &fireDelivery)
+            } else {
+                pendingDelivery.merge(fireDelivery)
+                fireDelivery.reset()
+            }
             guard !deliveryScheduled else { return false }
             deliveryScheduled = true
             return true
@@ -992,7 +1048,8 @@ final class Sampler {
         DispatchQueue.main.async {
             let delivery = self.deliveryLock.withLock {
                 let latest = self.pendingDelivery
-                self.pendingDelivery = MainDelivery()
+                self.pendingDelivery = self.spareDelivery ?? MainDelivery()
+                self.spareDelivery = nil
                 return latest
             }
             delivery.selectedHistory?()
@@ -1024,7 +1081,9 @@ final class Sampler {
             for event in delivery.alerts {
                 self.onAlert?(event)
             }
+            delivery.reset()
             let more = self.deliveryLock.withLock {
+                if self.spareDelivery == nil { self.spareDelivery = delivery }
                 self.deliveryScheduled = !self.pendingDelivery.isEmpty
                 return self.deliveryScheduled
             }
@@ -1116,7 +1175,7 @@ final class Sampler {
         return (history, nil, false)
     }
 
-    private func sample(uptime: Double, into delivery: inout MainDelivery) {
+    private func sample(uptime: Double, into delivery: MainDelivery) {
         let now = MetricsStore.monotonicNow()
         if now - lastPowerCheck >= (hasPowerNotification ? 60 : 5) {
             refreshPowerSource(now: now)

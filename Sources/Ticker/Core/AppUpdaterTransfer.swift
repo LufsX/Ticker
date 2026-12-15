@@ -165,7 +165,10 @@ extension AppUpdater {
               let sigBytes = Data(base64Encoded: sigBase64),
               sigBytes.count == 64 else { return false }
         let ch = channel == .nightly ? "nightly" : "stable"
-        let payload = Data("ticker-update-v1\n\(ch)\n\(tag)\n\(version)\n\(assetName)\n\(sha256)\n\(size)\n\(notes.joined(separator: "\n"))".utf8)
+        var message = "ticker-update-v1\n\(ch)\n\(tag)\n\(version)\n\(assetName)\n\(sha256)\n\(size)\n\(notes.joined(separator: "\n"))"
+        let payload = message.withUTF8 { buf in
+            buf.baseAddress.map { Data(bytes: $0, count: buf.count) } ?? Data()
+        }
         return pubKey.isValidSignature(sigBytes, for: payload)
     }
 

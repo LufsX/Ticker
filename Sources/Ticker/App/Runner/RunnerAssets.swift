@@ -325,10 +325,41 @@ extension MenuBarRunner {
         return sortURLsByName(urls)
     }
 
-    static func sortURLsByName(_ urls: [URL]) -> [URL] {
-        urls.sorted {
-            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+    @inline(never)
+    private static func sortIndices(count: Int, before: (Int, Int) -> Bool) -> [Int] {
+        var src = Array(0..<count)
+        guard count > 1 else { return src }
+        var dst = src
+        var width = 1
+        while width < count {
+            var left = 0
+            while left < count {
+                let mid = min(left + width, count)
+                let right = min(left + width * 2, count)
+                var i = left, j = mid, k = left
+                while i < mid && j < right {
+                    if before(src[j], src[i]) {
+                        dst[k] = src[j]; j += 1
+                    } else {
+                        dst[k] = src[i]; i += 1
+                    }
+                    k += 1
+                }
+                while i < mid { dst[k] = src[i]; i += 1; k += 1 }
+                while j < right { dst[k] = src[j]; j += 1; k += 1 }
+                left += width * 2
+            }
+            swap(&src, &dst)
+            width *= 2
         }
+        return src
+    }
+
+    static func sortURLsByName(_ urls: [URL]) -> [URL] {
+        let names = urls.map(\.lastPathComponent)
+        return sortIndices(count: urls.count) {
+            names[$0].localizedStandardCompare(names[$1]) == .orderedAscending
+        }.map { urls[$0] }
     }
 
     @RunnerAssetDecoding
@@ -366,7 +397,8 @@ extension MenuBarRunner {
         defer {
             PetPack.clearSheetDecodeCache()
         }
-        return dated.sorted { $0.0 > $1.0 }.compactMap { _, url in
+        return sortIndices(count: dated.count) { dated[$0].0 > dated[$1].0 }.compactMap { idx in
+            let url = dated[idx].1
             guard !Task.isCancelled else { return nil }
             return autoreleasepool {
                 let name = url.lastPathComponent

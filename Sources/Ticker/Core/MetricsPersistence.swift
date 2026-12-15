@@ -433,7 +433,8 @@ extension MetricsStore {
         }
         frame.append(contentsOf: Self.walFrameMagic)
         let fieldsOffset = frame.count
-        frame.append(contentsOf: repeatElement(UInt8(0), count: 12))
+        appendLE(UInt64(0), to: &frame)
+        appendLE(UInt32(0), to: &frame)
         let payloadOffset = frame.count
         var recordCount: UInt32 = 0
 
@@ -456,7 +457,7 @@ extension MetricsStore {
             let coarseBase = Self.minSeg(rings.1.firstSegment(in: i2), rings.2.firstSegment(in: i3))
             for (tier, ring, indices, base) in [(UInt8(1), rings.0, i1, fineBase), (2, rings.1, i2, coarseBase), (3, rings.2, i3, coarseBase)] where !indices.isEmpty {
                 appendLE(keyLen, to: &frame)
-                frame.append(contentsOf: key.utf8)
+                Self.appendUTF8(key, to: &frame)
                 frame.append(tier)
                 encodeTier(ring, indices: indices, baseOverride: base, timeDelta: timeDelta, to: &frame)
                 recordCount += 1
@@ -635,7 +636,7 @@ extension MetricsStore {
             let i2 = r2.pointIndices(at: monotonicNow, since: snapClearedAt), i3 = r3.pointIndices(at: monotonicNow, since: snapClearedAt)
             guard !i0.isEmpty || !i1.isEmpty || !i2.isEmpty || !i3.isEmpty else { return true }
             appendLE(length, to: &writeBuf)
-            writeBuf.append(contentsOf: key.utf8)
+            Self.appendUTF8(key, to: &writeBuf)
             let fineBase = Self.minSeg(r0.firstSegment(in: i0), r1.firstSegment(in: i1))
             let coarseBase = Self.minSeg(r2.firstSegment(in: i2), r3.firstSegment(in: i3))
             encodeTier(r0, indices: i0, baseOverride: fineBase, timeDelta: timeDelta, to: &writeBuf)
@@ -882,6 +883,13 @@ extension MetricsStore {
               let key = String(bytes: buf[cursor..<(cursor + Int(len))], encoding: .utf8) else { return nil }
         cursor += Int(len)
         return key
+    }
+
+    private static func appendUTF8(_ string: String, to data: inout Data) {
+        var copy = string
+        copy.withUTF8 { buf in
+            if let base = buf.baseAddress { data.append(base, count: buf.count) }
+        }
     }
 
     private func appendLE<T: FixedWidthInteger>(_ v: T, to d: inout Data) {
