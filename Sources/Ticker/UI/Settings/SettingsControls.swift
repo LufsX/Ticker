@@ -718,6 +718,9 @@ private func _settingsReorderable(
     onMove: @escaping (Int, Int) -> Void
 ) -> AnyView {
     AnyView(content
+        // Move the entire row when a preceding inspector opens or closes.
+        .fixedSize(horizontal: false, vertical: true)
+        .geometryGroup()
         .zIndex(elevated || isDropTarget ? 2 : 0)
         .draggable(payload) { settingsDragPill(dragTitle, icon: dragIcon) }
         .dropDestination(for: String.self) { payloads, _ in

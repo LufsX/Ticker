@@ -377,27 +377,30 @@ struct MenuBarItemsEditor: View {
     @inline(never)
     private func groupRows(_ group: MenuBarSlotSpec, entries: [Entry], ids: [UUID]) -> AnyView {
         let pairs = group.networkPairs
-        return AnyView(ForEach(group.indices, id: \.self) { i in
+        // Inserting the runner can shift every metric's index.
+        let rows = group.indices.compactMap { index -> (index: Int, id: UUID)? in
+            guard entries.indices.contains(index) else { return nil }
+            return (index, ids[index])
+        }
+        return AnyView(ForEach(rows, id: \.id) { row in
+            let i = row.index
+            let rowID = row.id
             erasedGroup {
-                if entries.indices.contains(i) {
-                    let rowID = ids[i]
-                    let key = entries[i]["metric"] as? String ?? ""
-                    let name = key == Config.Menu.Item.runnerMetric ? L("动态图标") : MetricFormat.label(key).name
-                    itemCard(i, id: rowID, key: key, name: name, row: entries[i], group: group)
-                        .id(rowID)
-                        .transition(PanelMotion.card(reduced: reduced))
-                        .settingsReorderable(
-                            id: rowID,
-                            payload: rowID.uuidString,
-                            dragTitle: name,
-                            elevated: expandedID == rowID,
-                            dropTarget: $dropTargetID,
-                            allPayloads: { ids.map(\.uuidString) },
-                            onMove: { moveItem(from: $0, into: group.slotID, before: $1) }
-                        )
-                    if let pair = pairs.first(where: { $0.lead == i }) {
-                        networkPairConnector(pair)
-                    }
+                let key = entries[i]["metric"] as? String ?? ""
+                let name = key == Config.Menu.Item.runnerMetric ? L("动态图标") : MetricFormat.label(key).name
+                itemCard(i, id: rowID, key: key, name: name, row: entries[i], group: group)
+                    .transition(PanelMotion.card(reduced: reduced))
+                    .settingsReorderable(
+                        id: rowID,
+                        payload: rowID.uuidString,
+                        dragTitle: name,
+                        elevated: expandedID == rowID,
+                        dropTarget: $dropTargetID,
+                        allPayloads: { ids.map(\.uuidString) },
+                        onMove: { moveItem(from: $0, into: group.slotID, before: $1) }
+                    )
+                if let pair = pairs.first(where: { $0.lead == i }) {
+                    networkPairConnector(pair)
                 }
             }
         })
@@ -548,7 +551,7 @@ struct MenuBarItemsEditor: View {
         return ItemCard(
             expanded: expanded,
             dropTargeted: dropTargetID == rowID,
-            header: itemCardHeader(i, id: rowID, key: key, name: name, row: row, expanded: expanded, group: group),
+            header: { itemCardHeader(i, id: rowID, key: key, name: name, row: row, expanded: expanded, group: group) },
             drawer: runner ? nil : { itemInspector(i, row: row) }
         )
     }
@@ -681,16 +684,31 @@ private struct RunnerItemLabel: View {
 private struct ItemCard: View {
     let expanded: Bool
     let dropTargeted: Bool
-    let header: AnyView
+    let header: () -> AnyView
     let drawer: (() -> AnyView)?
     @State private var hovered = false
+    @State private var loaded = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: CardBox {
-        makeExpandableSettingsCard(
-            expanded: expanded, hovered: hovered && !expanded, dropTargeted: dropTargeted, reduced: reduced,
-            header: AnyView(header.settingsScrollHover(isHovered: $hovered)), drawer: drawer
-        )
+    var body: some View {
+        if loaded || drawer == nil || expanded || dropTargeted || voiceOver {
+            makeExpandableSettingsCard(
+                expanded: expanded, hovered: hovered && !expanded, dropTargeted: dropTargeted, reduced: reduced,
+                header: header().settingsScrollHover(isHovered: $hovered), drawer: drawer
+            )
+            .onAppear { loaded = true }
+        } else {
+            // Reserve the inspector button and vertical padding. Once loaded,
+            // keep the header so scrolling back doesn't rebuild its controls.
+            Color.clear.frame(height: 22 + 2 * 7)
+                .onGeometryChange(for: Bool.self) { geometry in
+                    guard let viewport = geometry.bounds(of: .scrollView) else { return true }
+                    return viewport.insetBy(dx: 0, dy: -160).intersects(CGRect(origin: .zero, size: geometry.size))
+                } action: { nearby in
+                    if nearby { loaded = true }
+                }
+        }
     }
 }
 

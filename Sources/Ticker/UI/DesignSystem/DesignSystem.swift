@@ -996,6 +996,33 @@ struct SurfaceCard: View {
     let content: AnyView
     @Environment(\.colorScheme) private var colorScheme
 
+    // Stretch the straight edges of the standard card instead of rasterizing
+    // a full-height gradient for every intermediate disclosure height.
+    private static let lightBorder = renderBorder(isLight: true)
+    private static let darkBorder = renderBorder(isLight: false)
+
+    private static func borderStyle(isLight: Bool) -> LinearGradient {
+        LinearGradient(
+            colors: isLight
+                ? [Color.black.opacity(0.08), Color.black.opacity(0.12)]
+                : [Color.white.opacity(0.13), Color.white.opacity(0.06)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
+    private static func renderBorder(isLight: Bool) -> Image? {
+        let renderer = ImageRenderer(content:
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(borderStyle(isLight: isLight), lineWidth: 0.75)
+                .frame(width: 40, height: 160)
+        )
+        renderer.scale = 2
+        guard let image = renderer.cgImage else { return nil }
+        return Image(decorative: image, scale: renderer.scale)
+            .resizable(capInsets: EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16))
+    }
+
     @inline(never)
     fileprivate init(
         erasedPadding padding: CGFloat,
@@ -1022,21 +1049,20 @@ struct SurfaceCard: View {
     var body: some View {
         let isLight = colorScheme == .light
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let strokeStyle: AnyShapeStyle = highlighted
-            ? AnyShapeStyle(Color.accentColor.opacity(0.46))
-            : AnyShapeStyle(LinearGradient(
-                colors: isLight
-                    ? [Color.black.opacity(0.08), Color.black.opacity(0.12)]
-                    : [Color.white.opacity(0.13), Color.white.opacity(0.06)],
-                startPoint: .top,
-                endPoint: .bottom
-            ))
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 shape.fill(Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.78 : 0.62))
-                    .overlay(shape.strokeBorder(strokeStyle, lineWidth: highlighted ? 1 : 0.75))
+                    .overlay {
+                        if highlighted {
+                            shape.strokeBorder(Color.accentColor.opacity(0.46), lineWidth: 1)
+                        } else if cornerRadius == 10, let border = isLight ? Self.lightBorder : Self.darkBorder {
+                            border
+                        } else {
+                            shape.strokeBorder(Self.borderStyle(isLight: isLight), lineWidth: 0.75)
+                        }
+                    }
             )
     }
 }

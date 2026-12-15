@@ -1061,6 +1061,7 @@ Ticker（%@）		Ticker (%@)
 分组点击行为无效。	分組點擊動作無效。	Invalid group click action.
 %@（约 %d pt）	%@（約 %d pt）	%@ (~%d pt)
 %d pt		%d pt
+%@ pt		%@ pt
 约 %d pt	約 %d pt	~%d pt
 最宽分组约 %d pt，含系统间距共约 %d pt	最寬分組約 %d pt，含系統間距共約 %d pt	Widest group ~%d pt, total with spacing ~%d pt
 动态图标：%@	動態圖示：%@	Runner: %@

@@ -333,7 +333,6 @@ extension MenuBarItemsEditor {
     private func labelFontControls(at i: Int, row: Entry, labelWidth: CGFloat) -> AnyView {
         let rawLabelFont = row["labelFontName"] as? String ?? ""
         let rawLabelWeight = (row["labelFontWeight"] as? String)?.lowercased() ?? ""
-        let labelSize = row["labelFontSize"] as? Double ?? 0.0
         return erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("标签字体"), width: labelWidth) {
                 FontFamilyPicker(
@@ -347,33 +346,12 @@ extension MenuBarItemsEditor {
             }
 
             FormRow(L("标签样式"), width: labelWidth) {
-                Picker(L("标签字重"), selection: Binding(
+                FontOptionPicker(label: L("标签字重"), kind: .weight, selection: Binding(
                     get: { rawLabelWeight },
                     set: { picked in mutate(at: i) { $0["labelFontWeight"] = picked.isEmpty ? nil : picked } }
-                )) {
-                    Text(L("跟随默认")).tag("")
-                    Divider()
-                    ForEach(MenuBarFontWeight.allCases) { w in
-                        Text(w.title).tag(w.rawValue)
-                    }
-                }
-                .labelsHidden()
+                ))
                 .frame(width: 100)
-
-                Picker(L("标签字号"), selection: Binding(
-                    get: { labelSize },
-                    set: { picked in mutate(at: i) { $0["labelFontSize"] = picked == 0 ? nil : picked } }
-                )) {
-                    Text(L("跟随默认")).tag(0.0)
-                    ForEach([5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0, 10.5, 11.0], id: \.self) { sz in
-                        Text("\(cleanNumberString(sz)) pt").tag(sz)
-                    }
-                    if labelSize != 0 && ![5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0, 10.5, 11.0].contains(labelSize) {
-                        Text("\(cleanNumberString(labelSize)) pt").tag(labelSize)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 96)
+                fontSizePicker(at: i, row: row, caption: true)
                 Spacer(minLength: 0)
             }
         }
@@ -396,7 +374,8 @@ extension MenuBarItemsEditor {
 
             FormRow(L("字重字号"), width: labelWidth) {
                 fontWeightPicker(at: i, row: row)
-                fontSizePicker(at: i, row: row)
+                fontSizePicker(at: i, row: row, caption: false)
+                    .help(L("双行布局中，带底部标签最高 12 pt，合并网速最高 10 pt"))
                 Spacer(minLength: 0)
             }
         }
@@ -406,7 +385,7 @@ extension MenuBarItemsEditor {
     private func fontWeightPicker(at i: Int, row: Entry) -> AnyView {
         let explicitWeight = (row["fontWeight"] as? String)?.lowercased() ?? ""
         let displayWeight = explicitWeight.isEmpty && (row["fontName"] as? String) == "System-Bold" ? MenuBarFontWeight.bold.rawValue : explicitWeight
-        return AnyView(Picker(L("字重"), selection: Binding(
+        return AnyView(FontOptionPicker(label: L("字重"), kind: .weight, selection: Binding(
             get: { displayWeight },
             set: { picked in
                 mutate(at: i) { entry in
@@ -416,33 +395,19 @@ extension MenuBarItemsEditor {
                     }
                 }
             }
-        )) {
-            Text(L("跟随默认")).tag("")
-            Divider()
-            ForEach(MenuBarFontWeight.allCases) { w in
-                Text(w.title).tag(w.rawValue)
-            }
-        }
-        .labelsHidden()
+        ))
         .frame(width: 100))
     }
 
     @inline(never)
-    private func fontSizePicker(at i: Int, row: Entry) -> AnyView {
-        let fontSize = row["fontSize"] as? Double ?? 0.0
-        return AnyView(Picker(L("字号"), selection: Binding(
-            get: { fontSize },
-            set: { picked in mutate(at: i) { $0["fontSize"] = picked == 0 ? nil : picked } }
-        )) {
-            Text(L("跟随默认")).tag(0.0)
-            ForEach(6...16, id: \.self) { Text("\($0) pt").tag(Double($0)) }
-            if fontSize != 0 && fontSize.rounded() != fontSize {
-                Text("\(cleanNumberString(fontSize)) pt").tag(fontSize)
-            }
-        }
-        .labelsHidden()
-        .frame(width: 96)
-        .help(L("双行布局中，带底部标签最高 12 pt，合并网速最高 10 pt")))
+    private func fontSizePicker(at i: Int, row: Entry, caption: Bool) -> AnyView {
+        let key = caption ? "labelFontSize" : "fontSize"
+        let size = row[key] as? Double ?? 0
+        return AnyView(FontOptionPicker(label: caption ? L("标签字号") : L("字号"), kind: .size(caption: caption), selection: Binding(
+            get: { size == 0 ? "" : String(size) },
+            set: { picked in mutate(at: i) { $0[key] = Double(picked) } }
+        ))
+        .frame(width: 96))
     }
 
     @inline(never)

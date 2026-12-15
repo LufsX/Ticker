@@ -20,6 +20,7 @@
 - Lower background monitoring energy use and memory footprint.
 - Smaller app bundle and lighter UI rendering.
 - Smoother process and port list refreshes, and expanding a process detail shows the latest data right away.
+- Settings feels smoother when you scroll or expand and collapse items.
 
 ### 2026-12-12
 

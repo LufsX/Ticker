@@ -189,12 +189,16 @@ struct SettingsView: View {
         return AnyView(erasedZStack(alignment: .top) {
             AnyView(ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: verticalTransition ? 12 : 10) {
+                    // Each tab has only 2–6 variable-height cards. Keep their
+                    // geometry stable when an inspector moves a card offscreen.
+                    VStack(alignment: .leading, spacing: verticalTransition ? 12 : 10) {
                         if showPreview {
                             Color.clear.frame(height: max(0, previewSamples.headerHeight - 10))
                         }
                         ForEach(0..<cardCount(for: activeCategory), id: \.self) { index in
                             categoryCard(activeCategory, index: index)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .geometryGroup()
                                 .id(index)
                         }
                     }

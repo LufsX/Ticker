@@ -442,56 +442,6 @@ struct EmptyStateView: View {
     }
 }
 
-private struct VerticalRevealLayout: Layout, Animatable {
-    var progress: CGFloat
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    struct Cache {
-        var width: CGFloat?
-        var fullSize: CGSize = .zero
-    }
-
-    func makeCache(subviews: Subviews) -> Cache { Cache() }
-
-    func updateCache(_ cache: inout Cache, subviews: Subviews) {
-        cache.width = nil
-    }
-
-    private func measuredSize(for subview: LayoutSubview, width: CGFloat?, cache: inout Cache) -> CGSize {
-        if let cachedWidth = cache.width, cachedWidth == width {
-            return cache.fullSize
-        }
-        let full = subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
-        cache.width = width
-        cache.fullSize = full
-        return full
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
-        guard let first = subviews.first else { return .zero }
-        if progress >= 1 { return first.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) }
-        let full = measuredSize(for: first, width: proposal.width, cache: &cache)
-        return CGSize(width: full.width, height: max(0, (full.height * progress).rounded()))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-        guard let first = subviews.first else { return }
-        if progress >= 1 {
-            first.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
-            return
-        }
-        let full = measuredSize(for: first, width: bounds.width, cache: &cache)
-        first.place(
-            at: CGPoint(x: bounds.minX, y: bounds.minY),
-            anchor: .topLeading,
-            proposal: ProposedViewSize(width: bounds.width, height: full.height)
-        )
-    }
-}
-
 private struct DisclosureClipShape: Shape {
     var animatableData: CGFloat
 
@@ -559,20 +509,23 @@ struct StagedDisclosure: View {
 
         return AnyView(VStack(alignment: .leading, spacing: 0) {
             if let activeContent {
-                VerticalRevealLayout(progress: revealed ? 1 : 0) {
-                    activeContent
-                        .opacity(revealed ? 1 : 0)
-                        .offset(y: (!reduced && !revealed) ? -6 : 0)
-                }
-                .clipShape(DisclosureClipShape(animatableData: revealed ? 1 : 0))
-                .allowsHitTesting(revealed)
-                .onAppear {
-                    if freezeOnCollapse && isExpanded && cache == nil {
-                        let box = ContentCache()
-                        box.last = activeContent
-                        cache = box
+                // Lay out the form at its natural height. SwiftUI interpolates the
+                // clip and sibling positions without remeasuring it on each frame.
+                activeContent
+                    .fixedSize(horizontal: false, vertical: true)
+                    .geometryGroup()
+                    .opacity(revealed ? 1 : 0)
+                    .offset(y: (!reduced && !revealed) ? -6 : 0)
+                    .frame(height: revealed ? nil : 0, alignment: .topLeading)
+                    .clipShape(DisclosureClipShape(animatableData: revealed ? 1 : 0))
+                    .allowsHitTesting(revealed)
+                    .onAppear {
+                        if freezeOnCollapse && isExpanded && cache == nil {
+                            let box = ContentCache()
+                            box.last = activeContent
+                            cache = box
+                        }
                     }
-                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)

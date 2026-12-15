@@ -86,6 +86,91 @@ private struct PopoverAnchor: NSViewRepresentable {
 
 // MARK: - On-Demand Font Family Picker (Avoids Eager 400-Font ATS Catalog Load)
 
+// An inspector can show six font menus. Build only the selected entries until
+// a menu opens, including any custom value already present in the configuration.
+struct FontOptionPicker: NSViewRepresentable {
+    enum Kind: Hashable {
+        case family(allowInherit: Bool)
+        case weight
+        case size(caption: Bool)
+
+        func title(for value: String) -> String {
+            switch self {
+            case .family:
+                switch value {
+                case "": return L("跟随默认字体")
+                case "System-Regular": return L("系统字体")
+                case "System-Bold": return L("系统字体（粗体）")
+                default: return value
+                }
+            case .weight:
+                return value.isEmpty ? L("跟随默认") : MenuBarFontWeight(rawValue: value)?.title ?? value
+            case .size:
+                guard let size = Double(value) else { return L("跟随默认") }
+                return L("%@ pt", cleanNumberString(size))
+            }
+        }
+
+        func populate(_ menu: NSMenu, selection: String) {
+            func add(_ value: String) {
+                let item = NSMenuItem(title: title(for: value), action: nil, keyEquivalent: "")
+                item.representedObject = value
+                menu.addItem(item)
+            }
+            switch self {
+            case .family(let allowInherit):
+                if allowInherit { add("") }
+                add("System-Regular")
+                menu.addItem(.separator())
+                for name in ["SF Mono", "Menlo", "Monaco", "Helvetica Neue", "Avenir Next", "PingFang SC", "DIN Alternate"] {
+                    add(name)
+                }
+            case .weight:
+                add("")
+                menu.addItem(.separator())
+                for weight in MenuBarFontWeight.allCases { add(weight.rawValue) }
+            case .size(let caption):
+                add("")
+                let sizes = caption ? stride(from: 5.0, through: 11.0, by: 0.5) : stride(from: 6.0, through: 16.0, by: 1.0)
+                for size in sizes { add(String(size)) }
+            }
+            if !selection.isEmpty, !menu.items.contains(where: { $0.representedObject as? String == selection }) {
+                menu.addItem(.separator())
+                add(selection)
+            }
+        }
+    }
+
+    private struct Schema: Hashable {
+        let kind: Kind
+        let language: AppLanguage.Resolved
+        let selection: String
+    }
+
+    let label: String
+    let kind: Kind
+    @Binding var selection: String
+
+    func makeNSView(context: Context) -> LazyPopUpButton {
+        LazyPopUpButton.makeConfigured()
+    }
+
+    func updateNSView(_ button: LazyPopUpButton, context: Context) {
+        let current = selection
+        let binding = $selection
+        button.onSelect = { binding.wrappedValue = $0 }
+        button.populate = { [kind] menu in kind.populate(menu, selection: current) }
+        button.updateClosedSelection(
+            label: label, selection: current, title: kind.title(for: current),
+            tag: Schema(kind: kind, language: L10n.resolved, selection: current)
+        )
+    }
+
+    static func dismantleNSView(_ button: LazyPopUpButton, coordinator: ()) {
+        button.dismantle()
+    }
+}
+
 struct FontFamilyPicker: View {
     @Binding var selection: String
     var allowInherit: Bool = false
@@ -95,29 +180,10 @@ struct FontFamilyPicker: View {
         DetachedPopover.shared.close()
     }
 
-    private static var curated: [String] {
-        "SF Mono|Menlo|Monaco|Helvetica Neue|Avenir Next|PingFang SC|DIN Alternate".split(separator: "|").map(String.init)
-    }
-
-    private var presetValues: [String] {
-        var list = ["System-Regular"] + Self.curated
-        if allowInherit { list.insert("", at: 0) }
-        return list
-    }
-
     var body: some View {
         erasedHStack(spacing: 4) {
-            Picker(L("字体"), selection: $selection) {
-                if allowInherit { Text(L("跟随默认字体")).tag("") }
-                Text(L("系统字体")).tag("System-Regular")
-                Divider()
-                ForEach(Self.curated, id: \.self) { Text($0).tag($0) }
-                if !presetValues.contains(selection), !selection.isEmpty {
-                    Divider()
-                    Text(selection == "System-Bold" ? L("系统字体（粗体）") : selection).tag(selection)
-                }
-            }
-            .labelsHidden()
+            FontOptionPicker(label: L("字体"), kind: .family(allowInherit: allowInherit), selection: $selection)
+                .frame(maxWidth: .infinity)
 
             Button {
                 let current = selection

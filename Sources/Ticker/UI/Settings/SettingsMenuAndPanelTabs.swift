@@ -311,15 +311,8 @@ private struct MenuTypographySection: View {
             }
 
             FormRow(L("标签字重"), width: labelWidth, primary: true) {
-                Picker(L("标签字重"), selection: labelFontWeight) {
-                    Text(L("跟随默认")).tag("")
-                    Divider()
-                    ForEach(MenuBarFontWeight.allCases) { w in
-                        Text(w.title).tag(w.rawValue)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 100)
+                FontOptionPicker(label: L("标签字重"), kind: .weight, selection: labelFontWeight)
+                    .frame(width: 100)
                 SmoothSlider(value: labelFontSize, range: 5...11, step: 0.5)
                 Text("\(cleanNumberString(labelFontSize.wrappedValue)) pt")
                     .font(.system(size: 11.5).monospacedDigit())
