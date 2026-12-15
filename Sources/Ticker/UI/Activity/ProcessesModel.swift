@@ -99,13 +99,21 @@ struct ProcessDisplayItem: Identifiable, Equatable {
     }
 
     @inline(never)
-    static func visuallyMatches(_ a: ProcessDisplayItem, _ b: ProcessDisplayItem, includeDetail: Bool) -> Bool {
+    static func visuallyMatches(_ a: ProcessDisplayItem, _ b: ProcessDisplayItem, includeDetail: Bool,
+                                collapsedColumn: ProcessSortColumn? = nil) -> Bool {
         guard a.id == b.id, a.primary.id == b.primary.id, a.name == b.name,
               a.memberCount == b.memberCount, a.threads == b.threads,
               processCPUBand(a.cpuPercent) == processCPUBand(b.cpuPercent),
               processCPUTenths(a.cpuPercent) == processCPUTenths(b.cpuPercent),
-              memoryDisplayKey(a.memoryBytes) == memoryDisplayKey(b.memoryBytes),
-              diskRateDisplayKey(a.diskIOPerSec) == diskRateDisplayKey(b.diskIOPerSec),
+              memoryDisplayKey(a.memoryBytes) == memoryDisplayKey(b.memoryBytes) else {
+            return false
+        }
+        // Only a collapsed popover row can skip hidden rates. Keep both in the model
+        // so expanding a row or switching columns immediately shows the latest values.
+        if let collapsedColumn, !includeDetail {
+            return a.headerRateKey(for: collapsedColumn) == b.headerRateKey(for: collapsedColumn)
+        }
+        guard diskRateDisplayKey(a.diskIOPerSec) == diskRateDisplayKey(b.diskIOPerSec),
               wakeupsDisplayKey(a.wakeupsPerSec) == wakeupsDisplayKey(b.wakeupsPerSec) else {
             return false
         }
@@ -127,6 +135,14 @@ struct ProcessDisplayItem: Identifiable, Equatable {
             }
         }
         return true
+    }
+
+    func headerRateKey(for column: ProcessSortColumn) -> Int {
+        switch column {
+        case .diskIO: return diskRateDisplayKey(diskIOPerSec)
+        case .wakeups: return wakeupsDisplayKey(wakeupsPerSec)
+        default: return 0
+        }
     }
 }
 
@@ -700,6 +716,11 @@ final class ProcessesModel: ActivityActionModel {
         }
         if rebuildNow {
             rebuild(userInitiated: userInitiated)
+        } else if !isGroup,
+                  let idx = items.firstIndex(where: { $0.id == id }),
+                  let latest = snapshot?.first(where: { $0.id == row.id }),
+                  items[idx].primary != latest {
+            items[idx] = .single(latest, id: id)
         }
     }
 

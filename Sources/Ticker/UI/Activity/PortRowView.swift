@@ -94,7 +94,7 @@ struct PortSubView: View {
 
     @inline(never)
     private func filterChips(compact: Bool) -> AnyView {
-        AnyView(HStack(spacing: compact ? 3 : 4) {
+        erasedHStack(spacing: compact ? 3 : 4) {
             filterChip(L("监听"), icon: "antenna.radiowaves.left.and.right", active: model.filters.listening, compact: compact) {
                 model.filters.listening.toggle()
             }
@@ -114,12 +114,12 @@ struct PortSubView: View {
             filterChip("UDP", active: model.filters.transport == .udp, compact: compact) {
                 model.filters.transport = model.filters.transport == .udp ? .all : .udp
             }
-        })
+        }
     }
 
     @inline(never)
     private func toolbarControls(compact: Bool) -> AnyView {
-        AnyView(HStack(spacing: compact ? 3 : 8) {
+        erasedHStack(spacing: compact ? 3 : 8) {
             if !compact {
                 searchFieldBar(
                     placeholder: L("搜索进程、PID 或 port:3000"),
@@ -134,7 +134,7 @@ struct PortSubView: View {
             ActivityToolbarTrailing(countText: "\(model.visibleCount)", isPaused: $model.isPaused) {
                 model.rescanNow()
             }
-        })
+        }
     }
 
 }
@@ -272,8 +272,7 @@ private struct PortRowCard: View, Equatable {
             Text(":\(row.localPort)")
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.primary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
+                .padding(horizontal: 6, vertical: 2)
                 .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .frame(minWidth: 50, alignment: .trailing)
 
@@ -295,8 +294,7 @@ private struct PortRowCard: View, Equatable {
             Spacer(minLength: 6)
             headerTrailing
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
+        .padding(horizontal: 9, vertical: 7)
         .contentShape(Rectangle()))
     }
 
@@ -323,7 +321,7 @@ private struct PortRowCard: View, Equatable {
     @inline(never)
     private func actionBar(browserURL: URL?) -> AnyView {
         let endView = activityInspectorEndAction(isProtected: isProtected, busy: busy, compact: true, action: onEnd)
-        return AnyView(HStack(spacing: 6) {
+        return AnyView(erasedHStack(spacing: 6) {
             if let browserURL {
                 ActionButton(title: L("打开网页"), icon: "safari", action: onOpenBrowser)
                     .help(browserURL.absoluteString)
@@ -339,7 +337,7 @@ private struct PortRowCard: View, Equatable {
 
     @inline(never)
     private var endpointDetails: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 6) {
+        erasedVStack(alignment: .leading, spacing: 6) {
             detailLine(L("本地端点"), value: row.localEndpoint, copyKey: "local")
             if row.remotePort != 0 {
                 detailLine(L("远程端点"), value: row.remoteEndpoint, copyKey: "remote")
@@ -347,12 +345,12 @@ private struct PortRowCard: View, Equatable {
             if processRSS > 0 {
                 detailLine(L("内存占用"), value: MetricFormat.display("mem.used", Double(processRSS)), copyKey: nil)
             }
-        })
+        }
     }
 
     @inline(never)
     private var expandedDetails: AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 6) {
+        erasedVStack(alignment: .leading, spacing: 6) {
             endpointDetails
             activityCompactProcessDetails(
                 commandLine: commandLine,
@@ -363,7 +361,7 @@ private struct PortRowCard: View, Equatable {
                 onCopy: onCopy
             )
             actionBar(browserURL: PortsModel.browserURL(for: row))
-        })
+        }
     }
 
     private func detailLine(_ title: String, value: String, copyKey: String?) -> AnyView {
@@ -427,8 +425,7 @@ private struct WindowPortRow: View, Equatable {
         AnyView(Text(":" + String(row.localPort))
             .font(.system(size: 12, weight: .semibold, design: .monospaced))
             .foregroundStyle(.primary)
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 2.5)
+            .padding(horizontal: 6.5, vertical: 2.5)
             .background(Color.primary.opacity(selected ? 0.08 : 0.05), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .frame(width: 74, alignment: .trailing))
     }
@@ -476,7 +473,7 @@ private struct WindowPortTable: View {
 
     @inline(never)
     private var headerRow: AnyView {
-        AnyView(HStack(spacing: 10) {
+        AnyView(erasedHStack(spacing: 10) {
             sortableHeader(L("进程 / 服务"), column: .name, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             sortableHeader(L("状态 / 地址"), column: .state, alignment: .leading)
@@ -486,8 +483,7 @@ private struct WindowPortTable: View {
             sortableHeader(L("端口"), column: .port, alignment: .trailing)
                 .frame(width: 74, alignment: .trailing)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 6.5))
+        .padding(horizontal: 20, vertical: 6.5))
     }
 
     @inline(never)
@@ -571,7 +567,7 @@ private struct WindowPortInspector: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(ZStack(alignment: .top) {
+        AnyView(erasedZStack(alignment: .top) {
             if let row = selectedRow {
                 selectedInspector(for: row)
                     .transition(.opacity)
@@ -592,7 +588,7 @@ private struct WindowPortInspector: View {
     @inline(never)
     private func inspectorSubtitle(for row: PortRow) -> AnyView {
         let isListener = PortsModel.isListener(row)
-        return AnyView(HStack(spacing: 5) {
+        return erasedHStack(spacing: 5) {
             StatusPill(text: row.transport, color: row.transportColor)
             Text(":\(row.localPort)")
                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
@@ -603,12 +599,12 @@ private struct WindowPortInspector: View {
             Text(row.state)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
-        })
+        }
     }
 
     @inline(never)
     private func inspectorHeader(for row: PortRow) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 11) {
+        erasedVStack(alignment: .leading, spacing: 11) {
             activityInspectorTitleRow(
                 icon: model.icon(for: row),
                 title: row.name,
@@ -622,12 +618,12 @@ private struct WindowPortInspector: View {
                 ("PID", String(row.pid), .primary),
                 (L("内存占用"), model.processRSS > 0 ? MetricFormat.display("mem.used", Double(model.processRSS)) : "—", .primary)
             ], spacing: 8)
-        })
+        }
     }
 
     @inline(never)
     private func inspectorBody(for row: PortRow) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 11) {
+        erasedVStack(alignment: .leading, spacing: 11) {
             activityInspectorDetailBlock(
                 title: L("本地端点"), value: row.localEndpoint, copyKey: "local",
                 copiedField: model.copiedField, reduced: reduced, onCopy: { model.copy($0, field: $1) }
@@ -642,15 +638,15 @@ private struct WindowPortInspector: View {
                 commandLine: model.commandLine, directory: model.directory, path: row.path,
                 copiedField: model.copiedField, reduced: reduced, onCopy: { model.copy($0, field: $1) }
             )
-        })
+        }
     }
 
     @inline(never)
     private func inspectorFooter(for row: PortRow) -> AnyView {
         let isProtected = Killer.isProtected(pid: row.pid, start: row.start)
         let busy = model.processAction.isBusy
-        return AnyView(VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
+        return erasedVStack(alignment: .leading, spacing: 7) {
+            erasedHStack(spacing: 6) {
                 if let browserURL = PortsModel.browserURL(for: row) {
                     ActionButton(title: L("打开网页"), icon: "safari") { model.openInBrowser(row) }
                         .help(browserURL.absoluteString)
@@ -660,11 +656,11 @@ private struct WindowPortInspector: View {
                 }
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 6) {
+            erasedHStack(spacing: 6) {
                 Spacer(minLength: 4)
                 activityInspectorEndAction(isProtected: isProtected, busy: busy) { model.requestEnd(row) }
             }
-        })
+        }
     }
 
     @inline(never)

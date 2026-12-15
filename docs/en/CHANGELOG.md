@@ -19,6 +19,7 @@
 - Fixed the delay when switching the menu bar popover between groups.
 - Lower background monitoring energy use and memory footprint.
 - Smaller app bundle and lighter UI rendering.
+- Smoother process and port list refreshes, and expanding a process detail shows the latest data right away.
 
 ### 2026-12-12
 

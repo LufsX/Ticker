@@ -118,7 +118,9 @@ final class PortsModel: ActivityActionModel {
             return row.localPort > 0
         }
         if let appPath = ProcessIconCache.enclosingAppPath(for: row.path) {
-            let appStem = URL(fileURLWithPath: appPath).deletingPathExtension().lastPathComponent.lowercased()
+            let trimmed = appPath.utf8.dropLast(4)
+            let start = trimmed.lastIndex(of: 0x2F).map { trimmed.index(after: $0) } ?? trimmed.startIndex
+            let appStem = String(decoding: trimmed[start...], as: UTF8.self).lowercased()
             return tickerInDelimitedSet(appStem, "docker|orbstack|postgres|ollama|mamp|herd|local|devkinsta|lm studio", separator: 124) && isIntentionalPort
         }
         let lowerPath = row.path.lowercased()
@@ -470,10 +472,10 @@ struct PortsView: View {
     @inline(never)
     var body: AnyView {
         let slide = PanelMotion.slide(direction: subPage == .processes ? 1 : -1, distance: 14, reduced: reduced)
-        return AnyView(VStack(alignment: .leading, spacing: 8) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             subPageSwitcher
                 .padding(.horizontal, 10)
-            ZStack(alignment: .topLeading) {
+            erasedZStack(alignment: .topLeading) {
                 if subPage == .processes {
                     ProcessesSubView(model: processes)
                         .id(ActivitySubPage.processes)
@@ -500,7 +502,7 @@ struct PortsView: View {
         return AnyView(Button {
             onSelectSubPage(item)
         } label: {
-            HStack(spacing: 5) {
+            erasedHStack(spacing: 5) {
                 Image(systemName: item == .ports ? "network" : "cpu")
                     .font(.system(size: 10.5, weight: active ? .semibold : .regular))
                     .foregroundStyle(active ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
@@ -528,7 +530,7 @@ struct PortsView: View {
         let items = ActivitySubPage.allCases
         let selectedIndex = items.firstIndex(of: subPage) ?? 0
         let spacing: CGFloat = 2
-        return AnyView(ZStack(alignment: .leading) {
+        return AnyView(erasedZStack(alignment: .leading) {
             GeometryReader { geo in
                 let slotWidth = max(1, (geo.size.width - spacing * CGFloat(items.count - 1)) / CGFloat(items.count))
                 SegmentSurface(radius: 6.5, selected: true)
@@ -538,7 +540,7 @@ struct PortsView: View {
                     .animation(PanelMotion.tactile(reduced: reduced), value: selectedIndex)
             }
 
-            HStack(spacing: spacing) {
+            erasedHStack(spacing: spacing) {
                 ForEach(items) { item in
                     subPageButton(item)
                 }

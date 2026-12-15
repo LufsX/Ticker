@@ -49,14 +49,12 @@ final class ProcessHeaderButton: NSButton {
         return CTLineCreateWithAttributedString(cfStr)
     }
 
-    private static func measureCTWidth(_ text: String, attrs: CFDictionary) -> CGFloat {
-        guard !text.isEmpty else { return 0 }
-        return CGFloat(CTLineGetTypographicBounds(makeCTLine(text, attrs: attrs), nil, nil, nil))
+    private static func width(of line: CTLine) -> CGFloat {
+        CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
     }
 
     private static func drawCTText(
-        _ text: String,
-        attrs: CFDictionary,
+        _ original: CTLine,
         font: NSFont,
         color: CGColor,
         in ctx: CGContext,
@@ -65,12 +63,10 @@ final class ProcessHeaderButton: NSButton {
         maxWidth: CGFloat? = nil,
         ellipsis: CTLine? = nil
     ) {
-        guard !text.isEmpty else { return }
-        var line = makeCTLine(text, attrs: attrs)
+        var line = original
         if let maxWidth {
             if maxWidth <= 0 { return }
-            let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-            if width > maxWidth, let ellipsis,
+            if width(of: line) > maxWidth, let ellipsis,
                let truncated = CTLineCreateTruncatedLine(line, Double(maxWidth), .end, ellipsis) {
                 line = truncated
             }
@@ -99,8 +95,7 @@ final class ProcessHeaderButton: NSButton {
         let cpuTenths: Int
         let cpuBand: Int
         let memoryKey: Int
-        let diskIOKey: Int
-        let wakeupsKey: Int
+        let rateKey: Int
         let sortColumn: ProcessSortColumn
         let barPercent: Int
         let expanded: Bool
@@ -119,18 +114,12 @@ final class ProcessHeaderButton: NSButton {
     private var icon: ProcessIcon?
     private var symbolImage: NSImage?
     private var name = ""
-    private var nameWidth: CGFloat = 0
     private var groupBadge: String?
-    private var badgeWidth: CGFloat = 0
     private var meta = ""
     private var cpu = ""
     private var memory = ""
-    private var diskIO = ""
-    private var wakeups = ""
     private var primaryText = ""
     private var secondaryText = ""
-    private var primaryWidth: CGFloat = 0
-    private var secondaryWidth: CGFloat = 0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -256,8 +245,6 @@ final class ProcessHeaderButton: NSButton {
     func update(from header: ProcessRowHeader) {
         let item = header.item
         let col = header.sortColumn
-        let diskIOKey = diskRateDisplayKey(item.diskIOPerSec)
-        let wakeupsKey = wakeupsDisplayKey(item.wakeupsPerSec)
         let signature = RenderSignature(
             primaryID: item.primary.id,
             name: item.name,
@@ -266,8 +253,7 @@ final class ProcessHeaderButton: NSButton {
             cpuTenths: header.cpuTenths,
             cpuBand: header.cpuBand,
             memoryKey: header.memoryKey,
-            diskIOKey: diskIOKey,
-            wakeupsKey: wakeupsKey,
+            rateKey: item.headerRateKey(for: col),
             sortColumn: col,
             barPercent: header.barPercent,
             expanded: header.expanded,
@@ -331,18 +317,13 @@ final class ProcessHeaderButton: NSButton {
         let metaChanged = identityChanged || prev?.membersCount != signature.membersCount || prev?.threads != signature.threads
         let cpuChanged = prev == nil || prev?.cpuTenths != signature.cpuTenths
         let memChanged = prev == nil || prev?.memoryKey != signature.memoryKey
-        let diskChanged = prev == nil || prev?.diskIOKey != signature.diskIOKey
-        let wakeChanged = prev == nil || prev?.wakeupsKey != signature.wakeupsKey
         let sortChanged = prev?.sortColumn != signature.sortColumn
-        let textChanged = identityChanged || metaChanged || cpuChanged || memChanged || diskChanged || wakeChanged || sortChanged || prev?.cpuBand != signature.cpuBand
+        let rateChanged = sortChanged || prev?.rateKey != signature.rateKey
+        let textChanged = metaChanged || cpuChanged || memChanged || rateChanged || prev?.cpuBand != signature.cpuBand
 
         if identityChanged || prev?.membersCount != signature.membersCount {
             name = item.name
             groupBadge = item.isGroup ? "×\(item.memberCount)" : nil
-            if let groupBadge {
-                nameWidth = Self.measureCTWidth(name, attrs: Self.titleAttrs)
-                badgeWidth = ceil(Self.measureCTWidth(groupBadge, attrs: Self.countBadgeCTAttrs)) + 10
-            }
         }
         if metaChanged {
             meta = item.metaSummary
@@ -353,37 +334,20 @@ final class ProcessHeaderButton: NSButton {
         if memChanged {
             memory = MetricFormat.display("mem.used", Double(item.memoryBytes))
         }
-        if diskChanged {
-            diskIO = formatProcessDiskRate(item.diskIOPerSec)
-        }
-        if wakeChanged {
-            wakeups = formatProcessWakeups(item.wakeupsPerSec)
-        }
-        if cpuChanged || memChanged || diskChanged || wakeChanged || sortChanged {
-            let primary: String
-            let secondary: String
-            switch col {
-            case .memory:
-                primary = memory
-                secondary = "\(cpu) CPU"
-            case .diskIO:
-                primary = diskIO
-                secondary = "\(cpu) · \(memory)"
-            case .wakeups:
-                primary = wakeups
-                secondary = "\(cpu) · \(memory)"
-            default:
-                primary = cpu
-                secondary = memory
+        switch col {
+        case .memory:
+            primaryText = memory
+            if cpuChanged || sortChanged { secondaryText = "\(cpu) CPU" }
+        case .diskIO, .wakeups:
+            if rateChanged {
+                primaryText = col == .diskIO ? formatProcessDiskRate(item.diskIOPerSec) : formatProcessWakeups(item.wakeupsPerSec)
             }
-            if primaryText != primary {
-                primaryText = primary
-                primaryWidth = Self.measureCTWidth(primary, attrs: Self.primaryAttrs)
+            if cpuChanged || memChanged || sortChanged {
+                secondaryText = "\(cpu) · \(memory)"
             }
-            if secondaryText != secondary {
-                secondaryText = secondary
-                secondaryWidth = Self.measureCTWidth(secondary, attrs: Self.secondaryAttrs)
-            }
+        default:
+            primaryText = cpu
+            secondaryText = memory
         }
         if textChanged || iconRefresh { needsDisplay = true }
     }
@@ -403,6 +367,11 @@ final class ProcessHeaderButton: NSButton {
         let trailing = bounds.width - 9
         let labelX = leading + 26
         let metricRight = trailing - 18
+        // Shape once per draw. Measuring here also skips rows that never reach the screen.
+        let primary = Self.makeCTLine(primaryText, attrs: Self.primaryAttrs)
+        let secondary = Self.makeCTLine(secondaryText, attrs: Self.secondaryAttrs)
+        let primaryWidth = Self.width(of: primary)
+        let secondaryWidth = Self.width(of: secondary)
         let metricColW = max(primaryWidth, secondaryWidth)
         let titleMaxWidth = max(0, metricRight - metricColW - 12 - labelX)
         let labelCG = NSColor.labelColor.cgColor
@@ -415,25 +384,22 @@ final class ProcessHeaderButton: NSButton {
 
         if let icon { drawIcon(icon, in: NSRect(x: leading, y: 13, width: 18, height: 18), ctx: ctx) }
 
-        if let badge = groupBadge {
-            let nameSpace = max(0, titleMaxWidth - badgeWidth - 5)
-            let drawnNameW = min(nameWidth, nameSpace)
-            Self.drawCTText(name, attrs: Self.titleAttrs, font: Self.titleFont, color: labelCG,
-                            in: ctx, x: labelX, topY: 6.5, maxWidth: nameSpace, ellipsis: Self.ellipsisTitleLine)
-            if nameSpace > 0 {
-                let pillRect = NSRect(x: labelX + drawnNameW + 5, y: 7.5, width: badgeWidth, height: 14)
-                NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
-                NSBezierPath(roundedRect: pillRect, xRadius: 7, yRadius: 7).fill()
-                Self.drawCTText(badge, attrs: Self.countBadgeCTAttrs, font: Self.countBadgeFont,
-                                color: NSColor.controlAccentColor.cgColor, in: ctx,
-                                x: pillRect.minX + 5, topY: pillRect.minY + 1)
-            }
-        } else {
-            Self.drawCTText(name, attrs: Self.titleAttrs, font: Self.titleFont, color: labelCG,
-                            in: ctx, x: labelX, topY: 6.5, maxWidth: titleMaxWidth, ellipsis: Self.ellipsisTitleLine)
+        let titleLine = Self.makeCTLine(name, attrs: Self.titleAttrs)
+        let badge = groupBadge.map { Self.makeCTLine($0, attrs: Self.countBadgeCTAttrs) }
+        let badgeWidth = badge.map { ceil(Self.width(of: $0)) + 10 } ?? 0
+        let nameSpace = badge == nil ? titleMaxWidth : max(0, titleMaxWidth - badgeWidth - 5)
+        Self.drawCTText(titleLine, font: Self.titleFont, color: labelCG,
+                        in: ctx, x: labelX, topY: 6.5, maxWidth: nameSpace, ellipsis: Self.ellipsisTitleLine)
+        if let badge, nameSpace > 0 {
+            let drawnNameW = min(Self.width(of: titleLine), nameSpace)
+            let pillRect = NSRect(x: labelX + drawnNameW + 5, y: 7.5, width: badgeWidth, height: 14)
+            NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
+            NSBezierPath(roundedRect: pillRect, xRadius: 7, yRadius: 7).fill()
+            Self.drawCTText(badge, font: Self.countBadgeFont, color: NSColor.controlAccentColor.cgColor,
+                            in: ctx, x: pillRect.minX + 5, topY: pillRect.minY + 1)
         }
 
-        Self.drawCTText(meta, attrs: Self.metaAttrs, font: Self.metaFont, color: secondaryCG,
+        Self.drawCTText(Self.makeCTLine(meta, attrs: Self.metaAttrs), font: Self.metaFont, color: secondaryCG,
                         in: ctx, x: labelX, topY: 24.5, maxWidth: titleMaxWidth, ellipsis: Self.ellipsisMetaLine)
 
         let col = header.sortColumn
@@ -446,20 +412,17 @@ final class ProcessHeaderButton: NSButton {
         case .memory:
             primaryColor = .labelColor
             secondaryColor = cpuColor
-        case .diskIO:
-            primaryColor = diskIO == "—" ? .tertiaryLabelColor : .labelColor
-            secondaryColor = .secondaryLabelColor
-        case .wakeups:
-            primaryColor = wakeups == "—" ? .tertiaryLabelColor : .labelColor
+        case .diskIO, .wakeups:
+            primaryColor = primaryText == "—" ? .tertiaryLabelColor : .labelColor
             secondaryColor = .secondaryLabelColor
         default:
             primaryColor = cpuColor
             secondaryColor = .secondaryLabelColor
         }
 
-        Self.drawCTText(primaryText, attrs: Self.primaryAttrs, font: Self.primaryMetricFont,
+        Self.drawCTText(primary, font: Self.primaryMetricFont,
                         color: primaryColor.cgColor, in: ctx, x: metricRight - primaryWidth, topY: 6.5)
-        Self.drawCTText(secondaryText, attrs: Self.secondaryAttrs, font: Self.secondaryMetricFont,
+        Self.drawCTText(secondary, font: Self.secondaryMetricFont,
                         color: secondaryColor.cgColor, in: ctx, x: metricRight - secondaryWidth, topY: 24.5)
     }
 
@@ -474,9 +437,9 @@ final class ProcessHeaderButton: NSButton {
         case .badge(let text, let tint, _):
             let color = NSColor(tint)
             drawIconBackground(color, in: rect)
-            let width = Self.measureCTWidth(text, attrs: Self.badgeAttrs)
-            Self.drawCTText(text, attrs: Self.badgeAttrs, font: Self.badgeFont, color: color.cgColor,
-                            in: ctx, x: rect.midX - width / 2, topY: rect.minY + 3.5)
+            let line = Self.makeCTLine(text, attrs: Self.badgeAttrs)
+            Self.drawCTText(line, font: Self.badgeFont, color: color.cgColor,
+                            in: ctx, x: rect.midX - Self.width(of: line) / 2, topY: rect.minY + 3.5)
         }
     }
 
