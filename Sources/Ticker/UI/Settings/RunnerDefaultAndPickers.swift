@@ -1,27 +1,31 @@
 import AppKit
 import SwiftUI
 
+// Delay speed reads until SwiftUI evaluates the label or controls. Slider changes
+// then leave the asset picker and the list of state rules mounted and untouched.
+private struct RunnerSpeedContent: View {
+    let content: () -> AnyView
+    var body: AnyView { content() }
+}
+
 extension RunnerSettingsSection {
     // MARK: - Primary Runner Card (Icon + Playback Speed)
 
     @inline(never)
     var defaultFallbackCard: CardBox {
         let iconDesc = iconSummary(style: store.style, path: store.customPath, animation: store.defaultAnimation.isEmpty ? nil : store.defaultAnimation)
-        let speedDesc = store.isBaseFixedSpeed
-            ? L("固定 %@ fps", cleanNumberString(store.baseFixedFps, decimals: 1))
-            : L("随 %@ 变速", MetricFormat.label(store.metric).caption)
         return makeExpandableSettingsCard(
             expanded: ui.defaultExpanded,
             hovered: ui.defaultHovered,
             tone: .accent,
             reduced: reduced,
-            header: defaultFallbackHeader(subtitle: "\(iconDesc) · \(speedDesc)"),
+            header: defaultFallbackHeader(iconDesc: iconDesc),
             drawer: { defaultDrawer }
         )
     }
 
     @inline(never)
-    private func defaultFallbackHeader(subtitle: String) -> AnyView {
+    private func defaultFallbackHeader(iconDesc: String) -> AnyView {
         @Bindable var ui = ui
         return AnyView(Button {
             withAnimation(PanelMotion.snappy(reduced: reduced)) {
@@ -44,7 +48,12 @@ extension RunnerSettingsSection {
                             .font(.system(size: 12, weight: .semibold))
                         StatusPill(text: L("平时"), color: .accentColor)
                     }
-                    settingsText(subtitle, font: .system(size: 10.5), style: .secondary, lineLimit: 1)
+                    RunnerSpeedContent {
+                        let speed = store.isBaseFixedSpeed
+                            ? L("固定 %@ fps", cleanNumberString(store.baseFixedFps, decimals: 1))
+                            : L("随 %@ 变速", MetricFormat.label(store.metric).caption)
+                        return AnyView(settingsText("\(iconDesc) · \(speed)", font: .system(size: 10.5), style: .secondary, lineLimit: 1))
+                    }
                 }
                 Spacer(minLength: 4)
                 SettingsChevron(expanded: ui.defaultExpanded, size: 10, width: 18, height: 22)
@@ -60,7 +69,7 @@ extension RunnerSettingsSection {
     private var defaultDrawer: AnyView {
         AnyView(erasedVStack(alignment: .leading, spacing: 10) {
             makeEditorGroup(title: L("图标与素材"), icon: "face.smiling", body: defaultIconGroup)
-            makeEditorGroup(title: L("播放速度"), icon: "speedometer", body: defaultSpeedGroup)
+            makeEditorGroup(title: L("播放速度"), icon: "speedometer", body: AnyView(RunnerSpeedContent { defaultSpeedGroup }))
         })
     }
 

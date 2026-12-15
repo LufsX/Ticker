@@ -46,8 +46,12 @@ struct RunnerSettingsSection: View {
         let countRequest = enabled && libraryRequest == nil && ui.loadedLibraryRevision != ui.libraryRevision ? ui.libraryRevision : nil
         return AnyView(AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             headerRow(enabled: enabled)
+            if !enabled {
+                RunnerPositionRow(draft: draft, previewSamples: previewSamples, labelWidth: labelWidth, enabled: false)
+                    .padding(.top, 8)
+            }
 
-            StagedDisclosure(isExpanded: enabled) {
+            StagedDisclosure(isExpanded: enabled, freezeOnCollapse: true) {
                 let tabSlide = PanelMotion.slide(direction: ui.tabDirection, distance: 14, reduced: reduced)
                 erasedVStack(alignment: .leading, spacing: 10) {
                     SettingsDivider()
@@ -77,6 +81,8 @@ struct RunnerSettingsSection: View {
         }
         .onChange(of: enabled) { _, on in
             if !on {
+                ui.previewAllAnimations = false
+                draft.previewRunnerState = nil
                 ui.library = []
                 ui.loadedLibraryRevision = nil
             }
@@ -355,7 +361,7 @@ struct RunnerSettingsSection: View {
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
                 if item.isPetPack {
-                    StatusPill(text: L("宠物包 · %d 动作", item.animationCount), color: .purple)
+                    StatusPill(text: L("宠物包（%d 个动作）", item.animationCount), color: .purple)
                 }
             }
             erasedHStack(spacing: 5) {
@@ -368,9 +374,6 @@ struct RunnerSettingsSection: View {
                 if !inUse {
                     settingsText(L("未使用"), font: .caption2, style: .tertiary)
                 }
-                Text("·")
-                    .font(.caption2)
-                    .foregroundStyle(.quaternary)
                 settingsText(item.cliID, font: .system(size: 9.5, design: .monospaced), style: .tertiary, lineLimit: 1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
@@ -420,20 +423,13 @@ struct RunnerSettingsSection: View {
         }
     }
 
-    // MARK: - Tab 3: Appearance & Position
+    // MARK: - Tab 3: Appearance
 
     @inline(never)
     private var appearanceTab: AnyView {
         AnyView(erasedVStack(alignment: .leading, spacing: 10) {
-            FormRow(L("显示位置"), width: labelWidth, primary: true) {
-                ChoiceChipStrip(
-                    choices: RunnerPosition.allCases.map { ($0.rawValue, $0.title) },
-                    selection: Binding(get: { store.position }, set: { store.setPosition($0) }),
-                    animate: true
-                )
-                Spacer(minLength: 0)
-            }
-
+            RunnerPositionRow(draft: draft, previewSamples: previewSamples, labelWidth: labelWidth, enabled: true)
+            settingsText(L("在下方「显示项目」中拖拽动态图标可调整分组与顺序"), font: .caption2, style: .secondary)
             SettingsDivider(opacity: 0.4)
             appearanceColorSection
             SettingsDivider(opacity: 0.4)
@@ -527,7 +523,7 @@ struct RunnerSettingsSection: View {
             ui.library.first(where: { $0.storedPath == p })?.displayName ?? MenuBarRunner.displayName(forStoredPath: p)
         } ?? L("自定义")
         if let animation, !animation.isEmpty {
-            return "\(assetName) · \(PetPack.stateLabel(animation))"
+            return L("%@（%@）", assetName, PetPack.stateLabel(animation))
         }
         return assetName
     }
@@ -601,5 +597,33 @@ struct RunnerSettingsSection: View {
                 }
             }
         }
+    }
+}
+
+private struct RunnerPositionRow: View {
+    let draft: SettingsDraft
+    let previewSamples: PreviewSampleModel
+    let labelWidth: CGFloat
+    let enabled: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: AnyView {
+        let group = enabled ? draft.menuEditorSlots().first(where: \.hasRunner) : nil
+        return AnyView(FormRow(L("菜单栏位置"), width: labelWidth, primary: true) {
+            settingsText(group?.title ?? L("启用后可调整分组与顺序"), font: .system(size: 11.5), style: .secondary, lineLimit: 1)
+            Spacer(minLength: 4)
+            if let group, group.hasMetrics, let id = MenuBarGrouping.nextGroupID(in: draft.menuItems) {
+                ActionButton(title: L("移至独立分组"), icon: "rectangle.stack.badge.plus", mini: true) {
+                    guard var rows = draft.rawValue(forKey: "menubar.items") as? [RunnerDraftStore.Entry],
+                          let index = rows.firstIndex(where: { $0["metric"] as? String == Config.Menu.Item.runnerMetric }) else { return }
+                    rows[index]["group"] = id
+                    withAnimation(PanelMotion.reorder(reduced: reduced)) {
+                        draft.setValue(rows, forKey: "menubar.items")
+                        previewSamples.selectedSlotID = id
+                    }
+                }
+            }
+        })
     }
 }

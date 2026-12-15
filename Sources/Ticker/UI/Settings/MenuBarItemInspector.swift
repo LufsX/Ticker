@@ -1,6 +1,147 @@
 import SwiftUI
 
+extension MenuBarClickAction {
+    var title: String {
+        switch self {
+        case .metrics: return L("概览")
+        case .auto: return L("智能匹配")
+        case .history: return L("历史曲线")
+        case .ports: return L("端口")
+        case .processes: return L("进程")
+        case .dashboard: return L("监控面板")
+        case .settings: return L("设置")
+        }
+    }
+}
+
 extension MenuBarItemsEditor {
+    private func groupFields(_ id: String) -> Entry {
+        let options = draft.value(forKey: "menubar.groupOptions") as? [String: Entry]
+        return options?[id] ?? [:]
+    }
+
+    private func updateGroup(_ id: String, _ edit: (inout Entry) -> Void) {
+        let key = "menubar.groupOptions"
+        var options = draft.rawValue(forKey: key) as? [String: Entry] ?? [:]
+        var fields = options[id] ?? [:]
+        edit(&fields)
+        options[id] = fields.isEmpty ? nil : fields
+        draft.setValue(options.isEmpty ? nil : options, forKey: key)
+    }
+
+    @inline(never)
+    func groupInspector(_ group: MenuBarSlotSpec) -> AnyView {
+        let id = group.slotID
+        let width: CGFloat = L10n.resolved == .en ? 84 : 68
+        let name = Binding<String>(get: { groupFields(id)["name"] as? String ?? "" }, set: { text in
+            let value = String(text.prefix(Config.Menu.GroupOption.nameLimit))
+            updateGroup(id) { $0["name"] = value.isEmpty ? nil : value }
+        })
+        let inherit = ("inherit", L("默认"))
+        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+            FormRow(L("分组名称"), width: width) {
+                TextField(group.automaticTitle, text: name).textFieldStyle(.roundedBorder)
+                if !name.wrappedValue.isEmpty {
+                    EditorIconButton(systemName: "xmark.circle.fill", help: L("清空")) { name.wrappedValue = "" }
+                }
+            }
+            groupAction(group, width: width)
+            SettingsDivider()
+            if group.hasMetrics {
+                groupChoice(id, "layout", L("排列方式"), width, [inherit, ("stacked", L("双行")), ("single", L("单行"))])
+                groupChoice(id, "separator", L("分隔符"), width, [inherit, (" | ", L("│")), (" · ", L("·")), (" ", L("空格")), ("", L("无"))])
+                groupSpacing(group, width: width)
+            }
+            groupChoice(id, "hideWhenIdle", L("空闲时隐藏"), width, [inherit, ("true", L("收起为圆点")), ("false", L("始终显示"))])
+            if group.option != nil {
+                erasedHStack {
+                    Spacer()
+                    ActionButton(title: L("恢复默认"), icon: "arrow.counterclockwise", mini: true) {
+                        withAnimation(PanelMotion.quick(reduced: reduced)) { updateGroup(id) { $0.removeAll() } }
+                    }
+                }
+            }
+        })
+    }
+
+    @inline(never)
+    private func groupAction(_ group: MenuBarSlotSpec, width: CGFloat) -> AnyView {
+        let selection = Binding(get: { group.clickAction }, set: { action in
+            updateGroup(group.slotID) { $0["clickAction"] = action == .metrics ? nil : action.rawValue }
+        })
+        return AnyView(erasedVStack(alignment: .leading, spacing: 4) {
+            FormRow(L("点击行为"), width: width) {
+                Picker(L("点击行为"), selection: selection) {
+                    ForEach(MenuBarClickAction.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 140)
+                Spacer(minLength: 0)
+            }
+            if group.clickAction == .auto || group.clickAction == .history {
+                let detail = group.resolvedAction == .history ? group.primaryMetric : nil
+                settingsText(detail.map { L("点击查看「%@」历史曲线", MetricFormat.label($0).name) }
+                    ?? L("点击打开%@", group.resolvedAction.title), font: .system(size: 11), style: .secondary, lineLimit: 1)
+                    .padding(.leading, width + 8)
+            }
+        })
+    }
+
+    @inline(never)
+    private func groupSpacing(_ group: MenuBarSlotSpec, width: CGFloat) -> AnyView {
+        let id = group.slotID
+        let option = group.option
+        let custom = option?.leftPadding != nil || option?.rightPadding != nil || option?.itemSpacing != nil
+        let mode = Binding(get: { custom ? "custom" : "global" }, set: { value in
+            let enable = value == "custom"
+            guard enable != custom else { return }
+            let global = draft.menuLayoutConfig()
+            updateGroup(id) { fields in
+                fields["leftPadding"] = enable ? global.leftPadding : nil
+                fields["rightPadding"] = enable ? global.rightPadding : nil
+                fields["itemSpacing"] = enable ? global.itemSpacing : nil
+            }
+        })
+        func spacing(_ key: String, fallback: Int) -> Binding<Int> {
+            Binding(get: { JSONValue.int(groupFields(id)[key]) ?? fallback }, set: { value in
+                updateGroup(id) { $0[key] = value }
+            })
+        }
+        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+            choiceFormRow(L("间距"), width: width, choices: [("global", L("默认")), ("custom", L("自定义"))], selection: mode)
+            StagedDisclosure(isExpanded: custom) {
+                let global = draft.menuLayoutConfig()
+                erasedHStack(spacing: 12) {
+                    menuSpacingSlider(L("左边距"), spacing("leftPadding", fallback: global.leftPadding))
+                    menuSpacingSlider(L("右边距"), spacing("rightPadding", fallback: global.rightPadding))
+                    menuSpacingSlider(L("项间距"), spacing("itemSpacing", fallback: global.itemSpacing))
+                }.padding(.top, 7)
+            }
+        })
+    }
+
+    @inline(never)
+    private func groupChoice(_ id: String, _ field: String, _ title: String, _ width: CGFloat, _ choices: [(String, String)]) -> AnyView {
+        let raw = groupFields(id)[field]
+        let text = raw as? String ?? JSONValue.bool(raw).map(String.init)
+        // A custom separator may even be the literal string "inherit".
+        let custom = text.flatMap { value in choices.dropFirst().contains { $0.0 == value } ? nil : value }
+        let selection = Binding(get: { custom == nil ? (text ?? "inherit") : "custom" }, set: { value in
+            updateGroup(id) { fields in
+                if value == "inherit" { fields.removeValue(forKey: field) }
+                else if field == "hideWhenIdle" { fields[field] = value == "true" }
+                else { fields[field] = value }
+            }
+        })
+        return AnyView(erasedVStack(alignment: .leading, spacing: 3) {
+            choiceFormRow(title, width: width, choices: choices, selection: selection)
+            if let custom {
+                settingsText(L("自定义「%@」", custom), font: .system(size: 11), style: .secondary, lineLimit: 1)
+                    .padding(.leading, width + 8)
+            }
+        })
+    }
+
     @inline(never)
     func itemInspector(_ i: Int, row: Entry) -> AnyView {
         let key = row["metric"] as? String ?? ""
@@ -123,20 +264,20 @@ extension MenuBarItemsEditor {
     @inline(never)
     private func stackedLayoutDetails(at i: Int, key: String, row: Entry, labelWidth: CGFloat) -> AnyView {
         let labelMeta = MetricFormat.label(key)
-        let pairLead = networkPairLeadIndex(for: i, in: rows)
-        let currentlyPaired = pairLead.map { isNetworkPaired(at: $0, in: rows) } ?? false
+        let pair = networkPair(for: i)
+        let currentlyPaired = pair?.paired == true
         let labelHidden = (row["label"] as? String)?.isEmpty == true
         let customLabelPos = (row["labelPosition"] as? String)?.lowercased()
         return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
-            if let pairLead {
+            if let pair {
                 FormRow(L("网速排布"), width: labelWidth) {
                     ChoiceChipStrip(choices: [("paired", L("合并两行")), ("split", L("拆成两列"))], selection: Binding(
                         get: { currentlyPaired ? "paired" : "split" },
-                        set: { setNetworkPair($0 == "paired", at: pairLead) }
+                        set: { setNetworkPair($0 == "paired", pair: pair) }
                     ), compact: true, animate: true)
                     if currentlyPaired {
                         ActionButton(title: L("上下互换"), icon: "arrow.up.arrow.down", mini: true) {
-                            swapNetworkPair(at: pairLead)
+                            swapNetworkPair(pair)
                         }
                         .transition(PanelMotion.badge(reduced: reduced))
                     }
@@ -332,7 +473,7 @@ extension MenuBarItemsEditor {
     private func graphOptionsDisclosure(at i: Int, key: String, graph: MenuBarGraph, row: Entry, labelWidth: CGFloat) -> AnyView {
         let colorMode = Self.resolvedGraphColor(for: row)
         let scaleMode = Self.resolvedGraphScale(for: row)
-        let paired = networkPairLeadIndex(for: i, in: rows).map { isNetworkPaired(at: $0, in: rows) } ?? false
+        let paired = networkPair(for: i)?.paired == true
         let hasCaption = resolvedStacked(for: row) && !paired && (row["label"] as? String)?.isEmpty != true
         let textEmpty = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate.isEmpty
         let customW = (row["sparkWidth"] as? NSNumber)?.doubleValue

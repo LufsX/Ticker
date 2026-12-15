@@ -199,6 +199,24 @@ final class Sampler {
         }
     }
 
+    func setRunnerOccluded(_ occluded: Bool) {
+        queue.async {
+            guard self.runnerOccluded != occluded else { return }
+            self.runnerOccluded = occluded
+            if !occluded { self.lastMenuUpdate = -.infinity }
+            if !self.effectivelyPaused && self.interval > 0 { self.scheduleNextTick(refreshCadence: false) }
+        }
+    }
+
+    func revealMenu() {
+        queue.async {
+            self.idle = false
+            self.nextIdleCheck = ProcessInfo.processInfo.systemUptime + 60
+            self.lastMenuUpdate = -.infinity
+            if !self.effectivelyPaused && self.interval > 0 { self.scheduleNextTick() }
+        }
+    }
+
     func clearPersistedHistory() async throws {
         try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
             queue.async(execute: DispatchWorkItem {
@@ -265,6 +283,26 @@ final class Sampler {
     private var configFastSampling = FastSamplingDemand()
     private var fastSampling = FastSamplingDemand()
     private var menuBarOccluded = false
+    private var idlePolicy = MenuIdlePolicy()
+
+    struct MenuIdlePolicy {
+        var hideAll = false
+        var hideRunner = false
+
+        init() {}
+
+        init(_ menu: Config.Menu) {
+            guard menu.groupOptions != nil else {
+                hideAll = menu.hideWhenIdle
+                hideRunner = menu.runner.enabled && menu.hideWhenIdle
+                return
+            }
+            let slots = MenuBarGrouping.slots(for: menu)
+            hideAll = slots.allSatisfy(\.hideWhenIdle)
+            hideRunner = slots.first(where: \.hasRunner)?.hideWhenIdle ?? false
+        }
+    }
+    private var runnerOccluded = false
     private var lastHistoryPush = -Double.infinity
     private var lastDashHistoryPush = -Double.infinity
     private var lastMenuUpdate = -Double.infinity
@@ -763,6 +801,7 @@ final class Sampler {
             store.ensureDiskHistoryLoaded(monotonicNow: MetricsStore.monotonicNow())
         }
         let runner = config.menubar.runner
+        idlePolicy = MenuIdlePolicy(config.menubar)
         runnerConfig = runner
         runnerStateEvaluator.reset()
         resolvedRunner = RunnerStateEvaluator.resolvePinned(config: runner, stateName: runner.activeState)
@@ -776,7 +815,7 @@ final class Sampler {
         runnerFrame %= max(1, runnerTiming.count)
         trendKeys = Self.extractMenuTrendKeys(from: config.menubar.items)
         var demand = FastSamplingDemand()
-        for item in config.menubar.items { demand.include(item.metric) }
+        for item in config.menubar.items where !item.isRunner { demand.include(item.metric) }
         for alert in config.alerts { demand.include(alert.metric) }
         if runner.enabled {
             demand.include(runner.metric)
@@ -794,7 +833,7 @@ final class Sampler {
 
     static func extractMenuTrendKeys(from items: [Config.Menu.Item]) -> [String] {
         var result: [String] = []
-        for item in items {
+        for item in items where !item.isRunner {
             if item.resolvedGraph.needsTrend || item.displayTemplate.contains("{min}") || item.displayTemplate.contains("{max}") {
                 if !result.contains(item.metric) { result.append(item.metric) }
             }
@@ -802,7 +841,7 @@ final class Sampler {
         return result
     }
     private var runnerActive: Bool {
-        runnerConfig.enabled && runnerTiming.count > 1 && !runnerPausedByThreshold && !isScreenInactive && !menuBarOccluded && !(file.config.menubar.hideWhenIdle && idle)
+        runnerConfig.enabled && runnerTiming.count > 1 && !runnerPausedByThreshold && !isScreenInactive && !runnerOccluded && !menuBarOccluded && !(idlePolicy.hideRunner && idle)
     }
     private var runnerStepInterval: Double {
         runnerTiming.interval(for: resolvedRunner, frame: runnerFrame, load: runnerLoad, onBattery: onBattery, idle: idle)
@@ -1179,7 +1218,7 @@ final class Sampler {
         let activeRunner: ResolvedRunner? = runnerConfig.enabled ? resolvedRunner : nil
         let sampling = file.config.sampling
         let menuCadence = min(1.0, max(0.25, isIdle ? sampling.idle : onBattery ? sampling.onBattery : sampling.active))
-        let menuVisible = !menuBarOccluded && !(file.config.menubar.hideWhenIdle && isIdle)
+        let menuVisible = !menuBarOccluded && !(idlePolicy.hideAll && isIdle)
         let menuDue = (menuVisible && (now - lastMenuUpdate >= menuCadence - 0.05 || lastMenuRunner != activeRunner))
             || (!menuBarOccluded && lastMenuIdle != isIdle)
         if menuDue {

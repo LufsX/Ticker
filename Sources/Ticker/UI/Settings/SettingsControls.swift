@@ -215,14 +215,15 @@ struct SavedMenuPresetsSection: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private func summary(for entry: [String: Any]) -> String {
-        let count = (entry["items"] as? [[String: Any]])?.count ?? 0
+        let items = entry["items"] as? [[String: Any]] ?? []
+        let count = items.filter { $0["metric"] as? String != Config.Menu.Item.runnerMetric }.count
         let layout = (entry["layout"] as? String) == "single" ? L("单行") : L("双行")
         var parts = [L("%d 项", count), layout]
         if let runner = entry["runner"] as? [String: Any], (runner["enabled"] as? Bool) == true {
             let stateCount = (runner["states"] as? [[String: Any]])?.count ?? 0
-            parts.append(stateCount > 0 ? L("动态图标 · %d 状态", stateCount) : L("动态图标"))
+            parts.append(stateCount > 0 ? L("动态图标（%d 个状态）", stateCount) : L("动态图标"))
         }
-        return parts.joined(separator: " · ")
+        return parts.dropFirst().reduce(parts[0]) { L("%@、%@", $0, $1) }
     }
 
     var body: some View {

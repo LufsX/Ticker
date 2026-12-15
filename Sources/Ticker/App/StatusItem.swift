@@ -18,12 +18,28 @@ private final class StatusDrawingView: NSView {
     var onContextClick: (() -> Void)?
     var onAppearanceChange: (() -> Void)?
 
-    private let runnerHost = RunnerSpriteLayerHost()
+    var onWindowChange: (() -> Void)?
+    private var runnerHost: RunnerSpriteLayerHost?
+
+    func setRunnerEnabled(_ enabled: Bool) {
+        if enabled && runnerHost == nil {
+            let host = RunnerSpriteLayerHost()
+            layer?.addSublayer(host.layer)
+            runnerHost = host
+        } else if !enabled {
+            runnerHost?.layer.removeFromSuperlayer()
+            runnerHost = nil
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onWindowChange?()
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.addSublayer(runnerHost.layer)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -35,25 +51,27 @@ private final class StatusDrawingView: NSView {
 
     override func layout() {
         super.layout()
-        runnerHost.layout(in: self, renderer: renderer, leftPadding: leftPadding,
+        runnerHost?.layout(in: self, renderer: renderer, leftPadding: leftPadding,
                           barHeight: MenuBarRenderer.barHeight, scale: scale, hidden: placeholder != nil)
     }
 
     func syncRunnerSprites(appearance: NSAppearance) {
-        runnerHost.sync(in: self, renderer: renderer, leftPadding: leftPadding,
+        runnerHost?.sync(in: self, renderer: renderer, leftPadding: leftPadding,
                         scale: scale, appearance: appearance, rgb: runnerRGB, hidden: placeholder != nil)
     }
 
     func setRunnerFrame(_ frame: Int) {
         guard placeholder == nil else {
-            runnerHost.clear()
+            runnerHost?.clear()
             return
         }
-        runnerHost.setFrame(frame)
+        runnerHost?.setFrame(frame)
     }
 
     override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.control) {
+        if event.modifierFlags.contains(.command) {
+            super.mouseDown(with: event)
+        } else if event.modifierFlags.contains(.control) {
             onContextClick?()
         } else if event.modifierFlags.contains(.option) {
             onOptionClick?()
@@ -84,103 +102,252 @@ private final class StatusDrawingView: NSView {
     }
 }
 
+private final class StatusBarSlot: NSObject {
+    let id: String
+    let item: NSStatusItem
+    let drawing = StatusDrawingView()
+    let menuAnchor = NSView(frame: .zero)
+    var button: NSStatusBarButton? { item.button }
+    private weak var owner: StatusItem?
+    private var config: Config.Menu
+    var hideWhenIdle: Bool { config.hideWhenIdle }
+    var carriesRunner: Bool { config.runner.enabled }
+    private var clickAction = MenuBarClickAction.metrics
+    private var primaryMetric: String?
+    private var dsl: MenuDSL
+    private weak var observedWindow: NSWindow?
+    private(set) var occluded = false
+    var visibleButton: NSStatusBarButton? {
+        guard !occluded, let button, button.window != nil else { return nil }
+        return button
+    }
+    private var lastA11yValue = ""
+    private var wasHidden = false
+    private struct Environment: Equatable {
+        let appearance: NSAppearance.Name, scale: CGFloat
+    }
+    private var environment: Environment?
+
+    init(_ spec: MenuBarSlotSpec, owner: StatusItem) {
+        id = spec.slotID
+        config = spec.config
+        dsl = MenuDSL(config)
+        self.owner = owner
+        let created = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if spec.slotID != MenuBarGrouping.main { created.autosaveName = "ticker.slot." + spec.slotID }
+        item = created
+        super.init()
+        installRenderer()
+        guard let button else { return }
+        button.target = self
+        button.action = #selector(handleClick)
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleNone
+        (button.cell as? NSButtonCell)?.highlightsBy = []
+        (button.cell as? NSButtonCell)?.showsStateBy = []
+        button.focusRingType = .none
+        drawing.frame = button.bounds
+        drawing.autoresizingMask = [.width, .height]
+        drawing.onPrimaryClick = { [weak self] in self?.openPanel() }
+        drawing.onOptionClick = { [weak self] in self?.toggleDashboard() }
+        drawing.onContextClick = { [weak self] in self?.showContextMenu() }
+        drawing.onAppearanceChange = { [weak owner] in owner?.refresh() }
+        drawing.onWindowChange = { [weak self] in self?.observeWindow() }
+        menuAnchor.frame = button.bounds
+        menuAnchor.autoresizingMask = [.width, .height]
+        button.addSubview(menuAnchor)
+        button.addSubview(drawing)
+    }
+
+    private func installRenderer() {
+        drawing.renderer = MenuBarRenderer(config)
+        drawing.setRunnerEnabled(config.runner.enabled)
+        drawing.leftPadding = CGFloat(config.leftPadding)
+        drawing.segments.removeAll(keepingCapacity: true)
+        environment = nil
+    }
+
+    func configure(_ spec: MenuBarSlotSpec) {
+        clickAction = spec.resolvedAction
+        primaryMetric = spec.primaryMetric
+        button?.setAccessibilityLabel(L("Ticker（%@）", spec.title))
+        guard config != spec.config else { return }
+        config = spec.config
+        dsl = MenuDSL(config)
+        installRenderer()
+    }
+
+    func remove() {
+        owner = nil
+        drawing.onWindowChange = nil
+        drawing.onAppearanceChange = nil
+        NotificationCenter.default.removeObserver(self)
+        NSStatusBar.system.removeStatusItem(item)
+    }
+
+    private func observeWindow() {
+        let window = drawing.window
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        observedWindow = window
+        occluded = false
+        owner?.updateOcclusion()
+        guard let window else { return }
+        center.addObserver(self, selector: #selector(windowChanged), name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        // AppKit attaches the status window before it orders it on screen.
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.observedWindow === window else { return }
+            self.windowChanged()
+            self.owner?.refresh()
+        }
+    }
+
+    @objc func windowChanged() {
+        occluded = observedWindow.map { !$0.occlusionState.contains(.visible) } ?? false
+        if occluded { drawing.renderer?.trimTransientCaches() }
+        owner?.updateOcclusion()
+    }
+
+    private func toggleDashboard() {
+        owner?.reveal()
+        owner?.onToggleDashboard?()
+    }
+
+    private func showContextMenu() { owner?.showContextMenu(from: self) }
+    private func openPanel() { owner?.openPanel(from: button, action: clickAction, metric: primaryMetric) }
+
+    @objc private func handleClick() {
+        let event = NSApp.currentEvent
+        button?.highlight(false)
+        guard event?.modifierFlags.contains(.command) != true else { return }
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            showContextMenu()
+        } else if event?.modifierFlags.contains(.option) == true {
+            toggleDashboard()
+        } else { openPanel() }
+    }
+
+    func refresh(values: [String: Double], trends: [String: [MetricPoint]], hidden: Bool, resolvedRunner: ResolvedRunner?, revealing: Bool = false) {
+        guard let button, let renderer = drawing.renderer else { return }
+        let appearance = button.effectiveAppearance
+        let scale = button.window?.backingScaleFactor ?? 2
+        let env = Environment(appearance: appearance.name, scale: scale)
+        let stateChanged = !hidden && !revealing && renderer.setResolvedRunner(resolvedRunner)
+        let changedMask: UInt64 = hidden ? 0 : dsl.updateSegmentsMask(&drawing.segments, values: values, trends: trends)
+        let changed = changedMask != 0
+        let activeRunner = hidden ? nil : renderer.activeResolvedRunner
+        let nextRunnerRGB: UInt32? = activeRunner == nil ? nil : dsl.runnerRGB(
+            values: values,
+            overrideColor: activeRunner?.color,
+            metric: activeRunner?.speedMetric
+        )
+        let runnerColorChanged = drawing.runnerRGB != nextRunnerRGB
+        let assetChanged = !hidden && !revealing && activeRunner?.style == RunnerStyle.custom.rawValue
+            && renderer.activeRunnerAsset == nil && renderer.refreshCustomAsset()
+        let envChanged = environment != env
+        let geometryChanged = envChanged || wasHidden != hidden
+        let spriteChanged = stateChanged || assetChanged || runnerColorChanged || geometryChanged
+        guard spriteChanged || changed else { return }
+        let needsTextRedraw = changed || geometryChanged
+        if envChanged {
+            environment = env
+            drawing.scale = scale
+            drawing.isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+        drawing.runnerRGB = nextRunnerRGB
+        drawing.placeholder = hidden ? "·" : renderer.width * scale > 16384 ? "—" : nil
+        if spriteChanged { drawing.syncRunnerSprites(appearance: appearance) }
+        let length = (drawing.placeholder == nil ? renderer.width : 12) + CGFloat(config.leftPadding + config.rightPadding)
+        if item.length != length { item.length = length }
+        wasHidden = hidden
+        if needsTextRedraw {
+            if geometryChanged || drawing.placeholder != nil {
+                drawing.needsDisplay = true
+            } else {
+                renderer.invalidateChangedSegments(changedMask, in: drawing, leftPadding: drawing.leftPadding)
+            }
+        }
+        if (needsTextRedraw || stateChanged) && (envChanged || drawing.segments.isEmpty || NSWorkspace.shared.isVoiceOverEnabled) {
+            let value: String
+            if hidden { value = L("空闲") }
+            else if let activeRunner, let index = config.items.firstIndex(where: \.isRunner) {
+                var readings = drawing.segments.map(\.text)
+                readings.insert(L("动态图标：%@", activeRunner.stateName ?? L("自动切换")), at: min(index, readings.count))
+                value = readings.joined(separator: " ")
+            } else if drawing.segments.isEmpty { value = L("暂无显示项目") }
+            else { value = drawing.segments.map(\.text).joined(separator: " ") }
+            if value != lastA11yValue {
+                lastA11yValue = value
+                button.setAccessibilityValue(value)
+            }
+        }
+    }
+}
+
 final class StatusItem: NSObject {
-    var onOpen: ((NSStatusBarButton, Bool) -> Void)?
+    var onOpen: ((NSStatusBarButton, Bool, MenuBarClickAction, String?) -> Void)?
     var onOpenDashboard: (() -> Void)?
     var onToggleDashboard: (() -> Void)?
     var onMuteAlerts: ((TimeInterval?) -> Void)?
-    var onPorts: (() -> Void)?
-    var onProcesses: (() -> Void)?
-    var onHistory: (() -> Void)?
-    var onSettings: (() -> Void)?
+    var onPorts: ((NSStatusBarButton) -> Void)?
+    var onProcesses: ((NSStatusBarButton) -> Void)?
+    var onHistory: ((NSStatusBarButton) -> Void)?
+    var onSettings: ((NSStatusBarButton) -> Void)?
     var onToggleRunner: (() -> Void)?
     var onSelectRunnerState: ((String?) -> Void)?
     var onSelectTheme: ((String) -> Void)?
     var onSelectPreset: ((MenuBarPreset) -> Void)?
     var onSelectSavedPreset: ((String) -> Void)?
-    var onOcclusionChange: ((Bool) -> Void)?
+    var onOcclusionChange: ((Bool, Bool) -> Void)?
+    var onWillRemoveButton: ((NSStatusBarButton, NSStatusBarButton?) -> Void)?
+    var onReveal: (() -> Void)?
 
-    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private var slots: [StatusBarSlot] = []
+    private weak var runnerSlot: StatusBarSlot?
+    private weak var sourceButton: NSStatusBarButton?
     private let menu = NSMenu()
     private var muteMenuItem: NSMenuItem?
-    private let drawing = StatusDrawingView()
-    private let menuAnchor = NSView(frame: .zero)
-    private var dsl: MenuDSL?
-    private var isConfigured = false
-    private weak var observedWindow: NSWindow?
-    private var occlusionObserver: NSObjectProtocol?
-    private var hideWhenIdle = false, idle = false, revealed = false
-    private var runnerEnabled = false
-    private var runnerConfig = Config.Menu.Runner()
-    private var savedPresets: [Config.Menu.SavedPreset] = []
+    private var menuDirty = true
+    private var packStates: [String] = []
+    private var issue: String?
+    private var idle = false, revealed = false
     private var currentMenuConfig = Config.Menu()
+    private var runnerConfig: Config.Menu.Runner { currentMenuConfig.runner }
+    private var runnerEnabled: Bool { runnerConfig.enabled }
+    private var savedPresets: [Config.Menu.SavedPreset] { currentMenuConfig.presets ?? [] }
     private var resolvedRunner: ResolvedRunner?
     private var activeTheme = "system"
     private var values: [String: Double] = [:], trends: [String: [MetricPoint]] = [:]
-    private var horizontalPadding: CGFloat = 0
-    var button: NSStatusBarButton? { item.button }
-
-    private struct Environment: Equatable {
-        let appearance: NSAppearance.Name, scale: CGFloat
-    }
-    private var environment: Environment?
-    private var wasHidden = false
-    private var lastA11yValue = ""
-    private var menuDirty = true
 
     override init() {
         super.init()
-        if let button = item.button {
-            button.target = self
-            button.action = #selector(handleClick)
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.imagePosition = .imageOnly
-            button.imageScaling = .scaleNone
-            (button.cell as? NSButtonCell)?.highlightsBy = []
-            (button.cell as? NSButtonCell)?.showsStateBy = []
-            button.focusRingType = .none
-            button.setAccessibilityLabel("Ticker")
-            drawing.frame = button.bounds
-            drawing.autoresizingMask = [.width, .height]
-            drawing.onPrimaryClick = { [weak self] in
-                if NSApp.currentEvent?.modifierFlags.contains(.option) == true {
-                    self?.onToggleDashboard?()
-                } else {
-                    self?.openPanel()
-                }
-            }
-            drawing.onOptionClick = { [weak self] in self?.onToggleDashboard?() }
-            drawing.onContextClick = { [weak self] in self?.showContextMenu() }
-            drawing.onAppearanceChange = { [weak self] in self?.refresh() }
-            menuAnchor.frame = button.bounds
-            menuAnchor.autoresizingMask = [.width, .height]
-            button.addSubview(menuAnchor)
-            button.addSubview(drawing)
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    var primaryButton: NSStatusBarButton? {
+        // Slots are projected main-first. Allow a just-created window until AppKit confirms occlusion.
+        slots.first { $0.visibleButton != nil }?.button
+    }
+
+    func containsStatusButton(at screenPoint: NSPoint) -> Bool {
+        slots.contains { slot in
+            guard let button = slot.button, let window = button.window else { return false }
+            return window.convertToScreen(button.convert(button.bounds, to: nil)).contains(screenPoint)
         }
     }
 
-    deinit {
-        if let occlusionObserver {
-            NotificationCenter.default.removeObserver(occlusionObserver)
-        }
+    @objc private func screensChanged() {
+        for slot in slots { slot.windowChanged() }
+        updateOcclusion()
+        refresh()
     }
 
-    private func ensureOcclusionObserver() {
-        guard let window = item.button?.window, observedWindow !== window else { return }
-        if let occlusionObserver {
-            NotificationCenter.default.removeObserver(occlusionObserver)
-        }
-        observedWindow = window
-        occlusionObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didChangeOcclusionStateNotification,
-            object: window,
-            queue: .main
-        ) { [weak self, weak window] _ in
-            guard let self, let window else { return }
-            let occluded = NSScreen.screens.count <= 1 && !window.occlusionState.contains(.visible)
-            if occluded { self.drawing.renderer?.trimTransientCaches() }
-            self.onOcclusionChange?(occluded)
-        }
+    fileprivate func updateOcclusion() {
+        let single = NSScreen.screens.count == 1
+        let allHidden = single && !slots.isEmpty && slots.allSatisfy { $0.occluded && $0.button?.window != nil }
+        onOcclusionChange?(allHidden, single && runnerSlot?.occluded == true && runnerSlot?.button?.window != nil)
     }
 
     func rebuildMenu() {
@@ -206,10 +373,6 @@ final class StatusItem: NSObject {
 
         if runnerEnabled {
             let userStates = runnerConfig.states ?? []
-            let packManifest = runnerConfig.style == RunnerStyle.custom.rawValue
-                ? MenuBarRunner.loadPetManifest(path: runnerConfig.customPath)
-                : nil
-            let packStates = packManifest.map(PetPack.orderedStates(in:)) ?? []
             if !userStates.isEmpty || !packStates.isEmpty {
                 let stateParent = NSMenuItem(title: L("图标状态"), action: nil, keyEquivalent: "")
                 let stateSub = NSMenu()
@@ -277,7 +440,6 @@ final class StatusItem: NSObject {
         let muteParent = NSMenuItem(title: L("静音告警"), action: nil, keyEquivalent: "")
         menu.addItem(muteParent)
         muteMenuItem = muteParent
-        updateMuteMenuItem()
 
         menu.addItem(.separator())
         add(L("打开配置文件…"), #selector(openConfigFile))
@@ -297,6 +459,8 @@ final class StatusItem: NSObject {
     }
 
     private func matchesSavedPreset(_ preset: Config.Menu.SavedPreset) -> Bool {
+        let inheritsRunner = preset.runner == nil && !preset.items.contains(where: \.isRunner)
+        let items = inheritsRunner ? currentMenuConfig.items.filter { !$0.isRunner } : currentMenuConfig.items
         guard currentMenuConfig.layout == preset.layout,
               (currentMenuConfig.labelPosition?.lowercased() ?? "bottom") == (preset.labelPosition?.lowercased() ?? "bottom"),
               currentMenuConfig.labelFont == preset.labelFont,
@@ -305,7 +469,8 @@ final class StatusItem: NSObject {
               currentMenuConfig.leftPadding == preset.leftPadding,
               currentMenuConfig.rightPadding == preset.rightPadding,
               currentMenuConfig.itemSpacing == preset.itemSpacing,
-              currentMenuConfig.items == preset.items else { return false }
+              (currentMenuConfig.groupOptions ?? [:]) == (preset.groupOptions ?? [:]),
+              items == MenuBarGrouping.normalized(preset.items, runner: preset.runner, options: preset.groupOptions) else { return false }
         if let h = preset.hideWhenIdle, currentMenuConfig.hideWhenIdle != h { return false }
         if let r = preset.runner, currentMenuConfig.runner != r { return false }
         return true
@@ -352,41 +517,59 @@ final class StatusItem: NSObject {
     }
 
     func configure(_ config: Config.Menu, theme: String = "system") {
-        let themeChanged = activeTheme != theme
-        if isConfigured && currentMenuConfig == config {
-            if themeChanged {
-                activeTheme = theme
-                menuAnchor.appearance = Self.resolvedThemeAppearance(for: theme)
-                rebuildMenu()
-            }
-            return
-        }
-        isConfigured = true
-        dsl = MenuDSL(config)
-        hideWhenIdle = config.hideWhenIdle
-        runnerEnabled = config.runner.enabled
-        runnerConfig = config.runner
-        savedPresets = config.presets ?? []
-        currentMenuConfig = config
-        resolvedRunner = config.runner.enabled
-            ? RunnerStateEvaluator.resolvePinned(config: config.runner, stateName: config.runner.activeState)
-            : nil
         activeTheme = theme
-        menuAnchor.appearance = Self.resolvedThemeAppearance(for: theme)
-        drawing.renderer = MenuBarRenderer(config)
-        applySpacing(config)
-        environment = nil
+        if slots.isEmpty || runnerConfig != config.runner {
+            resolvedRunner = config.runner.enabled
+                ? RunnerStateEvaluator.resolvePinned(config: config.runner, stateName: config.runner.activeState)
+                : nil
+        }
+        currentMenuConfig = config
+        let specs = MenuBarGrouping.slots(for: config)
+        let nextIDs = specs.map(\.slotID)
+        var retired = slots.filter { !nextIDs.contains($0.id) }
+        slots.removeAll { !nextIDs.contains($0.id) }
+        var next: [StatusBarSlot] = []
+        for spec in specs.reversed() {
+            let slot: StatusBarSlot
+            if let existing = slots.first(where: { $0.id == spec.slotID }) {
+                slot = existing
+            } else {
+                // A reload may replace all custom IDs. Keep at most four AppKit items even mid-diff.
+                if slots.count + retired.count == MenuBarGrouping.maxExtraGroups + 1, let old = retired.popLast() {
+                    remove(old, replacement: primaryButton ?? retired.first { $0.visibleButton != nil }?.button)
+                }
+                slot = StatusBarSlot(spec, owner: self)
+                slots.append(slot)
+            }
+            slot.configure(spec)
+            slot.button?.toolTip = issue
+            next.append(slot)
+        }
+        slots = next.reversed()
+        runnerSlot = slots.first { $0.carriesRunner }
+        // The renderer has just warmed the manifest cache. Keep menu construction disk-free.
+        if runnerEnabled, runnerConfig.style == RunnerStyle.custom.rawValue {
+            packStates = MenuBarRunner.loadPetManifest(path: runnerConfig.customPath).map(PetPack.orderedStates(in:)) ?? []
+        } else {
+            packStates = []
+        }
         rebuildMenu()
         refresh()
+        for slot in retired { remove(slot, replacement: primaryButton) }
+        updateOcclusion()
     }
 
-    private func applySpacing(_ config: Config.Menu) {
-        drawing.leftPadding = CGFloat(config.leftPadding)
-        horizontalPadding = CGFloat(config.leftPadding + config.rightPadding)
+    private func remove(_ slot: StatusBarSlot, replacement: NSStatusBarButton?) {
+        if let button = slot.button {
+            if sourceButton === button { menu.cancelTracking() }
+            onWillRemoveButton?(button, replacement)
+        }
+        slot.remove()
     }
 
     func update(values: [String: Double], trends: [String: [MetricPoint]], idle: Bool, resolvedRunner: ResolvedRunner? = nil) {
-        self.values = values; self.trends = trends
+        self.values = values
+        self.trends = trends
         if !idle { revealed = false }
         self.idle = idle
         if let resolvedRunner { self.resolvedRunner = resolvedRunner }
@@ -394,110 +577,60 @@ final class StatusItem: NSObject {
     }
 
     func updateRunnerFrame(_ frame: Int) {
-        guard !wasHidden, drawing.placeholder == nil else { return }
-        drawing.setRunnerFrame(frame)
+        runnerSlot?.drawing.setRunnerFrame(frame)
     }
 
-    private func refresh() {
-        guard let button = item.button, let renderer = drawing.renderer, dsl != nil else { return }
-        ensureOcclusionObserver()
-        let appearance = button.effectiveAppearance
-        let scale = button.window?.backingScaleFactor ?? 2
-        let env = Environment(appearance: appearance.name, scale: scale)
-        let hidden = hideWhenIdle && idle && !revealed
-        let oldWidth = renderer.width
-        let stateChanged = !hidden && renderer.setResolvedRunner(resolvedRunner)
-        let changedMask: UInt64 = hidden ? 0 : dsl!.updateSegmentsMask(&drawing.segments, values: values, trends: trends)
-        let changed = changedMask != 0
-        let activeRunner = hidden ? nil : renderer.activeResolvedRunner
-        let nextRunnerRGB: UInt32? = activeRunner == nil ? nil : dsl!.runnerRGB(
-            values: values,
-            overrideColor: activeRunner?.color,
-            metric: activeRunner?.speedMetric
-        )
-        let runnerColorChanged = drawing.runnerRGB != nextRunnerRGB
-        let assetChanged = !hidden && activeRunner?.style == RunnerStyle.custom.rawValue
-            && renderer.activeRunnerAsset == nil && renderer.refreshCustomAsset()
-        let widthChanged = oldWidth != renderer.width
-        let envChanged = environment != env
-        let geometryChanged = widthChanged || envChanged || wasHidden != hidden
-        let spriteChanged = stateChanged || assetChanged || runnerColorChanged || geometryChanged
-        guard spriteChanged || changed else { return }
-        let needsTextRedraw = changed || geometryChanged
-        if envChanged {
-            environment = env
-            drawing.scale = scale
-            drawing.isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        }
-        drawing.runnerRGB = nextRunnerRGB
-        drawing.placeholder = hidden ? "·" : renderer.width * scale > 16384 ? "—" : nil
-        if spriteChanged { drawing.syncRunnerSprites(appearance: appearance) }
-        let length = (drawing.placeholder == nil ? renderer.width : 12) + horizontalPadding
-        if item.length != length { item.length = length }
-        wasHidden = hidden
-        if needsTextRedraw {
-            if geometryChanged || drawing.placeholder != nil {
-                drawing.needsDisplay = true
-            } else {
-                renderer.invalidateChangedSegments(changedMask, in: drawing, leftPadding: drawing.leftPadding)
-            }
-            if NSWorkspace.shared.isVoiceOverEnabled {
-                let a11y: String
-                if hidden {
-                    a11y = "Idle"
-                } else {
-                    var joined = ""
-                    for (idx, seg) in drawing.segments.enumerated() {
-                        if idx > 0 { joined += " " }
-                        joined += seg.text
-                    }
-                    a11y = joined
-                }
-                if a11y != lastA11yValue {
-                    lastA11yValue = a11y
-                    button.setAccessibilityValue(a11y)
-                }
-            } else if !lastA11yValue.isEmpty {
-                lastA11yValue = ""
-            }
+    fileprivate func refresh() {
+        let hidden = idle && !revealed
+        for slot in slots {
+            slot.refresh(values: values, trends: trends, hidden: hidden && slot.hideWhenIdle,
+                         resolvedRunner: slot === runnerSlot ? resolvedRunner : nil)
         }
     }
 
-    /// Both the primary click and global hotkey reveal the metrics before anchoring the popover.
-    public func openPanel(byKeyboard: Bool = false) {
-        if hideWhenIdle && idle && !revealed { revealed = true; refresh() }
-        if let button = item.button { onOpen?(button, byKeyboard) }
-    }
-
-    func setIssue(_ issue: String?) { item.button?.toolTip = issue }
-
-    private func showContextMenu() {
-        if let button = item.button {
-            ensureMenuBuilt()
-            updateMuteMenuItem()
-            button.highlight(false)
-            menuAnchor.frame = button.bounds
-            menuAnchor.appearance = Self.resolvedThemeAppearance(for: activeTheme)
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: menuAnchor.bounds.height + 4), in: menuAnchor)
+    func reveal() {
+        guard idle && !revealed && slots.contains(where: \.hideWhenIdle) else { return }
+        revealed = true
+        // Restore the last decoded sprite immediately. The sampler delivers the
+        // current state on its next tick, including any change while hidden.
+        for slot in slots where slot.hideWhenIdle {
+            slot.refresh(values: values, trends: trends, hidden: false, resolvedRunner: nil, revealing: true)
         }
+        onReveal?()
     }
 
-    @objc private func handleClick() {
-        let event = NSApp.currentEvent
-        item.button?.highlight(false)
-        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
-            showContextMenu()
-        } else if event?.modifierFlags.contains(.option) == true {
-            onToggleDashboard?()
-        } else { openPanel() }
+    func openPanel(from source: NSStatusBarButton? = nil, byKeyboard: Bool = false,
+                   action: MenuBarClickAction = .metrics, metric: String? = nil) {
+        reveal()
+        if let button = source ?? primaryButton { onOpen?(button, byKeyboard, action, metric) }
+        else { onOpenDashboard?() }
+    }
+
+    func setIssue(_ issue: String?) {
+        self.issue = issue
+        for slot in slots { slot.button?.toolTip = issue }
+    }
+
+    fileprivate func showContextMenu(from slot: StatusBarSlot) {
+        guard let button = slot.button else { return }
+        reveal()
+        ensureMenuBuilt()
+        updateMuteMenuItem()
+        button.highlight(false)
+        sourceButton = button
+        defer { sourceButton = nil }
+        let anchor = slot.menuAnchor
+        anchor.frame = button.bounds
+        anchor.appearance = Self.resolvedThemeAppearance(for: activeTheme)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
     }
 
     @objc private func openDashboard() { onOpenDashboard?() }
-    @objc private func openOverview() { openPanel() }
-    @objc private func openPorts() { onPorts?() }
-    @objc private func openProcesses() { onProcesses?() }
-    @objc private func openHistory() { onHistory?() }
-    @objc private func openSettings() { onSettings?() }
+    @objc private func openOverview() { openPanel(from: sourceButton) }
+    @objc private func openPorts() { if let sourceButton { onPorts?(sourceButton) } }
+    @objc private func openProcesses() { if let sourceButton { onProcesses?(sourceButton) } }
+    @objc private func openHistory() { if let sourceButton { onHistory?(sourceButton) } }
+    @objc private func openSettings() { if let sourceButton { onSettings?(sourceButton) } }
     @objc private func toggleRunner() { onToggleRunner?() }
     @objc private func selectRunnerState(_ sender: NSMenuItem) {
         let name = (sender.representedObject as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

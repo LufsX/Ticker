@@ -25,7 +25,11 @@ private struct RunnerSlotSignature: Equatable {
     let activeState: String?
     let states: [StateVisual]
 
-    init(_ config: Config.Menu.Runner) {
+    init?(_ config: Config.Menu.Runner) {
+        // All built-in styles reserve the same width, including pinned states.
+        guard config.style == RunnerStyle.custom.rawValue || config.states?.contains(where: {
+            $0.style == RunnerStyle.custom.rawValue && ($0.isEnabled || $0.name == config.activeState)
+        }) == true else { return nil }
         self.style = config.style
         self.customPath = config.customPath
         self.defaultAnimation = config.defaultAnimation
@@ -38,42 +42,92 @@ private struct RunnerSlotSignature: Equatable {
 
 @MainActor
 private final class MenuBarPreviewCache: ObservableObject {
+    final class Slot {
+        let id: String
+        var help = ""
+        private(set) var config: Config.Menu
+        let renderer: MenuBarRenderer
+        var dsl: MenuDSL
+        var buffer: [MenuBarSegment] = []
+        var runnerRGB: UInt32?
+        var width: CGFloat { renderer.width + CGFloat(config.leftPadding + config.rightPadding) }
+
+        init(_ spec: MenuBarSlotSpec, runnerWidth: CGFloat) {
+            id = spec.slotID
+            config = spec.config
+            renderer = MenuBarRenderer(config, previewRunnerWidth: runnerWidth)
+            dsl = MenuDSL(config)
+        }
+
+        func reuse(for spec: MenuBarSlotSpec, runnerWidth: CGFloat) -> Bool {
+            guard !spec.hasRunner || renderer.runnerBounds.width == runnerWidth else { return false }
+            if config == spec.config { return true }
+            // Thresholds affect formatted colors and graph palettes, never glyph geometry.
+            var next = spec.config
+            next.thresholds = config.thresholds
+            guard next == config else { return false }
+            config = spec.config
+            dsl = MenuDSL(config)
+            return true
+        }
+    }
+
     private var lastConfig: Config.Menu?
-    private var dsl = MenuDSL(Config.Menu())
-    private var buffer: [MenuBarSegment] = []
-    private var renderer = MenuBarRenderer(Config.Menu())
+    private var lastLayout: Config.Menu?
+    private var lastFrameRevision: Int?
+    private var lastAlertLevel: PreviewAlertLevel?
+    private var slots: [Slot] = []
+    private(set) var widths: [String: CGFloat] = [:]
     private var runnerWidth = MenuBarRunner.width
-    private var lastRGB: UInt32?
     private var syntheticTrends: [String: (baseKey: Double, points: [MetricPoint])] = [:]
 
-    typealias Output = (renderer: MenuBarRenderer, segments: [MenuBarSegment], runnerRGB: UInt32?,
-                        playback: RunnerPreviewPlayback?, assetRequest: PreviewRunnerAsset?)
+    typealias Output = (slots: [Slot], playback: RunnerPreviewPlayback?, assetRequest: PreviewRunnerAsset?)
 
     func cachedOutput() -> Output {
-        renderer.releaseRunnerAsset()
-        return (renderer, buffer, lastRGB, nil, nil)
+        for slot in slots { slot.renderer.releaseRunnerAsset() }
+        return (slots, nil, nil)
     }
 
     func segments(
         config: Config.Menu,
-        values: [String: Double],
-        trends: [String: [MetricPoint]],
+        samples: PreviewSampleModel,
         alertLevel: PreviewAlertLevel,
         previewRunnerState: String?,
         width: CGFloat,
         loadedAsset: (request: PreviewRunnerAsset, asset: MenuBarRunner.CustomAsset?)?
     ) -> Output {
-        let configChanged = lastConfig != config
-        if configChanged || runnerWidth != width {
-            runnerWidth = width
-            renderer = MenuBarRenderer(config, previewRunnerWidth: width)
-        }
-        if configChanged {
+        // Only placement participates in grouping. The DSL receives the resolved
+        // metric and color below, so it must not retain a previous fixed color.
+        var layoutChanged = false
+        if lastConfig != config {
+            var layout = config
+            var placement = Config.Menu.Runner()
+            placement.enabled = config.runner.enabled
+            placement.position = config.runner.position
+            placement.standalone = config.runner.standalone
+            layout.runner = placement
+            layoutChanged = lastLayout != layout
+            lastLayout = layout
             lastConfig = config
-            dsl = MenuDSL(config)
         }
+        if let layout = lastLayout, layoutChanged || runnerWidth != width {
+            slots = MenuBarGrouping.slots(for: layout).map { spec in
+                let slot: Slot
+                if let existing = slots.first(where: { $0.id == spec.slotID }), existing.reuse(for: spec, runnerWidth: width) {
+                    slot = existing
+                } else {
+                    slot = Slot(spec, runnerWidth: width)
+                    layoutChanged = true
+                }
+                slot.help = L("%@（约 %d pt）", spec.title, Int(slot.width.rounded()))
+                return slot
+            }
+            widths = Dictionary(uniqueKeysWithValues: slots.map { ($0.id, $0.width) })
+            runnerWidth = width
+        }
+        let (values, trends) = samples.frame
         var mergedValues = values
-        for item in config.items where mergedValues[item.metric] == nil {
+        for item in config.items where !item.isRunner && mergedValues[item.metric] == nil {
             mergedValues[item.metric] = TickerMeta.previewSamples[item.metric]
         }
         if config.runner.enabled && mergedValues[config.runner.metric] == nil {
@@ -105,7 +159,7 @@ private final class MenuBarPreviewCache: ObservableObject {
         }
         var playback: RunnerPreviewPlayback?
         var assetRequest: PreviewRunnerAsset?
-        if config.runner.enabled {
+        if let slot = slots.first(where: { $0.config.runner.enabled }) {
             let effectiveState = previewRunnerState ?? config.runner.activeState
             let resolved: ResolvedRunner
             if let effectiveState, !effectiveState.isEmpty {
@@ -127,15 +181,24 @@ private final class MenuBarPreviewCache: ObservableObject {
                     asset = MenuBarRunner.cachedCustom(path: path, animation: resolved.animation)
                 }
             }
-            renderer.setPreviewRunner(resolved, asset: asset)
+            if mergedValues[resolved.speedMetric] == nil {
+                mergedValues[resolved.speedMetric] = TickerMeta.previewSamples[resolved.speedMetric]
+            }
+            slot.renderer.setPreviewRunner(resolved, asset: asset)
+            slot.runnerRGB = slot.dsl.runnerRGB(values: mergedValues, overrideColor: resolved.color, metric: resolved.speedMetric)
             playback = RunnerPreviewPlayback(
                 runner: resolved, timing: MenuBarRunner.frameTiming(for: resolved, asset: asset),
                 firstFrame: asset?.frames.first.map { ObjectIdentifier($0) },
                 load: MenuBarRunner.evaluateLoad(resolved: resolved, value: mergedValues[resolved.speedMetric]).load
             )
         }
+        guard layoutChanged || lastFrameRevision != samples.frameRevision || lastAlertLevel != alertLevel else {
+            return (slots, playback, assetRequest)
+        }
+        lastFrameRevision = samples.frameRevision
+        lastAlertLevel = alertLevel
         var activeTrends = trends
-        for item in config.items where item.resolvedGraph.needsTrend {
+        for item in config.items where !item.isRunner && item.resolvedGraph.needsTrend {
             let minNeeded = 12
             if (activeTrends[item.metric]?.count ?? 0) < minNeeded {
                 let base = mergedValues[item.metric] ?? 40
@@ -161,14 +224,10 @@ private final class MenuBarPreviewCache: ObservableObject {
                 }
             }
         }
-        dsl.updateSegments(&buffer, values: mergedValues, trends: activeTrends)
-        let rgb = dsl.runnerRGB(
-            values: mergedValues,
-            overrideColor: renderer.activeResolvedRunner?.color,
-            metric: renderer.activeResolvedRunner?.speedMetric
-        )
-        lastRGB = rgb
-        return (renderer, buffer, rgb, playback, assetRequest)
+        for slot in slots {
+            slot.dsl.updateSegments(&slot.buffer, values: mergedValues, trends: activeTrends)
+        }
+        return (slots, playback, assetRequest)
     }
 }
 
@@ -186,7 +245,7 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
         var segments: [MenuBarSegment] = []
         var runnerRGB: UInt32?
         var playback: RunnerPreviewPlayback?
-        private let runnerHost = RunnerSpriteLayerHost()
+        private var runnerHost: RunnerSpriteLayerHost?
         private var playing: RunnerPreviewPlayback?
         private var animationRevision = 0
 
@@ -196,7 +255,6 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
             self.samples = samples
             super.init(frame: .zero)
             wantsLayer = true
-            layer?.addSublayer(runnerHost.layer)
         }
 
         required init?(coder: NSCoder) { nil }
@@ -204,7 +262,7 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
         override func layout() {
             super.layout()
             guard !runnerSuspended else { return }
-            runnerHost.layout(in: self, renderer: renderer, leftPadding: 0,
+            runnerHost?.layout(in: self, renderer: renderer, leftPadding: 0,
                               barHeight: MenuBarRenderer.barHeight, scale: window?.backingScaleFactor ?? 2)
         }
 
@@ -215,20 +273,30 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
         }
 
         func syncSprites() {
+            guard renderer?.activeRunnerConfig != nil else {
+                runnerHost?.layer.removeFromSuperlayer()
+                runnerHost = nil
+                return
+            }
+            if runnerHost == nil {
+                let host = RunnerSpriteLayerHost()
+                layer?.addSublayer(host.layer)
+                runnerHost = host
+            }
             guard !runnerSuspended else {
-                runnerHost.releaseFrames()
+                runnerHost?.releaseFrames()
                 return
             }
             let scale = window?.backingScaleFactor ?? 2
             let effAppearance = appearance ?? effectiveAppearance
-            runnerHost.sync(in: self, renderer: renderer, leftPadding: 0,
+            runnerHost?.sync(in: self, renderer: renderer, leftPadding: 0,
                             scale: scale, appearance: effAppearance, rgb: runnerRGB)
         }
 
         func syncPlayback() {
             let next = window != nil && playback?.isAnimated == true ? playback : nil
             guard playing != next else { return }
-            let restart = playing?.runner != next?.runner || playing?.firstFrame != next?.firstFrame
+            let restart = playing?.runner.style != next?.runner.style || playing?.firstFrame != next?.firstFrame
                 || playing?.timing != next?.timing
             playing = next
             if restart {
@@ -244,7 +312,7 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
 
         private func setFrame(_ frame: Int, force: Bool = false) {
             if samples.runnerFrame.value != frame { samples.runnerFrame.send(frame) }
-            runnerHost.setFrame(frame, force: force)
+            runnerHost?.setFrame(frame, force: force)
         }
 
         override func draw(_ dirtyRect: NSRect) {
@@ -274,7 +342,9 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
         let rendererChanged = view.renderer !== renderer
         let textChanged = rendererChanged || view.segments != segments
         let runnerChanged = rendererChanged || view.runnerRGB != runnerRGB
-            || view.playback?.runner != playback?.runner || view.playback?.firstFrame != playback?.firstFrame
+            || view.playback?.runner.style != playback?.runner.style
+            || view.playback?.runner.template != playback?.runner.template
+            || view.playback?.firstFrame != playback?.firstFrame
         if textChanged || runnerChanged {
             view.renderer = renderer
             view.segments = segments
@@ -293,10 +363,11 @@ struct MenuBarPreviewCard: View {
     let samples: PreviewSampleModel
     var isActive: Bool = true
 
+    private static let slotGap: CGFloat = 9
     @StateObject private var cache = MenuBarPreviewCache()
     @State private var darkBackdrop = (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
     @State private var alertLevel: PreviewAlertLevel = .none
-    @State private var measuredRunnerWidth: (key: RunnerSlotSignature, width: CGFloat)?
+    @State private var measuredRunnerWidth = MenuBarRunner.width
     @State private var loadedRunnerAsset: (request: PreviewRunnerAsset, asset: MenuBarRunner.CustomAsset?)?
     @State private var screenRevision = 0
     @Namespace private var backdropNamespace
@@ -314,20 +385,21 @@ struct MenuBarPreviewCard: View {
         let config = draft.previewMenuConfig()
         let previewRunnerState = draft.previewRunnerState
         let widthKey = isActive && config.runner.enabled ? RunnerSlotSignature(config.runner) : nil
-        let runnerWidth = measuredRunnerWidth?.width ?? MenuBarRunner.width
+        let runnerWidth = widthKey == nil ? MenuBarRunner.width : measuredRunnerWidth
         let preview = isActive
             ? cache.segments(
                 config: config,
-                values: samples.frame.values,
-                trends: samples.frame.trends,
+                samples: samples,
                 alertLevel: alertLevel,
                 previewRunnerState: previewRunnerState,
                 width: runnerWidth,
                 loadedAsset: loadedRunnerAsset
             )
             : cache.cachedOutput()
-        let width = preview.renderer.width
-        let totalWidth = width + CGFloat(config.leftPadding + config.rightPadding)
+        let totalWidth = preview.slots.reduce(CGFloat.zero) { $0 + $1.width }
+            + CGFloat(max(0, preview.slots.count - 1)) * Self.slotGap
+        let widths = cache.widths
+        let widest = widths.count > 1 ? widths.values.max() : nil
         let notchAvailable = notchAvailableWidth
         let exceedsNotchSafeWidth = notchAvailable.map { available in
             totalWidth > max(0, min(available - 180, available * 0.55))
@@ -335,15 +407,23 @@ struct MenuBarPreviewCard: View {
         return AnyView(AnyView(SurfaceCard(padding: 10, cornerRadius: 10, highlighted: true) {
             VStack(alignment: .leading, spacing: 8) {
                 previewHeaderBar(
-                    totalWidth: totalWidth,
+                    totalWidth: totalWidth, widest: widest,
                     previewRunnerState: previewRunnerState,
                     hasThresholds: !config.thresholds.isEmpty,
                     notchAvailable: notchAvailable,
                     exceedsNotchSafeWidth: exceedsNotchSafeWidth
                 )
-                previewBarStrip(config: config, preview: preview, width: width)
+                previewBarStrip(preview)
             }
         })
+        .onChange(of: widths, initial: true) { _, measured in
+            samples.slotWidths = measured
+            if let id = samples.selectedSlotID, measured[id] == nil { samples.selectedSlotID = nil }
+            if let id = samples.hoveredSlotID, measured[id] == nil { samples.hoveredSlotID = nil }
+        }
+        .onChange(of: draft.menuEditorRev) { samples.clearSlotFocus() }
+        .onChange(of: isActive) { if !isActive { samples.clearSlotFocus() } }
+        .onDisappear { samples.clearSlotFocus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
             screenRevision &+= 1
         }
@@ -358,11 +438,11 @@ struct MenuBarPreviewCard: View {
     @MainActor
     @inline(never)
     private func measureRunnerWidth(for widthKey: RunnerSlotSignature?) async {
-        guard let widthKey, widthKey != measuredRunnerWidth?.key else { return }
+        guard widthKey != nil else { return }
         let runnerConfig = draft.previewMenuConfig().runner
         let measured = await MenuBarRunner.previewSlotWidth(for: runnerConfig)
         guard !Task.isCancelled else { return }
-        measuredRunnerWidth = (widthKey, measured)
+        if measuredRunnerWidth != measured { measuredRunnerWidth = measured }
     }
 
     @MainActor
@@ -385,14 +465,14 @@ struct MenuBarPreviewCard: View {
 
     @inline(never)
     private func previewHeaderBar(
-        totalWidth: CGFloat,
+        totalWidth: CGFloat, widest: CGFloat?,
         previewRunnerState: String?,
         hasThresholds: Bool,
         notchAvailable: CGFloat?,
         exceedsNotchSafeWidth: Bool
     ) -> AnyView {
         AnyView(AnyView(HStack(spacing: 5) {
-            previewHeaderTitle(totalWidth: totalWidth, exceedsNotchSafeWidth: exceedsNotchSafeWidth)
+            previewHeaderTitle(totalWidth: totalWidth, widest: widest, exceedsNotchSafeWidth: exceedsNotchSafeWidth)
                 .layoutPriority(2)
             if exceedsNotchSafeWidth, let available = notchAvailable {
                 notchWarningIcon(totalWidth: totalWidth, available: available)
@@ -413,14 +493,18 @@ struct MenuBarPreviewCard: View {
     }
 
     @inline(never)
-    private func previewHeaderTitle(totalWidth: CGFloat, exceedsNotchSafeWidth: Bool) -> AnyView {
-        AnyView(HStack(spacing: 5) {
+    private func previewHeaderTitle(totalWidth: CGFloat, widest: CGFloat?, exceedsNotchSafeWidth: Bool) -> AnyView {
+        let estimate = L("约 %d pt", Int(totalWidth.rounded()))
+        let detail = widest.map { L("最宽分组约 %d pt，含系统间距共约 %d pt", Int($0.rounded()), Int(totalWidth.rounded())) }
+        return AnyView(HStack(spacing: 5) {
             SectionIconBadge(icon: "eye.fill", tint: .accentColor)
             Text(L("菜单栏预览"))
                 .font(.system(size: 12.5, weight: .semibold))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-            StatusPill(text: "\(Int(totalWidth.rounded())) pt", color: exceedsNotchSafeWidth ? .orange : .secondary)
+            StatusPill(text: estimate, color: exceedsNotchSafeWidth ? .orange : .secondary)
+                .help(detail ?? estimate)
+                .accessibilityLabel(detail ?? estimate)
         })
     }
 
@@ -476,13 +560,15 @@ struct MenuBarPreviewCard: View {
     }
 
     @inline(never)
-    private func previewBarStrip(config: Config.Menu, preview: MenuBarPreviewCache.Output, width: CGFloat) -> AnyView {
+    private func previewBarStrip(_ preview: MenuBarPreviewCache.Output) -> AnyView {
         AnyView(GeometryReader { geo in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                HStack(spacing: Self.slotGap) {
                     Spacer(minLength: 10)
-                    if width * displayScale <= 16384 {
-                        previewDrawingBadge(config: config, preview: preview, width: width)
+                    ForEach(preview.slots, id: \.id) { slot in
+                        if slot.renderer.width * displayScale <= 16384 {
+                            previewDrawingBadge(slot, playback: slot.config.runner.enabled ? preview.playback : nil)
+                        }
                     }
                     previewSystemTray
                 }
@@ -500,27 +586,25 @@ struct MenuBarPreviewCard: View {
     }
 
     @inline(never)
-    private func previewDrawingBadge(config: Config.Menu, preview: MenuBarPreviewCache.Output, width: CGFloat) -> AnyView {
-        AnyView(MenuBarPreviewDrawing(
-            renderer: preview.renderer,
-            segments: preview.segments,
+    private func previewDrawingBadge(_ slot: MenuBarPreviewCache.Slot, playback: RunnerPreviewPlayback?) -> AnyView {
+        let drawing = AnyView(MenuBarPreviewDrawing(
+            renderer: slot.renderer,
+            segments: slot.buffer,
             samples: samples,
-            playback: preview.playback.map {
+            playback: playback.map {
                 var playback = $0
                 playback.playsBadges = samples.previewAllAnimations
                 return playback
             },
-            runnerRGB: preview.runnerRGB,
+            runnerRGB: slot.runnerRGB,
             dark: darkBackdrop
         )
-        .frame(width: width, height: MenuBarRenderer.barHeight)
-        .padding(.leading, CGFloat(config.leftPadding))
-        .padding(.trailing, CGFloat(config.rightPadding))
+        .frame(width: slot.renderer.width, height: MenuBarRenderer.barHeight)
+        .padding(.leading, CGFloat(slot.config.leftPadding))
+        .padding(.trailing, CGFloat(slot.config.rightPadding))
         .frame(height: 24)
-        .background(
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(darkBackdrop ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-        ))
+        .allowsHitTesting(false))
+        return AnyView(PreviewSlotButton(samples: samples, id: slot.id, help: slot.help, dark: darkBackdrop, drawing: drawing))
     }
 
     @inline(never)
@@ -596,5 +680,34 @@ struct MenuBarPreviewCard: View {
         .buttonStyle(.plain)
         .animation(PanelMotion.quick(reduced: reduced), value: active)
         .help(help))
+    }
+}
+
+private struct PreviewSlotButton: View {
+    let samples: PreviewSampleModel
+    let id: String
+    let help: String
+    let dark: Bool
+    let drawing: AnyView
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: AnyView {
+        let selected = samples.selectedSlotID == id
+        let highlighted = samples.highlights(id)
+        let base = dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
+        return AnyView(Button {
+            samples.selectedSlotID = selected ? nil : id
+        } label: {
+            drawing
+                .cardSurface(radius: 4, fill: highlighted ? Color.white.opacity(0.16) : base,
+                             stroke: highlighted ? Color.accentColor : .clear, lineWidth: selected ? 1.5 : 1)
+                .contentShape(Rectangle())
+                .animation(PanelMotion.micro(reduced: reduced), value: highlighted)
+        }
+        .buttonStyle(.plain)
+        .onHover { samples.hoverSlot(id, over: $0) }
+        .help(help)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(selected ? .isSelected : []))
     }
 }

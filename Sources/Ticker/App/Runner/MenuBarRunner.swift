@@ -43,19 +43,8 @@ enum RunnerStyle: String, CaseIterable, Identifiable {
     }
 }
 
-enum RunnerPosition: String, CaseIterable, Identifiable {
-    case leading
-    case trailing
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .leading: return L("左侧")
-        case .trailing: return L("右侧")
-        }
-    }
-}
+// Read legacy configurations that predate sortable Runner items.
+enum RunnerPosition: String { case leading, trailing }
 
 struct RunnerMetricScale {
     let defaultMin: Double

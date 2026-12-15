@@ -90,19 +90,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @MainActor private func toggleDashboard() {
-        if let dash = dashboard, dash.isVisible, dash.isKeyWindow {
-            dash.close()
-        } else {
-            panel?.close()
-            openDashboard()
+        let closeDashboard = dashboard?.isVisible == true && dashboard?.isKeyWindow == true
+        let toggle = { [weak self] in
+            guard let self else { return }
+            if closeDashboard { self.dashboard?.close() }
+            else { self.openDashboard() }
         }
+        if let panel { panel.closeForDashboard(toggle) }
+        else { toggle() }
     }
 
     @MainActor private func open(_ page: PanelPage, byKeyboard: Bool = false) {
-        if let button = statusItem?.button { showPanel(button, page: page, byKeyboard: byKeyboard) }
+        if let button = statusItem?.primaryButton {
+            showPanel(button, page: page, byKeyboard: byKeyboard)
+        } else {
+            switch page {
+            case .metrics: openDashboard(page: .dashboard)
+            case .ports: openDashboard(page: .ports)
+            case .history: openDashboard(page: .history)
+            case .settings: openDashboard(page: .settings)
+            }
+        }
     }
     @MainActor private func openActivity(_ subPage: ActivitySubPage) {
-        guard let button = statusItem?.button else { return }
+        guard let button = statusItem?.primaryButton else {
+            openDashboard(page: subPage == .ports ? .ports : .processes)
+            return
+        }
         showPanel(button, page: .ports, byKeyboard: false, activity: subPage)
     }
     @MainActor private func configureUpdater() {
@@ -121,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let focus: (SettingsCategory, Int?) = (.general, SettingsCategory.aboutCardIndex)
         if dashboard?.isVisible == true {
             openDashboard(page: .settings, settingsFocus: focus)
-        } else if let button = statusItem?.button {
+        } else if let button = statusItem?.primaryButton {
             showPanel(button, page: .settings, settingsFocus: focus)
         } else {
             openDashboard(page: .settings, settingsFocus: focus)
@@ -133,12 +147,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @MainActor private func showPanel(_ button: NSStatusBarButton, page: PanelPage? = nil, byKeyboard: Bool = false,
                                       activity: ActivitySubPage? = nil,
+                                      historyMetric: String? = nil,
                                       settingsFocus: (SettingsCategory, Int?)? = nil) {
+        statusItem?.reveal()
         cancelCloseMemoryRelief()
         if viewMenu == nil { installMainMenu() }
         if panel == nil {
             let controller = PanelController { [sampler] in
                 try await sampler.clearPersistedHistory()
+            }
+            controller.containsStatusButton = { [weak self] point in
+                self?.statusItem?.containsStatusButton(at: point) == true
             }
             controller.previewSamples.setRunnerPreview = { [sampler] playback, owner, restart, deliver in
                 sampler.setRunnerPreview(playback, owner: owner, restart: restart, deliver: deliver)
@@ -199,17 +218,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.isDashboardVisible = { [weak self] in
                 self?.dashboard?.isVisible == true
             }
-            controller.onWillOpen = { [weak self] in
+            controller.suppressOffSpaceDashboardFocus = { [weak self] in
                 guard let dash = self?.dashboard, dash.isVisible, !dash.isOnActiveSpace else { return }
                 dash.setOffSpaceKeyFocusSuppressed(true)
             }
-            controller.onWillClose = { [weak self] in
-                guard let dash = self?.dashboard, dash.isVisible, !dash.isOnActiveSpace else { return false }
-                dash.setOffSpaceKeyFocusSuppressed(true)
-                return true
-            }
-            controller.onDidFinishClose = { [weak self] in
-                self?.dashboard?.releaseOffSpaceKeyFocusSoon()
+            controller.finishDashboardFocusSuppression = { [weak self] in
+                guard let dash = self?.dashboard else { return false }
+                dash.releaseOffSpaceKeyFocusSoon()
+                return dash.isVisible && !dash.isOnActiveSpace
             }
             controller.onDidClose = { [weak self] hasUnsavedDraft in
                 guard let self else { return }
@@ -228,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if page == .settings, let (category, cardIndex) = settingsFocus {
             panel?.settings.focus(category: category, cardIndex: cardIndex)
         }
-        panel?.show(relativeTo: button, page: page, byKeyboard: byKeyboard, activity: activity)
+        panel?.show(relativeTo: button, page: page, byKeyboard: byKeyboard, activity: activity, historyMetric: historyMetric)
     }
     @MainActor private func refreshHistory(in panel: PanelController) {
         let metric = panel.history.metric, window = panel.history.window
@@ -260,10 +276,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .metric(let metric) where ConfigFile.isKnownMetric(metric):
                 if self.dashboard?.isVisible == true {
                     self.openDashboard(page: .history, historyMetric: metric)
-                } else if let button = self.statusItem?.button {
-                    self.showPanel(button, page: .history)
-                    self.panel?.history.metric = metric
-                    if let panel = self.panel { self.refreshHistory(in: panel) }
+                } else if let button = self.statusItem?.primaryButton {
+                    self.showPanel(button, page: .history, historyMetric: metric)
+                } else {
+                    self.openDashboard(page: .history, historyMetric: metric)
                 }
             default:
                 if self.dashboard?.isVisible == true {
@@ -291,11 +307,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
-        item.onPorts = { [weak self] in self?.openActivity(.ports) }
-        item.onProcesses = { [weak self] in self?.openActivity(.processes) }
-        item.onHistory = { [weak self] in self?.open(.history) }
-        item.onSettings = { [weak self] in self?.open(.settings) }
-        item.onOpen = { [weak self] button, byKeyboard in self?.showPanel(button, byKeyboard: byKeyboard) }
+        item.onPorts = { [weak self] in self?.showPanel($0, page: .ports, activity: .ports) }
+        item.onProcesses = { [weak self] in self?.showPanel($0, page: .ports, activity: .processes) }
+        item.onHistory = { [weak self] in self?.showPanel($0, page: .history) }
+        item.onSettings = { [weak self] in self?.showPanel($0, page: .settings) }
+        item.onOpen = { [weak self] button, byKeyboard, action, metric in
+            guard let self else { return }
+            if action != .dashboard, self.panel?.anchored(to: button) == true {
+                self.panel?.close()
+                return
+            }
+            switch action {
+            case .metrics, .auto:
+                self.showPanel(button, page: .metrics, byKeyboard: byKeyboard)
+            case .history:
+                self.showPanel(button, page: .history, byKeyboard: byKeyboard, historyMetric: metric)
+            case .ports, .processes:
+                self.showPanel(button, page: .ports, byKeyboard: byKeyboard, activity: action == .ports ? .ports : .processes)
+            case .settings:
+                self.showPanel(button, page: .settings, byKeyboard: byKeyboard)
+            case .dashboard:
+                self.toggleDashboard()
+            }
+        }
         item.onToggleRunner = { [weak self] in
             self?.quickApplyConfig(.runnerEnabled(nil))
         }
@@ -312,8 +346,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, let saved = self.config.menubar.presets?.first(where: { $0.name == name }) else { return }
             self.quickApplyConfig(.savedPreset(saved))
         }
-        item.onOcclusionChange = { [weak self] occluded in
-            self?.sampler.setMenuBarOccluded(occluded)
+        item.onWillRemoveButton = { [weak self] removed, replacement in
+            self?.panel?.willRemoveStatusButton(removed, replacement: replacement)
+        }
+        item.onReveal = { [sampler] in sampler.revealMenu() }
+        item.onOcclusionChange = { [sampler] allHidden, runnerHidden in
+            sampler.setMenuBarOccluded(allHidden)
+            sampler.setRunnerOccluded(runnerHidden)
         }
         sampler.onPorts = { [weak self] rows, forced in
             if let panel = self?.panel, panel.showing(.ports), panel.shell.activitySubPage == .ports {

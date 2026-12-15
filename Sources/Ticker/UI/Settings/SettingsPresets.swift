@@ -87,7 +87,8 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
             && menu.leftPadding == target.leftPadding
             && menu.rightPadding == target.rightPadding
             && menu.itemSpacing == target.itemSpacing
-            && menu.items == target.items
+            && menu.groupOptions?[MenuBarGrouping.main]?.hasLayout != true
+            && menu.items.filter { !$0.isRunner } == target.items
     }
 }
 

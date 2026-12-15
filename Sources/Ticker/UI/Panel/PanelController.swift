@@ -26,9 +26,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
     var onSaved: (() -> Void)?
     var onRecordingHotkey: (() -> Void)?
     var isDashboardVisible: (() -> Bool)?
-    var onWillOpen: (() -> Void)?
-    var onWillClose: (() -> Bool)?
-    var onDidFinishClose: (() -> Void)?
+    var suppressOffSpaceDashboardFocus: (() -> Void)?
+    var finishDashboardFocusSuppression: (() -> Bool)?
     var onDidClose: ((_ hasUnsavedDraft: Bool) -> Void)?
 
     let ports = PortsModel()
@@ -42,9 +41,25 @@ final class PanelController: NSObject, NSPopoverDelegate {
     var isKeyWindow: Bool { popover?.contentViewController?.view.window?.isKeyWindow == true }
     var hasUnsavedDraft: Bool { settings.dirty }
 
+    var containsStatusButton: ((NSPoint) -> Bool)?
+
+    private struct Presentation {
+        var button: NSStatusBarButton
+        let page: PanelPage?
+        let keyboard: Bool
+        let activity: ActivitySubPage?
+        let historyMetric: String?
+    }
+
+    // Non-nil throughout AppKit's close animation. Each new click replaces the destination.
+    private enum AfterClose {
+        case dismiss
+        case panel(Presentation)
+        case dashboard(() -> Void)
+    }
+    private var afterClose: AfterClose?
     private weak var anchorButton: NSStatusBarButton?
     private weak var previousApp: NSRunningApplication?
-    private var closedByOutsideClick = false
     private var openedViaKeyboard = false
     private(set) var isRecordingHotkey = false
     private var closeOnClickOutside = true
@@ -61,7 +76,9 @@ final class PanelController: NSObject, NSPopoverDelegate {
     private func ensurePopover() -> NSPopover {
         if let popover { return popover }
         let created = NSPopover()
-        created.behavior = closeOnClickOutside ? .transient : .applicationDefined
+        // Transient popovers can close before a different status button receives mouseDown.
+        // The outside-click monitors below recognize all of our anchors.
+        created.behavior = .applicationDefined
         created.delegate = self
         popover = created
         return created
@@ -85,7 +102,6 @@ final class PanelController: NSObject, NSPopoverDelegate {
         onOverviewTrendKeys?(metrics.activeTrendKeys(for: selection, hiddenMetrics: shell.hiddenMetrics))
         closeOnClickOutside = config.panel.closeOnClickOutside
         autoCloseIdleSeconds = config.panel.autoCloseIdleSeconds
-        popover?.behavior = closeOnClickOutside ? .transient : .applicationDefined
         // Apply Ticker's explicit theme appearance with a smooth crossfade when already visible,
         // and never inherit a dark menu bar wallpaper when Light or System Light mode is active.
         applyThemeAppearance(for: config.theme)
@@ -94,8 +110,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
         processes.configure(config.ports)
         setIssue(issue)
         if showing(.settings) { settings.checkDisk() }
-        if popover?.isShown == true {
-            updatePopoverSize(animated: true)
+        if afterClose == nil, popover?.isShown == true {
+            updatePopoverSize()
             updateIdleMonitor()
             updateOutsideCloseMonitors()
         }
@@ -116,7 +132,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
         let previousName = popover?.appearance?.bestMatch(from: [.darkAqua, .aqua])
         let nextName = next?.bestMatch(from: [.darkAqua, .aqua])
-        guard let activePopover = popover, activePopover.isShown, previousName != nextName,
+        guard afterClose == nil, let activePopover = popover, activePopover.isShown, previousName != nextName,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               let contentView = activePopover.contentViewController?.view.window?.contentView,
               let rep = contentView.bitmapImageRepForCachingDisplay(in: contentView.bounds) else {
@@ -166,7 +182,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     func checkIdleAutoClose() {
-        guard let activePopover = popover, activePopover.isShown, autoCloseIdleSeconds > 0 else { return }
+        guard afterClose == nil, let activePopover = popover, activePopover.isShown, autoCloseIdleSeconds > 0 else { return }
         if isRecordingHotkey || hasActiveModalOrFilePanel || settings.dirty
             || ports.processAction.isBusy || processes.processAction.isBusy
             || !(host?.view.window?.childWindows?.isEmpty ?? true) {
@@ -193,12 +209,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
                     return
                 }
             }
-            if let btn = self.anchorButton, let btnWin = btn.window {
-                let rectInWin = btn.convert(btn.bounds, to: nil)
-                let screenRect = btnWin.convertToScreen(rectInWin)
-                if screenRect.contains(pt) { return }
-            }
-            self.closedByOutsideClick = true
+            if self.containsStatusButton?(pt) == true { return }
             activePopover.performClose(nil)
         }
         resignActiveObserver = NotificationCenter.default.addObserver(
@@ -222,7 +233,6 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 guard let self, let activePopover = self.popover, activePopover.isShown,
                       self.closeOnClickOutside, !self.hasActiveModalOrFilePanel,
                       pid != ProcessInfo.processInfo.processIdentifier else { return }
-                self.closedByOutsideClick = true
                 activePopover.performClose(nil)
             }
         }
@@ -245,12 +255,25 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     private func updateIdleMonitor() {
         removeIdleMonitor()
-        guard popover?.isShown == true, autoCloseIdleSeconds > 0 else { return }
+        guard popover?.isShown == true, autoCloseIdleSeconds > 0 || closeOnClickOutside else { return }
         lastInteractionAt = ProcessInfo.processInfo.systemUptime
         interactionMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown]
+            matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown]
         ) { [weak self] event in
-            self?.lastInteractionAt = ProcessInfo.processInfo.systemUptime
+            guard let self else { return event }
+            self.lastInteractionAt = ProcessInfo.processInfo.systemUptime
+            guard self.closeOnClickOutside, event.type != .mouseMoved, event.type != .scrollWheel,
+                  let window = self.host?.view.window, let clicked = event.window,
+                  !self.hasActiveModalOrFilePanel else { return event }
+            if event.type == .keyDown && event.keyCode == 53 && clicked === window && !self.isRecordingHotkey
+                && !(window.firstResponder is NSTextView) && (window.childWindows ?? []).isEmpty {
+                self.close()
+                return nil
+            }
+            guard event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown,
+                  clicked !== window, clicked.parent !== window, clicked.level == .normal,
+                  self.containsStatusButton?(NSEvent.mouseLocation) != true else { return event }
+            self.close()
             return event
         }
     }
@@ -267,40 +290,102 @@ final class PanelController: NSObject, NSPopoverDelegate {
         previewSamples.frame = (values, trends)
     }
 
-    func showing(_ target: PanelPage) -> Bool { popover?.isShown == true && shell.page == target }
+    func showing(_ target: PanelPage) -> Bool {
+        afterClose == nil && popover?.isShown == true && shell.page == target
+    }
 
-    func close() {
-        if let activePopover = popover, activePopover.isShown { activePopover.performClose(nil) }
+    func anchored(to button: NSStatusBarButton) -> Bool {
+        if case .panel(let next) = afterClose { return next.button === button }
+        return afterClose == nil && anchorButton === button && popover?.isShown == true
+    }
+
+    func willRemoveStatusButton(_ button: NSStatusBarButton, replacement: NSStatusBarButton?) {
+        guard anchored(to: button) else { return }
+        guard let replacement else { close(); return }
+        if case .panel(var next) = afterClose {
+            next.button = replacement
+            afterClose = .panel(next)
+        } else {
+            show(relativeTo: replacement, byKeyboard: openedViaKeyboard, activity: shell.activitySubPage)
+        }
+    }
+
+    func close() { close(then: .dismiss) }
+
+    func closeForDashboard(_ toggle: @escaping () -> Void) {
+        if afterClose != nil || popover?.isShown == true {
+            close(then: .dashboard(toggle))
+        } else {
+            toggle()
+        }
+    }
+
+    private func close(then destination: AfterClose) {
+        if afterClose != nil {
+            afterClose = destination
+            return
+        }
+        guard let activePopover = popover, activePopover.isShown else { return }
+        afterClose = destination
+        // A switch already animates the incoming popover at its new anchor.
+        switch destination {
+        case .dismiss: activePopover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        case .panel, .dashboard: activePopover.animates = false
+        }
+        // Unlike performClose, close also dismisses nested popovers and cannot be vetoed.
+        activePopover.close()
     }
 
     func show(relativeTo button: NSStatusBarButton, page target: PanelPage? = nil, byKeyboard: Bool = false,
-              activity: ActivitySubPage? = nil) {
-        if let activePopover = popover, activePopover.isShown {
-            if let target {
-                selectPage(target, viaKeyboard: byKeyboard, activity: activity)
-                if isDashboardVisible?() ?? false {
-                    host?.view.window?.makeKey()
-                } else {
-                    NSApp.activate(ignoringOtherApps: true)
-                }
+              activity: ActivitySubPage? = nil, historyMetric: String? = nil) {
+        let request = Presentation(button: button, page: target, keyboard: byKeyboard,
+                                   activity: activity, historyMetric: historyMetric)
+        if afterClose != nil || (popover?.isShown == true && anchorButton !== button) {
+            // Showing an already visible NSPopover on another status window moves it instantly.
+            close(then: .panel(request))
+            return
+        }
+        if popover?.isShown == true {
+            guard let target else { close(); return }
+            if target == .history, let historyMetric {
+                if history.metric != historyMetric { history.metric = historyMetric }
+                else if showing(.history) { onPage?(.history) }
+            }
+            selectPage(target, viaKeyboard: byKeyboard, activity: activity)
+            if isDashboardVisible?() ?? false {
+                host?.view.window?.makeKey()
             } else {
-                activePopover.performClose(nil)
+                NSApp.activate(ignoringOtherApps: true)
             }
             return
         }
-        anchorButton = button
-        openedViaKeyboard = byKeyboard
-        closedByOutsideClick = false
-        if let front = NSWorkspace.shared.frontmostApplication,
+        present(request, continuing: false)
+    }
+
+    private func present(_ request: Presentation, continuing: Bool) {
+        let button = request.button
+        guard button.window != nil else {
+            endSession()
+            return
+        }
+        if !continuing, let front = NSWorkspace.shared.frontmostApplication,
            front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             previousApp = front
-        } else {
-            previousApp = nil
         }
-        shell.page = target ?? .metrics
-        shell.historyOriginMetric = nil
+        anchorButton = button
+        openedViaKeyboard = request.keyboard
+        shell.keyboardTriggered = request.keyboard
+        // A reload can move the current page without selecting a new one.
+        if !continuing || request.page != nil {
+            shell.page = request.page ?? .metrics
+            shell.historyOriginMetric = nil
+            if shell.page == .history, let metric = request.historyMetric, history.metric != metric {
+                history.snapshot = nil
+                history.metric = metric
+            }
+        }
         if let screen = button.window?.screen { shell.screenSize = screen.visibleFrame.size }
-        activatePage(shell.page, activity: activity)
+        activatePage(shell.page, activity: request.activity)
         let activePopover = ensurePopover()
         ensureHost(for: activePopover)
         let showTheme = settings.dirty ? (settings.rawValue(forKey: "theme") as? String ?? activeTheme) : activeTheme
@@ -308,11 +393,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
         shell.colorScheme = resolved.colorScheme
         activePopover.appearance = resolved.appearance
         host?.view.appearance = resolved.appearance
-        activePopover.behavior = closeOnClickOutside ? .transient : .applicationDefined
         activePopover.contentSize = shell.preferredSize
         activePopover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        onWillOpen?()
+        suppressOffSpaceDashboardFocus?()
         activePopover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        guard afterClose == nil else { return }
         if activePopover.isShown {
             let hasDashboard = isDashboardVisible?() ?? false
             if let popWin = host?.view.window {
@@ -328,7 +413,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
                 }
                 // Preserve keyboard/VoiceOver initial focus for accessibility (§5),
                 // while avoiding unwanted mouse-click focus bezels.
-                if !byKeyboard && !NSWorkspace.shared.isVoiceOverEnabled {
+                if !request.keyboard && !NSWorkspace.shared.isVoiceOverEnabled {
                     popWin.makeFirstResponder(nil)
                 }
             } else if !hasDashboard {
@@ -337,7 +422,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
             updateIdleMonitor()
             updateOutsideCloseMonitors()
         } else {
-            onPage?(nil)
+            detachPopover(activePopover)
+            endSession()
         }
     }
 
@@ -399,11 +485,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
         activePopover.contentViewController = controller
     }
 
-    private func updatePopoverSize(animated: Bool) {
+    private func updatePopoverSize() {
         let target = shell.preferredSize
         host?.preferredContentSize = target
         guard let activePopover = popover, activePopover.contentSize != target else { return }
-        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = PanelMotion.standardDuration
                 ctx.timingFunction = PanelMotion.caTimingFunction
@@ -416,7 +502,6 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     private func activatePage(_ target: PanelPage, activity: ActivitySubPage?) {
         if target == .ports { selectActivitySubPage(activity ?? defaultActivitySubPage) }
-        if target == .settings { settings.checkDisk() }
         onPage?(target)
     }
 
@@ -450,7 +535,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     private func releaseActivitySubPage(_ subPage: ActivitySubPage) {
-        guard shell.activitySubPage != subPage || !showing(.ports) else { return }
+        guard shell.activitySubPage != subPage || shell.page != .ports else { return }
         if subPage == .ports { ports.close() } else { processes.close() }
     }
 
@@ -480,36 +565,29 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     func popoverWillClose(_ notification: Notification) {
-        guard onWillClose?() == true else { return }
-        let targetApp = previousApp
-        let yieldActivation = {
-            if let prev = targetApp, !prev.isTerminated {
-                NSApp.yieldActivation(to: prev)
-                prev.activate()
-            } else {
-                NSApp.deactivate()
-            }
-        }
-        if !closedByOutsideClick {
-            if NSApp.isActive { yieldActivation() }
-        } else {
-            // If the outside click landed on a non-activating surface (e.g. menu bar blank area)
-            // and Ticker stayed active, yield back to the previous app on this Space instead of
-            // letting macOS jump back to the Dashboard's Space.
-            DispatchQueue.main.async {
-                if NSApp.isActive { yieldActivation() }
-            }
-        }
+        guard let closingPopover = notification.object as? NSPopover, closingPopover === popover else { return }
+        if afterClose == nil { afterClose = .dismiss }
+        suppressOffSpaceDashboardFocus?()
+        removeIdleMonitor()
+        removeOutsideCloseMonitors()
     }
 
     func popoverDidClose(_ notification: Notification) {
+        guard let closingPopover = notification.object as? NSPopover, closingPopover === popover else { return }
+        detachPopover(closingPopover)
+        // A nonanimated close can finish inside StatusItem.configure, before AppKit
+        // has removed the retired slots and laid out their replacements.
+        DispatchQueue.main.async { [weak self] in
+            self?.finishClose()
+        }
+    }
+
+    private func detachPopover(_ closingPopover: NSPopover) {
+        closingPopover.delegate = nil
         if isRecordingHotkey {
             isRecordingHotkey = false
             onRecordingHotkey?()
         }
-        removeIdleMonitor()
-        removeOutsideCloseMonitors()
-        onPage?(nil)
         if let host {
             host.view.window?.makeFirstResponder(nil)
             // Apply the empty root before AppKit detaches the view and stops its layout passes.
@@ -518,23 +596,52 @@ final class PanelController: NSObject, NSPopoverDelegate {
             host.view.layoutSubtreeIfNeeded()
             host.view.removeFromSuperview()
         }
-        if let activePopover = popover {
-            activePopover.contentViewController = nil
-            activePopover.delegate = nil
-        }
+        closingPopover.contentViewController = nil
         popover = nil
         host = nil
+    }
+
+    private func finishClose() {
+        let destination = afterClose
+        afterClose = nil
+        switch destination {
+        case .panel(let next):
+            if let target = next.page, target != shell.page {
+                releasePage(shell.page, includeSharedCaches: false)
+            }
+            present(next, continuing: true)
+        case .dashboard(let toggle):
+            endSession(openDashboard: toggle)
+        case .dismiss, nil:
+            endSession()
+        }
+    }
+
+    private func endSession(openDashboard: (() -> Void)? = nil) {
+        onPage?(nil)
         metrics.scrollOffset = 0
         for p in PanelPage.allCases { releasePage(p, includeSharedCaches: false) }
         releaseTransientUICaches(relieveMemory: false)
-        if (openedViaKeyboard || NSWorkspace.shared.isVoiceOverEnabled), let button = anchorButton {
-            button.window?.makeFirstResponder(button)
+        let offSpace = finishDashboardFocusSuppression?() == true
+        if openDashboard == nil {
+            if (openedViaKeyboard || NSWorkspace.shared.isVoiceOverEnabled), let button = anchorButton {
+                button.window?.makeFirstResponder(button)
+            }
+            // Decide only after the animation, when a later slot click can no longer
+            // turn this dismissal into a handoff to another popover or the Dashboard.
+            if offSpace && NSApp.isActive {
+                if let prev = previousApp, !prev.isTerminated {
+                    NSApp.yieldActivation(to: prev)
+                    prev.activate()
+                } else {
+                    NSApp.deactivate()
+                }
+            }
         }
         anchorButton = nil
         previousApp = nil
-        closedByOutsideClick = false
         openedViaKeyboard = false
-        onDidFinishClose?()
+        openDashboard?()
         onDidClose?(hasUnsavedDraft)
     }
 }

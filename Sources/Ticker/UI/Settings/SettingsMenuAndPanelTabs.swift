@@ -33,8 +33,8 @@ extension SettingsView {
                 MenuTypographySection(draft: draft, labelWidth: labelWidth)
             }
         case 3:
-            return sectionCard(title: L("显示项目"), icon: "list.bullet.rectangle", subtitle: L("拖拽排序，点右侧按钮自定义样式")) {
-                MenuBarItemsHost(draft: draft)
+            return sectionCard(title: L("显示项目"), icon: "list.bullet.rectangle", subtitle: L("拖拽调整顺序或分组，点击预览可定位")) {
+                MenuBarItemsHost(draft: draft, samples: previewSamples)
             }
         default:
             return sectionCard(title: L("阈值配色"), icon: "paintpalette", subtitle: L("支持多档色阶、分段切换与平滑渐变")) {
@@ -182,7 +182,7 @@ private struct BuiltinMenuPresetsGrid: View {
 
     @inline(never)
     var body: AnyView {
-        let current = draft.previewMenuConfig()
+        let current = draft.menuLayoutConfig()
         return AnyView(LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
             ForEach(MenuBarPreset.allCases) { preset in
                 presetTile(preset, isActive: preset.matches(current))
@@ -229,9 +229,9 @@ private struct MenuTypographySection: View {
             fontRows
             SettingsDivider()
             erasedHStack(spacing: 12) {
-                spacingSlider(L("左边距"), key: "menubar.leftPadding")
-                spacingSlider(L("右边距"), key: "menubar.rightPadding")
-                spacingSlider(L("项间距"), key: "menubar.itemSpacing")
+                menuSpacingSlider(L("左边距"), draft.intBinding("menubar.leftPadding", default: 1))
+                menuSpacingSlider(L("右边距"), draft.intBinding("menubar.rightPadding", default: 1))
+                menuSpacingSlider(L("项间距"), draft.intBinding("menubar.itemSpacing", default: 1))
             }
             SettingsDivider()
             SwitchRow(title: L("空闲时隐藏"), detail: L("60 秒无操作后收起为圆点"), isOn: draft.boolBinding("menubar.hideWhenIdle"))
@@ -362,33 +362,35 @@ private struct MenuTypographySection: View {
             }
         })
     }
+}
 
-    @inline(never)
-    private func spacingSlider(_ title: String, key: String) -> AnyView {
-        let val = draft.intBinding(key, default: 1)
-        return AnyView(erasedVStack(alignment: .leading, spacing: 3) {
-            HStack {
-                settingsText(title, font: .system(size: 11), style: .secondary)
-                Spacer()
-                Text("\(val.wrappedValue) pt").font(.system(size: 11, weight: .medium).monospacedDigit())
-            }
-            SmoothSlider(value: Binding(
-                get: { Double(val.wrappedValue) },
-                set: { val.wrappedValue = Int($0.rounded()) }
-            ), range: 0...24, step: 1)
+@MainActor @inline(never)
+func menuSpacingSlider(_ title: String, _ val: Binding<Int>) -> AnyView {
+    AnyView(erasedVStack(alignment: .leading, spacing: 3) {
+        erasedHStack(spacing: 3) {
+            settingsText(title, font: .system(size: 11), style: .secondary)
+            Spacer(minLength: 0)
+            Text(L("%d pt", val.wrappedValue)).font(.system(size: 11, weight: .medium).monospacedDigit())
         }
-        .frame(maxWidth: .infinity))
+        SmoothSlider(value: Binding(
+            get: { Double(val.wrappedValue) },
+            set: { val.wrappedValue = Int($0.rounded()) }
+        ), range: 0...24, step: 1)
     }
+    .frame(maxWidth: .infinity))
 }
 
 private struct MenuBarItemsHost: View {
     let draft: SettingsDraft
+    let samples: PreviewSampleModel
 
     @inline(never)
     var body: some View {
         MenuBarItemsEditor(
-            value: draft.anyBinding("menubar.items", fallback: []),
-            isStacked: (draft.value(forKey: "menubar.layout") as? String ?? "stacked") == "stacked"
+            draft: draft,
+            slots: draft.menuEditorSlots(),
+            samples: samples
         )
+        .id(draft.menuEditorRev)
     }
 }

@@ -55,7 +55,57 @@ final class ConfigFile {
 
     @inline(never)
     static func encodeDocument(_ document: [String: Any]) throws -> Data {
-        try encodeJSON(document)
+        var result = document
+        normalizeGroups(in: &result)
+        return try encodeJSON(result)
+    }
+
+    // Raw quick actions and drafts preserve unknown fields, including those in saved presets.
+    private static func normalizeGroups(in document: inout [String: Any]) {
+        func normalize(_ menu: inout [String: Any], preset: Bool = false) {
+            var runner = menu["runner"] as? [String: Any]
+            let enabled = runner?["enabled"] as? Bool == true
+            let options = menu["groupOptions"] as? [String: Any]
+            let standalone = runner?["standalone"] as? Bool ?? (options?[MenuBarGrouping.legacyRunnerGroup] is [String: Any])
+            // A quick action may be editing a sparse document before defaults are merged.
+            if menu["items"] == nil && (enabled || standalone) {
+                menu["items"] = preset ? [] : Config.Menu().items.map { $0.toDict() }
+            }
+            if let rows = menu["items"] as? [[String: Any]] {
+                menu["items"] = MenuBarGrouping.normalizedRows(rows, enabled: enabled, standalone: standalone,
+                                                             trailing: runner?["position"] as? String == "trailing")
+                if runner?["standalone"] is Bool {
+                    runner?["standalone"] = nil
+                    menu["runner"] = runner
+                }
+            }
+            if let options {
+                menu["groupOptions"] = normalizedGroupOptions(options, items: menu["items"] as? [[String: Any]])
+            }
+        }
+        guard var menu = document["menubar"] as? [String: Any] else { return }
+        normalize(&menu)
+        if var presets = menu["presets"] as? [[String: Any]] {
+            for index in presets.indices { normalize(&presets[index], preset: true) }
+            menu["presets"] = presets
+        }
+        document["menubar"] = menu
+    }
+
+    static func normalizedGroupOptions(_ options: [String: Any], items: [[String: Any]]?) -> [String: Any]? {
+        var result = [String: Any]()
+        for (id, value) in options where !(value is NSNull) {
+            guard items?.contains(where: { ($0["group"] as? String ?? MenuBarGrouping.main) == id })
+                    ?? (id == MenuBarGrouping.main) else { continue }
+            guard var fields = value as? [String: Any] else {
+                result[id] = value
+                continue
+            }
+            fields = fields.filter { !($0.value is NSNull) }
+            if let name = fields["name"] as? String { fields["name"] = Config.Menu.GroupOption.cleanName(name) }
+            if !fields.isEmpty { result[id] = fields }
+        }
+        return result.isEmpty ? nil : result
     }
 
     @inline(never)
@@ -112,6 +162,7 @@ final class ConfigFile {
         }
         let overrides = try rawDocument(data)
         var result = merged(Config.defaultDocument(), overrides)
+        normalizeGroups(in: &result)
         if var sampling = result["sampling"] as? [String: Any] {
             let savedInterval = (overrides["sampling"] as? [String: Any])?["processes"]
             // Older files used the port interval for both Activity pages; adopt 3s unless longer.
@@ -164,11 +215,25 @@ final class ConfigFile {
         Rules.numericValue(forText: text, metric: metric) != nil
     }
 
+    static func validateGroupOption(_ option: Config.Menu.GroupOption) throws {
+        if let layout = option.layout, !inWordSet(layout, "stacked single") {
+            throw Problem(message: L("请选择双行或单行布局。"))
+        }
+        for value in [option.leftPadding, option.rightPadding, option.itemSpacing] {
+            if let value, !(0...24).contains(value) {
+                throw Problem(message: L("菜单栏间距须为 0 至 24 之间的整数点。"))
+            }
+        }
+        if let action = option.clickAction, MenuBarClickAction(rawValue: action) == nil {
+            throw Problem(message: L("分组点击行为无效。"))
+        }
+    }
+
     static func decode(_ data: Data, migratingLegacyValues: Bool = true) throws -> Config {
         var object = try document(data, migratingLegacyValues: migratingLegacyValues)
         logUnknownFields(object)
-        func supported(_ metric: String) -> Bool {
-            if metric.isEmpty || isKnownMetric(metric) { return true }
+        func supported(_ metric: String, menuItem: Bool = false) -> Bool {
+            if metric.isEmpty || (menuItem ? isMenuItemMetric(metric) : isKnownMetric(metric)) { return true }
             NSLog("Ticker: ignoring unknown metric %@", metric)
             return false
         }
@@ -199,7 +264,11 @@ final class ConfigFile {
         }
         @inline(never)
         func sanitizeItems(_ menu: inout [String: Any]) {
-            if let items = menu["items"] as? [Any] { menu["items"] = items.filter(supportedEntry) }
+            guard let items = menu["items"] as? [Any] else { return }
+            menu["items"] = items.filter { item in
+                guard let metric = (item as? [String: Any])?["metric"] as? String else { return true }
+                return supported(metric, menuItem: true)
+            }
         }
         if var menu = object["menubar"] as? [String: Any] {
             sanitizeItems(&menu)
@@ -277,43 +346,47 @@ final class ConfigFile {
         }
         let m = c.menubar
         try checkMenuBasics(m.layout, m.labelPosition, m.font, m.labelFont, m.leftPadding, m.rightPadding, m.itemSpacing)
-        try check(RunnerStyle(rawValue: m.runner.style) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
-        try check(RunnerPosition(rawValue: m.runner.position) != nil, "动态图标位置须为 leading 或 trailing。")
-        try check(isKnownMetric(m.runner.metric), "动态图标驱动指标无效。")
-        try checkRunnerRange(metric: m.runner.metric, min: m.runner.minValue, max: m.runner.maxValue)
-        try checkRunnerSpeedAndColor(m.runner.minSpeed, m.runner.maxSpeed, m.runner.color)
-        for state in m.runner.states ?? [] {
-            let trimmedName = state.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            try check(!trimmedName.isEmpty, "动态图标状态需要非空名称。")
-            let trigger = state.resolvedTrigger
-            try check(inWordSet(trigger, "metric idle alert manual"), "动态图标状态触发方式须为 metric、idle、alert 或 manual。")
-            if trigger == "metric" {
-                let metric = state.metric ?? ""
-                let op = state.op ?? ""
-                try check(!metric.isEmpty && isKnownMetric(metric) && inWordSet(op, "> < >= <= == !=") && state.value != nil && (state.duration ?? 0) >= 0,
-                          "动态图标状态指标条件需要有效指标、比较符、目标值和非负持续时间。")
-                if case .text(let value) = state.value, !isValidRuleText(value, for: metric) {
-                    throw Problem(message: L("状态 %@ 的条件值无效。", trimmedName))
+        func checkRunner(_ runner: Config.Menu.Runner) throws {
+            try check(RunnerStyle(rawValue: runner.style) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
+            try check(RunnerPosition(rawValue: runner.position) != nil, "动态图标位置须为 leading 或 trailing。")
+            try check(isKnownMetric(runner.metric), "动态图标驱动指标无效。")
+            try checkRunnerRange(metric: runner.metric, min: runner.minValue, max: runner.maxValue)
+            try checkRunnerSpeedAndColor(runner.minSpeed, runner.maxSpeed, runner.color)
+            for state in runner.states ?? [] {
+                let trimmedName = state.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                try check(!trimmedName.isEmpty, "动态图标状态需要非空名称。")
+                let trigger = state.resolvedTrigger
+                try check(inWordSet(trigger, "metric idle alert manual"), "动态图标状态触发方式须为 metric、idle、alert 或 manual。")
+                if trigger == "metric" {
+                    let metric = state.metric ?? ""
+                    let op = state.op ?? ""
+                    try check(!metric.isEmpty && isKnownMetric(metric) && inWordSet(op, "> < >= <= == !=") && state.value != nil && (state.duration ?? 0) >= 0,
+                              "动态图标状态指标条件需要有效指标、比较符、目标值和非负持续时间。")
+                    if case .text(let value) = state.value, !isValidRuleText(value, for: metric) {
+                        throw Problem(message: L("状态 %@ 的条件值无效。", trimmedName))
+                    }
                 }
+                if let st = state.style {
+                    try check(RunnerStyle(rawValue: st) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
+                }
+                if let sm = state.speedMetric, !sm.isEmpty {
+                    try check(isKnownMetric(sm), "动态图标驱动指标无效。")
+                }
+                if state.minValue != nil || state.maxValue != nil {
+                    let effectiveMetric = (state.speedMetric?.isEmpty == false) ? state.speedMetric! : runner.metric
+                    let sameMetric = effectiveMetric == runner.metric
+                    try checkRunnerRange(
+                        metric: effectiveMetric,
+                        min: state.minValue ?? (sameMetric ? runner.minValue : nil),
+                        max: state.maxValue ?? (sameMetric ? runner.maxValue : nil)
+                    )
+                }
+                try checkRunnerSpeedAndColor(state.minSpeed, state.maxSpeed, state.color)
             }
-            if let st = state.style {
-                try check(RunnerStyle(rawValue: st) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
-            }
-            if let sm = state.speedMetric, !sm.isEmpty {
-                try check(isKnownMetric(sm), "动态图标驱动指标无效。")
-            }
-            if state.minValue != nil || state.maxValue != nil {
-                let effectiveMetric = (state.speedMetric?.isEmpty == false) ? state.speedMetric! : m.runner.metric
-                let sameMetric = effectiveMetric == m.runner.metric
-                try checkRunnerRange(
-                    metric: effectiveMetric,
-                    min: state.minValue ?? (sameMetric ? m.runner.minValue : nil),
-                    max: state.maxValue ?? (sameMetric ? m.runner.maxValue : nil)
-                )
-            }
-            try checkRunnerSpeedAndColor(state.minSpeed, state.maxSpeed, state.color)
         }
+        try checkRunner(m.runner)
         func checkItem(_ item: Config.Menu.Item) throws {
+            if item.isRunner { return }
             try check(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), "菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。")
             try check(item.fontSize.map { (6...16).contains($0) } ?? true, "项目字号须为 6 至 16 点。")
             try check(item.fontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "字重须为 light、regular、medium、semibold、bold 或 heavy。")
@@ -338,6 +411,7 @@ final class ConfigFile {
         try m.items.forEach(checkItem)
         for preset in m.presets ?? [] {
             try preset.items.forEach(checkItem)
+            if let runner = preset.runner { try checkRunner(runner) }
             try check(!preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "自定义预设需要非空名称。")
             try checkMenuBasics(preset.layout, preset.labelPosition, preset.font, preset.labelFont, preset.leftPadding, preset.rightPadding, preset.itemSpacing)
         }
@@ -374,6 +448,10 @@ final class ConfigFile {
         return c
     }
 
+    static func isMenuItemMetric(_ metric: String) -> Bool {
+        metric == Config.Menu.Item.runnerMetric || isKnownMetric(metric)
+    }
+
     static func isKnownMetric(_ metric: String) -> Bool {
         MetricFormat.hasCatalogKey(metric) || (metric.hasPrefix("cpu.core.") && (Int(metric.dropFirst(9)) ?? -1) >= 0)
     }
@@ -390,24 +468,35 @@ final class ConfigFile {
         check(object["panel"], "panel.", "width height cards hiddenCards hiddenMetrics curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
         check(object["ports"], "ports.", "defaultSubPage processSort groupProcesses processLimit refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
         let menu = object["menubar"] as? [String: Any]
-        check(menu, "menubar.", "layout labelPosition font labelFont separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle runner presets")
+        check(menu, "menubar.", "layout labelPosition font labelFont separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle runner presets groupOptions")
         check(menu?["font"], "menubar.font.", "name size weight")
         check(menu?["labelFont"], "menubar.labelFont.", "name size weight")
-        check(menu?["runner"], "menubar.runner.", "enabled style metric position minValue maxValue minSpeed maxSpeed pauseBelowMin customPath defaultAnimation activeState states template color")
-        if let runner = menu?["runner"] as? [String: Any], let states = runner["states"] as? [Any] {
-            for state in states {
-                check(state, "menubar.runner.states.", "name enabled trigger metric op value for style customPath animation template color speedMetric minValue maxValue minSpeed maxSpeed pauseBelowMin")
+        func checkRunner(_ value: Any?, path: String) {
+            check(value, path, "enabled style metric position standalone minValue maxValue minSpeed maxSpeed pauseBelowMin customPath defaultAnimation activeState states template color")
+            if let runner = value as? [String: Any], let states = runner["states"] as? [Any] {
+                for state in states {
+                    check(state, path + "states.", "name enabled trigger metric op value for style customPath animation template color speedMetric minValue maxValue minSpeed maxSpeed pauseBelowMin")
+                }
             }
         }
+        checkRunner(menu?["runner"], path: "menubar.runner.")
         func checkItems(_ items: Any?, path: String) {
             for item in items as? [Any] ?? [] {
-                check(item, path, "metric template sparkline sparkWidth graph graphHeight graphSpacing graphScale graphMin graphMax graphColor gradient pairNetwork layout label labelPosition labelFontName labelFontSize labelFontWeight fontName fontSize fontWeight unit")
+                check(item, path, "metric template sparkline sparkWidth graph graphHeight graphSpacing graphScale graphMin graphMax graphColor gradient pairNetwork group layout label labelPosition labelFontName labelFontSize labelFontWeight fontName fontSize fontWeight unit")
             }
         }
         checkItems(menu?["items"], path: "menubar.items.")
+        func checkOptions(_ value: Any?, path: String) {
+            for (id, fields) in value as? [String: Any] ?? [:] {
+                check(fields, path + id + ".", "name layout separator leftPadding rightPadding itemSpacing hideWhenIdle clickAction")
+            }
+        }
+        checkOptions(menu?["groupOptions"], path: "menubar.groupOptions.")
         for preset in menu?["presets"] as? [[String: Any]] ?? [] {
-            check(preset, "menubar.presets.", "name layout labelPosition font labelFont separator leftPadding rightPadding itemSpacing hideWhenIdle items runner")
+            check(preset, "menubar.presets.", "name layout labelPosition font labelFont separator leftPadding rightPadding itemSpacing hideWhenIdle items runner groupOptions")
+            checkOptions(preset["groupOptions"], path: "menubar.presets.groupOptions.")
             check(preset["labelFont"], "menubar.presets.labelFont.", "name size weight")
+            checkRunner(preset["runner"], path: "menubar.presets.runner.")
             checkItems(preset["items"], path: "menubar.presets.items.")
         }
         for (key, value) in menu?["thresholds"] as? [String: Any] ?? [:] {
@@ -495,8 +584,37 @@ final class ConfigFile {
         return isAuto ? "auto" : trimmed
     }
 
+    // Built-ins replace metric groups. Preserve a separate Runner and its options,
+    // or keep its inline offset (pinning a trailing icon to the new last position).
+    static func builtinLayout(_ layout: Config.Menu, replacing rows: [[String: Any]], options raw: Any?)
+        -> (items: [[String: Any]], options: [String: Any]?) {
+        var items = layout.items.map { $0.toDict() }
+        let options = raw as? [String: Any] ?? [:]
+        var result = [String: Any]()
+        if let index = rows.firstIndex(where: { $0["metric"] as? String == Config.Menu.Item.runnerMetric }) {
+            let id = rows[index]["group"] as? String
+            let members = rows.indices.filter { rows[$0]["group"] as? String == id }
+            if let id, members.count == 1 {
+                items.append(rows[index])
+                result[id] = options[id]
+            } else {
+                let offset = members.firstIndex(of: index) ?? 0
+                let end = offset > 0 && members.last == index
+                items.insert(["metric": Config.Menu.Item.runnerMetric], at: end ? items.count : min(offset, items.count))
+            }
+        }
+        if var main = options[MenuBarGrouping.main] as? [String: Any] {
+            for key in ["layout", "separator", "leftPadding", "rightPadding", "itemSpacing"] {
+                main.removeValue(forKey: key)
+            }
+            if !main.isEmpty { result[MenuBarGrouping.main] = main }
+        }
+        return (items, result.isEmpty ? nil : result)
+    }
+
     @inline(never)
     static func applyBuiltinMenuPreset(_ preset: MenuBarPreset, in document: inout [String: Any]) {
+        normalizeGroups(in: &document)
         mutateMenu(in: &document) { menu in
             let layout = preset.makeMenu()
             var font = menu["font"] as? [String: Any] ?? [:]
@@ -511,7 +629,9 @@ final class ConfigFile {
             menu["leftPadding"] = layout.leftPadding
             menu["rightPadding"] = layout.rightPadding
             menu["itemSpacing"] = layout.itemSpacing
-            menu["items"] = layout.items.map { $0.toDict() }
+            let replacement = builtinLayout(layout, replacing: menu["items"] as? [[String: Any]] ?? [], options: menu["groupOptions"])
+            menu["items"] = replacement.items
+            menu["groupOptions"] = replacement.options
         }
     }
 
@@ -521,6 +641,7 @@ final class ConfigFile {
             // Older presets omit the optional caption fields and inherit the defaults.
             menu.removeValue(forKey: "labelPosition")
             menu.removeValue(forKey: "labelFont")
+            menu.removeValue(forKey: "groupOptions")
             for (key, value) in saved.toDict() where key != "name" {
                 menu[key] = value
             }

@@ -199,13 +199,10 @@ SoC 封装	SoC 封裝	SoC Package
 迷你曲线	迷你曲線	Sparkline
 动态图标	動態圖示	Animated Runner
 空闲或锁屏时自动降频暂停	閒置或鎖定螢幕時自動降頻暫停	Automatically slows when idle and pauses on lock/sleep
-显示位置	顯示位置	Position
 小猫	小貓	Cat
 小狗		Dog
 飞鸟	飛鳥	Bird
 涡轮	渦輪	Turbine
-左侧	左側	Left
-右侧	右側	Right
 排版		Layout
 排列方式		Style
 双行标签	雙行標籤	Stacked
@@ -226,7 +223,6 @@ SoC 封装	SoC 封裝	SoC Package
 空闲时隐藏	閒置時隱藏	Hide When Idle
 60 秒无操作后收起为圆点	60 秒無操作後收合為圓點	Collapse to a dot after 60s of inactivity
 显示项目	顯示項目	Items
-拖拽排序，点右侧按钮自定义样式	拖曳排序，點右側按鈕自訂樣式	Drag to reorder; click the slider button to style
 阈值配色	閾值配色	Thresholds
 支持多档色阶、分段切换与平滑渐变	支援多檔色階、分段切換與平滑漸層	Multi-stop colors with stepped or smooth transitions
 细体	細體	Light
@@ -613,7 +609,7 @@ theme.json 无效或未找到可用的动画资源。	theme.json 無效或未找
 动态图标状态触发方式须为 metric、idle、alert 或 manual。	動態圖示狀態觸發方式須為 metric、idle、alert 或 manual。	Runner state trigger must be metric, idle, alert, or manual.
 动态图标状态指标条件需要有效指标、比较符、目标值和非负持续时间。	動態圖示狀態指標條件需要有效指標、比較符、目標值與非負持續時間。	Runner state metric condition requires a valid metric, operator, value, and non-negative duration.
 状态 %@ 的条件值无效。	狀態 %@ 的條件值無效。	Invalid condition value for state %@.
-宠物包 · %d 动作	寵物包 · %d 動作	Pet Pack · %d actions
+宠物包（%d 个动作）	寵物包（%d 個動作）	Pet Pack (%d actions)
 默认 (idle)	預設 (idle)	Default (idle)
 系统空闲	系統閒置	System Idle
 电源	電源	AC Power
@@ -637,7 +633,6 @@ theme.json 无效或未找到可用的动画资源。	theme.json 無效或未找
 暂停	暫停	Pause
 导入状态图标	匯入狀態圖示	Import State Icon
 素材库	素材庫	Library
-外观与位置	外觀與位置	Appearance
 已加载宠物包「%@」	已載入寵物包「%@」	Pet pack “%@” loaded
 一键生成	一鍵產生	Auto-Fill
 补充当前宠物包的推荐状态规则	補充目前寵物包的推薦狀態規則	Add recommended state rules from the current pet pack
@@ -674,7 +669,7 @@ GPU 负载	GPU 負載	GPU Load
 复制命令	拷貝指令	Copy
 自定义预设需要非空名称。	自訂預設需要非空名稱。	Saved preset requires a non-empty name.
 %d 项	%d 項	%d items
-动态图标 · %d 状态	動態圖示 · %d 狀態	Runner · %d states
+动态图标（%d 个状态）	動態圖示（%d 個狀態）	Runner (%d states)
 删除预设	刪除預設	Delete Preset
 按系统状态自动切换图标、动作与速度，支持 GIF 与动画宠物包	依系統狀態自動切換圖示、動作與速度，支援 GIF 與動畫寵物包	Switch icons, actions, and speed by system state — supports GIFs and pet packs
 套用常用布局，或把当前菜单栏与动态图标存为预设	套用常用版面，或將目前選單列與動態圖示存為預設	Apply a built-in layout or save your current menu bar and animated icon as a preset
@@ -806,8 +801,8 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 网速排布	網速排布	Network Layout
 合并两行	合併兩行	Merged
 拆成两列	拆成兩欄	Split
-上下行已合并 · 点击拆分	上下行已合併 · 點擊拆分	Up/Down merged · Click to split
-上下行已拆分 · 点击合并	上下行已拆分 · 點擊合併	Up/Down split · Click to merge
+上下行已合并，点击拆分	上下行已合併，點擊拆分	Up/Down merged, click to split
+上下行已拆分，点击合并	上下行已拆分，點擊合併	Up/Down split, click to merge
 将上传与下载拆分为独立两列显示	將上傳與下載拆分為獨立兩欄顯示	Split upload and download into two separate columns
 将相邻的上传与下载合并为上下两行	將相鄰的上傳與下載合併為上下兩行	Merge adjacent upload and download into one stacked pair
 字重须为 light、regular、medium、semibold、bold 或 heavy。	字重須為 light、regular、medium、semibold、bold 或 heavy。	Font weight must be light, regular, medium, semibold, bold, or heavy.
@@ -940,7 +935,7 @@ PID / 线程	PID / 執行緒	PID / Threads
 列表 CPU		Listed CPU
 列表内存	列表記憶體	Listed Memory
 取消选择	取消選擇	Clear selection
-组内实例 (%d)	群組執行個體 (%d)	Instances (%d)
+组内实例 (%d)	分組執行個體 (%d)	Instances (%d)
 进程 / 服务	行程 / 服務	Process / Service
 状态 / 地址	狀態 / 位址	State / Scope
 协议	通訊協定	Proto
@@ -1050,3 +1045,42 @@ DRAM 功耗		DRAM Power
 图表下限须小于上限。	圖表下限須小於上限。	Graph lower bound must be less than upper bound.
 标签位置须为 bottom 或 top。	標籤位置須為 bottom 或 top。	Caption position must be bottom or top.
 标签字号须为 5 至 11 点。	標籤字號須為 5 至 11 點。	Caption font size must be between 5 and 11 pt.
+Ticker		Ticker
+Ticker（%@）		Ticker (%@)
+%@、%@		%@, %@
+主分组	主分組	Main Group
+分组	分組	Group
+合并回主分组	合併回主分組	Merge into Main
+分组设置	分組設定	Group Settings
+分组名称	分組名稱	Group Name
+点击行为	點擊動作	On Click
+智能匹配	智慧配對	Automatic
+历史曲线	歷史曲線	History
+监控面板	監控面板	Monitor Window
+自定义样式	自訂樣式	Custom Style
+分组点击行为无效。	分組點擊動作無效。	Invalid group click action.
+%@（约 %d pt）	%@（約 %d pt）	%@ (~%d pt)
+%d pt		%d pt
+约 %d pt	約 %d pt	~%d pt
+最宽分组约 %d pt，含系统间距共约 %d pt	最寬分組約 %d pt，含系統間距共約 %d pt	Widest group ~%d pt, total with spacing ~%d pt
+动态图标：%@	動態圖示：%@	Runner: %@
+%@（%@）		%@ (%@)
+拖拽调整顺序或分组，点击预览可定位	拖曳調整順序或分組，點擊預覽可定位	Drag to reorder or group; click preview to locate
+新建分组	新增分組	New Group
+新分组	新分組	New Group
+移至新分组	移至新分組	Move to New Group
+添加常用指标	新增常用指標	Add Metric
+列表内可跨组拖拽，菜单栏中按住 ⌘ 拖动分组可调整位置	列表內可跨組拖曳，選單列中按住 ⌘ 拖動分組可調整位置	Drag across groups here; ⌘-drag groups in the menu bar to arrange
+将项目拖到这里，或点击右上角「+」添加	將項目拖到這裡，或點擊右上角「+」新增	Drag items here, or click + to add
++ %@		+ %@
+点击打开%@	點擊開啟%@	Opens %@
+│		│
+·		·
+间距	間距	Spacing
+收起为圆点	收合為圓點	Dot
+始终显示	始終顯示	Always Show
+菜单栏位置	選單列位置	Menu Bar Position
+关闭动态图标	關閉動態圖示	Turn Off Animated Runner
+移至独立分组	移至獨立分組	Move to Separate Group
+启用后可调整分组与顺序	啟用後可調整分組與順序	Enable to change the group and order
+在下方「显示项目」中拖拽动态图标可调整分组与顺序	在下方「顯示項目」中拖曳動態圖示可調整分組與順序	Drag the runner in Items below to change its group and order

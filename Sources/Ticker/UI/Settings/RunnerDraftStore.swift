@@ -25,7 +25,6 @@ struct RunnerDraftStore {
     var defaultAnimation: String { str("defaultAnimation") ?? "" }
     var activeState: String { str("activeState") ?? "" }
     var metric: String { str("metric") ?? "cpu.usage" }
-    var position: String { str("position") ?? "leading" }
     var pauseBelowMin: Bool { str("pauseBelowMin") == "true" }
     var rawColor: String? { str("color") }
     var templateOverride: Bool? { str("template").map { $0 == "true" } }
@@ -36,7 +35,6 @@ struct RunnerDraftStore {
 
     func setEnabled(_ on: Bool) { set("enabled", on ? "true" : "false") }
     func setActiveState(_ state: String) { set("activeState", state.isEmpty ? nil : state) }
-    func setPosition(_ pos: String) { set("position", pos) }
     func setBaseStyle(_ newStyle: String) { set("style", newStyle) }
     func setBaseAsset(_ storedPath: String, template: Bool) { draft.selectRunnerAsset(storedPath, template: template) }
     func setBaseAnimation(_ anim: String) { set("defaultAnimation", anim.isEmpty ? nil : anim) }
@@ -172,7 +170,7 @@ enum RunnerTab: String, CaseIterable, Identifiable {
         switch self {
         case .states: return L("图标与状态")
         case .library: return L("素材库")
-        case .appearance: return L("外观与位置")
+        case .appearance: return L("外观")
         }
     }
 

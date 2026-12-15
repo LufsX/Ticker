@@ -39,9 +39,10 @@ extension MenuBarFontWeight {
 /// Column geometry depends only on the configuration. Live samples draw inside those bounds.
 final class MenuBarRenderer {
     private struct Row {
-        let index: Int, font: NSFont, sampleWidth: CGFloat, graph: MenuBarGraph, graphWidth: CGFloat, graphHeight: CGFloat, graphSpacing: CGFloat, stacked: Bool
+        let segmentIndex: Int, font: NSFont, sampleWidth: CGFloat, graph: MenuBarGraph, graphWidth: CGFloat, graphHeight: CGFloat, graphSpacing: CGFloat, stacked: Bool
     }
     private struct Column {
+        let originX: CGFloat, hasSeparator: Bool
         let rows: [Row], caption: String?, captionFont: NSFont, labelOnTop: Bool
         let valueMidY: CGFloat, captionMidY: CGFloat, width: CGFloat, textColumnWidth: CGFloat
         let leadingInset: CGFloat, sideBySideGraph: Bool
@@ -200,8 +201,9 @@ final class MenuBarRenderer {
     private let columns: [Column]
     private let separator: String, gap: CGFloat, labelFont: NSFont
     private let runnerConfig: Config.Menu.Runner?
-    private let runnerPosition: RunnerPosition
-    private let runnerSlotWidth: CGFloat
+    private let runnerOriginX: CGFloat
+    private let runnerWidth: CGFloat
+    let width: CGFloat
     private var resolvedRunner: ResolvedRunner?
     private var runnerAsset: MenuBarRunner.CustomAsset?
     private var activeRunnerWidth: CGFloat {
@@ -209,13 +211,6 @@ final class MenuBarRenderer {
             return asset.width
         }
         return MenuBarRunner.width
-    }
-    private var runnerWidth: CGFloat { runnerSlotWidth }
-    private let runnerGap: CGFloat = 4
-    private let metricsWidth: CGFloat
-    var width: CGFloat {
-        guard runnerConfig != nil else { return max(12, metricsWidth) }
-        return columns.isEmpty ? runnerWidth : runnerWidth + runnerGap + metricsWidth
     }
     private static let faceCacheLock = NSLock()
     private static var faceCache: [String: String] = [:]
@@ -341,7 +336,20 @@ final class MenuBarRenderer {
         let separatorWidth = Self.measureWidth(separator, font: labelFont)
         let dividerWidth = separator == "|" ? 1 : ceil(separatorWidth)
         gap = CGFloat(config.itemSpacing) + (separator.isEmpty && !config.separator.isEmpty ? 1 : dividerWidth)
-        let items = config.items.filter { ConfigFile.isKnownMetric($0.metric) }
+        runnerConfig = config.runner.enabled ? config.runner : nil
+        runnerWidth = config.runner.enabled ? (previewRunnerWidth ?? MenuBarRunner.slotWidth(for: config.runner)) : 0
+        // Runner occupies a gap in the segment array, so row indices match MenuDSL
+        // even for paired columns. Legacy direct callers may omit the item.
+        var items: [Config.Menu.Item] = []
+        var runnerIndex: Int?
+        for item in config.items {
+            if item.isRunner {
+                if config.runner.enabled && runnerIndex == nil { runnerIndex = items.count }
+            } else if ConfigFile.isKnownMetric(item.metric) { items.append(item) }
+        }
+        if config.runner.enabled && runnerIndex == nil {
+            runnerIndex = config.runner.position == "trailing" ? items.count : 0
+        }
         func row(_ i: Int, paired: Bool, captioned: Bool, itemStacked: Bool, captionHeight: CGFloat = 0) -> Row {
             let item = items[i], key = item.metric
             let size = item.fontSize ?? config.font.size
@@ -400,17 +408,26 @@ final class MenuBarRenderer {
             } else {
                 graphGap = (!paired && captioned) ? 2.0 : 0.0
             }
-            return Row(index: i, font: font, sampleWidth: w, graph: graph, graphWidth: graphW, graphHeight: graphH, graphSpacing: graphGap, stacked: itemStacked)
+            return Row(segmentIndex: i, font: font, sampleWidth: w, graph: graph, graphWidth: graphW, graphHeight: graphH, graphSpacing: graphGap, stacked: itemStacked)
         }
         var layout: [Column] = [], i = 0
-        while i < items.count {
+        let runnerGap: CGFloat = 4
+        var x: CGFloat = 0
+        var iconX: CGFloat = 0
+        while i <= items.count {
+            if i == runnerIndex {
+                if i > 0 { x += runnerGap }
+                iconX = x
+                x += runnerWidth
+                if i < items.count { x += runnerGap }
+            }
+            guard i < items.count else { break }
+            let hasSeparator = i > 0 && i != runnerIndex
+            if hasSeparator { x += gap }
             let metric = items[i].metric
             let itemStacked = items[i].resolvedStacked(defaultLayout: config.layout)
-            let nextStacked = i + 1 < items.count ? items[i+1].resolvedStacked(defaultLayout: config.layout) : false
-            let allowPair = (items[i].pairNetwork ?? true) && (i + 1 < items.count ? (items[i+1].pairNetwork ?? true) : true)
-            let pair = allowPair && itemStacked && nextStacked && MetricFormat.isNetworkRate(metric) && i + 1 < items.count
-                && MetricFormat.isNetworkRate(items[i+1].metric) && items[i+1].metric != metric
-                && (items[i].label ?? "").isEmpty && (items[i+1].label ?? "").isEmpty
+            let pair = i + 1 < items.count && runnerIndex != i + 1 && items[i].pairNetwork != false && items[i + 1].pairNetwork != false
+                && items[i].canPairNetwork(with: items[i + 1], layout: config.layout)
             let caption = itemStacked && !pair ? (items[i].label ?? MetricFormat.label(metric).caption) : ""
             let captionFont = caption.isEmpty ? labelFont : resolvedCaptionFont(items[i])
             let rows = pair ? [row(i, paired: true, captioned: false, itemStacked: true), row(i+1, paired: true, captioned: false, itemStacked: true)]
@@ -441,7 +458,7 @@ final class MenuBarRenderer {
             let labelWidth = Self.measureWidth(caption, font: captionFont)
             // Paired rows are leading-aligned, unlike centered columns which have natural side breathing room.
             // Reserve a small leading inset after a separator so ↑/↓ arrows never crowd the divider.
-            let leadingInset: CGFloat = pair && !layout.isEmpty ? 3.5 : 0
+            let leadingInset: CGFloat = pair && hasSeparator ? 3.5 : 0
             let textColWidth: CGFloat
             let colWidth: CGFloat
             if sideBySideGraph {
@@ -451,18 +468,16 @@ final class MenuBarRenderer {
                 textColWidth = max(ceil(labelWidth), rows.map { $0.sampleWidth + $0.graphSpacing + $0.graphWidth }.max() ?? 0)
                 colWidth = leadingInset + textColWidth
             }
-            layout.append(Column(rows: rows, caption: caption.isEmpty ? nil : caption, captionFont: captionFont,
+            layout.append(Column(originX: x, hasSeparator: hasSeparator, rows: rows, caption: caption.isEmpty ? nil : caption, captionFont: captionFont,
                                  labelOnTop: labelOnTop, valueMidY: valueMidY, captionMidY: captionMidY,
                                  width: colWidth, textColumnWidth: textColWidth,
                                  leadingInset: leadingInset, sideBySideGraph: sideBySideGraph))
+            x += colWidth
             i += rows.count
         }
         columns = layout
-        runnerConfig = config.runner.enabled ? config.runner : nil
-        runnerPosition = RunnerPosition(rawValue: config.runner.position) ?? .leading
-        runnerSlotWidth = config.runner.enabled
-            ? (previewRunnerWidth ?? MenuBarRunner.slotWidth(for: config.runner))
-            : MenuBarRunner.width
+        runnerOriginX = iconX
+        width = config.runner.enabled ? x : max(12, x)
         let initialResolved = config.runner.enabled
             ? RunnerStateEvaluator.resolvePinned(config: config.runner, stateName: config.runner.activeState)
             : nil
@@ -472,7 +487,6 @@ final class MenuBarRenderer {
                 ? MenuBarRunner.loadCustom(path: $0.customPath, animation: $0.animation)
                 : nil
         }
-        metricsWidth = layout.reduce(0) { $0 + $1.width } + CGFloat(max(0, layout.count - 1)) * gap
     }
 
     var activeRunnerConfig: Config.Menu.Runner? { runnerConfig }
@@ -513,8 +527,7 @@ final class MenuBarRenderer {
 
     var runnerBounds: CGRect {
         guard runnerConfig != nil else { return .zero }
-        return CGRect(x: runnerPosition == .leading ? 0 : width - runnerWidth, y: 0,
-                      width: runnerWidth, height: Self.barHeight)
+        return CGRect(x: runnerOriginX, y: 0, width: runnerWidth, height: Self.barHeight)
     }
 
     /// Horizontally centered sprite rect inside the fixed `runnerBounds` slot so switching
@@ -639,18 +652,11 @@ final class MenuBarRenderer {
             return
         }
         let viewH = view.bounds.height
-        var x: CGFloat = runnerConfig != nil && runnerPosition == .leading ? runnerWidth + runnerGap : 0
-        for (index, col) in columns.enumerated() {
-            if index > 0 { x += gap }
-            var hit = false
-            for row in col.rows where row.index < 64 && (mask & (1 << UInt64(row.index))) != 0 {
-                hit = true
+        for col in columns {
+            for row in col.rows where row.segmentIndex < 64 && (mask & (1 << UInt64(row.segmentIndex))) != 0 {
+                view.setNeedsDisplay(CGRect(x: floor(leftPadding + col.originX), y: 0, width: ceil(col.width) + 1, height: viewH))
                 break
             }
-            if hit {
-                view.setNeedsDisplay(CGRect(x: floor(leftPadding + x), y: 0, width: ceil(col.width) + 1, height: viewH))
-            }
-            x += col.width
         }
     }
 
@@ -678,24 +684,21 @@ final class MenuBarRenderer {
                 CTLineDraw(run.line, context)
             }
         }
-        var x: CGFloat = runnerConfig != nil && runnerPosition == .leading ? runnerWidth + runnerGap : 0
         if columns.isEmpty && runnerConfig == nil { drawText("—", font: labelFont, rgb: nil, x: 0, midY: 11, room: width, isStatic: true) }
-        for (index, col) in columns.enumerated() {
-            if index > 0 {
-                if dirtyRect == nil || (x + gap >= dirtyRect!.minX && x <= dirtyRect!.maxX) {
+        for col in columns {
+            let x = col.originX
+            if col.hasSeparator && !separator.isEmpty {
+                let start = x - gap
+                if dirtyRect == nil || (x >= dirtyRect!.minX && start <= dirtyRect!.maxX) {
                     if separator == "|" {
                         context.setFillColor(alphas.divider)
-                        context.fill(CGRect(x: x + floor(gap / 2), y: 3, width: 1 / scale, height: 16))
-                    } else { drawText(separator, font: labelFont, rgb: nil, x: x, midY: 11, room: gap, isStatic: true) }
+                        context.fill(CGRect(x: start + floor(gap / 2), y: 3, width: 1 / scale, height: 16))
+                    } else { drawText(separator, font: labelFont, rgb: nil, x: start, midY: 11, room: gap, isStatic: true) }
                 }
-                x += gap
             }
-            if let dirtyRect, x + col.width < dirtyRect.minX || x > dirtyRect.maxX {
-                x += col.width
-                continue
-            }
-            for (line, row) in col.rows.enumerated() where segments.indices.contains(row.index) {
-                let segment = segments[row.index]
+            if let dirtyRect, x + col.width < dirtyRect.minX || x > dirtyRect.maxX { continue }
+            for (line, row) in col.rows.enumerated() where segments.indices.contains(row.segmentIndex) {
+                let segment = segments[row.segmentIndex]
                 let paired = col.rows.count == 2
                 let midY: CGFloat = paired ? (line == 0 ? 16 : 6) : col.valueMidY
                 let graphMidY: CGFloat = col.sideBySideGraph ? (Self.barHeight * 0.5) : midY
@@ -723,7 +726,7 @@ final class MenuBarRenderer {
                     let boxY = min(Self.barHeight - 1.0 - boxH, max(1.0, rawBoxY))
                     let boxW = max(4, ((row.graphWidth - 2.0) * scale).rounded() / scale)
                     let boxRect = CGRect(x: boxX, y: boxY, width: boxW, height: boxH)
-                    let box = graphBox(for: row.index, boxRect: boxRect, scale: scale)
+                    let box = graphBox(for: row.segmentIndex, boxRect: boxRect, scale: scale)
 
                     // Subtle recessed container so fixed 0–100% bounds are legible at a glance
                     context.saveGState()
@@ -1014,7 +1017,6 @@ final class MenuBarRenderer {
                 let captionRoom = col.sideBySideGraph ? col.textColumnWidth : col.width
                 drawText(label, font: col.captionFont, rgb: nil, x: captionX, midY: col.captionMidY, room: captionRoom, isStatic: true)
             }
-            x += col.width
         }
     }
 }

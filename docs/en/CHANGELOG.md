@@ -4,6 +4,20 @@
 
 ## Dev
 
+### 2026-12-15
+
+#### New Features
+
+- Menu bar supports custom groups: split items into multiple separate icons and set each group's name, layout, separator, spacing and click action.
+- The animated icon is now part of your menu bar groups, so it can be reordered and moved between groups like any other item, or live in its own icon.
+
+#### Experience & Performance
+
+- Redesigned the menu bar group editor: preview and list locate each other, with drag-and-drop and one-click group moves.
+- Unified the wording and terms across menu bar settings.
+- Fixed lag when toggling or switching options in the animated icon settings.
+- Fixed the delay when switching the menu bar popover between groups.
+
 ### 2026-12-12
 
 #### Experience & Performance

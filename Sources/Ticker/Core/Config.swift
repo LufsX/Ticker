@@ -184,6 +184,9 @@ struct Config: Sendable {
             }
         }
         struct Item: Equatable {
+            static let runnerMetric = "runner"
+            var isRunner: Bool { metric == Self.runnerMetric }
+
             var metric: String
             var template: String? = nil
             var sparkline: Bool?, sparkWidth: Double?
@@ -196,6 +199,7 @@ struct Config: Sendable {
             var graphColor: String? = nil
             var gradient: Bool? = nil
             var pairNetwork: Bool? = nil
+            var group: String? = nil
             var layout: String? = nil
             var label: String?, fontName: String?, fontSize: Double?, fontWeight: String?, unit: String?
             var labelPosition: String? = nil
@@ -246,7 +250,8 @@ struct Config: Sendable {
             }
 
             func toDict() -> [String: Any] {
-                ConfigFile.jsonFields(
+                if isRunner { return ConfigFile.jsonFields(("metric", metric), ("group", MenuBarGrouping.extraID(group))) }
+                return ConfigFile.jsonFields(
                     ("metric", metric),
                     ("template", template),
                     ("sparkline", sparkline),
@@ -260,6 +265,7 @@ struct Config: Sendable {
                     ("graphColor", graphColor),
                     ("gradient", gradient),
                     ("pairNetwork", pairNetwork),
+                    ("group", MenuBarGrouping.extraID(group)),
                     ("layout", layout),
                     ("label", label),
                     ("labelPosition", labelPosition),
@@ -289,6 +295,7 @@ struct Config: Sendable {
                     graphColor: raw["graphColor"] as? String,
                     gradient: raw["gradient"] as? Bool,
                     pairNetwork: raw["pairNetwork"] as? Bool,
+                    group: MenuBarGrouping.extraID(raw["group"] as? String),
                     layout: raw["layout"] as? String,
                     label: raw["label"] as? String,
                     fontName: raw["fontName"] as? String,
@@ -468,6 +475,7 @@ struct Config: Sendable {
                 var style = "cat"
                 var metric = "cpu.usage"
                 var position = "leading"
+                var standalone: Bool? = nil
                 var minValue: Double? = nil
                 var maxValue: Double? = nil
                 var minSpeed: Double? = nil
@@ -498,6 +506,10 @@ struct Config: Sendable {
             var style: String { get { box.f.style } set { uniq().f.style = newValue } }
             var metric: String { get { box.f.metric } set { uniq().f.metric = newValue } }
             var position: String { get { box.f.position } set { uniq().f.position = newValue } }
+            var standalone: Bool? {
+                get { box.f.standalone }
+                set { uniq().f.standalone = newValue == true ? true : nil }
+            }
             var minValue: Double? { get { box.f.minValue } set { uniq().f.minValue = newValue } }
             var maxValue: Double? { get { box.f.maxValue } set { uniq().f.maxValue = newValue } }
             var minSpeed: Double? { get { box.f.minSpeed } set { uniq().f.minSpeed = newValue } }
@@ -518,6 +530,7 @@ struct Config: Sendable {
                     ("style", style),
                     ("metric", metric),
                     ("position", position),
+                    ("standalone", standalone),
                     ("minValue", minValue),
                     ("maxValue", maxValue),
                     ("minSpeed", minSpeed),
@@ -532,6 +545,58 @@ struct Config: Sendable {
                 )
             }
         }
+        struct GroupOption: Equatable {
+            var name: String?
+            var layout: String?
+            var separator: String?
+            var leftPadding: Int?
+            var rightPadding: Int?
+            var itemSpacing: Int?
+            var hideWhenIdle: Bool?
+            var clickAction: String?
+
+            static let nameLimit = 32
+            static func cleanName(_ raw: String?) -> String? {
+                guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+                return text.prefix(nameLimit).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            var trimmedName: String? { Self.cleanName(name) }
+            var hasLayout: Bool {
+                layout != nil || separator != nil || leftPadding != nil || rightPadding != nil || itemSpacing != nil
+            }
+            var isEmpty: Bool { !hasLayout && hideWhenIdle == nil && clickAction == nil && trimmedName == nil }
+
+            @inline(never)
+            func toDict() -> [String: Any] {
+                ConfigFile.jsonFields(
+                    ("name", trimmedName), ("layout", layout), ("separator", separator),
+                    ("leftPadding", leftPadding), ("rightPadding", rightPadding), ("itemSpacing", itemSpacing),
+                    ("hideWhenIdle", hideWhenIdle), ("clickAction", clickAction)
+                )
+            }
+
+            static func fromResilientDict(_ raw: [String: Any]) -> Self {
+                func spacing(_ key: String) -> Int? {
+                    JSONValue.int(raw[key]).map { min(24, max(0, $0)) }
+                }
+                let layout = raw["layout"] as? String
+                let action = (raw["clickAction"] as? String).flatMap(MenuBarClickAction.init)
+                return Self(name: cleanName(raw["name"] as? String),
+                            layout: layout == "single" || layout == "stacked" ? layout : nil,
+                            separator: raw["separator"] as? String, leftPadding: spacing("leftPadding"),
+                            rightPadding: spacing("rightPadding"), itemSpacing: spacing("itemSpacing"),
+                            hideWhenIdle: JSONValue.bool(raw["hideWhenIdle"]), clickAction: action?.rawValue)
+            }
+
+            static func normalized(_ options: [String: Self]?, items: [Item]) -> [String: Self]? {
+                guard let options, !options.isEmpty else { return nil }
+                let result = options.filter { id, option in
+                    !option.isEmpty && items.contains { ($0.group ?? MenuBarGrouping.main) == id }
+                }
+                return result.isEmpty ? nil : result
+            }
+        }
+
         struct SavedPreset: Equatable {
             var name: String
             var layout: String = "stacked"
@@ -545,22 +610,29 @@ struct Config: Sendable {
             var hideWhenIdle: Bool? = nil
             var items: [Item] = []
             var runner: Runner? = nil
+            var groupOptions: [String: GroupOption]?
 
             init(
                 name: String, layout: String = "stacked", labelPosition: String? = nil,
                 font: Font = Font(), labelFont: LabelFont? = nil, separator: String = " | ",
                 leftPadding: Int = 1, rightPadding: Int = 1, itemSpacing: Int = 1,
-                hideWhenIdle: Bool? = nil, items: [Item] = [], runner: Runner? = nil
+                hideWhenIdle: Bool? = nil, items: [Item] = [], runner: Runner? = nil,
+                groupOptions: [String: GroupOption]? = nil
             ) {
                 self.name = name; self.layout = layout; self.labelPosition = labelPosition
                 self.font = font; self.labelFont = labelFont; self.separator = separator
                 self.leftPadding = leftPadding; self.rightPadding = rightPadding; self.itemSpacing = itemSpacing
                 self.hideWhenIdle = hideWhenIdle; self.items = items; self.runner = runner
+                self.groupOptions = groupOptions
             }
 
             @inline(never)
             func toDict() -> [String: Any] {
-                ConfigFile.jsonFields(
+                let normalizedItems = MenuBarGrouping.normalized(items, runner: runner, options: groupOptions)
+                var runner = runner
+                if runner?.standalone != nil { runner?.standalone = nil }
+                let options = GroupOption.normalized(groupOptions, items: normalizedItems)
+                return ConfigFile.jsonFields(
                     ("name", name),
                     ("layout", layout),
                     ("labelPosition", labelPosition),
@@ -570,7 +642,8 @@ struct Config: Sendable {
                     ("leftPadding", leftPadding),
                     ("rightPadding", rightPadding),
                     ("itemSpacing", itemSpacing),
-                    ("items", items.map { $0.toDict() }),
+                    ("items", normalizedItems.map { $0.toDict() }),
+                    ("groupOptions", options?.mapValues { $0.toDict() }),
                     ("hideWhenIdle", hideWhenIdle),
                     ("runner", runner?.toDict())
                 )
@@ -586,6 +659,7 @@ struct Config: Sendable {
             var thresholds = ["cpu.usage": Threshold(warn: 60, crit: 85, colors: [nil, "#FF9F0A", "#FF453A"])]
             var runner = Runner()
             var presets: [SavedPreset]? = nil
+            var groupOptions: [String: GroupOption]? = nil
         }
 
         private final class Box: Equatable, @unchecked Sendable {
@@ -615,13 +689,14 @@ struct Config: Sendable {
             items: [Item] = ["cpu.usage", "mem.pct", "temp.cpu", "net.up", "net.down"].map { Item(metric: $0) },
             thresholds: [String: Threshold] = ["cpu.usage": Threshold(warn: 60, crit: 85, colors: [nil, "#FF9F0A", "#FF453A"])],
             runner: Runner = Runner(),
-            presets: [SavedPreset]? = nil
+            presets: [SavedPreset]? = nil,
+            groupOptions: [String: GroupOption]? = nil
         ) {
             box = Box(Fields(
                 layout: layout, labelPosition: labelPosition, font: font, labelFont: labelFont,
                 separator: separator, hideWhenIdle: hideWhenIdle,
                 leftPadding: leftPadding, rightPadding: rightPadding, itemSpacing: itemSpacing,
-                items: items, thresholds: thresholds, runner: runner, presets: presets
+                items: items, thresholds: thresholds, runner: runner, presets: presets, groupOptions: groupOptions
             ))
         }
 
@@ -638,6 +713,7 @@ struct Config: Sendable {
         var thresholds: [String: Threshold] { get { box.f.thresholds } set { uniq().f.thresholds = newValue } }
         var runner: Runner { get { box.f.runner } set { uniq().f.runner = newValue } }
         var presets: [SavedPreset]? { get { box.f.presets } set { uniq().f.presets = newValue } }
+        var groupOptions: [String: GroupOption]? { get { box.f.groupOptions } set { uniq().f.groupOptions = newValue } }
     }
     struct Panel {
         var width = 320.0, height = 540.0
@@ -880,6 +956,7 @@ extension Config {
                 graphColor: try r.optStr("graphColor"),
                 gradient: try r.optBool("gradient"),
                 pairNetwork: try r.optBool("pairNetwork"),
+                group: try r.optStr("group"),
                 layout: try r.optStr("layout"),
                 label: try r.optStr("label"),
                 fontName: try r.optStr("fontName"),
@@ -892,7 +969,26 @@ extension Config {
                 labelFontWeight: try r.optStr("labelFontWeight")
             ))
         }
-        return out
+        return MenuBarGrouping.normalized(out)
+    }
+
+    @inline(never)
+    private static func parseGroupOptions(_ parent: DocReader, items: [Menu.Item]) throws -> [String: Menu.GroupOption]? {
+        guard let options = try parent.optChild("groupOptions") else { return nil }
+        var result = [String: Menu.GroupOption]()
+        for id in options.dict.keys {
+            let r = try options.reqChild(id)
+            let option = Menu.GroupOption(
+                name: Menu.GroupOption.cleanName(try r.optStr("name")),
+                layout: try r.optStr("layout"), separator: try r.optStr("separator"),
+                leftPadding: try r.optInt("leftPadding"), rightPadding: try r.optInt("rightPadding"),
+                itemSpacing: try r.optInt("itemSpacing"), hideWhenIdle: try r.optBool("hideWhenIdle"),
+                clickAction: try r.optStr("clickAction")
+            )
+            try ConfigFile.validateGroupOption(option)
+            result[id] = option
+        }
+        return Menu.GroupOption.normalized(result, items: items)
     }
 
     @inline(never)
@@ -902,6 +998,7 @@ extension Config {
         out.style = try r.optStr("style") ?? "cat"
         out.metric = try r.optStr("metric") ?? "cpu.usage"
         out.position = try r.optStr("position") ?? "leading"
+        out.standalone = try r.optBool("standalone")
         out.minValue = try r.optDouble("minValue")
         out.maxValue = try r.optDouble("maxValue")
         out.minSpeed = try r.optDouble("minSpeed")
@@ -1051,7 +1148,8 @@ extension Config {
                     itemSpacing: try pr.optInt("itemSpacing") ?? 1,
                     hideWhenIdle: try pr.optBool("hideWhenIdle"),
                     items: pItems,
-                    runner: pRunner
+                    runner: pRunner,
+                    groupOptions: try parseGroupOptions(pr, items: pItems)
                 ))
             }
             presets = list
@@ -1065,6 +1163,8 @@ extension Config {
             parsedLabelFont = nil
         }
 
+        let menuItems = try parseItems(try md.reqArr("items"), "menubar.items")
+        let menuRunner = try parseRunner(rd)
         cfg.menubar = Menu(
             layout: try md.reqStr("layout"),
             labelPosition: try md.optStr("labelPosition"),
@@ -1075,10 +1175,11 @@ extension Config {
             leftPadding: try md.reqInt("leftPadding"),
             rightPadding: try md.reqInt("rightPadding"),
             itemSpacing: try md.reqInt("itemSpacing"),
-            items: try parseItems(try md.reqArr("items"), "menubar.items"),
+            items: menuItems,
             thresholds: thresholds,
-            runner: try parseRunner(rd),
-            presets: presets
+            runner: menuRunner,
+            presets: presets,
+            groupOptions: try parseGroupOptions(md, items: menuItems)
         )
 
         let pnd = try root.reqChild("panel")

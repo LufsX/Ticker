@@ -34,10 +34,31 @@ enum PanelPage: Int, CaseIterable, Identifiable {
 
 @MainActor @Observable
 final class PreviewSampleModel {
-    var frame: (values: [String: Double], trends: [String: [MetricPoint]]) = ([:], [:])
+    @ObservationIgnored private(set) var frameRevision = 0
+    var frame: (values: [String: Double], trends: [String: [MetricPoint]]) = ([:], [:]) {
+        didSet { frameRevision &+= 1 }
+    }
     var previewAllAnimations = false
     // Reuse the last measurement when the settings view is recreated.
     var headerHeight: CGFloat = 104
+    var slotWidths: [String: CGFloat] = [:]
+    var selectedSlotID: String?
+    var hoveredSlotID: String?
+
+    func clearSlotFocus() {
+        selectedSlotID = nil
+        hoveredSlotID = nil
+    }
+
+    func highlights(_ id: String) -> Bool {
+        selectedSlotID == id || hoveredSlotID == id
+    }
+
+    func hoverSlot(_ id: String, over: Bool) {
+        let next = over ? id : (hoveredSlotID == id ? nil : hoveredSlotID)
+        if hoveredSlotID != next { hoveredSlotID = next }
+    }
+
     let runnerFrame = CurrentValueSubject<Int, Never>(0)
     @ObservationIgnored var isMenuTabActive = true
     @ObservationIgnored var setRunnerPreview: ((RunnerPreviewPlayback?, ObjectIdentifier, Bool, @escaping (Int) -> Void) -> Void)?
@@ -164,14 +185,20 @@ struct PanelShellView: View {
                 onReturnToMetrics: shell.historyOriginMetric == nil ? nil : onReturnFromHistory
             ))
         case .settings:
-            return AnyView(SettingsView(
-                draft: settings,
-                previewSamples: previewSamples,
-                onRecordingHotkey: onRecordingHotkey,
-                onPreviewTheme: onPreviewTheme,
-                onClearHistoryCache: onClearHistoryCache,
-                onSaved: onSaved
-            ))
+            return AnyView(ZStack {
+                if settings.loaded || !settings.message.isEmpty {
+                    SettingsView(
+                        draft: settings,
+                        previewSamples: previewSamples,
+                        onRecordingHotkey: onRecordingHotkey,
+                        onPreviewTheme: onPreviewTheme,
+                        onClearHistoryCache: onClearHistoryCache,
+                        onSaved: onSaved
+                    )
+                } else {
+                    Color.clear
+                }
+            }.task { await settings.checkDiskOnOpen() })
         }
     }
 }

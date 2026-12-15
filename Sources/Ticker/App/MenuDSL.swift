@@ -427,7 +427,7 @@ struct MenuDSL {
         if config.runner.enabled {
             compiled = config.thresholds.compactMapValues(CompiledThreshold.init)
         } else {
-            for item in config.items where compiled[item.metric] == nil {
+            for item in config.items where !item.isRunner && compiled[item.metric] == nil {
                 if let rule = config.thresholds[item.metric] { compiled[item.metric] = CompiledThreshold(rule) }
             }
         }
@@ -444,6 +444,7 @@ struct MenuDSL {
             runnerColorMode = .threshold
         }
         items = config.items.compactMap { spec in
+            guard !spec.isRunner else { return nil }
             let key = spec.metric
             guard ConfigFile.isKnownMetric(key) else {
                 if Self.logged.insert(key).inserted { NSLog("Ticker: ignoring unknown menu metric %@", key) }
@@ -499,12 +500,6 @@ struct MenuDSL {
     @discardableResult
     mutating func updateSegmentsMask(_ result: inout [MenuBarSegment], values: [String: Double],
                                      trends: [String: [MetricPoint]]) -> UInt64 {
-        if items.isEmpty {
-            let empty = MenuBarSegment(text: "--")
-            guard result.count != 1 || result.first != empty else { return 0 }
-            result = [empty]
-            return UInt64.max
-        }
         var mask: UInt64 = 0
         if result.count != items.count {
             result = Array(repeating: MenuBarSegment(text: ""), count: items.count)

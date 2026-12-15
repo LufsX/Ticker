@@ -45,6 +45,7 @@ final class SettingsDraft {
     t:menubar.runner.style
     t:menubar.runner.metric
     t:menubar.runner.position
+    B:menubar.runner.standalone
     N:menubar.runner.minValue:起步阈值
     N:menubar.runner.maxValue:满速阈值
     N:menubar.runner.minSpeed:初始速度
@@ -57,6 +58,7 @@ final class SettingsDraft {
     B:menubar.runner.template
     t:menubar.runner.color
     c:menubar.items
+    c:menubar.groupOptions
     c:menubar.thresholds
     c:menubar.presets
     n:panel.width:面板宽度
@@ -109,10 +111,13 @@ final class SettingsDraft {
     @ObservationIgnored private var storage = [String: Any]()
     @ObservationIgnored private var dirtyKeys = Set<String>()
     @ObservationIgnored private var cachedPreviewMenu: Config.Menu?
-    @ObservationIgnored private var cachedStatesRev = -1
+    @ObservationIgnored private var cachedMenuLayout: Config.Menu?
+    @ObservationIgnored private var statesParsed = false
     @ObservationIgnored private var cachedStates: [Config.Menu.Runner.StateRule]?
     @ObservationIgnored private var cachedItemsRev = -1
     @ObservationIgnored private var cachedItems: [Config.Menu.Item] = []
+    @ObservationIgnored private var cachedGroupsRev = -1
+    @ObservationIgnored private var cachedGroups: [String: Config.Menu.GroupOption]?
     @ObservationIgnored private var cachedThresholdsRev = -1
     @ObservationIgnored private var cachedThresholds: [String: Config.Menu.Threshold] = [:]
 
@@ -138,10 +143,16 @@ final class SettingsDraft {
     private(set) var alertsRev = 0
     private(set) var menuPresetsRev = 0
     private(set) var menuRunnerRev = 0
+    private var runnerEnabledRev = 0
+    private var runnerStyleRev = 0
+    private var runnerSpeedRev = 0
+    private var menuGroupsRev = 0
     private(set) var menuLayoutRev = 0
     private(set) var menuItemsRev = 0
     private(set) var menuThresholdsRev = 0
     private(set) var menuPreviewRev = 0
+    // A replacement can have identical rows. Discard transient editor state even then.
+    private(set) var menuEditorRev = 0
 
     var previewRunnerState: String?
     private(set) var dirty = false
@@ -153,12 +164,21 @@ final class SettingsDraft {
 
     private enum Domain: Int, CaseIterable {
         case general, panel, sampling, ports, alerts
-        case menuPresets, menuRunner, menuLayout, menuItems, menuThresholds
+        case menuPresets, menuRunner, runnerEnabled, runnerStyle, runnerSpeed, menuLayout, menuItems, menuGroups, menuThresholds
 
         static func of(_ key: String) -> Domain {
-            if key.hasPrefix("menubar.runner.") { return .menuRunner }
+            if key.hasPrefix("menubar.runner.") {
+                switch key {
+                case "menubar.runner.enabled": return .runnerEnabled
+                case "menubar.runner.style": return .runnerStyle
+                case "menubar.runner.minValue", "menubar.runner.maxValue", "menubar.runner.minSpeed",
+                     "menubar.runner.maxSpeed", "menubar.runner.metric", "menubar.runner.pauseBelowMin": return .runnerSpeed
+                default: return .menuRunner
+                }
+            }
             if key == "menubar.thresholds" { return .menuThresholds }
             if key == "menubar.items" { return .menuItems }
+            if key == "menubar.groupOptions" { return .menuGroups }
             if key == "menubar.presets" { return .menuPresets }
             if key.hasPrefix("menubar.") { return .menuLayout }
             if key.hasPrefix("panel.") { return .panel }
@@ -170,7 +190,8 @@ final class SettingsDraft {
 
         var affectsMenuPreview: Bool {
             switch self {
-            case .menuRunner, .menuThresholds, .menuItems, .menuLayout: return true
+            case .menuRunner, .runnerEnabled, .runnerStyle, .runnerSpeed,
+                 .menuThresholds, .menuItems, .menuGroups, .menuLayout: return true
             default: return false
             }
         }
@@ -191,8 +212,12 @@ final class SettingsDraft {
         case .alerts: _ = alertsRev
         case .menuPresets: _ = menuPresetsRev
         case .menuRunner: _ = menuRunnerRev
+        case .runnerEnabled: _ = runnerEnabledRev
+        case .runnerStyle: _ = runnerStyleRev
+        case .runnerSpeed: _ = runnerSpeedRev
         case .menuLayout: _ = menuLayoutRev
         case .menuItems: _ = menuItemsRev
+        case .menuGroups: _ = menuGroupsRev
         case .menuThresholds: _ = menuThresholdsRev
         }
     }
@@ -206,8 +231,19 @@ final class SettingsDraft {
         case .alerts: alertsRev &+= 1
         case .menuPresets: menuPresetsRev &+= 1
         case .menuRunner: menuRunnerRev &+= 1
-        case .menuLayout: menuLayoutRev &+= 1
-        case .menuItems: menuItemsRev &+= 1
+        case .runnerEnabled: runnerEnabledRev &+= 1
+        case .runnerStyle: runnerStyleRev &+= 1
+        case .runnerSpeed: runnerSpeedRev &+= 1
+        case .menuLayout:
+            cachedMenuLayout = nil
+            menuLayoutRev &+= 1
+        case .menuItems:
+            cachedMenuLayout = nil
+            cachedGroupsRev = -1
+            menuItemsRev &+= 1
+        case .menuGroups:
+            cachedMenuLayout = nil
+            menuGroupsRev &+= 1
         case .menuThresholds: menuThresholdsRev &+= 1
         }
     }
@@ -218,7 +254,26 @@ final class SettingsDraft {
     }
 
     private func commitChanges(for changedKeys: [String]) {
-        var domainMask: UInt16 = 0
+        var changedKeys = changedKeys
+        // Once inserted, the runner row retains its position even while disabled.
+        let enabling = changedKeys.contains("menubar.runner.enabled") && storage["menubar.runner.enabled"] as? String == "true"
+        let itemsChanged = changedKeys.contains("menubar.items") || changedKeys.contains("menubar.runner.standalone")
+        if itemsChanged || enabling {
+            let current = storage["menubar.items"] as? [[String: Any]] ?? []
+            if itemsChanged || !current.contains(where: { $0["metric"] as? String == Config.Menu.Item.runnerMetric }) {
+                let rows = MenuBarGrouping.normalizedRows(current,
+                    enabled: storage["menubar.runner.enabled"] as? String == "true",
+                    standalone: storage["menubar.runner.standalone"] as? String == "true",
+                    trailing: storage["menubar.runner.position"] as? String == "trailing")
+                if applyStorageUpdate(rows, forKey: "menubar.items") { changedKeys.append("menubar.items") }
+                if applyStorageUpdate(nil, forKey: "menubar.runner.standalone") { changedKeys.append("menubar.runner.standalone") }
+                if let options = storage["menubar.groupOptions"] as? [String: Any] {
+                    let remaining = ConfigFile.normalizedGroupOptions(options, items: rows)
+                    if applyStorageUpdate(remaining, forKey: "menubar.groupOptions") { changedKeys.append("menubar.groupOptions") }
+                }
+            }
+        }
+        var domainMask: UInt = 0
         var touchedMenuPreview = false
         for key in changedKeys {
             if Self.valuesEqual(storage[key], original[key]) { dirtyKeys.remove(key) }
@@ -226,7 +281,8 @@ final class SettingsDraft {
             let domain = Domain.of(key)
             domainMask |= 1 << domain.rawValue
             if domain.affectsMenuPreview { touchedMenuPreview = true }
-            if key == "menubar.layout" || key == "menubar.labelPosition" { domainMask |= 1 << Domain.menuItems.rawValue }
+            if key == "menubar.layout" { domainMask |= 1 << Domain.menuGroups.rawValue }
+            else if key == "menubar.runner.states" { statesParsed = false }
             else if key == "ports.refresh" { domainMask |= 1 << Domain.sampling.rawValue }
         }
         if touchedMenuPreview { cachedPreviewMenu = nil }
@@ -331,6 +387,7 @@ final class SettingsDraft {
     @inline(never)
     @discardableResult
     func resetToDefaults() -> String {
+        menuEditorRev &+= 1
         let doc = Config.defaultDocument()
         let lookup = doc as NSDictionary
         var updates = [String: Any?]()
@@ -346,7 +403,10 @@ final class SettingsDraft {
     private func resetCaches() {
         dirtyKeys.removeAll()
         cachedPreviewMenu = nil
-        cachedStatesRev = -1
+        cachedMenuLayout = nil
+        statesParsed = false
+        cachedGroupsRev = -1
+        cachedGroups = nil
         cachedStates = nil
         cachedItemsRev = -1
         cachedItems = []
@@ -357,6 +417,7 @@ final class SettingsDraft {
     }
 
     func releaseSavedValues() {
+        diskReadRevision &+= 1
         guard loaded, !dirty else { return }
         baseline = nil
         document = [:]
@@ -367,26 +428,49 @@ final class SettingsDraft {
         bumpAllDomains()
     }
 
-    func checkDisk() {
+    // Reading the configuration must not block a status-button click. A save,
+    // reload or newer disk check can supersede the read while it is in flight.
+    @ObservationIgnored private var diskReadRevision = 0
+
+    nonisolated private static func readDisk() async throws -> Data? {
+        try ConfigFile.contents()
+    }
+
+    func checkDiskOnOpen() async {
+        diskReadRevision &+= 1
+        let revision = diskReadRevision
         do {
-            let current = try ConfigFile.contents()
-            guard !loaded || current != baseline else { return }
-            if dirty {
-                var detail = L("磁盘配置已在外部修改，当前编辑已保留。可复制内容后点击重新载入。")
-                if let current {
-                    do { _ = try ConfigFile.decode(current) }
-                    catch { detail += " " + error.localizedDescription }
-                }
-                message = detail
-            } else {
-                try load(disk: current)
-            }
+            let data = try await Self.readDisk()
+            guard !Task.isCancelled, revision == diskReadRevision else { return }
+            try reconcileDisk(data)
         } catch {
+            guard !Task.isCancelled, revision == diskReadRevision else { return }
             message = error.localizedDescription
         }
     }
 
+    func checkDisk() {
+        diskReadRevision &+= 1
+        do { try reconcileDisk(ConfigFile.contents()) }
+        catch { message = error.localizedDescription }
+    }
+
+    private func reconcileDisk(_ current: Data?) throws {
+        guard !loaded || current != baseline else { return }
+        if dirty {
+            var detail = L("磁盘配置已在外部修改，当前编辑已保留。可复制内容后点击重新载入。")
+            if let current {
+                do { _ = try ConfigFile.decode(current) }
+                catch { detail += " " + error.localizedDescription }
+            }
+            message = detail
+        } else {
+            try load(disk: current)
+        }
+    }
+
     func load() {
+        diskReadRevision &+= 1
         do {
             try load(disk: ConfigFile.contents())
         } catch {
@@ -415,6 +499,7 @@ final class SettingsDraft {
         baseline = disk
         original = fields
         storage = fields
+        menuEditorRev &+= 1
         resetCaches()
         loaded = true
         bumpAllDomains()
@@ -422,10 +507,13 @@ final class SettingsDraft {
 
     @inline(never)
     func applyMenuPreset(_ preset: MenuBarPreset) {
+        menuEditorRev &+= 1
         let menu = preset.makeMenu()
-        let items = menu.items.map { $0.toDict() }
+        let replacement = ConfigFile.builtinLayout(menu, replacing: storage["menubar.items"] as? [[String: Any]] ?? [],
+                                                   options: storage["menubar.groupOptions"])
         setValues([
-            "menubar.items": items,
+            "menubar.items": replacement.items,
+            "menubar.groupOptions": replacement.options,
             "menubar.labelPosition": menu.labelPosition,
             "menubar.labelFont.name": menu.labelFont?.name,
             "menubar.labelFont.weight": menu.labelFont?.weight,
@@ -463,7 +551,8 @@ final class SettingsDraft {
             itemSpacing: menu.itemSpacing,
             hideWhenIdle: menu.hideWhenIdle,
             items: menu.items,
-            runner: menu.runner
+            runner: menu.runner,
+            groupOptions: menu.groupOptions
         )
         let dict = preset.toDict()
         var list = storage["menubar.presets"] as? [[String: Any]] ?? []
@@ -479,6 +568,7 @@ final class SettingsDraft {
     func applySavedMenuPreset(at index: Int) {
         let list = storage["menubar.presets"] as? [[String: Any]] ?? []
         guard list.indices.contains(index) else { return }
+        menuEditorRev &+= 1
         let entry = list[index]
         let hasFont = entry["font"] is [String: Any]
         let hasRunner = entry["runner"] is [String: Any]
@@ -507,7 +597,9 @@ final class SettingsDraft {
                     ? (raw as? NSNumber).map { cleanNumberString($0.doubleValue) }
                     : Self.encodeField(field.kind, value: raw)
                 if let encoded { updates.updateValue(encoded, forKey: field.id) }
-            } else if field.id == "menubar.font.weight" || field.id == "menubar.labelPosition" || field.id.hasPrefix("menubar.labelFont.") {
+            } else if field.id == "menubar.items" {
+                updates[field.id] = [[String: Any]]()
+            } else if subKey == "groupOptions" || field.id == "menubar.font.weight" || field.id == "menubar.labelPosition" || field.id.hasPrefix("menubar.labelFont.") {
                 updates.updateValue(nil, forKey: field.id)
             }
         }
@@ -537,22 +629,61 @@ final class SettingsDraft {
         }
     }
 
-    /// Builds a resilient `Config.Menu` from in-progress edits for real-time preview.
+    var menuItems: [Config.Menu.Item] {
+        if cachedItemsRev != menuItemsRev {
+            cachedItemsRev = menuItemsRev
+            if let rawItems = storage["menubar.items"] as? [[String: Any]] {
+                cachedItems = MenuBarGrouping.normalized(rawItems.map { row in
+                    Config.Menu.Item.fromResilientDict(row) ?? Config.Menu.Item(metric: "", group: row["group"] as? String)
+                })
+            } else {
+                cachedItems = []
+            }
+        }
+        return cachedItems
+    }
+
+    private var groupOptions: [String: Config.Menu.GroupOption]? {
+        _ = menuItemsRev // Normalization discards options for groups no longer present.
+        if cachedGroupsRev != menuGroupsRev {
+            cachedGroupsRev = menuGroupsRev
+            let options = storage["menubar.groupOptions"] as? [String: [String: Any]]
+            cachedGroups = Config.Menu.GroupOption.normalized(
+                options?.mapValues(Config.Menu.GroupOption.fromResilientDict), items: menuItems
+            )
+        }
+        return cachedGroups
+    }
+
+    // Group titles, ordering and pairing depend only on the rows, group overrides,
+    // global layout mode and icon visibility. The icon label observes its own style.
+    func menuEditorSlots() -> [MenuBarSlotSpec] {
+        var menu = Config.Menu(layout: menuLayoutMode, items: menuItems, thresholds: [:], groupOptions: groupOptions)
+        menu.runner.enabled = value(forKey: "menubar.runner.enabled") as? String == "true"
+        return MenuBarGrouping.slots(for: menu)
+    }
+
+    private var menuLayoutMode: String {
+        _ = menuGroupsRev
+        return storage["menubar.layout"] as? String == "single" ? "single" : "stacked"
+    }
+
+    private func menuNumber(_ key: String) -> Double? {
+        guard let s = storage[key] as? String, let v = Double(s), v.isFinite else { return nil }
+        return v
+    }
+
     @inline(never)
-    func previewMenuConfig() -> Config.Menu {
-        _ = menuPreviewRev
-        if let cachedPreviewMenu { return cachedPreviewMenu }
+    func menuLayoutConfig() -> Config.Menu {
+        _ = menuLayoutRev
+        _ = menuItemsRev
+        _ = menuGroupsRev
+        if let cachedMenuLayout { return cachedMenuLayout }
         func str(_ key: String) -> String? { storage[key] as? String }
-        func num(_ key: String) -> Double? {
-            guard let s = str(key), let v = Double(s), v.isFinite else { return nil }
-            return v
-        }
         func clampPad(_ key: String) -> Int {
-            Int(min(24, max(0, num(key) ?? 1)))
+            Int(min(24, max(0, menuNumber(key) ?? 1)))
         }
-        var menu = Config.Menu()
-        let layout = str("menubar.layout") ?? "stacked"
-        menu.layout = (layout == "single" || layout == "stacked") ? layout : "stacked"
+        var menu = Config.Menu(layout: menuLayoutMode, items: menuItems, thresholds: [:], groupOptions: groupOptions)
         if let rawPos = str("menubar.labelPosition")?.lowercased(), MenuBarLabelPosition(rawValue: rawPos) != nil {
             menu.labelPosition = rawPos
         }
@@ -561,7 +692,7 @@ final class SettingsDraft {
         if let rawWeight = str("menubar.font.weight")?.lowercased(), MenuBarFontWeight(rawValue: rawWeight) != nil {
             menu.font.weight = rawWeight
         }
-        if let rawSize = num("menubar.font.size") {
+        if let rawSize = menuNumber("menubar.font.size") {
             menu.font.size = min(16, max(6, rawSize))
         }
         var labelFont = Config.Menu.LabelFont()
@@ -571,7 +702,7 @@ final class SettingsDraft {
         if let lfWeight = str("menubar.labelFont.weight")?.lowercased(), MenuBarFontWeight(rawValue: lfWeight) != nil {
             labelFont.weight = lfWeight
         }
-        if let lfSize = num("menubar.labelFont.size") {
+        if let lfSize = menuNumber("menubar.labelFont.size") {
             labelFont.size = min(11, max(5, lfSize))
         }
         menu.labelFont = labelFont.isEmpty ? nil : labelFont
@@ -580,22 +711,34 @@ final class SettingsDraft {
         menu.rightPadding = clampPad("menubar.rightPadding")
         menu.itemSpacing = clampPad("menubar.itemSpacing")
         menu.hideWhenIdle = str("menubar.hideWhenIdle") == "true"
+        cachedMenuLayout = menu
+        return menu
+    }
+
+    /// Builds a resilient `Config.Menu` from in-progress edits for real-time preview.
+    @inline(never)
+    func previewMenuConfig() -> Config.Menu {
+        _ = menuPreviewRev
+        if let cachedPreviewMenu { return cachedPreviewMenu }
+        var menu = menuLayoutConfig()
+        func str(_ key: String) -> String? { storage[key] as? String }
         var runner = Config.Menu.Runner()
         runner.enabled = str("menubar.runner.enabled") == "true"
+        runner.standalone = str("menubar.runner.standalone") == "true"
         if let style = str("menubar.runner.style"), RunnerStyle(rawValue: style) != nil { runner.style = style }
         if let metric = str("menubar.runner.metric"), ConfigFile.isKnownMetric(metric) { runner.metric = metric }
         if let pos = str("menubar.runner.position"), RunnerPosition(rawValue: pos) != nil { runner.position = pos }
-        runner.minValue = num("menubar.runner.minValue")
-        runner.maxValue = num("menubar.runner.maxValue")
-        if let v = num("menubar.runner.minSpeed"), MenuBarRunner.speedRange.contains(v) { runner.minSpeed = v }
-        if let v = num("menubar.runner.maxSpeed"), MenuBarRunner.speedRange.contains(v) { runner.maxSpeed = v }
+        runner.minValue = menuNumber("menubar.runner.minValue")
+        runner.maxValue = menuNumber("menubar.runner.maxValue")
+        if let v = menuNumber("menubar.runner.minSpeed"), MenuBarRunner.speedRange.contains(v) { runner.minSpeed = v }
+        if let v = menuNumber("menubar.runner.maxSpeed"), MenuBarRunner.speedRange.contains(v) { runner.maxSpeed = v }
         if let p = str("menubar.runner.pauseBelowMin") { runner.pauseBelowMin = (p == "true") }
         if let p = str("menubar.runner.customPath"), !p.isEmpty { runner.customPath = p }
         if let a = str("menubar.runner.defaultAnimation"), !a.isEmpty { runner.defaultAnimation = a }
         if let s = str("menubar.runner.activeState"), !s.isEmpty { runner.activeState = s }
 
-        if cachedStatesRev != menuRunnerRev {
-            cachedStatesRev = menuRunnerRev
+        if !statesParsed {
+            statesParsed = true
             if let rawStates = storage["menubar.runner.states"] as? [[String: Any]], !rawStates.isEmpty {
                 let parsed = rawStates.compactMap(Config.Menu.Runner.StateRule.fromResilientDict)
                 cachedStates = parsed.isEmpty ? nil : parsed
@@ -608,16 +751,6 @@ final class SettingsDraft {
         if let t = str("menubar.runner.template") { runner.template = (t == "true") }
         if let c = str("menubar.runner.color")?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty { runner.color = c }
         menu.runner = runner
-
-        if cachedItemsRev != menuItemsRev {
-            cachedItemsRev = menuItemsRev
-            if let rawItems = storage["menubar.items"] as? [[String: Any]] {
-                cachedItems = rawItems.compactMap(Config.Menu.Item.fromResilientDict)
-            } else {
-                cachedItems = []
-            }
-        }
-        menu.items = cachedItems
 
         if cachedThresholdsRev != menuThresholdsRev {
             cachedThresholdsRev = menuThresholdsRev
