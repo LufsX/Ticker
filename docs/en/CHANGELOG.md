@@ -4,6 +4,13 @@
 
 ## Dev
 
+### 2026-12-16
+
+#### Experience & Performance
+
+- Pet pack recommended state rules now adapt to the distinct animations actually included in each pack, avoiding duplicate rules and adjusting CPU load thresholds automatically.
+- Reworked the menu bar group `+` and bottom Add Item menus into a native categorized menu with all metrics (including per-core CPU), appending to the last group by default.
+
 ### 2026-12-15
 
 #### New Features
