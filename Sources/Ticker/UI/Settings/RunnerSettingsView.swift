@@ -6,6 +6,22 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class RunnerEditorUI {
+    @ObservationIgnored private weak var recommendedPack: PetPackManifest?
+    @ObservationIgnored private var recommendedBase = ""
+    @ObservationIgnored private var recommendedLanguage: AppLanguage.Resolved?
+    @ObservationIgnored private var recommendations: [RunnerDraftStore.Entry] = []
+
+    func recommendedRules(for pack: PetPackManifest, base: String) -> [RunnerDraftStore.Entry] {
+        let language = L10n.resolved
+        if recommendedPack !== pack || recommendedBase != base || recommendedLanguage != language {
+            recommendedPack = pack
+            recommendedBase = base
+            recommendedLanguage = language
+            recommendations = PetPack.recommendedStateRules(for: pack, defaultAnimation: base)
+        }
+        return recommendations
+    }
+
     var tab: RunnerTab = .states
     var tabDirection: Int = 1
     var library: [MenuBarRunner.LibraryEntry] = []

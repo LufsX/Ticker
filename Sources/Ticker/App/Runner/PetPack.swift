@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import IOKit.ps
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -423,23 +424,26 @@ enum PetPack {
     /// Resolves either a direct animation key, a dsh-Go state name, a reaction key, or `"roam"`.
     static func resolveAnimationName(for requested: String?, in manifest: PetPackManifest) -> String? {
         let key = requested?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !key.isEmpty {
-            if manifest.animations[key] != nil { return key }
-            if let list = manifest.states[key] {
-                if let first = list.first(where: { manifest.animations[$0] != nil }) { return first }
-            }
-            if let react = manifest.reactions?[key], manifest.animations[react] != nil { return react }
-            if key == "roam", let roamAnim = manifest.roam?.anim, manifest.animations[roamAnim] != nil { return roamAnim }
-            if let tiers = manifest.tiers?[key],
-               let first = tiers.first(where: { manifest.animations[$0.anim] != nil }) {
-                return first.anim
-            }
-        }
+        if !key.isEmpty, let match = exactAnimationName(for: key, in: manifest) { return match }
         if let idle = manifest.states["idle"]?.first(where: { manifest.animations[$0] != nil }) {
             return idle
         }
         if manifest.animations["idle"] != nil { return "idle" }
-        return manifest.animations.keys.sorted().first
+        return manifest.animations.keys.min()
+    }
+
+    static func exactAnimationName(for key: String, in manifest: PetPackManifest) -> String? {
+        if manifest.animations[key] != nil { return key }
+        if let list = manifest.states[key] {
+            if let first = list.first(where: { manifest.animations[$0] != nil }) { return first }
+        }
+        if let react = manifest.reactions?[key], manifest.animations[react] != nil { return react }
+        if key == "roam", let roamAnim = manifest.roam?.anim, manifest.animations[roamAnim] != nil { return roamAnim }
+        if let tiers = manifest.tiers?[key],
+           let first = tiers.first(where: { manifest.animations[$0.anim] != nil }) {
+            return first.anim
+        }
+        return nil
     }
 
     private static let stateAliases = """
@@ -527,26 +531,140 @@ enum PetPack {
         return name
     }
 
-    /// Generates sensible default Ticker state rules tailored to the states present in a pet pack.
-    static func recommendedStateRules(for manifest: PetPackManifest) -> [[String: Any]] {
-        let specs: [(anim: String, allowDirectAnim: Bool, name: String, trigger: String, metric: String?, op: String?, val: Any?)] = [
-            ("error", true, "高温异常", "metric", "temp.cpu", ">=", 80.0),
-            ("notification", false, "告警触发", "alert", nil, nil, nil),
-            ("juggling", false, "极高负载", "metric", "cpu.usage", ">=", 85.0),
-            ("working", false, "高负载", "metric", "cpu.usage", ">=", 50.0),
-            ("thinking", false, "中负载", "metric", "cpu.usage", ">=", 20.0),
-            ("sleeping", false, "空闲休眠", "idle", nil, nil, nil),
-            ("attention", false, "充电中", "metric", "battery.state", "==", "charging")
-        ]
+    private static let machineHasBattery: Bool = {
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else {
+            return false
+        }
+        for item in list {
+            guard let desc = IOPSGetPowerSourceDescription(blob, item)?.takeUnretainedValue() as? [String: Any],
+                  let type = desc[kIOPSTypeKey] as? String else { continue }
+            if type == kIOPSInternalBatteryType { return true }
+        }
+        return false
+    }()
+
+    // At most seven rules plus the default. Compare shared frame buffers directly,
+    // ignoring playback timing, without copying or hashing every frame index.
+    private struct ActionPicker {
+        let manifest: PetPackManifest
+        var used: [PetPackManifest.Animation] = []
+
+        init(_ manifest: PetPackManifest, excluding base: String?) {
+            self.manifest = manifest
+            if let key = resolveAnimationName(for: base, in: manifest), let anim = manifest.animations[key] {
+                used.append(anim)
+            }
+        }
+
+        mutating func claim(_ candidates: [String]) -> String? {
+            for candidate in candidates {
+                guard let key = exactAnimationName(for: candidate, in: manifest),
+                      let anim = manifest.animations[key],
+                      !used.contains(where: { sameFrames($0, anim) }) else { continue }
+                used.append(anim)
+                return candidate
+            }
+            return nil
+        }
+    }
+
+    private static func sameFrames(_ lhs: PetPackManifest.Animation, _ rhs: PetPackManifest.Animation) -> Bool {
+        lhs.sheet == rhs.sheet && lhs.frameW == rhs.frameW && lhs.frameH == rhs.frameH &&
+            lhs.cols == rhs.cols && lhs.frames.count == rhs.frames.count &&
+            lhs.frames.elementsEqual(rhs.frames, by: { $0.i == $1.i })
+    }
+
+    static func firstDistinctAction(
+        from candidates: [String],
+        in manifest: PetPackManifest,
+        excluding baseAnimation: String? = nil
+    ) -> String? {
+        var picker = ActionPicker(manifest, excluding: baseAnimation)
+        return picker.claim(candidates)
+    }
+
+    /// Generates adaptive Ticker state rules tailored to the distinct animations actually present in a pet pack.
+    /// Deduplicates aliased/identical animations (including those matching the base idle animation),
+    /// adapts CPU load thresholds to the number of available load tiers, and skips battery rules on desktop Macs.
+    static func recommendedStateRules(
+        for manifest: PetPackManifest,
+        defaultAnimation: String? = nil,
+        hasBattery: Bool? = nil
+    ) -> [[String: Any]] {
+        var picker = ActionPicker(manifest, excluding: defaultAnimation)
+
+        // Allocate animations by semantic priority so sparse packs assign their few distinct
+        // animations to the highest-value states without generating duplicate rules.
+        let errorAnim = picker.claim(["error", "failed", "fail", "dizzy", "angry", "warning"])
+        let activeLoadAnim = picker.claim(["working", "typing", "coding", "executing", "running", "building", "sweeping", "carrying", "roam", "walking"])
+        let peakLoadAnim = picker.claim(["juggling", "typing-fast", "conducting", "running", "executing", "building"])
+        let lightLoadAnim = picker.claim(["thinking", "reading", "focus", "review", "reviewing", "loading", "waiting", "talk", "nod"])
+        let sleepAnim = picker.claim(["sleeping", "sleep", "dsh-sleep", "dozing", "nap", "snooze", "yawning", "collapsing"])
+        let supportsBattery = hasBattery ?? machineHasBattery
+        let alertCandidates = supportsBattery
+            ? ["notification", "alert", "warning", "shocked", "surprised"]
+            : ["notification", "alert", "warning", "shocked", "surprised", "attention"]
+        let alertAnim = picker.claim(alertCandidates)
+        let chargingAnim = supportsBattery
+            ? picker.claim(["charging", "attention", "happy", "celebrating", "waking", "love"])
+            : nil
+
         var rules: [[String: Any]] = []
-        for s in specs {
-            let has = manifest.states[s.anim]?.isEmpty == false || (s.allowDirectAnim && manifest.animations[s.anim] != nil)
-            guard has else { continue }
-            var r: [String: Any] = ["name": L10n.string(s.name), "enabled": true, "trigger": s.trigger, "animation": s.anim]
-            if let m = s.metric { r["metric"] = m }
-            if let op = s.op { r["op"] = op }
-            if let v = s.val { r["value"] = v }
-            rules.append(r)
+        func addThreshold(_ name: String, _ threshold: Double, _ animation: String, metric: String = "cpu.usage") {
+            rules.append([
+                "name": name, "enabled": true, "trigger": "metric",
+                "metric": metric, "op": ">=", "value": threshold, "animation": animation,
+            ])
+        }
+
+        if let anim = errorAnim {
+            addThreshold(L("高温异常"), 80, anim, metric: "temp.cpu")
+        }
+        if let anim = alertAnim {
+            rules.append([
+                "name": L("告警触发"),
+                "enabled": true,
+                "trigger": "alert",
+                "animation": anim,
+            ])
+        }
+        // First match wins, so emit the highest available CPU threshold first.
+        if let peakLoadAnim, activeLoadAnim != nil {
+            addThreshold(L("极高负载"), 80, peakLoadAnim)
+        }
+        if let activeLoadAnim {
+            let threshold: Double = lightLoadAnim == nil ? 35 : (peakLoadAnim == nil ? 50 : 45)
+            addThreshold(L("高负载"), threshold, activeLoadAnim)
+        } else if let peakLoadAnim {
+            addThreshold(L("高负载"), lightLoadAnim == nil ? 35 : 60, peakLoadAnim)
+        }
+        if let lightLoadAnim {
+            if activeLoadAnim == nil && peakLoadAnim == nil {
+                addThreshold(L("高负载"), 35, lightLoadAnim)
+            } else {
+                addThreshold(L("中负载"), 20, lightLoadAnim)
+            }
+        }
+        if let anim = sleepAnim {
+            rules.append([
+                "name": L("空闲休眠"),
+                "enabled": true,
+                "trigger": "idle",
+                "pauseBelowMin": false,
+                "animation": anim,
+            ])
+        }
+        if let anim = chargingAnim {
+            rules.append([
+                "name": L("充电中"),
+                "enabled": true,
+                "trigger": "metric",
+                "metric": "battery.state",
+                "op": "==",
+                "value": "charging",
+                "animation": anim,
+            ])
         }
         return rules
     }

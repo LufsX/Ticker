@@ -422,3 +422,157 @@ struct FlowChipRow: Layout {
         }
     }
 }
+
+// MARK: - Metric Menu
+
+struct MetricMenuTarget {
+    let id: String
+    let title: String
+    let isNew: Bool
+}
+
+@MainActor
+final class NativeMetricMenuPresenter: NSObject, NSMenuDelegate {
+    private enum Submenu {
+        case categories
+        case metrics(MetricGroup)
+        case cores
+    }
+
+    private final class PayloadBox: NSObject {
+        let metric: String
+        let targetID: String
+        init(metric: String, targetID: String) {
+            self.metric = metric
+            self.targetID = targetID
+        }
+    }
+
+    private let groups = TickerMeta.metricGroups(includeCores: false)
+    private let symbolConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+    private let metricsByGroup: [String: Set<String>]
+    private let allExistingMetrics: Set<String>
+    private let onSelect: (String, String) -> Void
+    private var submenus: [ObjectIdentifier: (String, Submenu)] = [:]
+
+    private init(rows: [[String: Any]], onSelect: @escaping (String, String) -> Void) {
+        var byGroup: [String: Set<String>] = [:]
+        var all = Set<String>()
+        for row in rows {
+            guard let key = row["metric"] as? String, key != Config.Menu.Item.runnerMetric else { continue }
+            let gid = row["group"] as? String ?? MenuBarGrouping.main
+            byGroup[gid, default: []].insert(key)
+            all.insert(key)
+        }
+        self.metricsByGroup = byGroup
+        self.allExistingMetrics = all
+        self.onSelect = onSelect
+    }
+
+    @inline(never)
+    static func popUp(
+        from view: NSView?,
+        primary: MetricMenuTarget,
+        others: [MetricMenuTarget] = [],
+        showPrimaryHeader: Bool = false,
+        rows: [[String: Any]],
+        onSelect: @escaping (String, String) -> Void
+    ) {
+        guard let view, view.window != nil else { return }
+        let presenter = NativeMetricMenuPresenter(rows: rows, onSelect: onSelect)
+        let menu = presenter.buildRootMenu(primary, others: others, showPrimaryHeader: showPrimaryHeader)
+        let origin = NSPoint(x: 0, y: view.isFlipped ? view.bounds.height + 3 : -3)
+        // NSMenu keeps its delegate and item targets weak during synchronous tracking.
+        withExtendedLifetime(presenter) {
+            _ = menu.popUp(positioning: nil, at: origin, in: view)
+        }
+    }
+
+    private func buildRootMenu(_ primary: MetricMenuTarget, others: [MetricMenuTarget], showPrimaryHeader: Bool) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if showPrimaryHeader || !others.isEmpty {
+            menu.addItem(.sectionHeader(title: L("添加到「%@」", primary.title)))
+        }
+        appendCategoryItems(to: menu, targetID: primary.id)
+        if !others.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(.sectionHeader(title: L("添加到其他分组")))
+            for target in others {
+                let title = target.isNew ? L("+ %@", target.title) : target.title
+                let icon = target.isNew ? "rectangle.stack.badge.plus" : "square.stack.3d.up"
+                addSubmenu(.categories, to: menu, targetID: target.id, title: title, icon: icon)
+            }
+        }
+        return menu
+    }
+
+    private func appendCategoryItems(to menu: NSMenu, targetID: String) {
+        for group in groups {
+            addSubmenu(.metrics(group), to: menu, targetID: targetID, title: group.title, icon: group.icon)
+        }
+    }
+
+    private func addSubmenu(_ kind: Submenu, to menu: NSMenu, targetID: String, title: String, icon: String) {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)?.withSymbolConfiguration(symbolConfig)
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+        sub.delegate = self
+        submenus[ObjectIdentifier(sub)] = (targetID, kind)
+        item.submenu = sub
+        menu.addItem(item)
+    }
+
+    private func makeMetricItem(key: String, targetID: String) -> NSMenuItem {
+        let item = NSMenuItem(
+            title: MetricFormat.label(key).name,
+            action: #selector(handlePick(_:)),
+            keyEquivalent: ""
+        )
+        item.target = self
+        item.representedObject = PayloadBox(metric: key, targetID: targetID)
+        if metricsByGroup[targetID]?.contains(key) == true {
+            item.state = .on
+        } else if allExistingMetrics.contains(key) {
+            item.state = .mixed
+        }
+        return item
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard let (targetID, kind) = submenus.removeValue(forKey: ObjectIdentifier(menu)) else { return }
+        switch kind {
+        case .categories:
+            appendCategoryItems(to: menu, targetID: targetID)
+        case .cores:
+            for i in 0..<ProcessInfo.processInfo.processorCount {
+                menu.addItem(makeMetricItem(key: "cpu.core.\(i)", targetID: targetID))
+            }
+        case .metrics(let group):
+            for key in group.keys {
+                menu.addItem(makeMetricItem(key: key, targetID: targetID))
+            }
+            if group.id == "cpu", ProcessInfo.processInfo.processorCount > 0 {
+                menu.addItem(.separator())
+                addSubmenu(.cores, to: menu, targetID: targetID, title: L("单核占用"), icon: "cpu")
+            }
+        }
+    }
+
+    @objc private func handlePick(_ sender: NSMenuItem) {
+        guard let box = sender.representedObject as? PayloadBox else { return }
+        onSelect(box.metric, box.targetID)
+    }
+}
+
+struct NativeMetricMenuButton: View {
+    let openMenu: (NSView?) -> Void
+    @ErasedViewBuilder let content: (@escaping () -> Void) -> AnyView
+    @State private var anchorBox = PopoverAnchor.Box()
+
+    var body: AnyView {
+        AnyView(content { openMenu(anchorBox.view) }
+            .background(PopoverAnchor(box: anchorBox)))
+    }
+}

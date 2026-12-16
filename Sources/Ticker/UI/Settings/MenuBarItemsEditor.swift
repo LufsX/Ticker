@@ -17,14 +17,6 @@ struct MenuBarItemsEditor: View {
     @Environment(\.accessibilityReduceMotion) var reduced
 
     typealias Entry = [String: Any]
-    private static let candidateMetrics: [String] = [
-        "cpu.usage", "mem.pct", "temp.cpu", "net.down", "net.up",
-        "gpu.usage", "power.total", "battery.pct", "disk.free", "gpu.mem.inUse",
-        "mem.pressurePct", "temp.gpu", "fan.rpm", "mem.used", "swap.used", "disk.io", "cpu.freq", "gpu.freq",
-    ]
-    private static var quickMetrics: [String] {
-        candidateMetrics.prefix(10).filter { ConfigFile.isKnownMetric($0) }
-    }
 
     var rows: [Entry] { draft.value(forKey: "menubar.items") as? [Entry] ?? [] }
 
@@ -142,14 +134,14 @@ struct MenuBarItemsEditor: View {
 
     private func addMetric(_ key: String, to id: String = MenuBarGrouping.main) {
         var copy = rows
-        var ids = rowIDs
+        var ids = resolvedIDs(for: copy.count)
         var item: Entry = ["metric": key]
         item["group"] = MenuBarGrouping.extraID(id)
-        let newID = StableRowList.append(&copy, ids: &ids, item: item)
+        _ = StableRowList.append(&copy, ids: &ids, item: item)
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
             rowIDs = ids
             write(copy)
-            expandedID = newID
+            samples.selectedSlotID = id
         }
     }
 
@@ -199,7 +191,6 @@ struct MenuBarItemsEditor: View {
     var body: AnyView {
         let currentRows = rows
         let ids = resolvedIDs(for: currentRows.count)
-        let existing = Set(currentRows.compactMap { $0["metric"] as? String })
         return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             if slots.count > 1 {
                 erasedHStack(spacing: 5) {
@@ -209,15 +200,15 @@ struct MenuBarItemsEditor: View {
                 }
             }
             if !hasRows {
-                EmptyStateView(icon: "menubar.rectangle", title: L("暂无显示项目"), detail: L("点击下方添加指标"))
+                EmptyStateView(icon: "menubar.rectangle", title: L("暂无显示项目"), detail: L("点击下方「添加项目」浏览并选择指标"))
             }
             ForEach(slots.filter { !$0.indices.isEmpty }, id: \.slotID) { group in
-                groupCard(group, entries: currentRows, ids: ids, existing: existing)
+                groupCard(group, entries: currentRows, ids: ids)
             }
             if let pendingGroupID {
-                pendingCard(pendingGroupID, existing: existing).transition(PanelMotion.card(reduced: reduced))
+                pendingCard(pendingGroupID).transition(PanelMotion.card(reduced: reduced))
             }
-            addMetricBar(existingMetrics: existing)
+            addMetricBar()
         }
         .onAppear { syncIDs(ids) }
         .onChange(of: currentRows.count) { _, _ in syncIDs(ids) }
@@ -235,14 +226,14 @@ struct MenuBarItemsEditor: View {
     }
 
     @inline(never)
-    private func groupCard(_ group: MenuBarSlotSpec, entries: [Entry], ids: [UUID], existing: Set<String>) -> AnyView {
+    private func groupCard(_ group: MenuBarSlotSpec, entries: [Entry], ids: [UUID]) -> AnyView {
         let id = group.slotID
         let compact = compactMain
         let targeted = dropGroup == id || group.indices.contains { ids.indices.contains($0) && ids[$0] == dropTargetID }
         let card = AnyView(erasedVStack(alignment: .leading, spacing: 5) {
             if !compact {
                 erasedVStack(alignment: .leading, spacing: 0) {
-                    groupHeader(group, existing: existing)
+                    groupHeader(group)
                     StagedDisclosure(isExpanded: expandedGroup == id) {
                         groupInspector(group).padding(horizontal: 5, vertical: 6)
                     }
@@ -256,7 +247,7 @@ struct MenuBarItemsEditor: View {
     }
 
     @inline(never)
-    private func groupHeader(_ group: MenuBarSlotSpec, existing: Set<String>) -> AnyView {
+    private func groupHeader(_ group: MenuBarSlotSpec) -> AnyView {
         let id = group.slotID
         return AnyView(erasedHStack(spacing: 4) {
             Button { toggleGroup(id) } label: {
@@ -279,7 +270,7 @@ struct MenuBarItemsEditor: View {
             if group.option?.hasLayout == true || group.option?.hideWhenIdle != nil {
                 settingsSymbol("paintbrush", font: .system(size: 10), style: .secondary).help(L("自定义样式"))
             }
-            addMenu(id, existing: existing)
+            groupAddButton(groupID: id, title: group.title)
             SettingsInspectorButton(expanded: expandedGroup == id, help: L("分组设置")) { toggleGroup(id) }
                 .accessibilityLabel(L("分组设置"))
             if id != MenuBarGrouping.main {
@@ -290,22 +281,30 @@ struct MenuBarItemsEditor: View {
     }
 
     @inline(never)
-    private func pendingCard(_ id: String, existing: Set<String>) -> AnyView {
+    private func pendingCard(_ id: String) -> AnyView {
         let targeted = dropGroup == id
-        let card = AnyView(erasedVStack(alignment: .leading, spacing: 4) {
+        let card = AnyView(erasedVStack(alignment: .leading, spacing: 6) {
             erasedHStack(spacing: 5) {
                 settingsSymbol("square.stack.3d.up", font: .system(size: 11), tint: .accentColor)
                 settingsText(L("新分组"), font: .system(size: 12, weight: .semibold), style: .primary)
                 Spacer()
-                addMenu(id, existing: existing)
+                groupAddButton(groupID: id, title: L("新分组"))
                 EditorIconButton(systemName: "xmark", help: L("取消")) {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) { pendingGroupID = nil }
                 }
             }
-            settingsText(L("将项目拖到这里，或点击右上角「+」添加"), font: .system(size: 11), style: .secondary)
-                .frame(maxWidth: .infinity).padding(.bottom, 6)
+            erasedHStack(spacing: 8) {
+                settingsText(L("拖入现有项目，或直接选择指标加入此分组"), font: .system(size: 11), style: .secondary)
+                Spacer(minLength: 4)
+                NativeMetricMenuButton(openMenu: { view in
+                    showMetricMenu(from: view, primary: MetricMenuTarget(id: id, title: L("新分组"), isNew: true))
+                }) { open in
+                    ActionButton(title: L("选择指标"), icon: "plus", mini: true, action: open)
+                }
+            }
+            .padding(.bottom, 2)
         }
-        .padding(horizontal: 9, vertical: 6)
+        .padding(horizontal: 9, vertical: 7)
         .cardSurface(radius: 10, fill: Color.accentColor.opacity(targeted ? 0.12 : 0.035), stroke: .clear)
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .strokeBorder(Color.accentColor.opacity(targeted ? 1 : 0.45), style: StrokeStyle(lineWidth: targeted ? 1.5 : 1, dash: [5, 3])))
@@ -343,15 +342,13 @@ struct MenuBarItemsEditor: View {
     }
 
     @inline(never)
-    private func addMenu(_ id: String, existing: Set<String>) -> AnyView {
-        let suggested = Self.quickMetrics.filter { !existing.contains($0) }
-        return iconMenu("plus", help: L("添加项目")) {
-            ForEach(suggested, id: \.self) { key in
-                Button(MetricFormat.label(key).name) { addMetric(key, to: id) }
-            }
-            if !suggested.isEmpty { Divider() }
-            Button(L("添加常用指标")) { addDefaultMetric(excluding: existing, to: id) }
-        }
+    private func groupAddButton(groupID: String, title: String) -> AnyView {
+        AnyView(NativeMetricMenuButton(openMenu: { view in
+            showMetricMenu(from: view, primary: MetricMenuTarget(id: groupID, title: title, isNew: false))
+        }) { open in
+            EditorIconButton(systemName: "plus", help: L("添加指标到此分组"), action: open)
+                .accessibilityLabel(L("添加指标到此分组"))
+        })
     }
 
     @inline(never)
@@ -406,41 +403,56 @@ struct MenuBarItemsEditor: View {
         })
     }
 
-    private func addDefaultMetric(excluding existing: Set<String>, to id: String) {
-        let key = nextAvailableMetric(preferred: Self.candidateMetrics, excluding: existing, fallback: "cpu.usage")
-        addMetric(key, to: id)
+    private func showMetricMenu(from view: NSView?, primary: MetricMenuTarget, others: [MetricMenuTarget] = [],
+                                showHeader: Bool = true) {
+        NativeMetricMenuPresenter.popUp(
+            from: view, primary: primary, others: others, showPrimaryHeader: showHeader,
+            rows: rows, onSelect: addMetric
+        )
+    }
+
+    private func bottomMenuTargets() -> (primary: MetricMenuTarget, others: [MetricMenuTarget]) {
+        var existing = slots
+            .filter { !$0.indices.isEmpty }
+            .map { MetricMenuTarget(id: $0.slotID, title: $0.title, isNew: false) }
+        if existing.isEmpty {
+            existing.append(MetricMenuTarget(id: MenuBarGrouping.main, title: L("主分组"), isNew: false))
+        }
+        if let pending = pendingGroupID, !existing.contains(where: { $0.id == pending }) {
+            let primary = MetricMenuTarget(id: pending, title: L("新分组"), isNew: true)
+            return (primary, existing)
+        }
+        // Default to the last group in the list; expose earlier groups + optional new group under "other groups".
+        let primary = existing.removeLast()
+        var others = existing
+        if hasRows, let nextID = nextGroupID,
+           nextID != primary.id, !others.contains(where: { $0.id == nextID }) {
+            others.append(MetricMenuTarget(id: nextID, title: L("新分组"), isNew: true))
+        }
+        return (primary, others)
     }
 
     @inline(never)
-    private func addMetricBar(existingMetrics: Set<String>) -> AnyView {
-        let suggested = Array(Self.quickMetrics.filter { !existingMetrics.contains($0) }.prefix(4))
+    private func addMetricBar() -> AnyView {
         return AnyView(erasedHStack(spacing: 6) {
-            ActionButton(title: L("添加项目"), icon: "plus.circle.fill", prominent: true) {
-                addDefaultMetric(excluding: existingMetrics, to: MenuBarGrouping.main)
+            NativeMetricMenuButton(openMenu: { view in
+                let targets = bottomMenuTargets()
+                showMetricMenu(from: view, primary: targets.primary, others: targets.others,
+                               showHeader: slots.count > 1 || pendingGroupID != nil)
+            }) { open in
+                ActionButton(title: L("添加项目"), icon: "plus.circle.fill", prominent: true, action: open)
             }
             if hasRows, pendingGroupID == nil, let nextGroupID {
                 ActionButton(title: L("新建分组"), icon: "rectangle.stack.badge.plus") {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) { pendingGroupID = nextGroupID }
                 }
             }
+            Spacer(minLength: 0)
             if compactMain {
                 SettingsInspectorButton(expanded: false, help: L("分组设置")) {
                     toggleGroup(MenuBarGrouping.main)
                 }
                 .accessibilityLabel(L("分组设置"))
-            }
-
-            if !suggested.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    erasedHStack(spacing: 4) {
-                        ForEach(suggested, id: \.self) { key in
-                            ActionButton(title: L("+ %@", MetricFormat.label(key).caption), mini: true) {
-                                addMetric(key)
-                            }
-                            .help(L("快速添加 %@", MetricFormat.label(key).name))
-                        }
-                    }
-                }
             }
         }
         .padding(.top, 2))

@@ -9,6 +9,7 @@ extension RunnerSettingsSection {
         let rows = store.states
         let ids = resolvedRowIDs(for: rows.count)
         let pack = store.basePetPack
+        let missingRecommended = pack.map { pendingRecommendedRules(for: $0, existing: rows) } ?? []
 
         return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
             pinnedStateBanner
@@ -31,21 +32,43 @@ extension RunnerSettingsSection {
                 .padding(.top, 2)
 
                 if rows.isEmpty, let pack {
-                    CardBox(radius: 8, fill: Color.accentColor.opacity(0.08), stroke: Color.accentColor.opacity(0.28), hPad: 9, vPad: 9) {
-                        erasedHStack(spacing: 8) {
-                            settingsSymbol("sparkles", font: .system(size: 12), tint: Color.accentColor)
-                            erasedVStack(alignment: .leading, spacing: 1) {
-                                Text(L("已加载宠物包「%@」", pack.displayName))
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                settingsText(L("可一键生成高负载、高温、休眠等推荐规则"), font: .caption2, style: .secondary)
-                            }
-                            Spacer(minLength: 4)
-                            ActionButton(title: L("一键生成"), prominent: true, mini: true) {
-                                generateRecommended(for: pack)
+                    if !missingRecommended.isEmpty {
+                        let names = missingRecommended.prefix(4).compactMap { $0["name"] as? String }
+                        let previewNames = names.dropFirst().reduce(names.first ?? "") { L("%@、%@", $0, $1) }
+                        CardBox(radius: 8, fill: Color.accentColor.opacity(0.08), stroke: Color.accentColor.opacity(0.28), hPad: 9, vPad: 9) {
+                            erasedHStack(spacing: 8) {
+                                settingsSymbol("sparkles", font: .system(size: 12), tint: Color.accentColor)
+                                erasedVStack(alignment: .leading, spacing: 1) {
+                                    Text(L("已加载宠物包「%@」", pack.displayName))
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                    settingsText(
+                                        L("已按可用动画匹配 %d 条推荐规则：%@", missingRecommended.count, previewNames),
+                                        font: .caption2,
+                                        style: .secondary,
+                                        lineLimit: 2
+                                    )
+                                }
+                                Spacer(minLength: 4)
+                                ActionButton(title: L("一键生成"), prominent: true, mini: true) {
+                                    applyRecommended(missingRecommended)
+                                }
                             }
                         }
+                        .transition(.opacity)
+                    } else {
+                        CardBox(radius: 8, fill: Color.primary.opacity(0.035), stroke: Color.primary.opacity(0.08), hPad: 9, vPad: 8) {
+                            erasedHStack(spacing: 8) {
+                                settingsSymbol("pawprint", font: .system(size: 11.5), style: .secondary)
+                                erasedVStack(alignment: .leading, spacing: 1) {
+                                    Text(L("已加载宠物包「%@」", pack.displayName))
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                    settingsText(L("当前宠物包没有可用于推荐规则的其他动画"), font: .caption2, style: .secondary)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        .transition(.opacity)
                     }
-                    .transition(.opacity)
                 }
 
                 if !rows.isEmpty {
@@ -73,7 +96,7 @@ extension RunnerSettingsSection {
                         .foregroundStyle(.orange)
                 }
 
-                quickAddBar(pack: pack)
+                quickAddBar(missingRecommended: missingRecommended)
             }
         }
         .onAppear {
@@ -120,7 +143,7 @@ extension RunnerSettingsSection {
     }
 
     @inline(never)
-    private func quickAddBar(pack: PetPackManifest?) -> AnyView {
+    private func quickAddBar(missingRecommended: [RunnerDraftStore.Entry]) -> AnyView {
         AnyView(erasedHStack(spacing: 5) {
             ActionButton(title: L("添加状态"), icon: "plus.circle.fill", prominent: true) {
                 appendState(preset: .highCPU)
@@ -132,11 +155,11 @@ extension RunnerSettingsSection {
                     quickPresetChip(L("+ GPU"), preset: .highGPU)
                     quickPresetChip(L("+ 空闲休眠"), preset: .idleSleep)
                     quickPresetChip(L("+ 手动状态"), preset: .manual)
-                    if let pack, !store.states.isEmpty {
+                    if !store.states.isEmpty, !missingRecommended.isEmpty {
                         ActionButton(title: L("推荐状态"), icon: "sparkles", mini: true) {
-                            generateRecommended(for: pack)
+                            applyRecommended(missingRecommended)
                         }
-                        .help(L("补充当前宠物包的推荐状态规则"))
+                        .help(L("补充 %d 条推荐状态规则", missingRecommended.count))
                     }
                 }
             }
@@ -154,9 +177,10 @@ extension RunnerSettingsSection {
 
     private func appendState(preset: QuickStatePreset) {
         let pack = store.basePetPack
+        let baseAnim = store.defaultAnimation
         func packAnim(_ candidates: [String]) -> String? {
             guard let pack else { return nil }
-            return candidates.first { pack.states[$0]?.isEmpty == false || pack.animations[$0] != nil }
+            return PetPack.firstDistinctAction(from: candidates, in: pack, excluding: baseAnim)
         }
         var entry: RunnerDraftStore.Entry = ["enabled": true]
         switch preset {
@@ -166,7 +190,7 @@ extension RunnerSettingsSection {
             entry["metric"] = "cpu.usage"
             entry["op"] = ">="
             entry["value"] = 60.0
-            if let a = packAnim(["working", "juggling", "thinking"]) { entry["animation"] = a }
+            if let a = packAnim(["working", "typing", "coding", "executing", "running", "juggling", "thinking"]) { entry["animation"] = a }
         case .highTemp:
             entry["name"] = store.uniqueStateName(L("高温异常"))
             entry["trigger"] = "metric"
@@ -174,7 +198,7 @@ extension RunnerSettingsSection {
             entry["op"] = ">="
             entry["value"] = 80.0
             entry["speedMetric"] = "temp.cpu"
-            if let a = packAnim(["error", "notification"]) { entry["animation"] = a }
+            if let a = packAnim(["error", "failed", "warning", "notification", "alert"]) { entry["animation"] = a }
         case .highGPU:
             entry["name"] = store.uniqueStateName(L("GPU 负载"))
             entry["trigger"] = "metric"
@@ -182,21 +206,21 @@ extension RunnerSettingsSection {
             entry["op"] = ">="
             entry["value"] = 40.0
             entry["speedMetric"] = "gpu.usage"
-            if let a = packAnim(["juggling", "working"]) { entry["animation"] = a }
+            if let a = packAnim(["juggling", "working", "executing", "running"]) { entry["animation"] = a }
         case .idleSleep:
             entry["name"] = store.uniqueStateName(L("空闲休眠"))
             entry["trigger"] = "idle"
             entry["minSpeed"] = 1.0
             entry["maxSpeed"] = 1.0
             entry["pauseBelowMin"] = false
-            if let a = packAnim(["sleeping"]) { entry["animation"] = a }
+            if let a = packAnim(["sleeping", "sleep", "dsh-sleep", "dozing", "nap", "yawning"]) { entry["animation"] = a }
         case .manual:
             entry["name"] = store.uniqueStateName(L("专注模式"))
             entry["trigger"] = "manual"
-            if let a = packAnim(["thinking", "attention"]) { entry["animation"] = a }
+            if let a = packAnim(["thinking", "focus", "reading", "attention", "happy"]) { entry["animation"] = a }
         }
         var copy = store.states
-        var ids = ui.rowIDs
+        var ids = resolvedRowIDs(for: copy.count)
         let newID = StableRowList.append(&copy, ids: &ids, item: entry)
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
             ui.rowIDs = ids
@@ -206,16 +230,58 @@ extension RunnerSettingsSection {
         }
     }
 
-    private func generateRecommended(for pack: PetPackManifest) {
-        let generated = PetPack.recommendedStateRules(for: pack)
-        let existing = Set(store.states.compactMap { $0["name"] as? String })
-        let toAdd = generated.filter { ($0["name"] as? String).map { !existing.contains($0) } ?? false }
+    private func pendingRecommendedRules(
+        for pack: PetPackManifest,
+        existing rows: [RunnerDraftStore.Entry]
+    ) -> [RunnerDraftStore.Entry] {
+        var pending = ui.recommendedRules(for: pack, base: store.defaultAnimation)
+        for row in rows {
+            if pending.isEmpty { break }
+            let name = row["name"] as? String
+            let trigger = row["trigger"] as? String ?? "metric"
+            let metric = row["metric"] as? String
+            let animation = (row["animation"] as? String).flatMap {
+                PetPack.resolveAnimationName(for: $0, in: pack)
+            }
+            let threshold = cpuThreshold(row)
+            pending.removeAll { rule in
+                if name == rule["name"] as? String { return true }
+                if let animation, let action = rule["animation"] as? String,
+                   PetPack.exactAnimationName(for: action, in: pack) == animation { return true }
+                guard trigger == rule["trigger"] as? String else { return false }
+                if trigger != "metric" { return true }
+                guard metric == rule["metric"] as? String else { return false }
+                // Different CPU thresholds represent independent load tiers.
+                return metric != "cpu.usage" || threshold == rule["value"] as? Double
+            }
+        }
+        return pending
+    }
+
+    private func cpuThreshold(_ row: RunnerDraftStore.Entry) -> Double? {
+        guard row["metric"] as? String == "cpu.usage",
+              (row["trigger"] as? String ?? "metric") == "metric",
+              (row["op"] as? String ?? ">=") == ">=" else { return nil }
+        return JSONValue.double(row["value"])
+    }
+
+    private func applyRecommended(_ toAdd: [RunnerDraftStore.Entry]) {
         guard !toAdd.isEmpty else { return }
-        var ids = resolvedRowIDs(for: store.states.count)
-        ids.append(contentsOf: (0..<toAdd.count).map { _ in UUID() })
+        var rows = store.states
+        var ids = resolvedRowIDs(for: rows.count)
+        for rule in toAdd {
+            // A lower CPU threshold would shadow this tier under first-match evaluation.
+            var index = rows.count
+            if let threshold = cpuThreshold(rule),
+               let lower = rows.firstIndex(where: { (cpuThreshold($0) ?? .infinity) < threshold }) {
+                index = lower
+            }
+            rows.insert(rule, at: index)
+            ids.insert(UUID(), at: index)
+        }
         withAnimation(PanelMotion.reorder(reduced: reduced)) {
             ui.rowIDs = ids
-            store.writeStates(store.states + toAdd)
+            store.writeStates(rows)
         }
     }
 
