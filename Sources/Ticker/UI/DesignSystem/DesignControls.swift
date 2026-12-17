@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 func cleanNumberString(_ value: Double, decimals: Int = 3) -> String {
@@ -602,4 +603,325 @@ func issueBannerDisclosure(
                 .padding(horizontal: hPad, top: topPad)
         }
     })
+}
+
+/// AppKit CALayer-backed page deck that hosts each page in an isolated NSHostingView.
+/// Transitions animate pure GPU layer opacity + transform without SwiftUI AttributeGraph
+/// re-evaluation or RenderBox re-rasterization across complex ScrollView/Tile hierarchies.
+@MainActor
+final class LayerSlotDeckView: NSView {
+    private final class SlotView: NSView {
+        var isInteractive = true
+        var lastKey: Any?
+        var pendingEvict: ((AnyHashable) -> Void)?
+        let hostingView: NSView
+        let applyRoot: (Any) -> Void
+
+        override var isFlipped: Bool { true }
+
+        init(hostingView: NSView, applyRoot: @escaping (Any) -> Void) {
+            self.hostingView = hostingView
+            self.applyRoot = applyRoot
+            hostingView.autoresizingMask = [.width, .height]
+            super.init(frame: .zero)
+            wantsLayer = true
+            layer?.masksToBounds = false
+            addSubview(hostingView)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            isInteractive ? super.hitTest(point) : nil
+        }
+
+        override func layout() {
+            super.layout()
+            if hostingView.frame != bounds {
+                hostingView.frame = bounds
+            }
+        }
+
+        func teardown() {
+            layer?.removeAllAnimations()
+            hostingView.removeFromSuperview()
+            removeFromSuperview()
+        }
+    }
+
+    private var slots: [AnyHashable: SlotView] = [:]
+    private var currentID: AnyHashable?
+    private var transitionToken = 0
+
+    override var isFlipped: Bool { true }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func accessibilityChildren() -> [Any]? {
+        guard let currentID, let active = slots[currentID] else { return [] }
+        return NSAccessibility.unignoredChildrenForOnlyChild(from: active)
+    }
+
+    override func layout() {
+        super.layout()
+        // Only resize visible slots; hidden pages catch up lazily if revisited.
+        for slot in slots.values where !slot.isHidden {
+            if slot.frame != bounds {
+                slot.frame = bounds
+            }
+        }
+    }
+
+    func apply<Key: Equatable, Content: View>(
+        id: AnyHashable,
+        key: Key,
+        direction: Int,
+        vertical: Bool,
+        slideDistance: CGFloat,
+        duration: CFTimeInterval,
+        keepWarm: @escaping (AnyHashable) -> Bool = { _ in true },
+        onEvict: ((AnyHashable) -> Void)? = nil,
+        makeContent: () -> Content
+    ) {
+        let nextSlot: SlotView
+        if let existing = slots[id] {
+            nextSlot = existing
+            if (existing.lastKey as? Key) != key {
+                existing.lastKey = key
+                existing.applyRoot(makeContent())
+            }
+        } else {
+            let host = NSHostingView(rootView: makeContent())
+            host.sizingOptions = []
+            let created = SlotView(hostingView: host) { [weak host] value in
+                if let typed = value as? Content { host?.rootView = typed }
+            }
+            created.lastKey = key
+            created.frame = bounds
+            created.layer?.opacity = 0
+            addSubview(created)
+            slots[id] = created
+            nextSlot = created
+        }
+
+        activateSlot(
+            nextSlot,
+            id: id,
+            direction: direction,
+            vertical: vertical,
+            slideDistance: slideDistance,
+            duration: duration,
+            keepWarm: keepWarm,
+            onEvict: onEvict
+        )
+    }
+
+    @inline(never)
+    private func activateSlot(
+        _ nextSlot: SlotView,
+        id: AnyHashable,
+        direction: Int,
+        vertical: Bool,
+        slideDistance: CGFloat,
+        duration: CFTimeInterval,
+        keepWarm: @escaping (AnyHashable) -> Bool,
+        onEvict: ((AnyHashable) -> Void)?
+    ) {
+        if nextSlot.frame != bounds {
+            nextSlot.frame = bounds
+        }
+
+        guard let prev = currentID else {
+            currentID = id
+            nextSlot.isHidden = false
+            nextSlot.isInteractive = true
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            nextSlot.layer?.zPosition = 1
+            nextSlot.layer?.opacity = 1
+            nextSlot.layer?.transform = CATransform3DIdentity
+            CATransaction.commit()
+            return
+        }
+
+        guard prev != id else { return }
+
+        let prevSlot = slots[prev]
+        if let prevSlot, let fr = window?.firstResponder as? NSView {
+            let fieldDelegate = (fr as? NSTextView)?.delegate as? NSView
+            if fr.isDescendant(of: prevSlot) || (fieldDelegate?.isDescendant(of: prevSlot) == true) {
+                window?.makeFirstResponder(nil)
+            }
+        }
+
+        currentID = id
+        transitionToken &+= 1
+        let token = transitionToken
+
+        let wasVisible = !nextSlot.isHidden && nextSlot.layer?.animation(forKey: "layerDeck.opacity") != nil
+        nextSlot.pendingEvict = nil
+        nextSlot.isHidden = false
+        nextSlot.isInteractive = true
+        for (otherID, slot) in slots where otherID != id {
+            slot.isInteractive = false
+        }
+        if let prevSlot {
+            prevSlot.pendingEvict = keepWarm(prev) ? nil : onEvict
+        }
+        if NSWorkspace.shared.isVoiceOverEnabled {
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+
+        guard window != nil else {
+            finishInactiveSlots(active: id, keepWarm: keepWarm, onEvict: onEvict, asyncEvict: true)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            nextSlot.layer?.removeAllAnimations()
+            nextSlot.layer?.zPosition = 1
+            nextSlot.layer?.opacity = 1
+            nextSlot.layer?.transform = CATransform3DIdentity
+            CATransaction.commit()
+            return
+        }
+
+        let dir: CGFloat = direction >= 0 ? 1 : -1
+        let inTx: CGFloat = vertical ? 0 : (dir * slideDistance)
+        let inTy: CGFloat = vertical ? slideDistance : 0
+        let outTx: CGFloat = vertical ? 0 : (-dir * slideDistance * 0.5)
+        let outTy: CGFloat = vertical ? -slideDistance : 0
+
+        let inStartTransform = CATransform3DMakeTranslation(inTx, inTy, 0)
+        let outEndTransform = CATransform3DMakeTranslation(outTx, outTy, 0)
+
+        let nextPres = wasVisible ? nextSlot.layer?.presentation() : nil
+        let nextFromOpacity: Float = nextPres?.opacity ?? 0
+        let nextFromTransform = nextPres?.transform ?? inStartTransform
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.transitionToken == token, let active = self.currentID else { return }
+                self.finishInactiveSlots(active: active, keepWarm: keepWarm, onEvict: onEvict)
+            }
+        }
+
+        if let layer = nextSlot.layer {
+            layer.removeAllAnimations()
+            layer.zPosition = 1
+            layer.opacity = 1
+            layer.transform = CATransform3DIdentity
+            Self.addAnimation(to: layer, keyPath: "opacity", from: nextFromOpacity, to: Float(1), duration: duration)
+            if slideDistance > 0 || !CATransform3DEqualToTransform(nextFromTransform, CATransform3DIdentity) {
+                Self.addAnimation(to: layer, keyPath: "transform", from: nextFromTransform, to: CATransform3DIdentity, duration: duration)
+            }
+        }
+
+        if let prevSlot, !prevSlot.isHidden, let layer = prevSlot.layer {
+            let prevPres = layer.presentation()
+            let prevFromOpacity = prevPres?.opacity ?? layer.opacity
+            let prevFromTransform = prevPres?.transform ?? layer.transform
+            layer.removeAllAnimations()
+            layer.zPosition = 0
+            layer.opacity = 0
+            layer.transform = outEndTransform
+            Self.addAnimation(to: layer, keyPath: "opacity", from: prevFromOpacity, to: Float(0), duration: duration)
+            if slideDistance > 0 || !CATransform3DEqualToTransform(prevFromTransform, outEndTransform) {
+                Self.addAnimation(to: layer, keyPath: "transform", from: prevFromTransform, to: outEndTransform, duration: duration)
+            }
+        }
+
+        for (otherID, slot) in slots where otherID != id && otherID != prev {
+            if keepWarm(otherID) {
+                if !slot.isHidden {
+                    slot.layer?.removeAllAnimations()
+                    slot.layer?.zPosition = 0
+                    slot.layer?.opacity = 0
+                    slot.layer?.transform = CATransform3DIdentity
+                    slot.isHidden = true
+                }
+            } else {
+                slot.pendingEvict = nil
+                slot.teardown()
+                slots.removeValue(forKey: otherID)
+                if let onEvict {
+                    DispatchQueue.main.async { onEvict(otherID) }
+                }
+            }
+        }
+
+        CATransaction.commit()
+    }
+
+    private func finishInactiveSlots(
+        active: AnyHashable,
+        keepWarm: (AnyHashable) -> Bool,
+        onEvict: ((AnyHashable) -> Void)?,
+        asyncEvict: Bool = false
+    ) {
+        let inactiveIDs = slots.keys.filter { $0 != active }
+        for otherID in inactiveIDs {
+            guard let slot = slots[otherID] else { continue }
+            if keepWarm(otherID) {
+                slot.pendingEvict = nil
+                slot.layer?.removeAllAnimations()
+                slot.layer?.zPosition = 0
+                slot.layer?.opacity = 0
+                slot.layer?.transform = CATransform3DIdentity
+                slot.isHidden = true
+            } else {
+                let evict = slot.pendingEvict ?? onEvict
+                slot.pendingEvict = nil
+                slot.teardown()
+                slots.removeValue(forKey: otherID)
+                if let evict {
+                    if asyncEvict {
+                        DispatchQueue.main.async { evict(otherID) }
+                    } else {
+                        evict(otherID)
+                    }
+                }
+            }
+        }
+    }
+
+    func evictInactiveSlots(onEvict: ((AnyHashable) -> Void)? = nil) {
+        guard let active = currentID else { return }
+        finishInactiveSlots(active: active, keepWarm: { _ in false }, onEvict: onEvict, asyncEvict: true)
+    }
+
+    private static func addAnimation(to layer: CALayer, keyPath: String, from: Any, to: Any, duration: CFTimeInterval) {
+        let anim = CABasicAnimation(keyPath: keyPath)
+        anim.fromValue = from
+        anim.toValue = to
+        anim.duration = duration
+        anim.timingFunction = PanelMotion.caTimingFunction
+        anim.fillMode = .backwards
+        layer.add(anim, forKey: "layerDeck.\(keyPath)")
+    }
+
+    func teardownAll() {
+        transitionToken &+= 1
+        var deferredEvictions: [(AnyHashable, (AnyHashable) -> Void)] = []
+        for (id, slot) in slots {
+            if let evict = slot.pendingEvict {
+                deferredEvictions.append((id, evict))
+                slot.pendingEvict = nil
+            }
+            slot.teardown()
+        }
+        slots.removeAll()
+        currentID = nil
+        if !deferredEvictions.isEmpty {
+            DispatchQueue.main.async {
+                for (id, evict) in deferredEvictions { evict(id) }
+            }
+        }
+    }
 }

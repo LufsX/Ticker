@@ -13,6 +13,7 @@
 
 #### Experience & Performance
 
+- Dramatically improved switching smoothness between Overview and Settings in both the menu bar popover and Dashboard window, even in Tiles mode.
 - Dramatically sped up switching between the Menu Bar and Panel tabs in Settings, eliminating tab-switch lag.
 - Added smooth sliding and directional transitions for the Overview List/Tiles bar, Settings category bars, tile Half/Full width switches, and slider taps.
 - Further trimmed UI code and build output for a smaller app bundle.

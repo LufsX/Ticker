@@ -5,7 +5,7 @@ extension SettingsView {
     // MARK: Menu Bar Tab
 
     @inline(never)
-    func menuCard(at index: Int) -> SurfaceCard {
+    func menuCard(at index: Int, expanded: Bool = true) -> SurfaceCard {
         let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 64
         switch index {
         case 0:
@@ -26,7 +26,7 @@ extension SettingsView {
             }
         case 1:
             return sectionCard(title: L("动态图标"), icon: "figure.run", subtitle: L("按系统状态自动切换图标、动作与速度，支持 GIF 与动画宠物包")) {
-                RunnerSettingsSection(draft: draft, labelWidth: labelWidth, previewSamples: previewSamples)
+                RunnerSettingsSection(draft: draft, labelWidth: labelWidth, previewSamples: previewSamples, expanded: expanded)
                     .id(draft.reloadRevision)
             }
         case 2:

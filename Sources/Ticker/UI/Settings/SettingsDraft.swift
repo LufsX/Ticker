@@ -438,7 +438,7 @@ final class SettingsDraft {
     }
 
     func releaseSavedValues() {
-        diskReadRevision &+= 1
+        invalidateDiskChecks()
         guard loaded, !dirty else { return }
         baseline = nil
         document = [:]
@@ -452,34 +452,63 @@ final class SettingsDraft {
     // Reading the configuration must not block a status-button click. A save,
     // reload or newer disk check can supersede the read while it is in flight.
     @ObservationIgnored private var diskReadRevision = 0
+    @ObservationIgnored private var inflightDiskCheck: Task<Void, Never>?
+    @ObservationIgnored private var lastDiskCheckUptime: TimeInterval = -.infinity
+
+    private func invalidateDiskChecks() {
+        diskReadRevision &+= 1
+        inflightDiskCheck?.cancel()
+        inflightDiskCheck = nil
+        lastDiskCheckUptime = -.infinity
+    }
 
     nonisolated private static func readDisk() async throws -> Data? {
         try ConfigFile.contents()
     }
 
     func checkDiskOnOpen() async {
+        if let existing = inflightDiskCheck {
+            await existing.value
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if loaded, now - lastDiskCheckUptime < 0.15 {
+            return
+        }
         diskReadRevision &+= 1
         let revision = diskReadRevision
-        do {
-            let data = try await Self.readDisk()
-            guard !Task.isCancelled, revision == diskReadRevision else { return }
-            try reconcileDisk(data)
-        } catch {
-            guard !Task.isCancelled, revision == diskReadRevision else { return }
-            message = error.localizedDescription
+        let task = Task { @MainActor [weak self] in
+            do {
+                let data = try await Self.readDisk()
+                guard let self, !Task.isCancelled, revision == self.diskReadRevision else { return }
+                try self.reconcileDisk(data)
+                self.lastDiskCheckUptime = ProcessInfo.processInfo.systemUptime
+            } catch {
+                guard let self, !Task.isCancelled, revision == self.diskReadRevision else { return }
+                self.message = error.localizedDescription
+            }
+            if let self, revision == self.diskReadRevision {
+                self.inflightDiskCheck = nil
+            }
         }
+        inflightDiskCheck = task
+        await task.value
     }
 
     func checkDisk() {
-        diskReadRevision &+= 1
-        do { try reconcileDisk(ConfigFile.contents()) }
-        catch { message = error.localizedDescription }
+        invalidateDiskChecks()
+        do {
+            try reconcileDisk(ConfigFile.contents())
+            lastDiskCheckUptime = ProcessInfo.processInfo.systemUptime
+        } catch {
+            message = error.localizedDescription
+        }
     }
 
     // Only advance drafts based on the exact document this quick action replaced.
     func acceptSavedPanelField(_ field: String, value: Any?, replacing previous: Data?, saved: Data) {
         guard loaded, !repair, baseline == previous, var panel = document.object("panel") else { return }
-        diskReadRevision &+= 1
+        invalidateDiskChecks()
         baseline = saved
         panel[field] = value
         document["panel"] = panel
@@ -504,9 +533,10 @@ final class SettingsDraft {
     }
 
     func load() {
-        diskReadRevision &+= 1
+        invalidateDiskChecks()
         do {
             try load(disk: ConfigFile.contents())
+            lastDiskCheckUptime = ProcessInfo.processInfo.systemUptime
         } catch {
             message = error.localizedDescription
         }

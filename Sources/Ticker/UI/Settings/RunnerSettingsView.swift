@@ -47,6 +47,7 @@ struct RunnerSettingsSection: View {
     let draft: SettingsDraft
     let labelWidth: CGFloat
     let previewSamples: PreviewSampleModel
+    var expanded: Bool = true
 
     @State var ui = RunnerEditorUI()
     @Environment(\.accessibilityReduceMotion) var reduced
@@ -56,9 +57,10 @@ struct RunnerSettingsSection: View {
     @inline(never)
     var body: AnyView {
         let enabled = store.enabled
-        let libraryRequest = enabled && (ui.tab == .library || (ui.tab == .states && (ui.defaultExpanded || ui.expandedStateID != nil)))
+        let menuVisible = previewSamples.isMenuPaneVisible
+        let libraryRequest = menuVisible && expanded && enabled && (ui.tab == .library || (ui.tab == .states && (ui.defaultExpanded || ui.expandedStateID != nil)))
             ? ui.libraryRevision : nil
-        let countRequest = enabled && libraryRequest == nil && ui.loadedLibraryRevision != ui.libraryRevision ? ui.libraryRevision : nil
+        let countRequest = menuVisible && expanded && enabled && libraryRequest == nil && ui.loadedLibraryRevision != ui.libraryRevision ? ui.libraryRevision : nil
         return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
             headerRow(enabled: enabled)
             if !enabled {
@@ -71,20 +73,24 @@ struct RunnerSettingsSection: View {
                 erasedVStack(alignment: .leading, spacing: 10) {
                     SettingsDivider()
                     tabStrip
-                    ZStack(alignment: .topLeading) {
-                        let currentTab = ui.tab
-                        tabView(for: currentTab)
-                            .id(currentTab)
-                            .erasedTransition(tabSlide)
+                    if expanded {
+                        ZStack(alignment: .topLeading) {
+                            let currentTab = ui.tab
+                            tabView(for: currentTab)
+                                .id(currentTab)
+                                .erasedTransition(tabSlide)
+                        }
+                        .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
+                        .clipped()
                     }
-                    .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
-                    .clipped()
                 }
                 .erasedPadding(.top, 9)
             }
         }
-        .onAppear {
-            if store.states.isEmpty { ui.defaultExpanded = true }
+        .onChange(of: expanded, initial: true) { _, isExpanded in
+            if isExpanded && store.states.isEmpty && !ui.defaultExpanded {
+                ui.defaultExpanded = true
+            }
         }
         .onDisappear { handleDisappear() }
         .task(id: countRequest, priority: .utility) {
@@ -149,7 +155,9 @@ struct RunnerSettingsSection: View {
     private func loadLibraryCount(request: Int?) async {
         guard request != nil else { return }
         let count = await MenuBarRunner.libraryCount()
-        if !Task.isCancelled, ui.loadedLibraryRevision != ui.libraryRevision { ui.libraryCount = count }
+        if !Task.isCancelled, previewSamples.isMenuPaneVisible, ui.loadedLibraryRevision != ui.libraryRevision {
+            ui.libraryCount = count
+        }
     }
 
     @MainActor
@@ -157,7 +165,7 @@ struct RunnerSettingsSection: View {
     private func loadLibraryEntries(request: Int?) async {
         guard let request, ui.loadedLibraryRevision != request else { return }
         let entries = await MenuBarRunner.listLibrary()
-        if !Task.isCancelled {
+        if !Task.isCancelled, previewSamples.isMenuPaneVisible {
             ui.loadedLibraryRevision = request
             ui.library = entries
             ui.libraryCount = entries.count

@@ -293,7 +293,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     func updateLivePreview(values: [String: Double], trends: [String: [MetricPoint]], force: Bool = false) {
-        guard force || (showing(.settings) && (previewSamples.isMenuTabActive || previewSamples.isTilesPreviewActive)) else { return }
+        guard force || (showing(.settings) && (
+            previewSamples.isMenuTabActive
+                || previewSamples.isTilesPreviewActive
+                || previewSamples.remainingPauseDuration > 0
+        )) else { return }
         previewSamples.deliverLiveFrame(values: values, trends: trends, force: force)
     }
 
@@ -393,6 +397,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
         if let screen = button.window?.screen { shell.screenSize = screen.visibleFrame.size }
         activatePage(shell.page, activity: request.activity)
+        if !settings.loaded {
+            Task { [weak self] in await self?.settings.checkDiskOnOpen() }
+        }
+        previewSamples.isSettingsVisible = (shell.page == .settings)
+        metrics.setPageVisible(shell.page == .metrics)
         let activePopover = ensurePopover()
         ensureHost(for: activePopover)
         let showTheme = settings.dirty ? (settings.rawValue(forKey: "theme") as? String ?? activeTheme) : activeTheme
@@ -550,6 +559,19 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
         lastInteractionAt = ProcessInfo.processInfo.systemUptime
         let dir = target.order >= shell.page.order ? 1 : -1
+        let slideFreeze = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            ? 0 : (viaKeyboard ? PanelMotion.keyboardDuration : PanelMotion.stageDuration) + 0.04
+        if target == .settings {
+            previewSamples.pauseLiveUpdates(for: max(0.32, slideFreeze))
+            previewSamples.isSettingsVisible = true
+        } else if shell.page == .settings {
+            previewSamples.isSettingsVisible = false
+            if settings.savedBanner { settings.savedBanner = false }
+        }
+        metrics.setPageVisible(target == .metrics)
+        if target == .metrics, metrics.snapshot != nil, slideFreeze > 0 {
+            metrics.freezeForTransition(duration: slideFreeze)
+        }
         activatePage(target, activity: activity)
         shell.keyboardTriggered = viaKeyboard
         shell.direction = dir
@@ -665,6 +687,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     private func endSession(openDashboard: (() -> Void)? = nil) {
         onPage?(nil)
         metrics.scrollOffset = 0
+        metrics.setPageVisible(true)
         for p in PanelPage.allCases { releasePage(p, includeSharedCaches: false) }
         releaseTransientUICaches(relieveMemory: false)
         let offSpace = finishDashboardFocusSuppression?() == true

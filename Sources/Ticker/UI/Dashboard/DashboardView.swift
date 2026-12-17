@@ -188,21 +188,99 @@ struct DashboardView: View {
 
     @inline(never)
     private var stageContent: AnyView {
-        let transition = PanelMotion.slide(direction: model.direction, distance: 12, reduced: reduced)
-        return erasedZStack(alignment: .topLeading) {
-            pageBody(for: model.page)
-                .id(model.page)
-                .erasedTransition(transition)
-        }
-        .erasedFlexFrame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .erasedAnimation(PanelMotion.stage(reduced: reduced, keyboard: model.keyboardTriggered), value: model.page)
+        let pageKey: DashboardPageKey = {
+            switch model.page {
+            case .dashboard:
+                let procID = model.showProcesses ? controller.processesModel.map(ObjectIdentifier.init) : nil
+                return DashboardPageKey(
+                    page: .dashboard, colorScheme: model.colorScheme, languageRevision: l10n.revision,
+                    historyOriginMetric: nil, processesID: procID, settingsID: nil
+                )
+            case .processes:
+                return DashboardPageKey(
+                    page: .processes, colorScheme: model.colorScheme, languageRevision: l10n.revision,
+                    historyOriginMetric: nil, processesID: controller.processesModel.map(ObjectIdentifier.init), settingsID: nil
+                )
+            case .ports:
+                return DashboardPageKey(
+                    page: .ports, colorScheme: model.colorScheme, languageRevision: l10n.revision,
+                    historyOriginMetric: nil, processesID: nil, settingsID: nil
+                )
+            case .history:
+                return DashboardPageKey(
+                    page: .history, colorScheme: model.colorScheme, languageRevision: l10n.revision,
+                    historyOriginMetric: model.historyOriginMetric, processesID: nil, settingsID: nil
+                )
+            case .settings:
+                let draftID = controller.settingsDraft.map(ObjectIdentifier.init)
+                return DashboardPageKey(
+                    page: .settings, colorScheme: model.colorScheme, languageRevision: l10n.revision,
+                    historyOriginMetric: nil, processesID: nil, settingsID: draftID
+                )
+            }
+        }()
+        return AnyView(
+            Color.clear.overlay {
+                DashboardPageDeck(
+                    key: pageKey,
+                    direction: model.direction,
+                    keyboardTriggered: model.keyboardTriggered,
+                    reduced: reduced,
+                    isMiniaturized: model.isMiniaturized,
+                    controller: controller,
+                    model: model,
+                    telemetry: telemetry,
+                    hoverState: hoverState,
+                    tabNamespace: tabNamespace,
+                    onInspectMetric: onInspectMetric,
+                    onInspectProcesses: onInspectProcesses,
+                    onSelectProcess: onSelectProcess,
+                    onReturnFromHistory: onReturnFromHistory,
+                    onRecordingHotkey: onRecordingHotkey,
+                    onPreviewTheme: onPreviewTheme,
+                    onClearHistoryCache: onClearHistoryCache,
+                    onSaved: onSaved
+                )
+            }
+            .erasedFlexFrame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        )
     }
+}
 
-    @inline(never)
-    private func pageBody(for page: DashboardPage) -> AnyView {
-        switch page {
+private struct DashboardPageKey: Equatable {
+    let page: DashboardPage
+    let colorScheme: ColorScheme
+    let languageRevision: Int
+    let historyOriginMetric: String?
+    let processesID: ObjectIdentifier?
+    let settingsID: ObjectIdentifier?
+}
+
+private struct DashboardPageDeck: NSViewRepresentable {
+    let key: DashboardPageKey
+    let direction: Int
+    let keyboardTriggered: Bool
+    let reduced: Bool
+    let isMiniaturized: Bool
+    unowned let controller: DashboardWindowController
+    let model: DashboardModel
+    let telemetry: DashboardTelemetry
+    let hoverState: DashboardHoverState
+    let tabNamespace: Namespace.ID
+    let onInspectMetric: (String) -> Void
+    let onInspectProcesses: (ProcessSort) -> Void
+    let onSelectProcess: (ProcessRow) -> Void
+    let onReturnFromHistory: () -> Void
+    let onRecordingHotkey: (Bool) -> Void
+    let onPreviewTheme: (String) -> Void
+    let onClearHistoryCache: () async throws -> Void
+    let onSaved: () -> Void
+
+    private func makeRootView() -> AnyView {
+        let content: AnyView
+        switch key.page {
         case .dashboard:
-            return AnyView(DashboardOverviewPage(
+            content = AnyView(DashboardOverviewPage(
                 controller: controller,
                 model: model,
                 telemetry: telemetry,
@@ -212,20 +290,20 @@ struct DashboardView: View {
                 onSelectProcess: onSelectProcess
             ))
         case .processes:
-            return AnyView(ProcessesSubView(model: controller.ensureProcesses(), windowMode: true))
+            content = AnyView(ProcessesSubView(model: controller.ensureProcesses(), windowMode: true))
         case .ports:
-            return AnyView(PortSubView(model: controller.ensurePorts(), windowMode: true))
+            content = AnyView(PortSubView(model: controller.ensurePorts(), windowMode: true))
         case .history:
-            return AnyView(HistoryView(
+            content = AnyView(HistoryView(
                 model: controller.ensureHistory(),
-                originMetric: model.historyOriginMetric,
+                originMetric: key.historyOriginMetric,
                 metricNamespace: tabNamespace,
-                onReturnToMetrics: model.historyOriginMetric == nil ? nil : onReturnFromHistory,
+                onReturnToMetrics: key.historyOriginMetric == nil ? nil : onReturnFromHistory,
                 windowMode: true
             ))
         case .settings:
             let (draft, preview) = controller.ensureSettings()
-            return AnyView(SettingsView(
+            content = AnyView(SettingsDeckHost(
                 draft: draft,
                 previewSamples: preview,
                 onRecordingHotkey: onRecordingHotkey,
@@ -235,6 +313,41 @@ struct DashboardView: View {
                 windowMode: true
             ))
         }
+        return AnyView(
+            content
+                .environment(\.colorScheme, key.colorScheme)
+                .preferredColorScheme(key.colorScheme)
+                .focusEffectDisabled()
+        )
+    }
+
+    func makeNSView(context: Context) -> LayerSlotDeckView {
+        LayerSlotDeckView()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LayerSlotDeckView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    func updateNSView(_ view: LayerSlotDeckView, context: Context) {
+        let duration = reduced ? PanelMotion.microDuration : (keyboardTriggered ? PanelMotion.keyboardDuration : PanelMotion.stageDuration)
+        view.apply(
+            id: key.page,
+            key: key,
+            direction: direction,
+            vertical: false,
+            slideDistance: reduced ? 0 : 12,
+            duration: duration,
+            keepWarm: { !isMiniaturized && (($0 as? DashboardPage) == .dashboard || ($0 as? DashboardPage) == .settings) },
+            makeContent: makeRootView
+        )
+        if isMiniaturized {
+            view.evictInactiveSlots()
+        }
+    }
+
+    static func dismantleNSView(_ view: LayerSlotDeckView, coordinator: ()) {
+        view.teardownAll()
     }
 }
 

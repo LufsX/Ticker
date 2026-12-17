@@ -131,6 +131,10 @@ final class DashboardTelemetry: ObservableObject {
 
     func freezeForDisclosure(reduced: Bool) {
         let duration = reduced ? 0 : PanelMotion.standardDuration + 0.06
+        freezeForTransition(duration: duration)
+    }
+
+    func freezeForTransition(duration: TimeInterval) {
         scrollBuffer.freeze(for: duration) { [weak self] in
             guard let self, let pending = self.scrollBuffer.flushExpiredFreeze() else { return }
             self.snapshot = pending
@@ -233,6 +237,7 @@ final class DashboardModel: ObservableObject {
             if isCompactHUD != oldValue { onCompactHUDChange?(isCompactHUD) }
         }
     }
+    @Published var isMiniaturized = false
     @Published var colorScheme: ColorScheme = StatusItem.resolvedTheme("system").colorScheme
     @Published var issue: String?
     let chip = ChipProfile.current
@@ -672,7 +677,11 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     func updateLivePreview(values: [String: Double], trends: [String: [MetricPoint]], force: Bool = false) {
-        guard force || (showing(.settings) && (previewSamplesModel?.isMenuTabActive == true || previewSamplesModel?.isTilesPreviewActive == true)) else { return }
+        guard force || (showing(.settings) && (
+            previewSamplesModel?.isMenuTabActive == true
+                || previewSamplesModel?.isTilesPreviewActive == true
+                || (previewSamplesModel?.remainingPauseDuration ?? 0) > 0
+        )) else { return }
         previewSamplesModel?.deliverLiveFrame(values: values, trends: trends, force: force)
     }
 
@@ -726,6 +735,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
 
     func selectPage(_ page: DashboardPage, viaKeyboard: Bool = false) {
         if model.isCompactHUD { model.isCompactHUD = false }
+        if model.isMiniaturized { model.isMiniaturized = false }
         if page != .history { model.historyOriginMetric = nil }
         navigate(page, viaKeyboard: viaKeyboard)
     }
@@ -735,17 +745,30 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     private func navigate(_ target: DashboardPage, viaKeyboard: Bool) {
+        let slideFreeze = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            ? 0 : (viaKeyboard ? PanelMotion.keyboardDuration : PanelMotion.stageDuration) + 0.04
         switch target {
         case .history: _ = ensureHistory()
         case .ports: _ = ensurePorts()
         case .processes: ensureProcesses().restoreOverviewSample()
         case .settings:
-            let (draft, _) = ensureSettings()
-            draft.checkDisk()
+            let (draft, preview) = ensureSettings()
+            preview.pauseLiveUpdates(for: max(0.32, slideFreeze))
+            preview.isSettingsVisible = !model.isMiniaturized && !model.isCompactHUD
+            if !draft.loaded {
+                Task { await draft.checkDiskOnOpen() }
+            }
         case .dashboard:
             if model.showProcesses { _ = ensureProcesses() }
+            if telemetry.snapshot != nil, slideFreeze > 0, target != model.page {
+                telemetry.freezeForTransition(duration: slideFreeze)
+            }
         }
         if target != model.page {
+            if model.page == .settings {
+                previewSamplesModel?.isSettingsVisible = false
+                if settingsDraft?.savedBanner == true { settingsDraft?.savedBanner = false }
+            }
             awaitingProcessRefresh = false
             model.direction = target.order >= model.page.order ? 1 : -1
             model.keyboardTriggered = viaKeyboard
@@ -770,7 +793,8 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         pageReleaseWorkItem?.cancel()
         pageReleaseWorkItem = nil
         let active: DashboardPage = model.isCompactHUD ? .dashboard : model.page
-        if active != .dashboard || (miniaturized && !model.isPaused) {
+        let releaseWarmSlots = miniaturized || model.isCompactHUD
+        if (active != .dashboard && releaseWarmSlots) || (miniaturized && !model.isPaused) {
             telemetry.resetBuffer()
             telemetry.snapshot = nil
         }
@@ -791,16 +815,20 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             ProcessIconCache.shared.clear()
         }
         if active == .settings && miniaturized {
+            previewSamplesModel?.isSettingsVisible = false
             previewSamplesModel?.frame = ([:], [:])
             previewSamplesModel?.tileFrame = ([:], [:])
         }
         if active != .settings {
-            previewSamplesModel?.clearPreviews()
-            if !hasDirtySettings {
-                settingsDraft = nil
-                previewSamplesModel = nil
+            previewSamplesModel?.isSettingsVisible = false
+            if releaseWarmSlots {
+                previewSamplesModel?.clearPreviews()
+                if !hasDirtySettings {
+                    settingsDraft = nil
+                    previewSamplesModel = nil
+                }
+                MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: false)
             }
-            MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: false)
         }
         malloc_zone_pressure_relief(nil, 0)
     }
@@ -922,13 +950,23 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
+        model.isMiniaturized = false
+        if model.page == .settings && !model.isCompactHUD {
+            previewSamplesModel?.isSettingsVisible = true
+        }
         window?.alignTrafficLights()
         publishDemand()
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
+        model.isMiniaturized = true
+        previewSamplesModel?.isSettingsVisible = false
         publishDemand()
         releaseInactivePages(miniaturized: true)
+        if let view = host?.view {
+            view.needsLayout = true
+            view.layoutSubtreeIfNeeded()
+        }
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -970,6 +1008,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         savedFullFrame = nil
         savedFullPinned = nil
         if model.isCompactHUD { model.isCompactHUD = false }
+        if model.isMiniaturized { model.isMiniaturized = false }
         publishDemand()
         telemetry.isCompactHUD = false
         telemetry.resetBuffer()

@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -52,10 +51,47 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 
 // MARK: - Main Settings View
 
+struct SettingsDeckHost: View {
+    let draft: SettingsDraft
+    let previewSamples: PreviewSampleModel
+    let onRecordingHotkey: (Bool) -> Void
+    let onPreviewTheme: (String) -> Void
+    let onClearHistoryCache: () async throws -> Void
+    let onSaved: () -> Void
+    var windowMode: Bool = false
+
+    var body: some View {
+        ZStack {
+            if draft.loaded || !draft.message.isEmpty {
+                SettingsView(
+                    draft: draft,
+                    previewSamples: previewSamples,
+                    onRecordingHotkey: onRecordingHotkey,
+                    onPreviewTheme: onPreviewTheme,
+                    onClearHistoryCache: onClearHistoryCache,
+                    onSaved: onSaved,
+                    windowMode: windowMode
+                )
+            } else {
+                Color.clear
+            }
+        }
+        .task(id: previewSamples.isSettingsVisible) {
+            guard previewSamples.isSettingsVisible else { return }
+            await draft.checkDiskOnOpen()
+        }
+    }
+}
+
 struct SettingsView: View {
     private struct Session: Hashable {
         let draft: ObjectIdentifier
         let samples: ObjectIdentifier
+    }
+
+    private struct SettleKey: Hashable {
+        let category: SettingsCategory
+        let visible: Bool
     }
 
     let draft: SettingsDraft
@@ -68,7 +104,7 @@ struct SettingsView: View {
 
     @State private var category: SettingsCategory
     @State private var settledCategories: Set<SettingsCategory>
-    @State private var hasSwitchedCategory = false
+    @State private var expandedCategories: Set<SettingsCategory>
     @State private var confirmReload = false
     @Environment(\.accessibilityReduceMotion) var reduced
 
@@ -89,23 +125,37 @@ struct SettingsView: View {
         self.onSaved = onSaved
         self.windowMode = windowMode
         let initialCategory = draft.pendingFocus?.category ?? .menu
-        let needsImmediateFull = draft.pendingFocus?.cardIndex != nil
+        let requestedCard = draft.pendingFocus?.cardIndex
+        let needsImmediateFull = requestedCard.map { $0 >= Self.initialCardCount(for: initialCategory) } ?? false
+        let initialFull = needsImmediateFull || !Self.usesProgressiveMount(initialCategory)
         _category = State(initialValue: initialCategory)
-        _settledCategories = State(initialValue: needsImmediateFull || !Self.usesProgressiveMount(initialCategory) ? [initialCategory] : [])
+        _settledCategories = State(initialValue: initialFull ? [initialCategory] : [])
+        _expandedCategories = State(initialValue: initialFull ? [initialCategory] : [])
     }
 
     private static func usesProgressiveMount(_ category: SettingsCategory) -> Bool {
         category == .menu || category == .panel
     }
 
+    private static func initialCardCount(for category: SettingsCategory) -> Int {
+        switch category {
+        case .menu: return 2
+        case .panel: return 3
+        case .general: return 6
+        case .sampling: return 4
+        case .ports: return 4
+        case .alerts: return 2
+        }
+    }
+
     private func selectCategory(_ next: SettingsCategory, immediateFull: Bool = false) {
         guard category != next || (immediateFull && !settledCategories.contains(next)) else { return }
         previewSamples.pauseLiveUpdates(for: 0.32)
-        if (immediateFull || !Self.usesProgressiveMount(next)) && !settledCategories.contains(next) {
+        if immediateFull || !Self.usesProgressiveMount(next) {
+            expandedCategories.insert(next)
             settledCategories.insert(next)
         }
         guard category != next else { return }
-        hasSwitchedCategory = true
         category = next
     }
 
@@ -131,6 +181,7 @@ struct SettingsView: View {
                     SettingsFooterBar(
                         draft: draft,
                         confirmReload: $confirmReload,
+                        isSettingsVisible: previewSamples.isSettingsVisible,
                         onSaved: onSaved
                     )
                 }
@@ -150,7 +201,8 @@ struct SettingsView: View {
         .onChange(of: draft.pendingFocus, initial: true) { _, request in
             guard let request else { return }
             if !draft.repair {
-                selectCategory(request.category, immediateFull: request.cardIndex != nil)
+                let immediate = request.cardIndex.map { $0 >= Self.initialCardCount(for: request.category) } ?? false
+                selectCategory(request.category, immediateFull: immediate)
             }
             if draft.repair || request.cardIndex == nil {
                 draft.pendingFocus = nil
@@ -182,6 +234,7 @@ struct SettingsView: View {
                 SettingsFooterBar(
                     draft: draft,
                     confirmReload: $confirmReload,
+                    isSettingsVisible: previewSamples.isSettingsVisible,
                     onSaved: onSaved,
                     horizontalPadding: 20
                 )
@@ -211,16 +264,17 @@ struct SettingsView: View {
         verticalTransition: Bool
     ) -> AnyView {
         let activeCategory = category
+        let isExpanded = expandedCategories.contains(activeCategory)
         let isSettled = settledCategories.contains(activeCategory)
         let cardCount = visibleCardCount(for: activeCategory, settled: isSettled)
         let language = L10n.resolved
         let request = draft.pendingFocus
-        let scrollFocus = isSettled && request?.category == activeCategory && request?.cardIndex != nil ? request : nil
+        let scrollFocus = previewSamples.isSettingsVisible && isSettled && request?.category == activeCategory && request?.cardIndex != nil ? request : nil
 
         return AnyView(Color.clear.overlay {
             SettingsPaneDeck(
                 activeCategory: activeCategory,
-                isSettled: isSettled,
+                isSettled: isExpanded,
                 cardCount: cardCount,
                 cardSpacing: verticalTransition ? 12 : 10,
                 constrainedWidth: constrainedWidth,
@@ -247,24 +301,29 @@ struct SettingsView: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
         )
-        .task(id: activeCategory) {
-            guard !settledCategories.contains(activeCategory) else { return }
-            let delay = hasSwitchedCategory ? (reduced ? PanelMotion.microDuration : PanelMotion.stageDuration) : 0.10
+        .task(id: SettleKey(category: activeCategory, visible: previewSamples.isSettingsVisible)) {
+            guard previewSamples.isSettingsVisible, !settledCategories.contains(activeCategory) else { return }
+            // Wait until after the 280ms page or category slide finishes so expansion never hitches mid-transition.
+            let delay = reduced ? PanelMotion.microDuration : (PanelMotion.stageDuration + 0.04)
             try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, category == activeCategory, !settledCategories.contains(activeCategory) else { return }
-            settledCategories.insert(activeCategory)
+            guard !Task.isCancelled, previewSamples.isSettingsVisible, category == activeCategory else { return }
+            if !expandedCategories.contains(activeCategory) {
+                expandedCategories.insert(activeCategory)
+                // Let the expanded card claim its full height before attaching below-the-fold LazyVStack cards
+                // so offscreen cards (e.g. menuBar items editor) stay lazy until scrolled into view.
+                if activeCategory == .menu {
+                    try? await Task.sleep(for: .milliseconds(32))
+                    guard !Task.isCancelled, previewSamples.isSettingsVisible, category == activeCategory else { return }
+                }
+            }
+            if !settledCategories.contains(activeCategory) {
+                settledCategories.insert(activeCategory)
+            }
         })
     }
 
     private func visibleCardCount(for category: SettingsCategory, settled: Bool) -> Int {
-        if !settled {
-            switch category {
-            case .menu: return 2
-            case .panel: return 3
-            default: break
-            }
-        }
-        return cardCount(for: category)
+        settled ? cardCount(for: category) : Self.initialCardCount(for: category)
     }
 
     private func cardCount(for category: SettingsCategory) -> Int {
@@ -282,7 +341,7 @@ struct SettingsView: View {
     private func categoryCard(_ category: SettingsCategory, index: Int, expanded: Bool, reduced: Bool) -> SurfaceCard {
         switch category {
         case .general: return generalCard(at: index, reduced: reduced)
-        case .menu: return menuCard(at: index)
+        case .menu: return menuCard(at: index, expanded: expanded)
         case .panel: return panelCard(at: index, expanded: expanded, reduced: reduced)
         case .sampling: return samplingCard(at: index, reduced: reduced)
         case .ports: return portsCard(at: index)
@@ -313,6 +372,7 @@ struct SettingsView: View {
 private struct SettingsFooterBar: View {
     let draft: SettingsDraft
     @Binding var confirmReload: Bool
+    let isSettingsVisible: Bool
     let onSaved: () -> Void
     var horizontalPadding: CGFloat = 12
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -325,21 +385,23 @@ private struct SettingsFooterBar: View {
             statusIndicator(errorText: errorText)
             Spacer(minLength: 6)
             ActionButton(title: L("还原")) {
+                guard isSettingsVisible else { return }
                 if draft.dirty {
                     confirmReload = true
                 } else {
                     withAnimation(PanelMotion.standard(reduced: reduced)) { draft.load() }
                 }
             }
-            .erasedDisabled(!draft.loaded)
+            .erasedDisabled(!isSettingsVisible || !draft.loaded)
 
             ActionButton(title: draft.repair ? L("恢复默认") : L("保存"), prominent: true) {
+                guard isSettingsVisible else { return }
                 withAnimation(PanelMotion.standard(reduced: reduced)) {
                     if draft.save() { onSaved() }
                 }
             }
             .keyboardShortcut("s")
-            .erasedDisabled(!draft.dirty && !draft.repair)
+            .erasedDisabled(!isSettingsVisible || (!draft.dirty && !draft.repair))
         }
         .padding(horizontal: horizontalPadding, vertical: 9)
         .erasedBackground(Color(nsColor: .controlBackgroundColor).opacity(0.45))
@@ -515,7 +577,7 @@ private struct SettingsPreviewCoordinator: View {
     @State private var extrasWork: DispatchWorkItem?
 
     private var preview: Preview {
-        guard draft.loaded else { return .inactive }
+        guard previewSamples.isSettingsVisible, draft.loaded else { return .inactive }
         if category == .menu { return .menu }
         if category == .general { return .general }
         if category == .panel, PanelOverviewLayout(configValue: draft.string(forKey: "panel.layout")) == .tiles {
@@ -631,247 +693,40 @@ private struct SettingsPaneDeck: NSViewRepresentable {
         )
     }
 
-    final class PaneSlotView: NSView {
-        var isInteractive = true
-        var lastKey: SettingsPaneKey?
-        let hostingView: NSHostingView<SettingsCategoryPane>
-
-        override var isFlipped: Bool { true }
-
-        init(rootView: SettingsCategoryPane) {
-            hostingView = NSHostingView(rootView: rootView)
-            hostingView.sizingOptions = []
-            hostingView.autoresizingMask = [.width, .height]
-            super.init(frame: .zero)
-            wantsLayer = true
-            layer?.masksToBounds = false
-            addSubview(hostingView)
-        }
-
-        required init?(coder: NSCoder) { nil }
-
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            isInteractive ? super.hitTest(point) : nil
-        }
-
-        override func layout() {
-            super.layout()
-            if hostingView.frame != bounds {
-                hostingView.frame = bounds
-            }
-        }
-
-        func teardown() {
-            layer?.removeAllAnimations()
-            hostingView.removeFromSuperview()
-            removeFromSuperview()
-        }
+    final class Coordinator {
+        var lastCategory: SettingsCategory?
     }
 
-    final class DeckView: NSView {
-        private var slots: [SettingsCategory: PaneSlotView] = [:]
-        private var currentCategory: SettingsCategory?
-        private var transitionToken = 0
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-        override var isFlipped: Bool { true }
-
-        init() {
-            super.init(frame: .zero)
-            wantsLayer = true
-            layer?.masksToBounds = true
-        }
-
-        required init?(coder: NSCoder) { nil }
-
-        override func accessibilityChildren() -> [Any]? {
-            guard let current = currentCategory, let active = slots[current] else { return [] }
-            return NSAccessibility.unignoredChildrenForOnlyChild(from: active)
-        }
-
-        override func layout() {
-            super.layout()
-            // Only resize visible slots; hidden tabs catch up lazily if revisited.
-            for slot in slots.values where !slot.isHidden {
-                if slot.frame != bounds {
-                    slot.frame = bounds
-                }
-            }
-        }
-
-        func apply(_ deck: SettingsPaneDeck) {
-            let tab = deck.activeCategory
-            let key = deck.makeKey()
-            let nextSlot: PaneSlotView
-            if let existing = slots[tab] {
-                nextSlot = existing
-                if existing.lastKey != key {
-                    existing.lastKey = key
-                    existing.hostingView.rootView = deck.makeRootView()
-                }
-            } else {
-                let created = PaneSlotView(rootView: deck.makeRootView())
-                created.lastKey = key
-                created.frame = bounds
-                created.layer?.opacity = 0
-                addSubview(created)
-                slots[tab] = created
-                nextSlot = created
-            }
-
-            if nextSlot.frame != bounds {
-                nextSlot.frame = bounds
-            }
-
-            guard let prev = currentCategory else {
-                currentCategory = tab
-                nextSlot.isHidden = false
-                nextSlot.isInteractive = true
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                nextSlot.layer?.zPosition = 1
-                nextSlot.layer?.opacity = 1
-                nextSlot.layer?.transform = CATransform3DIdentity
-                CATransaction.commit()
-                return
-            }
-
-            guard prev != tab else { return }
-
-            let prevSlot = slots[prev]
-            if let prevSlot, let fr = window?.firstResponder as? NSView, fr.isDescendant(of: prevSlot) {
-                window?.makeFirstResponder(nil)
-            }
-
-            currentCategory = tab
-            transitionToken &+= 1
-            let token = transitionToken
-
-            let wasVisible = !nextSlot.isHidden && nextSlot.layer?.animation(forKey: "settingsDeck.opacity") != nil
-            nextSlot.isHidden = false
-            nextSlot.isInteractive = true
-            for (otherTab, slot) in slots where otherTab != tab {
-                slot.isInteractive = false
-            }
-
-            guard window != nil else {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                nextSlot.layer?.removeAllAnimations()
-                nextSlot.layer?.zPosition = 1
-                nextSlot.layer?.opacity = 1
-                nextSlot.layer?.transform = CATransform3DIdentity
-                for (otherTab, slot) in slots where otherTab != tab {
-                    slot.layer?.removeAllAnimations()
-                    slot.layer?.zPosition = 0
-                    slot.layer?.opacity = 0
-                    slot.layer?.transform = CATransform3DIdentity
-                    slot.isHidden = true
-                }
-                CATransaction.commit()
-                return
-            }
-
-            let slide: CGFloat = deck.reduced ? 0 : (deck.verticalTransition ? 6 : 12)
-            let forward = tab.order >= prev.order
-            let inTx: CGFloat = deck.verticalTransition ? 0 : (forward ? slide : -slide)
-            let inTy: CGFloat = deck.verticalTransition ? slide : 0
-            let outTx: CGFloat = deck.verticalTransition ? 0 : (forward ? -slide : slide)
-            let outTy: CGFloat = deck.verticalTransition ? -slide : 0
-            let duration = deck.reduced ? PanelMotion.microDuration : PanelMotion.stageDuration
-
-            let inStartTransform = CATransform3DMakeTranslation(inTx, inTy, 0)
-            let outEndTransform = CATransform3DMakeTranslation(outTx, outTy, 0)
-
-            let nextPres = wasVisible ? nextSlot.layer?.presentation() : nil
-            let nextFromOpacity: Float = nextPres?.opacity ?? 0
-            let nextFromTransform = nextPres?.transform ?? inStartTransform
-
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            CATransaction.setCompletionBlock { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, self.transitionToken == token else { return }
-                    for (otherTab, slot) in self.slots where otherTab != self.currentCategory {
-                        slot.layer?.removeAllAnimations()
-                        slot.layer?.zPosition = 0
-                        slot.layer?.opacity = 0
-                        slot.layer?.transform = CATransform3DIdentity
-                        slot.isHidden = true
-                    }
-                }
-            }
-
-            if let layer = nextSlot.layer {
-                layer.removeAllAnimations()
-                layer.zPosition = 1
-                layer.opacity = 1
-                layer.transform = CATransform3DIdentity
-                Self.addAnimation(to: layer, keyPath: "opacity", from: nextFromOpacity, to: Float(1), duration: duration)
-                if slide > 0 || !CATransform3DEqualToTransform(nextFromTransform, CATransform3DIdentity) {
-                    Self.addAnimation(to: layer, keyPath: "transform", from: nextFromTransform, to: CATransform3DIdentity, duration: duration)
-                }
-            }
-
-            if let prevSlot, !prevSlot.isHidden, let layer = prevSlot.layer {
-                let prevPres = layer.presentation()
-                let prevFromOpacity = prevPres?.opacity ?? layer.opacity
-                let prevFromTransform = prevPres?.transform ?? layer.transform
-                layer.removeAllAnimations()
-                layer.zPosition = 0
-                layer.opacity = 0
-                layer.transform = outEndTransform
-                Self.addAnimation(to: layer, keyPath: "opacity", from: prevFromOpacity, to: Float(0), duration: duration)
-                if slide > 0 || !CATransform3DEqualToTransform(prevFromTransform, outEndTransform) {
-                    Self.addAnimation(to: layer, keyPath: "transform", from: prevFromTransform, to: outEndTransform, duration: duration)
-                }
-            }
-
-            for (otherTab, slot) in slots where otherTab != tab && otherTab != prev && !slot.isHidden {
-                slot.layer?.removeAllAnimations()
-                slot.layer?.zPosition = 0
-                slot.layer?.opacity = 0
-                slot.layer?.transform = CATransform3DIdentity
-                slot.isHidden = true
-            }
-
-            CATransaction.commit()
-        }
-
-        private static func addAnimation(to layer: CALayer, keyPath: String, from: Any, to: Any, duration: CFTimeInterval) {
-            let anim = CABasicAnimation(keyPath: keyPath)
-            anim.fromValue = from
-            anim.toValue = to
-            anim.duration = duration
-            anim.timingFunction = PanelMotion.caTimingFunction
-            anim.fillMode = .backwards
-            layer.add(anim, forKey: "settingsDeck.\(keyPath)")
-        }
-
-        func teardownAll() {
-            transitionToken &+= 1
-            for slot in slots.values {
-                slot.teardown()
-            }
-            slots.removeAll()
-            currentCategory = nil
-        }
-    }
-
-    func makeNSView(context: Context) -> DeckView {
-        DeckView()
+    func makeNSView(context: Context) -> LayerSlotDeckView {
+        LayerSlotDeckView()
     }
 
     // The overlay already has the viewport size. AppKit's default fitting pass
     // would otherwise solve constraints for every cached hosting view.
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DeckView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LayerSlotDeckView, context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by: .zero)
     }
 
-    func updateNSView(_ view: DeckView, context: Context) {
-        view.apply(self)
+    func updateNSView(_ view: LayerSlotDeckView, context: Context) {
+        let prev = context.coordinator.lastCategory
+        context.coordinator.lastCategory = activeCategory
+        let dir = prev.map { activeCategory.order >= $0.order ? 1 : -1 } ?? 1
+        let slide: CGFloat = reduced ? 0 : (verticalTransition ? 6 : 12)
+        let duration = reduced ? PanelMotion.microDuration : PanelMotion.stageDuration
+        view.apply(
+            id: activeCategory,
+            key: makeKey(),
+            direction: dir,
+            vertical: verticalTransition,
+            slideDistance: slide,
+            duration: duration,
+            makeContent: makeRootView
+        )
     }
 
-    static func dismantleNSView(_ view: DeckView, coordinator: ()) {
+    static func dismantleNSView(_ view: LayerSlotDeckView, coordinator: Coordinator) {
         view.teardownAll()
     }
 }
@@ -984,8 +839,10 @@ private struct SettingsCategoryPane: View {
             .task(id: scrollFocus) {
                 guard let request = scrollFocus,
                       let cardIndex = request.cardIndex else { return }
-                try? await Task.sleep(for: .milliseconds(paneReduced ? 30 : 70))
-                guard !Task.isCancelled, draft.pendingFocus == request else { return }
+                let minDelay: TimeInterval = paneReduced ? 0.03 : 0.07
+                let delay = max(minDelay, previewSamples.remainingPauseDuration)
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, previewSamples.isSettingsVisible, draft.pendingFocus == request else { return }
                 withAnimation(PanelMotion.standard(reduced: paneReduced)) {
                     proxy.scrollTo(cardIndex, anchor: tab == .menu ? .bottom : .top)
                 }

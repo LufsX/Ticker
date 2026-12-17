@@ -68,9 +68,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if dash.previewSamplesModel?.isTilesPreviewActive == true {
                         for k in Sampler.tilePreviewTrendKeys where !keys.contains(k) { keys.append(k) }
                     }
+                    let gen = dash.previewSamplesModel?.activationGeneration
+                    let needsImmediate = (dash.previewSamplesModel?.frame.values.isEmpty ?? true)
+                        || (dash.previewSamplesModel?.isTilesPreviewActive == true && (dash.previewSamplesModel?.tileFrame.values.isEmpty ?? true))
                     self.sampler.requestSnapshot(trendKeys: keys) { [weak dash] snap in
-                        guard let dash, dash.showing(.settings) else { return }
-                        dash.updateLivePreview(values: snap.values, trends: snap.recent, force: true)
+                        guard let dash, dash.showing(.settings),
+                              let preview = dash.previewSamplesModel,
+                              gen == nil || preview.activationGeneration == gen else { return }
+                        dash.updateLivePreview(values: snap.values, trends: snap.recent, force: needsImmediate)
                     }
                 }
             }
@@ -188,7 +193,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 switch page {
                 case .metrics:
                     panel.metrics.setRequiredTrendKeys(keys)
-                    panel.metrics.deliver(self.sampler.store.snapshot(trendKeys: keys))
+                    if panel.metrics.snapshot == nil {
+                        panel.metrics.deliver(self.sampler.store.snapshot(trendKeys: keys))
+                    } else {
+                        self.sampler.requestSnapshot(trendKeys: keys) { [weak panel] snap in
+                            guard let panel, panel.showing(.metrics) else { return }
+                            panel.metrics.deliver(snap)
+                        }
+                    }
                 case .history:
                     self.refreshHistory(in: panel)
                 case .settings:
@@ -196,8 +208,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if panel.previewSamples.isTilesPreviewActive {
                         for k in Sampler.tilePreviewTrendKeys where !keys.contains(k) { keys.append(k) }
                     }
-                    let snap = self.sampler.store.snapshot(trendKeys: keys)
-                    panel.updateLivePreview(values: snap.values, trends: snap.recent, force: true)
+                    let needsImmediate = panel.previewSamples.frame.values.isEmpty
+                        || (panel.previewSamples.isTilesPreviewActive && panel.previewSamples.tileFrame.values.isEmpty)
+                    if needsImmediate {
+                        let snap = self.sampler.store.snapshot(trendKeys: keys)
+                        panel.updateLivePreview(values: snap.values, trends: snap.recent, force: true)
+                    } else {
+                        let gen = panel.previewSamples.activationGeneration
+                        self.sampler.requestSnapshot(trendKeys: keys) { [weak panel] snap in
+                            guard let panel, panel.showing(.settings),
+                                  panel.previewSamples.activationGeneration == gen else { return }
+                            panel.updateLivePreview(values: snap.values, trends: snap.recent, force: false)
+                        }
+                    }
                 default: break
                 }
             }
@@ -284,15 +307,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 targetPanel.previewSamples.tileProcesses.update(warmProcs)
             }
         }
+        let panelGen = targetPanel?.previewSamples.activationGeneration
+        let dashGen = targetDashboard?.previewSamplesModel?.activationGeneration
         var keys = Sampler.extractMenuTrendKeys(from: config.menubar.items)
         for k in Sampler.tilePreviewTrendKeys where !keys.contains(k) { keys.append(k) }
         sampler.requestSnapshot(trendKeys: keys) { [weak targetPanel, weak targetDashboard] snap in
-            if let targetPanel, targetPanel.showing(.settings), targetPanel.previewSamples.isTilesPreviewActive {
+            if let targetPanel, targetPanel.showing(.settings), targetPanel.previewSamples.isTilesPreviewActive,
+               panelGen == nil || targetPanel.previewSamples.activationGeneration == panelGen {
                 let needsImmediate = targetPanel.previewSamples.tileFrame.values.isEmpty
                 targetPanel.updateLivePreview(values: snap.values, trends: snap.recent, force: needsImmediate)
             }
-            if let targetDashboard, targetDashboard.showing(.settings), targetDashboard.previewSamplesModel?.isTilesPreviewActive == true {
-                let needsImmediate = targetDashboard.previewSamplesModel?.tileFrame.values.isEmpty ?? true
+            if let targetDashboard, targetDashboard.showing(.settings),
+               let preview = targetDashboard.previewSamplesModel, preview.isTilesPreviewActive,
+               dashGen == nil || preview.activationGeneration == dashGen {
+                let needsImmediate = preview.tileFrame.values.isEmpty
                 targetDashboard.updateLivePreview(values: snap.values, trends: snap.recent, force: needsImmediate)
             }
         }

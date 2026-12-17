@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import os
 import SwiftUI
 
@@ -159,6 +160,13 @@ final class PanelModel: ObservableObject {
     private var scrollBuffer = ScrollSnapshotBuffer()
     private var requiredTrendKeys: [String] = []
     private var trendKeysGeneration = 0
+    let pageVisibleSubject = CurrentValueSubject<Bool, Never>(true)
+
+    func setPageVisible(_ visible: Bool) {
+        if pageVisibleSubject.value != visible {
+            pageVisibleSubject.send(visible)
+        }
+    }
 
     @discardableResult
     func setRequiredTrendKeys(_ keys: [String]) -> Int? {
@@ -178,6 +186,11 @@ final class PanelModel: ObservableObject {
 
     func freezeForDisclosure(reduced: Bool = false) {
         let duration = reduced ? 0 : PanelMotion.standardDuration + 0.06
+        freezeForTransition(duration: duration)
+    }
+
+    func freezeForTransition(duration: TimeInterval) {
+        guard duration > 0 else { return }
         scrollBuffer.freeze(for: duration) { [weak self] in
             guard let self, let pending = self.scrollBuffer.flushExpiredFreeze() else { return }
             self.snapshot = self.mergeMissingTrends(into: pending, from: self.snapshot)
@@ -212,10 +225,18 @@ final class PanelModel: ObservableObject {
             }
             return patched ? PanelSnapshot(timestamp: target.timestamp, values: target.values, recent: recent) : nil
         }
-        if let current = snapshot, let updated = patch(current) {
-            snapshot = updated
+        if scrollBuffer.isLocked {
+            if scrollBuffer.pending != nil {
+                scrollBuffer.patchPending(patch)
+            } else if let current = snapshot, let updated = patch(current) {
+                _ = scrollBuffer.deliver(updated)
+            }
+        } else {
+            if let current = snapshot, let updated = patch(current) {
+                snapshot = updated
+            }
+            scrollBuffer.patchPending(patch)
         }
-        scrollBuffer.patchPending(patch)
     }
 
     private func mergeMissingTrends(into next: PanelSnapshot, from previous: PanelSnapshot?) -> PanelSnapshot {
@@ -379,7 +400,18 @@ struct MetricsPanel: View {
             scrollTracker.onScrollingChanged = { [weak model] scrolling in
                 model?.setScrolling(scrolling)
             }
-            restartExtras(demand)
+            if model.pageVisibleSubject.value {
+                restartExtras(demand)
+            }
+        }
+        .onReceive(model.pageVisibleSubject.dropFirst().removeDuplicates()) { visible in
+            if visible {
+                if extrasGeneration == nil { restartExtras(demand) }
+            } else {
+                scrollTracker.reset()
+                extrasGeneration?.withLock { $0 = false }
+                extrasGeneration = nil
+            }
         }
         .onDisappear {
             extrasGeneration?.withLock { $0 = false }

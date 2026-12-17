@@ -48,7 +48,7 @@ final class PreviewSampleModel {
         }
     }
     // Reuse the last measurement when the settings view is recreated.
-    var headerHeight: CGFloat = 104
+    var headerHeight: CGFloat = 97
     var slotWidths: [String: CGFloat] = [:]
     var selectedSlotID: String?
     var hoveredSlotID: String?
@@ -71,6 +71,19 @@ final class PreviewSampleModel {
     let runnerFrame = CurrentValueSubject<Int, Never>(0)
     @ObservationIgnored let menuTabActiveSubject = CurrentValueSubject<Bool, Never>(false)
     @ObservationIgnored var settingsOwner: UUID?
+    @ObservationIgnored private(set) var activationGeneration = 0
+    var isSettingsVisible = true {
+        didSet {
+            guard isSettingsVisible != oldValue else { return }
+            activationGeneration &+= 1
+            if !isSettingsVisible {
+                pauseFlushWork?.cancel()
+                pauseFlushWork = nil
+                pendingFrame = nil
+            }
+        }
+    }
+    var isMenuPaneVisible = false
     var isGeneralTabActive = false
     var tileNetwork: ActiveNetworkInfo? = nil
     var tileVolumes: [MountedVolumeInfo] = []
@@ -81,10 +94,17 @@ final class PreviewSampleModel {
     var isMenuTabActive: Bool { menuTabActiveSubject.value }
     @ObservationIgnored private(set) var isTilesPreviewActive = false
     @ObservationIgnored private var pauseUpdatesUntil: TimeInterval = 0
+    @ObservationIgnored private var pauseFlushWork: DispatchWorkItem?
+    @ObservationIgnored private var pendingFrame: (values: [String: Double], trends: [String: [MetricPoint]])?
     @ObservationIgnored var setRunnerPreview: ((RunnerPreviewPlayback?, ObjectIdentifier, Bool, @escaping (Int) -> Void) -> Void)?
     @ObservationIgnored var onTilesPreviewActive: ((Bool) -> Void)?
 
+    var remainingPauseDuration: TimeInterval {
+        max(0, pauseUpdatesUntil - ProcessInfo.processInfo.systemUptime)
+    }
+
     func setMenuTabActive(_ active: Bool) {
+        if isMenuPaneVisible != active { isMenuPaneVisible = active }
         if !active {
             clearSlotFocus()
             if previewAllAnimations { previewAllAnimations = false }
@@ -100,12 +120,34 @@ final class PreviewSampleModel {
     }
 
     func pauseLiveUpdates(for duration: TimeInterval = 0.30) {
-        let deadline = ProcessInfo.processInfo.systemUptime + duration
+        let now = ProcessInfo.processInfo.systemUptime
+        let deadline = now + duration
         if deadline > pauseUpdatesUntil { pauseUpdatesUntil = deadline }
+        let remaining = max(0, pauseUpdatesUntil - now)
+        pauseFlushWork?.cancel()
+        guard remaining > 0 else {
+            flushPendingFrame()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.flushPendingFrame()
+            }
+        }
+        pauseFlushWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
     }
 
-    func deliverLiveFrame(values: [String: Double], trends: [String: [MetricPoint]], force: Bool) {
-        if !force && ProcessInfo.processInfo.systemUptime < pauseUpdatesUntil { return }
+    private func flushPendingFrame() {
+        pauseFlushWork = nil
+        guard ProcessInfo.processInfo.systemUptime >= pauseUpdatesUntil else { return }
+        guard let next = pendingFrame else { return }
+        pendingFrame = nil
+        guard isSettingsVisible else { return }
+        applyLiveFrame(values: next.values, trends: next.trends, force: false)
+    }
+
+    private func applyLiveFrame(values: [String: Double], trends: [String: [MetricPoint]], force: Bool) {
         if isTilesPreviewActive {
             tileFrame = (values, trends)
         }
@@ -114,9 +156,23 @@ final class PreviewSampleModel {
         }
     }
 
+    func deliverLiveFrame(values: [String: Double], trends: [String: [MetricPoint]], force: Bool) {
+        if !force && ProcessInfo.processInfo.systemUptime < pauseUpdatesUntil {
+            pendingFrame = (values, trends)
+            return
+        }
+        pendingFrame = nil
+        applyLiveFrame(values: values, trends: trends, force: force)
+    }
+
     func clearPreviews() {
         settingsOwner = nil
+        activationGeneration &+= 1
+        pauseFlushWork?.cancel()
+        pauseFlushWork = nil
+        pendingFrame = nil
         if isGeneralTabActive { isGeneralTabActive = false }
+        if !isSettingsVisible { isSettingsVisible = true }
         setMenuTabActive(false)
         setTilesPreviewActive(false)
         if !slotWidths.isEmpty { slotWidths = [:] }
@@ -198,6 +254,35 @@ struct PanelShellView: View {
 
     var body: some View {
         let isLight = shell.colorScheme == .light
+        let pageKey: PanelPageKey = {
+            switch shell.page {
+            case .metrics:
+                return PanelPageKey(
+                    page: .metrics, colorScheme: shell.colorScheme, languageRevision: l10n.revision,
+                    cards: shell.cards, hiddenMetrics: shell.hiddenMetrics,
+                    layout: shell.layout, tiles: shell.tiles,
+                    activitySubPage: .ports, historyOriginMetric: shell.historyOriginMetric
+                )
+            case .ports:
+                return PanelPageKey(
+                    page: .ports, colorScheme: shell.colorScheme, languageRevision: l10n.revision,
+                    cards: [], hiddenMetrics: [], layout: .list, tiles: [],
+                    activitySubPage: shell.activitySubPage, historyOriginMetric: nil
+                )
+            case .history:
+                return PanelPageKey(
+                    page: .history, colorScheme: shell.colorScheme, languageRevision: l10n.revision,
+                    cards: [], hiddenMetrics: [], layout: .list, tiles: [],
+                    activitySubPage: .ports, historyOriginMetric: shell.historyOriginMetric
+                )
+            case .settings:
+                return PanelPageKey(
+                    page: .settings, colorScheme: shell.colorScheme, languageRevision: l10n.revision,
+                    cards: [], hiddenMetrics: [], layout: .list, tiles: [],
+                    activitySubPage: .ports, historyOriginMetric: nil
+                )
+            }
+        }()
         erasedVStack(spacing: 0) {
             PanelHeaderBar(
                 page: shell.page,
@@ -209,9 +294,43 @@ struct PanelShellView: View {
             issueBannerDisclosure(issue: shell.issue, hidden: shell.page == .settings, hPad: 10, topPad: 8) {
                 onSelectPage(.settings, false)
             }
-            pageStage
-                .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .erasedClipped()
+            Color.clear.overlay {
+                PanelPageDeck(
+                    key: pageKey,
+                    direction: shell.direction,
+                    keyboardTriggered: shell.keyboardTriggered,
+                    reduced: reduced,
+                    metrics: metrics,
+                    ports: ports,
+                    processes: processes,
+                    history: history,
+                    settings: settings,
+                    previewSamples: previewSamples,
+                    tabNamespace: tabNamespace,
+                    onSelectPage: onSelectPage,
+                    onSelectActivitySubPage: onSelectActivitySubPage,
+                    onReleaseActivitySubPage: onReleaseActivitySubPage,
+                    onOpenProcesses: onOpenProcesses,
+                    onOpenPort: onOpenPort,
+                    onOpenHistoryMetric: onOpenHistoryMetric,
+                    onReturnFromHistory: onReturnFromHistory,
+                    onChangeOverviewLayout: onChangeOverviewLayout,
+                    onChangeOverviewTiles: onChangeOverviewTiles,
+                    onOpenSettingsTab: onOpenSettingsTab,
+                    onReleasePage: onReleasePage,
+                    onRecordingHotkey: onRecordingHotkey,
+                    onPreviewTheme: onPreviewTheme,
+                    onClearHistoryCache: onClearHistoryCache,
+                    onSaved: onSaved
+                )
+            }
+        }
+        .onChange(of: shell.page, initial: true) { _, next in
+            let showSettings = next == .settings
+            if previewSamples.isSettingsVisible != showSettings {
+                previewSamples.isSettingsVisible = showSettings
+            }
+            metrics.setPageVisible(next == .metrics)
         }
         .id(l10n.revision)
         .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -220,33 +339,59 @@ struct PanelShellView: View {
         .preferredColorScheme(shell.colorScheme)
         .focusEffectDisabled()
     }
+}
 
-    @inline(never)
-    private var pageStage: AnyView {
-        let transition = PanelMotion.slide(direction: shell.direction, distance: 14, reduced: reduced)
-        let page = shell.page
-        return erasedZStack(alignment: .topLeading) {
-            pageView(for: page)
-                .id(page)
-                .erasedTransition(transition)
-                .erasedOnDisappear {
-                    if shell.page != page { onReleasePage(page) }
-                }
-        }
-        .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .erasedAnimation(PanelMotion.stage(reduced: reduced, keyboard: shell.keyboardTriggered), value: shell.page)
-    }
+private struct PanelPageKey: Equatable {
+    let page: PanelPage
+    let colorScheme: ColorScheme
+    let languageRevision: Int
+    let cards: [String]
+    let hiddenMetrics: Set<String>
+    let layout: PanelOverviewLayout
+    let tiles: [Config.Panel.Tile]
+    let activitySubPage: ActivitySubPage
+    let historyOriginMetric: String?
+}
 
-    private func pageView(for page: PanelPage) -> AnyView {
-        switch page {
+private struct PanelPageDeck: NSViewRepresentable {
+    let key: PanelPageKey
+    let direction: Int
+    let keyboardTriggered: Bool
+    let reduced: Bool
+    let metrics: PanelModel
+    let ports: PortsModel
+    let processes: ProcessesModel
+    let history: HistoryModel
+    let settings: SettingsDraft
+    let previewSamples: PreviewSampleModel
+    let tabNamespace: Namespace.ID
+    let onSelectPage: (PanelPage, Bool) -> Void
+    let onSelectActivitySubPage: (ActivitySubPage) -> Void
+    let onReleaseActivitySubPage: (ActivitySubPage) -> Void
+    let onOpenProcesses: (ProcessSortColumn, ProcessRow?) -> Void
+    let onOpenPort: (PortRow?, Bool) -> Void
+    let onOpenHistoryMetric: (String) -> Void
+    let onReturnFromHistory: () -> Void
+    let onChangeOverviewLayout: (PanelOverviewLayout) -> Void
+    let onChangeOverviewTiles: ([Config.Panel.Tile]) -> Void
+    let onOpenSettingsTab: (SettingsCategory, Int?) -> Void
+    let onReleasePage: (PanelPage) -> Void
+    let onRecordingHotkey: (Bool) -> Void
+    let onPreviewTheme: (String) -> Void
+    let onClearHistoryCache: () async throws -> Void
+    let onSaved: () -> Void
+
+    private func makeRootView() -> AnyView {
+        let content: AnyView
+        switch key.page {
         case .metrics:
-            return AnyView(MetricsPanel(
+            content = AnyView(MetricsPanel(
                 model: metrics,
-                cards: shell.cards,
-                hiddenMetrics: shell.hiddenMetrics,
-                layout: shell.layout,
-                tiles: shell.tiles,
-                matchedMetric: shell.historyOriginMetric,
+                cards: key.cards,
+                hiddenMetrics: key.hiddenMetrics,
+                layout: key.layout,
+                tiles: key.tiles,
+                matchedMetric: key.historyOriginMetric,
                 metricNamespace: tabNamespace,
                 onInspectMetric: onOpenHistoryMetric,
                 onInspectProcesses: onOpenProcesses,
@@ -258,36 +403,65 @@ struct PanelShellView: View {
                 onOpenSettings: { onSelectPage(.settings, false) }
             ))
         case .ports:
-            return AnyView(PortsView(
+            content = AnyView(PortsView(
                 model: ports,
                 processes: processes,
-                subPage: shell.activitySubPage,
+                subPage: key.activitySubPage,
                 onSelectSubPage: onSelectActivitySubPage,
                 onReleaseSubPage: onReleaseActivitySubPage
             ))
         case .history:
-            return AnyView(HistoryView(
+            content = AnyView(HistoryView(
                 model: history,
-                originMetric: shell.historyOriginMetric,
+                originMetric: key.historyOriginMetric,
                 metricNamespace: tabNamespace,
-                onReturnToMetrics: shell.historyOriginMetric == nil ? nil : onReturnFromHistory
+                onReturnToMetrics: key.historyOriginMetric == nil ? nil : onReturnFromHistory
             ))
         case .settings:
-            return AnyView(ZStack {
-                if settings.loaded || !settings.message.isEmpty {
-                    SettingsView(
-                        draft: settings,
-                        previewSamples: previewSamples,
-                        onRecordingHotkey: onRecordingHotkey,
-                        onPreviewTheme: onPreviewTheme,
-                        onClearHistoryCache: onClearHistoryCache,
-                        onSaved: onSaved
-                    )
-                } else {
-                    Color.clear
-                }
-            }.task { await settings.checkDiskOnOpen() })
+            content = AnyView(SettingsDeckHost(
+                draft: settings,
+                previewSamples: previewSamples,
+                onRecordingHotkey: onRecordingHotkey,
+                onPreviewTheme: onPreviewTheme,
+                onClearHistoryCache: onClearHistoryCache,
+                onSaved: onSaved
+            ))
         }
+        return AnyView(
+            content
+                .environment(\.colorScheme, key.colorScheme)
+                .preferredColorScheme(key.colorScheme)
+                .focusEffectDisabled()
+        )
+    }
+
+    func makeNSView(context: Context) -> LayerSlotDeckView {
+        LayerSlotDeckView()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LayerSlotDeckView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    func updateNSView(_ view: LayerSlotDeckView, context: Context) {
+        let duration = reduced ? PanelMotion.microDuration : (keyboardTriggered ? PanelMotion.keyboardDuration : PanelMotion.stageDuration)
+        view.apply(
+            id: key.page,
+            key: key,
+            direction: direction,
+            vertical: false,
+            slideDistance: reduced ? 0 : 14,
+            duration: duration,
+            keepWarm: { ($0 as? PanelPage) == .metrics || ($0 as? PanelPage) == .settings },
+            onEvict: { evicted in
+                if let p = evicted as? PanelPage { onReleasePage(p) }
+            },
+            makeContent: makeRootView
+        )
+    }
+
+    static func dismantleNSView(_ view: LayerSlotDeckView, coordinator: ()) {
+        view.teardownAll()
     }
 }
 
