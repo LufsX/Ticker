@@ -31,6 +31,7 @@ final class PortsModel: ActivityActionModel {
     var filters = Filters() {
         didSet {
             guard filters != oldValue else { return }
+            filterRevision &+= 1
             if filters.query != oldValue.query {
                 searchTerms = filters.query.lowercased().split(whereSeparator: \.isWhitespace)
                     .map { SearchTerm($0, username: username) }
@@ -41,6 +42,7 @@ final class PortsModel: ActivityActionModel {
     var selection: PortRow.ID?
     var sortColumn: PortSortColumn? = nil
     var sortAscending = true
+    private(set) var filterRevision = 0
     private(set) var sortRevision = 0
     private(set) var visibleRows: [PortRow] = []
     private(set) var visibleCount = 0
@@ -86,8 +88,8 @@ final class PortsModel: ActivityActionModel {
     @ObservationIgnored var onRescan: (() -> Void)?
     @ObservationIgnored var onPausedChange: ((Bool) -> Void)?
 
-    private static let ephemeralPortStart = 49152
-    private static let devProcList: StaticString = """
+    nonisolated private static let ephemeralPortStart = 49152
+    nonisolated private static let devProcList: StaticString = """
     node bun deno npm pnpm yarn vite next nuxt astro svelte esbuild webpack rspack rsbuild turbopack parcel tsx ts-node storybook \
     python python3 uvicorn gunicorn flask django fastapi streamlit gradio jupyter ruby rails puma sidekiq php php-fpm java gradle mvn \
     go air cargo rustc dotnet beam.smp elixir mix swift hugo zola jekyll mkdocs caddy nginx traefik haproxy envoy mitmproxy mitmweb whistle \
@@ -95,14 +97,14 @@ final class PortsModel: ActivityActionModel {
     qdrant meilisearch milvus surreal pocketbase ollama llama-server vllm docker com.docker.backend orbstack colima limactl kubectl k3s kind \
     cloudflared ngrok frpc frps vite-node wrangler workerd
     """
-    private static let devHintList: StaticString =
+    nonisolated private static let devHintList: StaticString =
         "/nvm/ /.nvm/ /fnm/ /.fnm/ /volta/ /.volta/ /.bun/ /.deno/ /pyenv/ /.pyenv/ /.venv/ /venv/ /node_modules/ /pnpm/ /.cargo/ /go/bin/ /target/debug/ /target/release/ /.build/ /var/folders/"
 
     /// Match dev services by process identity, dev-infrastructure app bundle, or standalone CLI listener.
     /// Excludes macOS ephemeral loopback RPC ports (49152..65535) for generic CLI/helper processes so
     /// internal IPC sockets do not spam the list while keeping all custom 1..49151 ports, wildcard (*)
     /// servers, gRPC 50051, and known dev runtimes on any port.
-    private static func matchesDevService(_ row: PortRow, isListener: Bool) -> Bool {
+    nonisolated static func matchesDevService(_ row: PortRow, isListener: Bool) -> Bool {
         if tickerContainsAnyToken(row.path, "/System/ /usr/libexec/ /Library/Apple/ /sbin/ /usr/sbin/", prefixOnly: true) {
             return false
         }
@@ -164,12 +166,25 @@ final class PortsModel: ActivityActionModel {
         loadDetails(for: row)
     }
 
-    func focusPort(_ row: PortRow) {
+    func applyScope(devOnly: Bool) {
         var next = filters
         next.query = ""
-        next.devOnly = false
+        next.listening = true
+        next.devOnly = devOnly
+        if next.transport != .all { next.transport = .all }
+        if next != filters { filters = next }
+    }
+
+    func focusPort(_ row: PortRow, devOnly: Bool? = nil) {
+        var next = filters
+        next.query = ""
         let isListener = Self.isListener(row)
         let isConnected = Self.isConnected(row)
+        if let devOnly {
+            next.devOnly = devOnly && Self.matchesDevService(row, isListener: isListener)
+        } else {
+            next.devOnly = false
+        }
         if isListener { next.listening = true }
         if isConnected { next.established = true }
         if next.transport != .all { next.transport = .all }
@@ -472,57 +487,49 @@ struct PortsView: View {
     @inline(never)
     var body: AnyView {
         let slide = PanelMotion.slide(direction: subPage == .processes ? 1 : -1, distance: 14, reduced: reduced)
-        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+        return erasedVStack(alignment: .leading, spacing: 8) {
             subPageSwitcher
-                .padding(.horizontal, 10)
+                .erasedPadding(.horizontal, 10)
             erasedZStack(alignment: .topLeading) {
                 if subPage == .processes {
                     ProcessesSubView(model: processes)
                         .id(ActivitySubPage.processes)
-                        .transition(slide)
-                        .onDisappear { onReleaseSubPage(.processes) }
+                        .erasedTransition(slide)
+                        .erasedOnDisappear { onReleaseSubPage(.processes) }
                 } else {
                     PortSubView(model: model)
                         .id(ActivitySubPage.ports)
-                        .transition(slide)
-                        .onDisappear { onReleaseSubPage(.ports) }
+                        .erasedTransition(slide)
+                        .erasedOnDisappear { onReleaseSubPage(.ports) }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .clipped()
-            .animation(PanelMotion.stage(reduced: reduced), value: subPage)
+            .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .erasedClipped()
+            .erasedMotion(.stage, reduced: reduced, value: subPage)
         }
-        .padding(.vertical, 10))
+        .erasedPadding(.vertical, 10)
     }
 
     @inline(never)
     private func subPageButton(_ item: ActivitySubPage) -> AnyView {
         let active = subPage == item
         let isHovered = hoveredSubPage == item && !active
-        return AnyView(Button {
+        return erasedPlainButton {
             onSelectSubPage(item)
         } label: {
             erasedHStack(spacing: 5) {
-                Image(systemName: item == .ports ? "network" : "cpu")
-                    .font(.system(size: 10.5, weight: active ? .semibold : .regular))
-                    .foregroundStyle(active ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
-                Text(item.title)
-                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? Color.primary : (isHovered ? Color.primary.opacity(0.85) : Color.secondary))
+                uiIcon(item == .ports ? "network" : "cpu", size: 10.5, weight: active ? .semibold : .regular, color: active ? .accentColor : (isHovered ? .primary : .secondary))
+                uiText(item.title, size: 11.5, weight: active ? .semibold : .medium, color: active ? .primary : (isHovered ? primaryInk(0.85) : .secondary))
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 4.5)
-            .background(
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                    .fill(isHovered ? Color.primary.opacity(0.045) : Color.clear)
-            )
-            .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
-            .contentShape(Rectangle())
+            .erasedFlexFrame(maxWidth: .infinity)
+            .erasedPadding(.vertical, 4.5)
+            .erasedRoundedFill(isHovered ? primaryInk(0.045) : Color.clear, radius: 6.5)
+            .erasedMotion(.quick, reduced: reduced, value: isHovered)
+            .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .onHover { over in
+        .erasedOnHover { over in
             hoveredSubPage = over ? item : (hoveredSubPage == item ? nil : hoveredSubPage)
-        })
+        }
     }
 
     @inline(never)
@@ -535,9 +542,9 @@ struct PortsView: View {
                 let slotWidth = max(1, (geo.size.width - spacing * CGFloat(items.count - 1)) / CGFloat(items.count))
                 SegmentSurface(radius: 6.5, selected: true)
                     .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
-                    .frame(width: slotWidth, height: geo.size.height)
+                    .erasedFrame(width: slotWidth, height: geo.size.height)
                     .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
-                    .animation(PanelMotion.tactile(reduced: reduced), value: selectedIndex)
+                    .erasedMotion(.tactile, reduced: reduced, value: selectedIndex)
             }
 
             erasedHStack(spacing: spacing) {
@@ -546,8 +553,8 @@ struct PortsView: View {
                 }
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(2)
+        .erasedFixedSize(horizontal: false, vertical: true)
+        .erasedPadding(2)
         .background(SegmentSurface(radius: 8.5)))
     }
 

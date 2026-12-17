@@ -1,23 +1,18 @@
 import AppKit
 import SwiftUI
 
-struct MountedVolumesStrip: View {
-    let volumes: [MountedVolumeInfo]
-
-    var body: AnyView {
-        erasedVStack(alignment: .leading, spacing: 0) {
-            StagedDisclosure(isExpanded: !volumes.isEmpty) {
-                erasedVStack(alignment: .leading, spacing: 4) {
-                    overviewDivider()
-                        .padding(.top, 2)
-                    Text(L("外接卷"))
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.tertiary)
-                        .padding(horizontal: 6, top: 2)
-                    ForEach(volumes) { vol in
-                        MountedVolumeRow(volume: vol)
-                            .padding(.horizontal, 6)
-                    }
+@inline(never)
+func mountedVolumesStrip(volumes: [MountedVolumeInfo]) -> AnyView {
+    erasedVStack(alignment: .leading, spacing: 0) {
+        StagedDisclosure(isExpanded: !volumes.isEmpty) {
+            erasedVStack(alignment: .leading, spacing: 4) {
+                overviewDivider()
+                    .erasedPadding(.top, 2)
+                uiText(L("外接卷"), size: 10, weight: .medium, style: .tertiary)
+                    .padding(horizontal: 6, top: 2)
+                ForEach(volumes) { vol in
+                    MountedVolumeRow(volume: vol)
+                        .erasedPadding(.horizontal, 6)
                 }
             }
         }
@@ -32,42 +27,38 @@ struct MountedVolumeRow: View {
     @inline(never)
     var body: AnyView {
         let tint = TickerMeta.diskUsageColor(fraction: volume.usedFraction)
-        return AnyView(Button {
+        return erasedPlainButton {
             NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: volume.path)
         } label: {
             CardBox(
                 radius: 7,
-                fill: hovered ? Color.primary.opacity(0.06) : Color.primary.opacity(0.03),
-                stroke: Color.primary.opacity(hovered ? 0.11 : 0.06),
+                fill: hovered ? primaryInk(0.06) : primaryInk(0.03),
+                stroke: primaryInk(hovered ? 0.11 : 0.06),
                 lineWidth: 0.5,
                 hPad: 7,
                 vPad: 5
             ) {
                 erasedVStack(alignment: .leading, spacing: 3) {
                     erasedHStack(spacing: 5) {
-                        Image(systemName: volume.isInternal ? "internaldrive" : "externaldrive")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                        Text(volume.name)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
+                        uiIcon(volume.isInternal ? "internaldrive" : "externaldrive", size: 10, style: .secondary)
+                        uiText(volume.name, size: 11, weight: .medium, style: .primary, lineLimit: 1)
                         Spacer(minLength: 4)
-                        Text("\(L("可用 %@", MetricFormat.display("disk.free", volume.available))) / \(MetricFormat.display("disk.total", volume.total))")
-                            .font(.system(size: 10.5))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        uiText(
+                            "\(L("可用 %@", MetricFormat.display("disk.free", volume.available))) / \(MetricFormat.display("disk.total", volume.total))",
+                            size: 10.5,
+                            style: .secondary,
+                            monospacedDigit: true,
+                            lineLimit: 1
+                        )
                     }
                     MiniProgressBar(fraction: volume.usedFraction, tint: tint, height: 3)
                 }
             }
-            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-            .contentShape(Rectangle())
+            .erasedMotion(.micro, reduced: reduced, value: hovered)
+            .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .help(L("在访达中显示")))
+        .erasedOnHover { hovered = $0 }
+        .erasedHelp(L("在访达中显示"))
     }
 }
 
@@ -89,25 +80,18 @@ struct AllSensorsDisclosure: View {
                 }
             } label: { hovered in
                 erasedHStack(spacing: 5) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                    uiIcon("chevron.right", size: 8.5, weight: .semibold, style: .tertiary)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
-                    Text(L("全部传感器"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(hovered ? .primary : .secondary)
+                    uiText(L("全部传感器"), size: 11, weight: .medium, style: hovered ? .primary : .secondary)
                     if loaded && !sensors.isEmpty {
-                        Text("\(sensors.count)")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(.tertiary)
+                        uiText("\(sensors.count)", size: 9.5, weight: .medium, style: .tertiary, monospacedDigit: true)
                             .padding(horizontal: 4.5, vertical: 1)
-                            .background(Color.primary.opacity(0.06), in: Capsule())
-                            .transition(PanelMotion.badge(reduced: reduced))
+                            .erasedCapsuleSurface(fill: primaryInk(0.06))
+                            .erasedTransition(.badge, reduced: reduced)
                     }
                     Spacer(minLength: 4)
                 }
-                .animation(PanelMotion.micro(reduced: reduced), value: sensors.count)
+                .erasedMotion(.micro, reduced: reduced, value: sensors.count)
             }
 
             StagedDisclosure(isExpanded: expanded) {
@@ -124,34 +108,20 @@ struct AllSensorsDisclosure: View {
     }
 
     @inline(never)
-    private var sensorsDrawerCard: CardBox {
-        CardBox(radius: 7, fill: Color.primary.opacity(0.03), stroke: Color.primary.opacity(0.06), lineWidth: 0.5, hPad: 7, vPad: 7, expandWidth: true) {
+    private var sensorsDrawerCard: AnyView {
+        CardBox(radius: 7, fill: primaryInk(0.03), stroke: primaryInk(0.06), lineWidth: 0.5, hPad: 7, vPad: 7, expandWidth: true) {
             erasedVStack(alignment: .leading, spacing: 4) {
-                if !loaded {
-                    Text(L("正在读取传感器…"))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                        .padding(.vertical, 4)
-                } else if sensors.isEmpty {
-                    Text(L("暂无额外传感器"))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                        .padding(.vertical, 4)
+                if !loaded || sensors.isEmpty {
+                    uiText(loaded ? L("暂无额外传感器") : L("正在读取传感器…"), size: 10.5, style: .tertiary)
+                        .erasedPadding(.vertical, 4)
                 } else {
                     let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
                         ForEach(sensors) { reading in
                             erasedHStack(spacing: 4) {
-                                Text(reading.name)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                                uiText(reading.name, size: 10, style: .secondary, lineLimit: 1, truncation: .middle)
                                 Spacer(minLength: 2)
-                                Text(String(format: "%.0f°", reading.celsius))
-                                    .font(.system(size: 10, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(TickerMeta.temperatureColor(reading.celsius))
+                                uiText(String(format: "%.0f°", reading.celsius), size: 10, weight: .medium, color: TickerMeta.temperatureColor(reading.celsius), monospacedDigit: true)
                             }
                         }
                     }
@@ -189,15 +159,10 @@ struct AllSensorsDisclosure: View {
 
 @inline(never)
 func bluetoothDeviceRow(_ device: BluetoothDeviceBattery) -> AnyView {
-    AnyView(erasedHStack(spacing: 6) {
-        Image(systemName: device.icon)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.secondary)
-            .frame(width: 15)
-        Text(device.name)
-            .font(.system(size: 11.5))
-            .foregroundStyle(.primary)
-            .lineLimit(1)
+    erasedHStack(spacing: 6) {
+        uiIcon(device.icon, size: 11, weight: .medium, style: .secondary)
+            .erasedFrame(width: 15)
+        uiText(device.name, size: 11.5, style: .primary, lineLimit: 1)
         Spacer(minLength: 4)
         erasedHStack(spacing: 4) {
             ForEach(Array(device.parts.enumerated()), id: \.offset) { _, part in
@@ -207,7 +172,7 @@ func bluetoothDeviceRow(_ device: BluetoothDeviceBattery) -> AnyView {
             }
         }
     }
-    .padding(.vertical, 2))
+    .erasedPadding(.vertical, 2)
 }
 
 struct ActiveNetworkRow: View {
@@ -224,19 +189,17 @@ struct ActiveNetworkRow: View {
                 if let info {
                     erasedVStack(alignment: .leading, spacing: 0) {
                         overviewDivider()
-                            .padding(.top, 2)
+                            .erasedPadding(.top, 2)
                         erasedHStack(spacing: 6) {
-                            Text(info.interface)
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                            uiText(info.interface, size: 10, weight: .semibold, design: .monospaced, style: .secondary)
                                 .padding(horizontal: 5, vertical: 1.5)
-                                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .erasedRoundedFill(primaryInk(0.055), radius: 4)
                             if info.vpnActive {
                                 StatusPill(text: "VPN", color: .indigo)
-                                    .transition(PanelMotion.badge(reduced: reduced))
+                                    .erasedTransition(.badge, reduced: reduced)
                             }
                             Spacer(minLength: 4)
-                            AnyView(Button {
+                            erasedPlainButton {
                                 let pb = NSPasteboard.general
                                 pb.clearContents()
                                 pb.setString(info.ip, forType: .string)
@@ -245,31 +208,23 @@ struct ActiveNetworkRow: View {
                                 }
                             } label: {
                                 erasedHStack(spacing: 4) {
-                                    Text(info.ip)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(ipHovered ? .primary : .secondary)
-                                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                        .font(.system(size: 9.5))
-                                        .foregroundStyle(copied ? Color.green : (ipHovered ? Color.primary : Color.secondary))
+                                    uiText(info.ip, size: 11, design: .monospaced, style: ipHovered ? .primary : .secondary)
+                                    uiIcon(copied ? "checkmark" : "doc.on.doc", size: 9.5, color: copied ? .green : (ipHovered ? .primary : .secondary))
                                         .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                                 }
                                 .padding(horizontal: 5, vertical: 2)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(ipHovered ? Color.primary.opacity(0.06) : Color.clear)
-                                )
-                            })
-                            .buttonStyle(.plain)
-                            .padding(.trailing, -5)
-                            .onHover { hovering in
+                                .erasedRoundedFill(ipHovered ? primaryInk(0.06) : Color.clear, radius: 5)
+                            }
+                            .erasedPadding(.trailing, -5)
+                            .erasedOnHover { hovering in
                                 withAnimation(PanelMotion.quick(reduced: reduced)) {
                                     ipHovered = hovering
                                 }
                             }
-                            .help(copied ? L("已复制") : L("复制本机 IP"))
+                            .erasedHelp(copied ? L("已复制") : L("复制本机 IP"))
                         }
                         .padding(horizontal: 6, top: 4)
-                        .animation(PanelMotion.snappy(reduced: reduced), value: info.vpnActive)
+                        .erasedMotion(.snappy, reduced: reduced, value: info.vpnActive)
                     }
                 }
             }

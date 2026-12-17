@@ -5,9 +5,9 @@ extension RunnerSettingsSection {
     // MARK: - State Card (Clean 2-Line Header + 3-Block Drawer)
 
     @inline(never)
-    func stateCard(index i: Int, id rowID: UUID, row: RunnerDraftStore.Entry, total: Int) -> CardBox {
-        let name = row["name"] as? String ?? ""
-        let isEnabled = (row["enabled"] as? Bool) ?? true
+    func stateCard(index i: Int, id rowID: UUID, row: RunnerDraftStore.Entry, total: Int) -> AnyView {
+        let name = row.string("name") ?? ""
+        let isEnabled = row.draftFlag("enabled") ?? true
         let expanded = ui.expandedStateID == rowID
         let isPreviewing = !name.isEmpty && draft.previewRunnerState == name
         let dimmed = !store.activeState.isEmpty && store.activeState != name && !expanded
@@ -41,21 +41,21 @@ extension RunnerSettingsSection {
         let effPath = store.effectiveCustomPath(for: row)
         let effAnim = store.effectiveAnimation(for: row)
 
-        return AnyView(erasedHStack(spacing: 8) {
+        return erasedHStack(spacing: 8) {
             SettingsDragHandle(help: L("拖拽调整优先级"), size: 10)
 
             iconBadge(style: effStyle, path: effPath, animation: effAnim,
-                      template: row["template"] as? Bool,
-                      playing: (ui.previewAllAnimations && ui.tab == .states) || expanded || isPreviewing,
+                      template: row.draftFlag("template"),
+                      playing: (previewSamples.previewAllAnimations && ui.tab == .states) || expanded || isPreviewing,
                       batchPreview: !expanded && !isPreviewing)
 
             stateCardTitleButton(index: i, id: rowID, row: row, name: name, isEnabled: isEnabled, expanded: expanded)
             stateCardControls(index: i, id: rowID, name: name, isEnabled: isEnabled, expanded: expanded, isPreviewing: isPreviewing)
         }
         .padding(horizontal: 9, vertical: 7.5)
-        .opacity(dimmed ? 0.65 : 1)
-        .animation(PanelMotion.micro(reduced: reduced), value: isPreviewing)
-        .settingsScrollHover(rowID, hovered: $ui.hoveredStateID))
+        .erasedOpacity(dimmed ? 0.65 : 1)
+        .erasedMotion(.micro, reduced: reduced, value: isPreviewing)
+        .settingsScrollHover(rowID, hovered: $ui.hoveredStateID)
     }
 
     @inline(never)
@@ -75,28 +75,22 @@ extension RunnerSettingsSection {
         isEnabled: Bool,
         expanded: Bool
     ) -> AnyView {
-        AnyView(Button {
+        erasedPlainButton {
             toggleStateExpanded(id: rowID, expanded: expanded)
         } label: {
             erasedVStack(alignment: .leading, spacing: 2) {
                 erasedHStack(spacing: 5) {
-                    Text("#\(i + 1)")
-                        .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Text(name.isEmpty ? L("未命名状态") : name)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(isEnabled ? .primary : .secondary)
-                        .lineLimit(1)
+                    uiText("#\(i + 1)", size: 9.5, weight: .bold, style: .secondary, monospacedDigit: true)
+                    uiText(name.isEmpty ? L("未命名状态") : name, size: 12, weight: .semibold, color: isEnabled ? .primary : .secondary, lineLimit: 1)
                     if store.activeState == name && !name.isEmpty {
                         StatusPill(text: L("已固定"), color: .accentColor)
                     }
                 }
-                settingsText(stateSubtitle(for: row), font: .system(size: 10.5), style: .secondary, lineLimit: 1)
+                uiText(stateSubtitle(for: row), size: 10.5, style: .secondary, lineLimit: 1)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+            .erasedContentRect()
         }
-        .buttonStyle(.plain))
     }
 
     @inline(never)
@@ -109,32 +103,28 @@ extension RunnerSettingsSection {
         isPreviewing: Bool
     ) -> AnyView {
         erasedHStack(spacing: 5) {
-            Button {
+            erasedPlainButton {
                 withAnimation(PanelMotion.quick(reduced: reduced)) {
                     draft.previewRunnerState = isPreviewing ? nil : name
                 }
             } label: {
-                Image(systemName: isPreviewing ? "eye.fill" : "eye")
-                    .font(.system(size: 11))
-                    .foregroundStyle(isPreviewing ? Color.purple : Color.secondary)
-                    .frame(width: 22, height: 22)
-                    .background(isPreviewing ? Color.purple.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 5.5))
+                uiIcon(isPreviewing ? "eye.fill" : "eye", size: 11, color: isPreviewing ? .purple : .secondary)
+                    .erasedFrame(width: 22, height: 22)
+                    .erasedRoundedFill(isPreviewing ? Color.purple.opacity(0.15) : Color.clear, radius: 5.5)
             }
-            .buttonStyle(.plain)
-            .help(L("在菜单栏预览中查看该状态"))
+            .erasedHelp(L("在菜单栏预览中查看该状态"))
 
             SettingsSwitch(isOn: Binding(
                 get: { isEnabled },
-                set: { on in store.mutateState(at: i) { $0["enabled"] = on } }
+                set: { on in store.setStateField(at: i, "enabled", to: on) }
             ))
 
-            Button {
+            erasedPlainButton {
                 toggleStateExpanded(id: rowID, expanded: expanded)
             } label: {
                 SettingsChevron(expanded: expanded, size: 10, width: 18, height: 22)
-                    .contentShape(Rectangle())
+                    .erasedContentRect()
             }
-            .buttonStyle(.plain)
         }
     }
 
@@ -146,10 +136,10 @@ extension RunnerSettingsSection {
             animation: store.effectiveAnimation(for: row)
         )
         var parts = ["\(cond) → \(icon)"]
-        if let sm = row["speedMetric"] as? String, !sm.isEmpty {
+        if let sm = row.string("speedMetric"), !sm.isEmpty {
             parts.append("⚡ \(MetricFormat.label(sm).caption)")
-        } else if let lo = (row["minSpeed"] as? NSNumber)?.doubleValue,
-                  let hi = (row["maxSpeed"] as? NSNumber)?.doubleValue,
+        } else if let lo = row.draftNumber("minSpeed"),
+                  let hi = row.draftNumber("maxSpeed"),
                   abs(lo - hi) < 0.01 {
             parts.append("\(cleanNumberString(lo, decimals: 1)) fps")
         }
@@ -170,9 +160,9 @@ extension RunnerSettingsSection {
     private func stateActionBar(index i: Int, total: Int) -> AnyView {
         erasedHStack(spacing: 6) {
             ActionButton(title: L("上移"), icon: "chevron.up", mini: true) { moveState(from: i, to: i - 1) }
-                .disabled(i == 0)
+                .erasedDisabled(i == 0)
             ActionButton(title: L("下移"), icon: "chevron.down", mini: true) { moveState(from: i, to: i + 1) }
-                .disabled(i + 1 == total)
+                .erasedDisabled(i + 1 == total)
             ActionButton(title: L("复制状态"), icon: "doc.on.doc", mini: true) { duplicateState(at: i) }
             Spacer(minLength: 4)
             ActionButton(title: L("删除"), icon: "trash", mini: true, destructive: true) { removeState(at: i) }
@@ -213,12 +203,10 @@ extension RunnerSettingsSection {
         animate: Bool = false
     ) -> Binding<String> {
         Binding(
-            get: { (row[key] as? Bool).map { $0 ? "true" : "false" } ?? nilTag },
+            get: { row.draftFlag(key).map { $0 ? "true" : "false" } ?? nilTag },
             set: { picked in
                 let apply = {
-                    store.mutateState(at: i) { entry in
-                        entry[key] = picked == "true" ? true : (picked == "false" ? false : nil)
-                    }
+                    store.setStateField(at: i, key, to: Bool(picked))
                 }
                 if animate { withAnimation(PanelMotion.snappy(reduced: reduced), apply) } else { apply() }
             }
@@ -242,12 +230,12 @@ extension RunnerSettingsSection {
     @inline(never)
     private func stateConditionBlock(index i: Int, row: RunnerDraftStore.Entry) -> AnyView {
         let trigger = RunnerDraftStore.trigger(of: row)
-        let metric = row["metric"] as? String ?? "cpu.usage"
+        let metric = row.string("metric") ?? "cpu.usage"
 
         return erasedVStack(alignment: .leading, spacing: 7) {
             stateFieldRow(L("状态名")) {
                 TextField(L("任意状态名称，如 高负载 / 摸鱼"), text: Binding(
-                    get: { row["name"] as? String ?? "" },
+                    get: { row.string("name") ?? "" },
                     set: { store.renameState(at: i, to: $0) }
                 ))
                 .textFieldStyle(.roundedBorder)
@@ -266,14 +254,12 @@ extension RunnerSettingsSection {
 
             if trigger == "metric" {
                 metricConditionBlock(index: i, metric: metric, row: row)
-                    .transition(.opacity)
+                    .erasedTransition()
             } else {
-                Text(trigger == "idle" ? L("60 秒无键鼠操作时自动进入此状态")
+                uiCaption(trigger == "idle" ? L("60 秒无键鼠操作时自动进入此状态")
                      : trigger == "alert" ? L("任意告警规则触发期间自动进入此状态")
-                     : L("在状态栏右键「图标状态」或命令行切换启用"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .transition(.opacity)
+                     : L("在状态栏右键「图标状态」或命令行切换启用"), small: true)
+                    .erasedTransition()
             }
         }
     }
@@ -283,8 +269,8 @@ extension RunnerSettingsSection {
         ChoiceChipStrip(
             choices: spec.shortChoices,
             selection: Binding(
-                get: { (row["value"] as? String)?.lowercased() ?? spec.runnerDefault },
-                set: { v in store.mutateState(at: i) { $0["value"] = v } }
+                get: { row.string("value")?.lowercased() ?? spec.runnerDefault },
+                set: { v in store.setStateField(at: i, "value", to: v) }
             ),
             compact: true,
             animate: true
@@ -307,12 +293,12 @@ extension RunnerSettingsSection {
             stateFieldRow(L("持续"), spacing: 5) {
                 SettingsDurationControls(
                     value: Binding(
-                        get: { (row["for"] as? NSNumber)?.doubleValue ?? 0 },
-                        set: { v in store.mutateState(at: i) { if v > 0 { $0["for"] = v } else { $0.removeValue(forKey: "for") } } }
+                        get: { row.draftNumber("for") ?? 0 },
+                        set: { v in store.setStateField(at: i, "for", to: v > 0 ? v : nil) }
                     ),
                     fieldWidth: 48,
                     hint: L("秒（0 表示立即切换）"),
-                    hintFont: .caption2,
+                    smallHint: true,
                     spacing: 5
                 )
                 Spacer(minLength: 0)
@@ -331,8 +317,8 @@ extension RunnerSettingsSection {
             .frame(maxWidth: 165)
 
             MetricOperatorPicker(selection: Binding(
-                get: { row["op"] as? String ?? ">=" },
-                set: { op in store.mutateState(at: i) { $0["op"] = op } }
+                get: { row.string("op") ?? ">=" },
+                set: { op in store.setStateField(at: i, "op", to: op) }
             ))
 
             if let discreteSpec {
@@ -344,13 +330,13 @@ extension RunnerSettingsSection {
                 DoubleTextField(
                     placeholder: L("值"),
                     value: Binding(
-                        get: { ((row["value"] as? NSNumber)?.doubleValue ?? 60) / unit.scale },
-                        set: { next in store.mutateState(at: i) { $0["value"] = next * unit.scale } }
+                        get: { (row.draftNumber("value") ?? 60) / unit.scale },
+                        set: { next in store.setStateField(at: i, "value", to: next * unit.scale) }
                     ),
                     width: 62
                 )
                 if !unit.label.isEmpty {
-                    settingsText(unit.label, font: .caption, style: .secondary)
+                    uiCaption(unit.label)
                 }
             }
             Spacer(minLength: 0)
@@ -366,13 +352,13 @@ extension RunnerSettingsSection {
                     entry.removeValue(forKey: "style")
                     entry.removeValue(forKey: "customPath")
                 case "builtin":
-                    let cur = entry["style"] as? String
+                    let cur = entry.string("style")
                     entry["style"] = (cur != nil && cur != RunnerStyle.custom.rawValue) ? cur! : RunnerStyle.cat.rawValue
                     entry.removeValue(forKey: "customPath")
                     entry.removeValue(forKey: "animation")
                 default:
                     entry["style"] = RunnerStyle.custom.rawValue
-                    if (entry["customPath"] as? String)?.isEmpty != false {
+                    if entry.string("customPath")?.isEmpty != false {
                         if let p = store.customPath ?? ui.library.first?.storedPath {
                             entry["customPath"] = p
                         }
@@ -386,15 +372,15 @@ extension RunnerSettingsSection {
     private func setStateColorMode(at i: Int, currentMode: String, to picked: String) {
         withAnimation(PanelMotion.snappy(reduced: reduced)) {
             RunnerColorMode.apply(picked: picked, currentMode: currentMode, defaultTag: "inherit", fallbackHex: "#FF9F0A") { next in
-                store.mutateState(at: i) { $0["color"] = next }
+                store.setStateField(at: i, "color", to: next)
             }
         }
     }
 
     @inline(never)
     private func stateIconBlock(index i: Int, row: RunnerDraftStore.Entry) -> AnyView {
-        let explicitStyle = row["style"] as? String ?? ""
-        let explicitPath = row["customPath"] as? String ?? ""
+        let explicitStyle = row.string("style") ?? ""
+        let explicitPath = row.string("customPath") ?? ""
         let sourceMode: String = {
             if explicitStyle.isEmpty && explicitPath.isEmpty { return "inherit" }
             if explicitStyle == RunnerStyle.custom.rawValue || !explicitPath.isEmpty { return "asset" }
@@ -403,7 +389,7 @@ extension RunnerSettingsSection {
         let effPath = store.effectiveCustomPath(for: row)
         let effStyle = store.effectiveStyle(for: row)
         let effPack = effStyle == RunnerStyle.custom.rawValue ? MenuBarRunner.loadPetManifest(path: effPath) : nil
-        let rawColor = row["color"] as? String
+        let rawColor = row.string("color")
         let colorMode = RunnerColorMode.mode(for: rawColor, defaultTag: "inherit")
 
         return erasedVStack(alignment: .leading, spacing: 8) {
@@ -422,44 +408,36 @@ extension RunnerSettingsSection {
                         entry.removeValue(forKey: "animation")
                     }
                 }
-                .transition(.opacity)
+                .erasedTransition()
             } else if sourceMode == "asset" {
                 visualAssetPicker(
                     selectedPath: explicitPath.isEmpty ? store.customPath : explicitPath,
                     onSelect: { item in
-                        store.mutateState(at: i) { entry in
-                            entry["style"] = RunnerStyle.custom.rawValue
-                            entry["customPath"] = item.storedPath
-                            entry.removeValue(forKey: "animation")
-                            entry["template"] = item.isMonochrome
-                        }
+                        store.setStateAsset(at: i, path: item.storedPath, template: item.isMonochrome)
                     },
                     onImport: { openImportPanel(forStateIndex: i) }
                 )
-                .transition(.opacity)
+                .erasedTransition()
             }
 
             if let pack = effPack {
                 petActionSelector(
                     pack: pack,
-                    selected: row["animation"] as? String ?? "",
+                    selected: row.string("animation") ?? "",
                     onSelect: { anim in
-                        store.mutateState(at: i) { entry in
-                            if anim.isEmpty { entry.removeValue(forKey: "animation") }
-                            else { entry["animation"] = anim }
-                        }
+                        store.setStateField(at: i, "animation", to: anim.isEmpty ? nil : anim)
                     }
                 )
-                .transition(.opacity)
+                .erasedTransition()
             }
 
             stateTintAndColorRow(index: i, row: row, effStyle: effStyle, colorMode: colorMode)
 
             if colorMode == "custom" {
                 ThresholdColorField(hex: rawColor ?? "", fallbackHex: "#FF9F0A") { picked in
-                    store.mutateState(at: i) { $0["color"] = picked }
+                    store.setStateField(at: i, "color", to: picked)
                 }
-                .transition(.opacity)
+                .erasedTransition()
             }
         }
     }
@@ -474,16 +452,16 @@ extension RunnerSettingsSection {
                     compact: true,
                     animate: true
                 )
-                .transition(.opacity)
+                .erasedTransition()
             }
-            if effStyle != RunnerStyle.custom.rawValue || (row["template"] as? Bool) != false {
+            if effStyle != RunnerStyle.custom.rawValue || row.draftFlag("template") != false {
                 ChoiceChipStrip(
                     choices: [("inherit", L("默认色")), ("system", L("系统")), ("custom", L("自选"))],
                     selection: Binding(get: { colorMode }, set: { setStateColorMode(at: i, currentMode: colorMode, to: $0) }),
                     compact: true,
                     animate: true
                 )
-                .transition(.opacity)
+                .erasedTransition()
             }
             Spacer(minLength: 0)
         }
@@ -502,17 +480,17 @@ extension RunnerSettingsSection {
                     entry.removeValue(forKey: "speedMetric")
                     entry.removeValue(forKey: "minValue")
                     entry.removeValue(forKey: "maxValue")
-                    let fps = (entry["minSpeed"] as? NSNumber)?.doubleValue ?? 2.0
+                    let fps = entry.draftNumber("minSpeed") ?? 2.0
                     entry["minSpeed"] = fps
                     entry["maxSpeed"] = fps
                     entry["pauseBelowMin"] = false
                 default:
-                    if (entry["speedMetric"] as? String)?.isEmpty != false {
-                        let fallback = (entry["metric"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? store.metric
+                    if entry.string("speedMetric")?.isEmpty != false {
+                        let fallback = entry.string("metric").flatMap { $0.isEmpty ? nil : $0 } ?? store.metric
                         entry["speedMetric"] = fallback
                     }
-                    if let lo = (entry["minSpeed"] as? NSNumber)?.doubleValue,
-                       let hi = (entry["maxSpeed"] as? NSNumber)?.doubleValue, abs(lo - hi) < 0.01 {
+                    if let lo = entry.draftNumber("minSpeed"),
+                       let hi = entry.draftNumber("maxSpeed"), abs(lo - hi) < 0.01 {
                         entry.removeValue(forKey: "minSpeed")
                         entry.removeValue(forKey: "maxSpeed")
                     }
@@ -523,10 +501,10 @@ extension RunnerSettingsSection {
 
     @inline(never)
     private func stateSpeedBlock(index i: Int, row: RunnerDraftStore.Entry) -> AnyView {
-        let explicitMetric = row["speedMetric"] as? String
+        let explicitMetric = row.string("speedMetric")
         let hasMetric = explicitMetric?.isEmpty == false
-        let loSpeed = (row["minSpeed"] as? NSNumber)?.doubleValue
-        let hiSpeed = (row["maxSpeed"] as? NSNumber)?.doubleValue
+        let loSpeed = row.draftNumber("minSpeed")
+        let hiSpeed = row.draftNumber("maxSpeed")
         let isFixed = !hasMetric && loSpeed != nil && hiSpeed != nil && abs(loSpeed! - hiSpeed!) < 0.01
         let speedMode: String = hasMetric ? "metric" : (isFixed ? "fixed" : (loSpeed != nil || hiSpeed != nil || row["pauseBelowMin"] != nil ? "metric" : "inherit"))
 
@@ -551,11 +529,11 @@ extension RunnerSettingsSection {
                     }
                 )
                 fixedFpsSliderRow(binding: fpsBinding)
-                    .transition(.opacity)
+                    .erasedTransition()
             } else if speedMode == "metric" {
                 let effMetric = hasMetric ? explicitMetric! : store.metric
                 stateMetricSpeedBlock(index: i, row: row, effMetric: effMetric)
-                    .transition(.opacity)
+                    .erasedTransition()
             }
         }
     }
@@ -580,11 +558,12 @@ extension RunnerSettingsSection {
                 scaledNumberBinding(
                     uiScale: uiScale,
                     get: {
-                        guard store.states.indices.contains(i),
-                              let n = (store.states[i][key] as? NSNumber)?.doubleValue, n.isFinite else { return nil }
+                        let states = store.states
+                        guard states.indices.contains(i),
+                              let n = states[i].draftNumber(key), n.isFinite else { return nil }
                         return n
                     },
-                    set: { raw in store.mutateState(at: i) { $0[key] = raw } }
+                    set: { raw in store.setStateField(at: i, key, to: raw) }
                 )
             }
             stateFieldRow(L("低于起步")) {

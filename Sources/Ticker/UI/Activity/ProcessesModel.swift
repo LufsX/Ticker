@@ -911,7 +911,7 @@ final class ProcessesModel: ActivityActionModel {
     }
 
     @inline(never)
-    private static func orderedBefore(
+    nonisolated private static func orderedBefore(
         _ lhs: SortMetrics,
         _ rhs: SortMetrics,
         column: ProcessSortColumn,
@@ -950,7 +950,7 @@ final class ProcessesModel: ActivityActionModel {
     }
 
     @inline(never)
-    private static func insertTopRow(
+    nonisolated static func insertTopRow(
         _ row: ProcessRow,
         into dst: inout [ProcessRow],
         limit: Int,

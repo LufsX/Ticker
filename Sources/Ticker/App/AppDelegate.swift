@@ -49,6 +49,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.onSetRunnerPreview = { [sampler] playback, owner, restart, deliver in
                 sampler.setRunnerPreview(playback, owner: owner, restart: restart, inDashboard: true, deliver: deliver)
             }
+            controller.onTilesPreviewActive = { [weak self, weak controller] active in
+                guard let self else { return }
+                self.syncSettingsTilePreview(active: active, targetPanel: nil, targetDashboard: controller)
+            }
             controller.onDemandChange = { [weak self] demand in
                 guard let self, let dash = self.dashboard else { return }
                 self.sampler.setDashboardDemand(demand)
@@ -60,7 +64,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 }
                 if demand.settingsVisible {
-                    let keys = Sampler.extractMenuTrendKeys(from: self.config.menubar.items)
+                    var keys = Sampler.extractMenuTrendKeys(from: self.config.menubar.items)
+                    if dash.previewSamplesModel?.isTilesPreviewActive == true {
+                        for k in Sampler.tilePreviewTrendKeys where !keys.contains(k) { keys.append(k) }
+                    }
                     self.sampler.requestSnapshot(trendKeys: keys) { [weak dash] snap in
                         guard let dash, dash.showing(.settings) else { return }
                         dash.updateLivePreview(values: snap.values, trends: snap.recent, force: true)
@@ -74,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.onDidClose = { [weak self] in
                 guard let self else { return }
                 self.dashboard = nil
+                self.syncSettingsTilePreview(active: false, targetPanel: nil, targetDashboard: nil)
                 self.syncActivationPolicy()
                 if self.panel == nil, AppUpdater.isInitialized {
                     AppUpdater.shared.applyPendingInstallIfReady()
@@ -162,33 +170,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.previewSamples.setRunnerPreview = { [sampler] playback, owner, restart, deliver in
                 sampler.setRunnerPreview(playback, owner: owner, restart: restart, deliver: deliver)
             }
+            controller.previewSamples.onTilesPreviewActive = { [weak self, weak controller] active in
+                guard let self else { return }
+                self.syncSettingsTilePreview(active: active, targetPanel: controller, targetDashboard: nil)
+            }
             controller.onPage = { [weak self] page in
                 guard let self, let panel = self.panel else { return }
+                let keys = page == .metrics ? panel.activeOverviewTrendKeys() : []
+                if page == .metrics {
+                    self.sampler.setOverviewDemand(
+                        trendKeys: keys,
+                        processes: panel.shell.wantsOverviewProcesses,
+                        ports: panel.shell.wantsOverviewPorts
+                    )
+                }
                 self.sampler.setPage(page, activity: panel.shell.activitySubPage)
                 switch page {
                 case .metrics:
-                    let keys = panel.metrics.activeTrendKeys(for: panel.shell.cards, hiddenMetrics: panel.shell.hiddenMetrics)
                     panel.metrics.setRequiredTrendKeys(keys)
                     panel.metrics.deliver(self.sampler.store.snapshot(trendKeys: keys))
                 case .history:
                     self.refreshHistory(in: panel)
                 case .settings:
-                    let keys = Sampler.extractMenuTrendKeys(from: self.config.menubar.items)
+                    var keys = Sampler.extractMenuTrendKeys(from: self.config.menubar.items)
+                    if panel.previewSamples.isTilesPreviewActive {
+                        for k in Sampler.tilePreviewTrendKeys where !keys.contains(k) { keys.append(k) }
+                    }
                     let snap = self.sampler.store.snapshot(trendKeys: keys)
                     panel.updateLivePreview(values: snap.values, trends: snap.recent, force: true)
                 default: break
                 }
             }
-            controller.onOverviewTrendKeys = { [weak self, weak controller] keys in
+            controller.onOverviewDemand = { [weak self, weak controller] keys, processes, ports in
                 guard let self else { return }
-                let generation = controller?.metrics.setRequiredTrendKeys(keys) ?? 0
-                self.sampler.setOverviewTrendKeys(keys)
-                if let controller, controller.showing(.metrics), !keys.isEmpty {
+                self.sampler.setOverviewDemand(trendKeys: keys, processes: processes, ports: ports)
+                if let controller, controller.showing(.metrics),
+                   let generation = controller.metrics.setRequiredTrendKeys(keys), !keys.isEmpty {
                     self.sampler.requestSnapshot(trendKeys: keys) { [weak controller] snap in
                         guard let controller, controller.showing(.metrics) else { return }
                         controller.metrics.backfillTrends(snap, generation: generation)
                     }
                 }
+            }
+            controller.onQuickAction = { [weak self] action in
+                self?.quickApplyConfig(action) ?? false
             }
             controller.onActivitySubPage = { [weak self] subPage in
                 self?.sampler.setPage(.ports, activity: subPage)
@@ -229,7 +254,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             controller.onDidClose = { [weak self] hasUnsavedDraft in
                 guard let self else { return }
-                self.sampler.setOverviewTrendKeys(nil)
+                self.sampler.setOverviewDemand(trendKeys: nil, processes: false, ports: false)
+                self.syncSettingsTilePreview(active: false, targetPanel: nil, targetDashboard: nil)
                 if !hasUnsavedDraft {
                     self.panel = nil
                     if self.dashboard == nil, AppUpdater.isInitialized {
@@ -246,6 +272,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         panel?.show(relativeTo: button, page: page, byKeyboard: byKeyboard, activity: activity, historyMetric: historyMetric)
     }
+
+    @MainActor private func syncSettingsTilePreview(active: Bool, targetPanel: PanelController?, targetDashboard: DashboardWindowController?) {
+        let panelActive = panel?.showing(.settings) == true && panel?.previewSamples.isTilesPreviewActive == true
+        let dashActive = dashboard?.showing(.settings) == true && dashboard?.previewSamplesModel?.isTilesPreviewActive == true
+        sampler.setSettingsTilePreview(active || panelActive || dashActive)
+        guard active else { return }
+        if let targetPanel {
+            let warmProcs = targetPanel.metrics.topProcesses.sample
+            if !warmProcs.isEmpty, targetPanel.previewSamples.tileProcesses.rows.isEmpty {
+                targetPanel.previewSamples.tileProcesses.update(warmProcs)
+            }
+        }
+        var keys = Sampler.extractMenuTrendKeys(from: config.menubar.items)
+        for k in Sampler.tilePreviewTrendKeys where !keys.contains(k) { keys.append(k) }
+        sampler.requestSnapshot(trendKeys: keys) { [weak targetPanel, weak targetDashboard] snap in
+            if let targetPanel, targetPanel.showing(.settings), targetPanel.previewSamples.isTilesPreviewActive {
+                let needsImmediate = targetPanel.previewSamples.tileFrame.values.isEmpty
+                targetPanel.updateLivePreview(values: snap.values, trends: snap.recent, force: needsImmediate)
+            }
+            if let targetDashboard, targetDashboard.showing(.settings), targetDashboard.previewSamplesModel?.isTilesPreviewActive == true {
+                let needsImmediate = targetDashboard.previewSamplesModel?.tileFrame.values.isEmpty ?? true
+                targetDashboard.updateLivePreview(values: snap.values, trends: snap.recent, force: needsImmediate)
+            }
+        }
+    }
+
     @MainActor private func refreshHistory(in panel: PanelController) {
         let metric = panel.history.metric, window = panel.history.window
         sampler.setHistoryPaused(panel.history.isPaused)
@@ -355,21 +407,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sampler.setRunnerOccluded(runnerHidden)
         }
         sampler.onPorts = { [weak self] rows, forced in
-            if let panel = self?.panel, panel.showing(.ports), panel.shell.activitySubPage == .ports {
-                if let rows, forced || !panel.ports.isPaused { panel.ports.update(rows) }
-                panel.ports.tick()
+            if let panel = self?.panel {
+                if panel.showing(.ports), panel.shell.activitySubPage == .ports {
+                    if let rows, forced || !panel.ports.isPaused { panel.ports.update(rows) }
+                    panel.ports.tick()
+                }
+                if panel.showing(.metrics), panel.shell.wantsOverviewPorts, let rows {
+                    panel.metrics.topPorts.update(rows)
+                }
+                if panel.showing(.settings), panel.previewSamples.isTilesPreviewActive, let rows {
+                    panel.previewSamples.tilePorts.update(rows)
+                }
             }
-            if let dash = self?.dashboard, dash.showing(.ports), let ports = dash.portsModel {
-                if let rows, forced || !ports.isPaused { ports.update(rows) }
-                ports.tick()
+            if let dash = self?.dashboard {
+                if dash.showing(.ports), let ports = dash.portsModel {
+                    if let rows, forced || !ports.isPaused { ports.update(rows) }
+                    ports.tick()
+                }
+                if dash.showing(.settings), let preview = dash.previewSamplesModel, preview.isTilesPreviewActive, let rows {
+                    preview.tilePorts.update(rows)
+                }
             }
         }
         sampler.onProcesses = { [weak self] rows, forced in
-            if let panel = self?.panel, panel.showing(.ports), panel.shell.activitySubPage == .processes {
-                if let rows, forced || !panel.processes.isPaused { panel.processes.update(rows) }
-                panel.processes.tick()
+            if let panel = self?.panel {
+                if panel.showing(.ports), panel.shell.activitySubPage == .processes {
+                    if let rows, forced || !panel.processes.isPaused { panel.processes.update(rows) }
+                    panel.processes.tick()
+                }
+                if panel.showing(.metrics), panel.shell.wantsOverviewProcesses, let rows {
+                    panel.metrics.topProcesses.update(rows)
+                }
+                if panel.showing(.settings), panel.previewSamples.isTilesPreviewActive, let rows {
+                    panel.previewSamples.tileProcesses.update(rows)
+                }
             }
             self?.dashboard?.deliverProcesses(rows, forced: forced)
+            if let dash = self?.dashboard, dash.showing(.settings),
+               let preview = dash.previewSamplesModel, preview.isTilesPreviewActive, let rows {
+                preview.tileProcesses.update(rows)
+            }
         }
         sampler.onConfig = { [weak self] config, issue in
             guard let self else { return }
@@ -534,15 +611,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return true
     }
     @inline(never)
-    @MainActor private func quickApplyConfig(_ action: ConfigFile.QuickAction) {
+    @discardableResult
+    @MainActor private func quickApplyConfig(_ action: ConfigFile.QuickAction) -> Bool {
         do {
-            do { try ConfigFile.performQuickAction(action) }
-            catch let displaced as ConfigFile.Displaced {
+            do {
+                try ConfigFile.performQuickAction(
+                    action,
+                    onPanelSaved: { field, value, previous, saved in
+                        self.panel?.settings.acceptSavedPanelField(field, value: value, replacing: previous, saved: saved)
+                        self.dashboard?.settingsDraft?.acceptSavedPanelField(field, value: value, replacing: previous, saved: saved)
+                    }
+                )
+            } catch let displaced as ConfigFile.Displaced {
                 NSLog("Ticker: %@", displaced.localizedDescription)
             }
             sampler.reloadConfig()
+            return true
         } catch {
             NSLog("Ticker quick config update failed: %@", error.localizedDescription)
+            return false
         }
     }
 

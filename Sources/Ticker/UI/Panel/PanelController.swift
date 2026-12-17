@@ -10,7 +10,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         super.init()
         metrics.onCollapsedChange = { [weak self] in
             guard let self else { return }
-            self.onOverviewTrendKeys?(self.metrics.activeTrendKeys(for: self.shell.cards, hiddenMetrics: self.shell.hiddenMetrics))
+            self.syncOverviewDemands()
         }
         processes.onInspectPort = { [weak self] row in
             guard let self else { return }
@@ -22,7 +22,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     var onPage: ((PanelPage?) -> Void)?
     var onActivitySubPage: ((ActivitySubPage) -> Void)?
-    var onOverviewTrendKeys: (([String]) -> Void)?
+    var onOverviewDemand: (([String], Bool, Bool) -> Void)?
+    var onQuickAction: ((ConfigFile.QuickAction) -> Bool)?
     var onSaved: (() -> Void)?
     var onRecordingHotkey: (() -> Void)?
     var isDashboardVisible: (() -> Bool)?
@@ -97,9 +98,15 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
         shell.width = config.panel.width
         shell.height = config.panel.height
-        shell.cards = selection
-        shell.hiddenMetrics = Set(config.panel.hiddenMetrics)
-        onOverviewTrendKeys?(metrics.activeTrendKeys(for: selection, hiddenMetrics: shell.hiddenMetrics))
+        let hidden = Set(config.panel.hiddenMetrics)
+        let layout = config.panel.resolvedLayout
+        if shell.layout != layout || shell.tiles != config.panel.tiles || shell.cards != selection || shell.hiddenMetrics != hidden {
+            shell.layout = layout
+            shell.tiles = config.panel.tiles
+            shell.cards = selection
+            shell.hiddenMetrics = hidden
+            if showing(.metrics) { syncOverviewDemands() }
+        }
         closeOnClickOutside = config.panel.closeOnClickOutside
         autoCloseIdleSeconds = config.panel.autoCloseIdleSeconds
         // Apply Ticker's explicit theme appearance with a smooth crossfade when already visible,
@@ -286,8 +293,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     func updateLivePreview(values: [String: Double], trends: [String: [MetricPoint]], force: Bool = false) {
-        guard force || (showing(.settings) && previewSamples.isMenuTabActive) else { return }
-        previewSamples.frame = (values, trends)
+        guard force || (showing(.settings) && (previewSamples.isMenuTabActive || previewSamples.isTilesPreviewActive)) else { return }
+        previewSamples.deliverLiveFrame(values: values, trends: trends, force: force)
     }
 
     func showing(_ target: PanelPage) -> Bool {
@@ -449,8 +456,19 @@ final class PanelController: NSObject, NSPopoverDelegate {
             onReleaseActivitySubPage: { [weak self] subPage in
                 self?.releaseActivitySubPage(subPage)
             },
-            onOpenProcesses: { [weak self] sort in
-                self?.openProcesses(sort: sort)
+            onOpenProcesses: { [weak self] column, row in
+                guard let self else { return }
+                self.processes.selectSortColumn(column)
+                let sample = self.metrics.topProcesses.sample
+                if !sample.isEmpty, !self.processes.isPaused { self.processes.update(sample) }
+                if let row { self.processes.focusOverviewProcess(row) }
+                self.navigate(.ports, activity: .processes)
+            },
+            onOpenPort: { [weak self] row, devOnly in
+                guard let self else { return }
+                if let row { self.ports.focusPort(row, devOnly: devOnly) }
+                else { self.ports.applyScope(devOnly: devOnly) }
+                self.navigate(.ports, activity: .ports)
             },
             onOpenHistoryMetric: { [weak self] metric in
                 guard let self else { return }
@@ -461,6 +479,21 @@ final class PanelController: NSObject, NSPopoverDelegate {
             onReturnFromHistory: { [weak self] in
                 guard let self else { return }
                 self.navigate(.metrics, viaKeyboard: false)
+            },
+            onChangeOverviewLayout: { [weak self] next in
+                guard let self, self.shell.layout != next, self.onQuickAction?(.panelLayout(next)) == true else { return }
+                self.shell.layout = next
+                self.syncOverviewDemands()
+            },
+            onChangeOverviewTiles: { [weak self] next in
+                guard let self, self.shell.tiles != next, self.onQuickAction?(.panelTiles(next)) == true else { return }
+                self.shell.tiles = next
+                self.syncOverviewDemands()
+            },
+            onOpenSettingsTab: { [weak self] category, cardIndex in
+                guard let self else { return }
+                self.settings.focus(category: category, cardIndex: cardIndex)
+                self.navigate(.settings, viaKeyboard: false)
             },
             onReleasePage: { [weak self] departed in
                 guard let self, self.shell.page != departed else { return }
@@ -539,9 +572,21 @@ final class PanelController: NSObject, NSPopoverDelegate {
         if subPage == .ports { ports.close() } else { processes.close() }
     }
 
-    func openProcesses(sort: ProcessSort) {
-        processes.sort = sort
-        navigate(.ports, activity: .processes)
+    func activeOverviewTrendKeys() -> [String] {
+        metrics.activeTrendKeys(
+            for: shell.cards,
+            hiddenMetrics: shell.hiddenMetrics,
+            layout: shell.layout,
+            tiles: shell.tiles
+        )
+    }
+
+    private func syncOverviewDemands() {
+        let processes = shell.wantsOverviewProcesses
+        let ports = shell.wantsOverviewPorts
+        if !processes { metrics.topProcesses.clear() }
+        if !ports { metrics.topPorts.clear() }
+        onOverviewDemand?(activeOverviewTrendKeys(), processes, ports)
     }
 
     private func releasePage(_ target: PanelPage, includeSharedCaches: Bool = true) {
@@ -559,7 +604,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         case .settings:
             if settings.savedBanner { settings.savedBanner = false }
             if !settings.dirty { settings.releaseSavedValues() }
-            previewSamples.frame = ([:], [:])
+            previewSamples.clearPreviews()
             if includeSharedCaches { MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true) }
         }
     }

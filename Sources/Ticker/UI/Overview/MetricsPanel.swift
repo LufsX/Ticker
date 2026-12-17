@@ -33,6 +33,111 @@ enum PanelCardCatalog {
     }
 }
 
+@Observable
+final class OverviewProcesses {
+    private(set) var rows: [ProcessRow] = []
+    private(set) var column: ProcessSortColumn = .memory
+    @ObservationIgnored private(set) var sample: [ProcessRow] = []
+    @ObservationIgnored private var scrolling = false
+    @ObservationIgnored private var pending: [ProcessRow]?
+
+    func setScrolling(_ value: Bool) {
+        scrolling = value
+        if !value, let pending {
+            self.pending = nil
+            update(pending)
+        }
+    }
+
+    func select(_ next: ProcessSortColumn) {
+        guard column != next else { return }
+        column = next
+        rank()
+    }
+
+    func update(_ sample: [ProcessRow]) {
+        if scrolling {
+            pending = sample
+            return
+        }
+        self.sample = sample
+        rank()
+    }
+
+    // Reuse the scanner's immutable snapshot for instant sorting and the detail jump.
+    // Only rank the active column, using the activity list's tie breaks and precision.
+    private func rank() {
+        let column = self.column
+        var best: [ProcessRow] = []
+        best.reserveCapacity(6)
+        for row in sample {
+            ProcessesModel.insertTopRow(row, into: &best, limit: 5, column: column, ascending: false)
+        }
+        if rows != best { rows = best }
+    }
+
+    func clear() {
+        pending = nil
+        sample = []
+        if !rows.isEmpty { rows = [] }
+    }
+}
+
+@Observable
+final class OverviewPorts {
+    private(set) var dev: [PortRow] = []
+    private(set) var all: [PortRow] = []
+    private(set) var loaded = false
+
+    @ObservationIgnored private var scrolling = false
+    @ObservationIgnored private var pending: (dev: [PortRow], all: [PortRow])?
+
+    func setScrolling(_ value: Bool) {
+        scrolling = value
+        if !value, let pending {
+            publish(pending.dev, pending.all)
+            self.pending = nil
+        }
+    }
+
+    func update(_ rows: [PortRow]) {
+        var listeners: [PortRow] = []
+        listeners.reserveCapacity(min(rows.count, 32))
+        var seenPort = Set<Int>()
+        for row in rows where row.state == "LISTEN" && row.transport.hasPrefix("TCP") && row.localPort > 0 {
+            if seenPort.insert(row.localPort).inserted {
+                listeners.append(row)
+            }
+        }
+        tickerInsertionSort(&listeners) { a, b in a.localPort != b.localPort ? a.localPort < b.localPort : a.name < b.name }
+        var topDev: [PortRow] = []
+        topDev.reserveCapacity(6)
+        for row in listeners where PortsModel.matchesDevService(row, isListener: true) {
+            topDev.append(row)
+            if topDev.count == 6 { break }
+        }
+        let topAll = Array(listeners.prefix(6))
+        if scrolling {
+            pending = (topDev, topAll)
+        } else {
+            publish(topDev, topAll)
+        }
+    }
+
+    private func publish(_ devRows: [PortRow], _ allRows: [PortRow]) {
+        if !loaded { loaded = true }
+        if dev != devRows { dev = devRows }
+        if all != allRows { all = allRows }
+    }
+
+    func clear() {
+        pending = nil
+        if loaded { loaded = false }
+        if !dev.isEmpty { dev = [] }
+        if !all.isEmpty { all = [] }
+    }
+}
+
 final class PanelModel: ObservableObject {
     private static let collapsedKey = "ticker.panel.collapsedCards"
     var onCollapsedChange: (() -> Void)?
@@ -47,22 +152,25 @@ final class PanelModel: ObservableObject {
     @Published var collapsedCards: Set<String>
     @Published var activeNetwork: ActiveNetworkInfo?
     @Published var mountedVolumes: [MountedVolumeInfo] = []
+    let topProcesses = OverviewProcesses()
+    let topPorts = OverviewPorts()
     private(set) var coreKeys: [String] = []
     var scrollOffset: CGFloat = 0
     private var scrollBuffer = ScrollSnapshotBuffer()
     private var requiredTrendKeys: [String] = []
-    private var requiredTrendKeySet: Set<String> = []
     private var trendKeysGeneration = 0
 
     @discardableResult
-    func setRequiredTrendKeys(_ keys: [String]) -> Int {
+    func setRequiredTrendKeys(_ keys: [String]) -> Int? {
+        guard requiredTrendKeys != keys else { return nil }
         requiredTrendKeys = keys
-        requiredTrendKeySet = Set(keys)
         trendKeysGeneration &+= 1
         return trendKeysGeneration
     }
 
     func setScrolling(_ scrolling: Bool) {
+        topProcesses.setScrolling(scrolling)
+        topPorts.setScrolling(scrolling)
         if let pending = scrollBuffer.setScrolling(scrolling) {
             snapshot = mergeMissingTrends(into: pending, from: snapshot)
         }
@@ -78,6 +186,10 @@ final class PanelModel: ObservableObject {
 
     func resetBuffer() {
         scrollBuffer.reset()
+        topProcesses.clear()
+        topProcesses.setScrolling(false)
+        topPorts.clear()
+        topPorts.setScrolling(false)
     }
 
     func deliver(_ next: PanelSnapshot) {
@@ -88,11 +200,11 @@ final class PanelModel: ObservableObject {
     }
 
     func backfillTrends(_ next: PanelSnapshot, generation: Int) {
-        guard generation == trendKeysGeneration, !requiredTrendKeySet.isEmpty else { return }
+        guard generation == trendKeysGeneration, !requiredTrendKeys.isEmpty else { return }
         func patch(_ target: PanelSnapshot) -> PanelSnapshot? {
             var recent = target.recent
             var patched = false
-            for key in requiredTrendKeySet where target.values[key] != nil && recent[key] == nil {
+            for key in requiredTrendKeys where target.values[key] != nil && recent[key] == nil {
                 if let series = next.recent[key], !series.isEmpty {
                     recent[key] = series
                     patched = true
@@ -132,7 +244,47 @@ final class PanelModel: ObservableObject {
         onCollapsedChange?()
     }
 
-    func activeTrendKeys(for cards: [String], hiddenMetrics: Set<String> = []) -> [String] {
+    func activeTrendKeys(
+        for cards: [String],
+        hiddenMetrics: Set<String> = [],
+        layout: PanelOverviewLayout = .list,
+        tiles: [Config.Panel.Tile] = Config.Panel.Tile.defaults
+    ) -> [String] {
+        if layout == .tiles {
+            var keys: [String] = []
+            keys.reserveCapacity(8)
+            for tile in tiles where !tile.hidden {
+                let style = tile.resolvedStyle
+                switch (tile.id, style) {
+                case ("cpu", .sparkline):
+                    keys.append("cpu.usage")
+                    keys.append("cpu.system")
+                case ("gpu", .sparkline):
+                    keys.append("gpu.usage")
+                case ("memory", .pressure):
+                    keys.append("mem.pressure")
+                case ("disk", .pulse):
+                    keys.append("disk.read")
+                    keys.append("disk.write")
+                case ("network", .sparkline), ("network", .duplex):
+                    keys.append("net.down")
+                    keys.append("net.up")
+                case ("thermal", .sparkline):
+                    keys.append("temp.cpu")
+                case ("power", .sparkline):
+                    keys.append("battery.systemLoad")
+                    keys.append("power.total")
+                case ("battery", .sparkline):
+                    keys.append("battery.pct")
+                case ("fan", .sparkline):
+                    keys.append("fan.rpm")
+                case ("swap", .sparkline):
+                    keys.append("swap.used")
+                default: break
+                }
+            }
+            return keys
+        }
         let hasDedicatedSwap = cards.contains("swap")
         var keys: [String] = []
         keys.reserveCapacity(13)
@@ -153,22 +305,52 @@ struct MetricsPanel: View {
     @ObservedObject var model: PanelModel
     let cards: [String]
     let hiddenMetrics: Set<String>
+    let layout: PanelOverviewLayout
+    let tiles: [Config.Panel.Tile]
     let matchedMetric: String?
     let metricNamespace: Namespace.ID
     let onInspectMetric: (String) -> Void
-    let onInspectProcesses: (ProcessSort) -> Void
+    let onInspectProcesses: (ProcessSortColumn, ProcessRow?) -> Void
+    let onInspectPort: (PortRow?, Bool) -> Void
+    let onChangeLayout: (PanelOverviewLayout) -> Void
+    let onMutateTiles: ([Config.Panel.Tile]) -> Void
+    let onOpenTilesSettings: () -> Void
+    let onOpenUpdates: () -> Void
     let onOpenSettings: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var extrasGeneration: OSAllocatedUnfairLock<Bool>?
     private struct ExtrasDemand: Equatable {
         let network: Bool, volumes: Bool, bluetooth: Bool
+        var sortByCharge = false
     }
-    private var extrasDemand: ExtrasDemand {
+    private var tileRows: [TileRow] {
+        guard layout == .tiles, let snapshot, !snapshot.values.isEmpty else { return [] }
+        return TileRow.pack(tiles) { id in
+            TileRow.isAvailable(id, values: snapshot.values, hasBluetooth: !bluetoothDevices.isEmpty)
+        }
+    }
+
+    private func extrasDemand(for rows: [TileRow]) -> ExtrasDemand {
         let visible = snapshot?.values.isEmpty == false
+        if layout == .tiles {
+            let network = rows.contains { $0.id == "network" || $0.lastID == "network" }
+            var volumes = false
+            // An enabled Bluetooth tile needs discovery even before the first device appears.
+            var bluetooth = visible && tiles.contains { !$0.hidden && $0.id == "bluetooth" }
+            for row in rows {
+                guard let tile = row.wideTile else { continue }
+                switch (tile.id, tile.resolvedStyle) {
+                case ("disk", .bar), ("disk", .ring): volumes = true
+                case ("battery", .ring): bluetooth = true
+                default: break
+                }
+            }
+            return ExtrasDemand(network: network, volumes: volumes, bluetooth: bluetooth, sortByCharge: bluetooth)
+        }
         return ExtrasDemand(network: visible && cards.contains("network") && !model.collapsedCards.contains("network") && show("net.interface"),
                            volumes: visible && cards.contains("disk") && !model.collapsedCards.contains("disk") && show("disk.volumes"),
-                           bluetooth: cards.contains("bluetooth"))
+                           bluetooth: visible && cards.contains("bluetooth"))
     }
     @State private var bluetoothDevices: [BluetoothDeviceBattery] = []
     @State private var scrollTracker = ScrollRowHoverTracker()
@@ -178,9 +360,11 @@ struct MetricsPanel: View {
     private var volumesTick: Int { Int((snapshot?.timestamp ?? 0) / 15) }
 
     var body: some View {
+        let rows = tileRows
+        let demand = extrasDemand(for: rows)
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                contentView
+                contentView(rows: rows)
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -195,32 +379,32 @@ struct MetricsPanel: View {
             scrollTracker.onScrollingChanged = { [weak model] scrolling in
                 model?.setScrolling(scrolling)
             }
-            restartExtras()
+            restartExtras(demand)
         }
         .onDisappear {
             extrasGeneration?.withLock { $0 = false }
             extrasGeneration = nil
         }
-        .onChange(of: extrasTick) { _, _ in refreshBluetoothIfNeeded() }
-        .onChange(of: networkTick) { _, _ in refreshActiveNetworkIfNeeded() }
-        .onChange(of: volumesTick) { _, _ in refreshVolumesIfNeeded() }
-        .onChange(of: extrasDemand) { _, _ in
-            if extrasGeneration != nil { restartExtras() }
+        .onChange(of: extrasTick) { _, _ in refreshBluetoothIfNeeded(demand) }
+        .onChange(of: networkTick) { _, _ in refreshActiveNetworkIfNeeded(demand) }
+        .onChange(of: volumesTick) { _, _ in refreshVolumesIfNeeded(demand) }
+        .onChange(of: demand) { _, next in
+            if extrasGeneration != nil { restartExtras(next) }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
-            refreshVolumesIfNeeded()
+            refreshVolumesIfNeeded(demand)
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
-            refreshVolumesIfNeeded()
+            refreshVolumesIfNeeded(demand)
         }
     }
 
-    private func restartExtras() {
+    private func restartExtras(_ demand: ExtrasDemand) {
         extrasGeneration?.withLock { $0 = false }
         extrasGeneration = OSAllocatedUnfairLock(initialState: true)
-        refreshBluetoothIfNeeded()
-        refreshActiveNetworkIfNeeded()
-        refreshVolumesIfNeeded()
+        refreshBluetoothIfNeeded(demand)
+        refreshActiveNetworkIfNeeded(demand)
+        refreshVolumesIfNeeded(demand)
     }
 
     private func refreshExtra<T: Equatable>(
@@ -240,8 +424,8 @@ struct MetricsPanel: View {
         }
     }
 
-    private func refreshActiveNetworkIfNeeded() {
-        guard extrasDemand.network else { return }
+    private func refreshActiveNetworkIfNeeded(_ demand: ExtrasDemand) {
+        guard demand.network else { return }
         refreshExtra(
             NetworkProvider.activeInterfaceInfo,
             isUnchanged: { [weak model] in model == nil || model?.activeNetwork == $0 },
@@ -249,8 +433,8 @@ struct MetricsPanel: View {
         )
     }
 
-    private func refreshVolumesIfNeeded() {
-        guard extrasDemand.volumes else { return }
+    private func refreshVolumesIfNeeded(_ demand: ExtrasDemand) {
+        guard demand.volumes else { return }
         refreshExtra(
             OverviewExtras.mountedSecondaryVolumes,
             isUnchanged: { [weak model] in model == nil || model?.mountedVolumes == $0 },
@@ -258,39 +442,78 @@ struct MetricsPanel: View {
         )
     }
 
-    private func refreshBluetoothIfNeeded() {
-        guard extrasDemand.bluetooth else {
+    private func refreshBluetoothIfNeeded(_ demand: ExtrasDemand) {
+        guard demand.bluetooth else {
             if !bluetoothDevices.isEmpty {
                 withAnimation(PanelMotion.snappy(reduced: reduced)) { bluetoothDevices = [] }
             }
             return
         }
+        let sortByCharge = demand.sortByCharge
         refreshExtra(
-            OverviewExtras.scanBluetoothBatteries,
+            {
+                var devices = OverviewExtras.scanBluetoothBatteries()
+                if sortByCharge { tickerInsertionSort(&devices) { $0.minPercent < $1.minPercent } }
+                return devices
+            },
             isUnchanged: { bluetoothDevices == $0 },
             apply: { bluetoothDevices = $0 }
         )
     }
 
-    private var contentView: AnyView {
-        if cards.isEmpty {
-            return AnyView(EmptyStateView(
-                icon: "square.grid.2x2",
-                title: L("尚未选择概览卡片"),
-                detail: L("前往「设置 → 面板」勾选需要监控的卡片"),
-                actionTitle: L("前往设置"),
-                action: onOpenSettings
-            ))
-        }
-        if snapshot?.values.isEmpty != false {
-            return AnyView(EmptyStateView(
-                icon: "waveform.path.ecg",
-                title: L("正在采集硬件数据…"),
-                detail: L("首次数据通常在 1 秒内就绪")
-            ))
-        }
-        return AnyView(ForEach(cards, id: \.self) { card in
-            if let view = cardView(card) { view }
+    private func contentView(rows: [TileRow]) -> AnyView {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+            OverviewModeBar(
+                layout: layout,
+                onSelectLayout: onChangeLayout,
+                copySummaryText: snapshot.map { snap in
+                    { SystemBrief.format(values: snap.values, devPorts: model.topPorts.dev) }
+                },
+                onOpenTilesSettings: onOpenTilesSettings
+            )
+            if snapshot?.values.isEmpty != false {
+                EmptyStateView(
+                    icon: "waveform.path.ecg",
+                    title: L("正在采集硬件数据…"),
+                    detail: L("首次数据通常在 1 秒内就绪")
+                )
+            } else {
+                overviewLayoutStage(layout, reduced: reduced) {
+                    if layout == .tiles, let snap = snapshot {
+                        MetricsTilesView(
+                            snapshot: snap,
+                            coreKeys: model.coreKeys,
+                            activeNetwork: model.activeNetwork,
+                            mountedVolumes: model.mountedVolumes,
+                            bluetoothDevices: bluetoothDevices,
+                            topProcesses: model.topProcesses,
+                            topPorts: model.topPorts,
+                            tiles: tiles,
+                            rows: rows,
+                            onInspectMetric: onInspectMetric,
+                            onInspectProcesses: onInspectProcesses,
+                            onInspectPort: onInspectPort,
+                            onMutateTiles: onMutateTiles,
+                            onOpenUpdates: onOpenUpdates,
+                            onOpenTilesSettings: onOpenTilesSettings
+                        )
+                    } else if cards.isEmpty {
+                        EmptyStateView(
+                            icon: "square.grid.2x2",
+                            title: L("尚未选择概览卡片"),
+                            detail: L("前往「设置 → 面板」勾选需要监控的卡片"),
+                            actionTitle: L("前往设置"),
+                            action: onOpenSettings
+                        )
+                    } else {
+                        erasedVStack(alignment: .leading, spacing: 8) {
+                            ForEach(cards, id: \.self) { card in
+                                if let view = cardView(card) { view }
+                            }
+                        }
+                    }
+                }
+            }
         })
     }
 
@@ -314,7 +537,7 @@ struct MetricsPanel: View {
         let collapsed = model.collapsedCards.contains(id)
         return SurfaceCard(padding: 8, cornerRadius: 10) {
             erasedVStack(alignment: .leading, spacing: collapsed ? 0 : 6) {
-                MetricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed, badge: badge) {
+                metricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed, badge: badge, reduced: reduced) {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed(id, reduced: reduced) }
                 }
                 StagedDisclosure(isExpanded: !collapsed, content: content)
@@ -397,7 +620,7 @@ struct MetricsPanel: View {
                 if show("gpu.tiler") { detailRow("gpu.tiler", label: L("GPU 分块占用")) }
                 if show("gpu.mem.inUse"), let inUse = snapshot?.values["gpu.mem.inUse"] {
                     if show("gpu.mem.alloc"), let alloc = snapshot?.values["gpu.mem.alloc"], alloc > 0 {
-                        SummaryMetricRow(
+                        summaryMetricRow(
                             title: L("GPU 显存"),
                             trailingText: "\(MetricFormat.display("gpu.mem.inUse", inUse)) / \(MetricFormat.display("gpu.mem.alloc", alloc))",
                             helpText: L("点击查看「%@」历史曲线", L("GPU 显存"))
@@ -452,7 +675,7 @@ struct MetricsPanel: View {
                     detailRows("disk.physicalFree=直接剩余|disk.purgeable=可释放空间")
                 }
                 detailRows("disk.read=读取速率|disk.write=写入速率")
-                if show("disk.volumes") { MountedVolumesStrip(volumes: model.mountedVolumes) }
+                if show("disk.volumes") { mountedVolumesStrip(volumes: model.mountedVolumes) }
             }
         case "battery": return batteryCardRows(value: value, heroColor: heroColor)
         default: return AnyView(EmptyView())
@@ -488,7 +711,7 @@ struct MetricsPanel: View {
                let l1 = snapshot?.values["cpu.load1"],
                let l5 = snapshot?.values["cpu.load5"],
                let l15 = snapshot?.values["cpu.load15"] {
-                SummaryMetricRow(
+                summaryMetricRow(
                     title: L("平均负载"),
                     trailingText: String(format: "%.2f · %.2f · %.2f", l1, l5, l15),
                     helpText: L("点击查看「%@」历史曲线", L("1 分钟负载"))
@@ -504,9 +727,9 @@ struct MetricsPanel: View {
                     .padding(horizontal: 6, top: 4)
             }
             if show("cpu.processes") {
-                overviewDivider().padding(.top, 4)
-                CardFooterActionRow(title: L("查看 CPU 占用排行"), icon: "list.bullet.indent") {
-                    onInspectProcesses(.cpu)
+                overviewDivider().erasedPadding(.top, 4)
+                cardFooterActionRow(title: L("查看 CPU 占用排行"), icon: "list.bullet.indent", reduced: reduced) {
+                    onInspectProcesses(.cpu, nil)
                 }
             }
         }
@@ -543,7 +766,7 @@ struct MetricsPanel: View {
             if show("mem.pressure"), pressure != nil || pressurePct != nil {
                 let info = pressure.map { TickerMeta.pressureInfo($0) }
                 let pctText = pressurePct.map { "\(Int($0.rounded()))%" }
-                SummaryMetricRow(
+                summaryMetricRow(
                     title: L("内存压力"),
                     trailingText: info?.label ?? L("未知"),
                     pillColor: info?.color ?? .secondary,
@@ -557,9 +780,9 @@ struct MetricsPanel: View {
                 metricRow("swap.used", label: L("交换空间"), tint: .indigo)
             }
             if show("mem.processes") {
-                overviewDivider().padding(.top, 2)
-                CardFooterActionRow(title: L("查看内存占用排行"), icon: "list.bullet.indent") {
-                    onInspectProcesses(.memory)
+                overviewDivider().erasedPadding(.top, 2)
+                cardFooterActionRow(title: L("查看内存占用排行"), icon: "list.bullet.indent", reduced: reduced) {
+                    onInspectProcesses(.memory, nil)
                 }
             }
         }
@@ -587,10 +810,7 @@ struct MetricsPanel: View {
                     Text(L("最大容量"))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
-                    Text("\(Int(maxCap.rounded())) / \(Int(designCap.rounded())) mAh")
-                        .font(.system(size: 11.5))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    uiText("\(Int(maxCap.rounded())) / \(Int(designCap.rounded())) mAh", size: 11.5, style: .secondary, monospacedDigit: true)
                 }
                 .padding(horizontal: 6, vertical: 3.5)
             }
@@ -648,17 +868,14 @@ struct MetricsPanel: View {
     private func detailRow(_ key: String, label: String) -> AnyView {
         guard let value = snapshot?.values[key] else { return AnyView(EmptyView()) }
         if MetricsStore.isStaticMetadataKey(key) {
-            return AnyView(erasedHStack(spacing: 6) {
+            return erasedHStack(spacing: 6) {
                 Text(label)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text(MetricFormat.display(key, value))
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                uiText(MetricFormat.display(key, value), size: 12, weight: .medium, style: .secondary, monospacedDigit: true, lineLimit: 1)
             }
-            .padding(horizontal: 6, vertical: 3.5))
+            .padding(horizontal: 6, vertical: 3.5)
         }
         return AnyView(InteractiveMetricRow(
             metricKey: key,

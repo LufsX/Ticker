@@ -39,6 +39,8 @@ final class ConfigFile {
         case theme(String)
         case builtinPreset(MenuBarPreset)
         case savedPreset(Config.Menu.SavedPreset)
+        case panelLayout(PanelOverviewLayout)
+        case panelTiles([Config.Panel.Tile])
     }
 
     static func defaults() throws -> Data {
@@ -63,9 +65,9 @@ final class ConfigFile {
     // Raw quick actions and drafts preserve unknown fields, including those in saved presets.
     private static func normalizeGroups(in document: inout [String: Any]) {
         func normalize(_ menu: inout [String: Any], preset: Bool = false) {
-            var runner = menu["runner"] as? [String: Any]
+            var runner = menu.object("runner")
             let enabled = runner?["enabled"] as? Bool == true
-            let options = menu["groupOptions"] as? [String: Any]
+            let options = menu.object("groupOptions")
             let standalone = runner?["standalone"] as? Bool ?? (options?[MenuBarGrouping.legacyRunnerGroup] is [String: Any])
             // A quick action may be editing a sparse document before defaults are merged.
             if menu["items"] == nil && (enabled || standalone) {
@@ -83,7 +85,7 @@ final class ConfigFile {
                 menu["groupOptions"] = normalizedGroupOptions(options, items: menu["items"] as? [[String: Any]])
             }
         }
-        guard var menu = document["menubar"] as? [String: Any] else { return }
+        guard var menu = document.object("menubar") else { return }
         normalize(&menu)
         if var presets = menu["presets"] as? [[String: Any]] {
             for index in presets.indices { normalize(&presets[index], preset: true) }
@@ -95,24 +97,24 @@ final class ConfigFile {
     static func normalizedGroupOptions(_ options: [String: Any], items: [[String: Any]]?) -> [String: Any]? {
         var result = [String: Any]()
         for (id, value) in options where !(value is NSNull) {
-            guard items?.contains(where: { ($0["group"] as? String ?? MenuBarGrouping.main) == id })
+            guard items?.contains(where: { ($0.string("group") ?? MenuBarGrouping.main) == id })
                     ?? (id == MenuBarGrouping.main) else { continue }
             guard var fields = value as? [String: Any] else {
                 result[id] = value
                 continue
             }
             fields = fields.filter { !($0.value is NSNull) }
-            if let name = fields["name"] as? String { fields["name"] = Config.Menu.GroupOption.cleanName(name) }
+            if let name = fields.string("name") { fields["name"] = Config.Menu.GroupOption.cleanName(name) }
             if !fields.isEmpty { result[id] = fields }
         }
         return result.isEmpty ? nil : result
     }
 
     @inline(never)
-    static func jsonFields(_ fields: (String, Any?)...) -> [String: Any] {
+    static func jsonFields(_ fields: (StaticString, Any?)...) -> [String: Any] {
         var result = [String: Any](minimumCapacity: fields.count)
         for (key, value) in fields {
-            if let value { result[key] = value }
+            if let value { result[key.withUTF8Buffer { String(decoding: $0, as: UTF8.self) }] = value }
         }
         return result
     }
@@ -126,9 +128,13 @@ final class ConfigFile {
 
     @inline(never)
     @discardableResult
-    static func performQuickAction(_ action: QuickAction) throws -> String {
+    static func performQuickAction(
+        _ action: QuickAction,
+        onPanelSaved: ((String, Any?, Data?, Data) -> Void)? = nil
+    ) throws -> String {
         let baseline = try contents()
         var document = try baseline.map { try rawDocument($0) } ?? Config.defaultDocument()
+        var panelField: String?
         var outcome = ""
         switch action {
         case .runnerEnabled(let target):
@@ -144,8 +150,32 @@ final class ConfigFile {
         case .savedPreset(let saved):
             applySavedMenuPreset(saved, in: &document)
             outcome = saved.name
+        case .panelLayout(let layout):
+            panelField = "layout"
+            var panel = document.object("panel") ?? [:]
+            panel["layout"] = layout.rawValue
+            document["panel"] = panel
+            outcome = layout.rawValue
+        case .panelTiles(let tiles):
+            panelField = "tiles"
+            var panel = document.object("panel") ?? [:]
+            panel["tiles"] = Config.Panel.Tile.encodeList(tiles)
+            document["panel"] = panel
+            outcome = "tiles"
         }
-        try save(encodeDocument(document), replacing: baseline)
+        let data = try encodeDocument(document)
+        func notifySaved() {
+            guard let panelField, let panel = document.object("panel") else { return }
+            onPanelSaved?(panelField, panel[panelField], baseline, data)
+        }
+        do {
+            try save(data, replacing: baseline)
+        } catch let displaced as Displaced {
+            // The swap succeeded. Only the backup moved to a conflict path.
+            notifySaved()
+            throw displaced
+        }
+        notifySaved()
         return outcome
     }
 
@@ -163,18 +193,18 @@ final class ConfigFile {
         let overrides = try rawDocument(data)
         var result = merged(Config.defaultDocument(), overrides)
         normalizeGroups(in: &result)
-        if var sampling = result["sampling"] as? [String: Any] {
-            let savedInterval = (overrides["sampling"] as? [String: Any])?["processes"]
+        if var sampling = result.object("sampling") {
+            let savedInterval = overrides.object("sampling")?["processes"]
             // Older files used the port interval for both Activity pages; adopt 3s unless longer.
             if savedInterval == nil,
-               let refresh = (overrides["ports"] as? [String: Any])?["refresh"] as? NSNumber {
+               let refresh = overrides.object("ports")?["refresh"] as? NSNumber {
                 sampling["processes"] = max(Config.Sampling.defaultProcessInterval,
                                             min(Config.Sampling.maximumInterval, refresh.doubleValue))
             }
             result["sampling"] = sampling
         }
-        if migratingLegacyValues, var menu = result["menubar"] as? [String: Any],
-           var runner = menu["runner"] as? [String: Any], runner["color"] as? String == "" {
+        if migratingLegacyValues, var menu = result.object("menubar"),
+           var runner = menu.object("runner"), runner.string("color") == "" {
             runner.removeValue(forKey: "color")
             menu["runner"] = runner
             result["menubar"] = menu
@@ -206,17 +236,13 @@ final class ConfigFile {
         parseHexColor(s) != nil
     }
 
-    private static func inWordSet(_ word: String, _ spaceSeparated: StaticString) -> Bool {
-        !word.utf8.contains(32) && tickerInDelimitedSet(word, spaceSeparated)
-    }
-
     @inline(never)
     private static func isValidRuleText(_ text: String, for metric: String) -> Bool {
         Rules.numericValue(forText: text, metric: metric) != nil
     }
 
     static func validateGroupOption(_ option: Config.Menu.GroupOption) throws {
-        if let layout = option.layout, !inWordSet(layout, "stacked single") {
+        if let layout = option.layout, !tickerInDelimitedSet(layout, "stacked single") {
             throw Problem(message: L("请选择双行或单行布局。"))
         }
         for value in [option.leftPadding, option.rightPadding, option.itemSpacing] {
@@ -238,12 +264,12 @@ final class ConfigFile {
             return false
         }
         func supportedEntry(_ value: Any) -> Bool {
-            guard let metric = (value as? [String: Any])?["metric"] as? String else { return true }
+            guard let metric = (value as? [String: Any])?.string("metric") else { return true }
             return supported(metric)
         }
         @inline(never)
         func sanitizeRunner(_ r: inout [String: Any]) {
-            if let metric = r["metric"] as? String, !supported(metric) {
+            if let metric = r.string("metric"), !supported(metric) {
                 r["metric"] = Config.Menu.Runner().metric
                 r.removeValue(forKey: "minValue")
                 r.removeValue(forKey: "maxValue")
@@ -251,12 +277,12 @@ final class ConfigFile {
             if let states = r["states"] as? [Any] {
                 r["states"] = states.compactMap { sEntry -> Any? in
                     guard var dict = sEntry as? [String: Any] else { return sEntry }
-                    if let sm = dict["speedMetric"] as? String, !supported(sm) {
+                    if let sm = dict.string("speedMetric"), !supported(sm) {
                         dict.removeValue(forKey: "speedMetric")
                         dict.removeValue(forKey: "minValue")
                         dict.removeValue(forKey: "maxValue")
                     }
-                    let trigger = (dict["trigger"] as? String)?.lowercased()
+                    let trigger = dict.string("trigger")?.lowercased()
                     if trigger == "idle" || trigger == "alert" || trigger == "manual" { return dict }
                     return supportedEntry(dict) ? dict : nil
                 }
@@ -266,14 +292,14 @@ final class ConfigFile {
         func sanitizeItems(_ menu: inout [String: Any]) {
             guard let items = menu["items"] as? [Any] else { return }
             menu["items"] = items.filter { item in
-                guard let metric = (item as? [String: Any])?["metric"] as? String else { return true }
+                guard let metric = (item as? [String: Any])?.string("metric") else { return true }
                 return supported(metric, menuItem: true)
             }
         }
-        if var menu = object["menubar"] as? [String: Any] {
+        if var menu = object.object("menubar") {
             sanitizeItems(&menu)
-            if let rules = menu["thresholds"] as? [String: Any] { menu["thresholds"] = rules.filter { supported($0.key) } }
-            if var runner = menu["runner"] as? [String: Any] {
+            if let rules = menu.object("thresholds") { menu["thresholds"] = rules.filter { supported($0.key) } }
+            if var runner = menu.object("runner") {
                 sanitizeRunner(&runner)
                 menu["runner"] = runner
             }
@@ -281,7 +307,7 @@ final class ConfigFile {
                 menu["presets"] = presets.map { entry -> Any in
                     guard var p = entry as? [String: Any] else { return entry }
                     sanitizeItems(&p)
-                    if var r = p["runner"] as? [String: Any] {
+                    if var r = p.object("runner") {
                         sanitizeRunner(&r)
                         p["runner"] = r
                     }
@@ -299,15 +325,15 @@ final class ConfigFile {
         let s = c.sampling
         let iv = Config.Sampling.intervals
         try check(c.version == 1, "配置版本必须为 1。")
-        try check(inWordSet(c.theme, "system light dark"), "主题必须为 system、light 或 dark。")
-        try check(inWordSet(c.language, "system zh-Hans zh-Hant en"), "语言必须为 system、zh-Hans、zh-Hant 或 en。")
+        try check(tickerInDelimitedSet(c.theme, "system light dark"), "主题必须为 system、light 或 dark。")
+        try check(tickerInDelimitedSet(c.language, "system zh-Hans zh-Hant en"), "语言必须为 system、zh-Hans、zh-Hant 或 en。")
         try check(iv.contains(s.active) && iv.contains(s.onBattery) && iv.contains(s.panelOpen) && iv.contains(s.idle), "采样间隔须在 0.25 至 60 秒之间。")
         try check(iv.contains(s.processes), "进程列表刷新间隔须在 0.25 至 60 秒之间。")
-        try check(inWordSet(c.ports.defaultSubPage, "ports processes"), "活动默认子页须为 ports 或 processes。")
-        try check(inWordSet(c.ports.processSort, "cpu memory name"), "进程默认排序须为 cpu、memory 或 name。")
+        try check(tickerInDelimitedSet(c.ports.defaultSubPage, "ports processes"), "活动默认子页须为 ports 或 processes。")
+        try check(tickerInDelimitedSet(c.ports.processSort, "cpu memory name"), "进程默认排序须为 cpu、memory 或 name。")
         try check(c.ports.processLimit == 0 || (10...200).contains(c.ports.processLimit), "进程显示数量须为 0（不限制）或 10 至 200 之间。")
         try check(c.ports.refresh >= Config.Ports.minimumRefreshInterval, "端口列表刷新间隔须至少为 0.25 秒。")
-        try check(inWordSet(c.ports.transport, "all tcp udp"), "端口协议筛选须为 all、tcp 或 udp。")
+        try check(tickerInDelimitedSet(c.ports.transport, "all tcp udp"), "端口协议筛选须为 all、tcp 或 udp。")
         try check(c.hotkey.isEmpty || HotKeys.parse(c.hotkey) != nil, "快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。")
         try check(c.panel.width >= 240, "面板宽度须至少为 240 点。")
         try check((320...1000).contains(c.panel.height), "面板高度须在 320 至 1000 点之间。")
@@ -316,12 +342,12 @@ final class ConfigFile {
             throw Problem(message: L("曲线窗口需要至少一个 1 至 %d 之间的整数秒数（最长 %d 天）。", HistoryWindows.maximum, HistoryWindows.maximum / 86400))
         }
         try check(c.ports.excludePorts.allSatisfy { (0...65535).contains($0) }, "排除端口须在 0 到 65535 之间。")
-        try check(inWordSet(c.updates.channel.lowercased(), "stable nightly"), "更新通道须为 stable 或 nightly。")
-        try check(inWordSet(c.updates.mirror.lowercased(), "auto etc ghproxy ghfast direct"), "下载线路设置无效。")
+        try check(tickerInDelimitedSet(c.updates.channel.lowercased(), "stable nightly"), "更新通道须为 stable 或 nightly。")
+        try check(tickerInDelimitedSet(c.updates.mirror.lowercased(), "auto etc ghproxy ghfast direct"), "下载线路设置无效。")
         @inline(never)
         func checkMenuBasics(_ layout: String, _ labelPosition: String?, _ font: Config.Menu.Font, _ labelFont: Config.Menu.LabelFont?, _ lp: Int, _ rp: Int, _ sp: Int) throws {
-            try check(inWordSet(layout, "stacked single"), "请选择双行或单行布局。")
-            try check(labelPosition.map { inWordSet($0.lowercased(), "bottom top") } ?? true, "标签位置须为 bottom 或 top。")
+            try check(tickerInDelimitedSet(layout, "stacked single"), "请选择双行或单行布局。")
+            try check(labelPosition.map { tickerInDelimitedSet($0.lowercased(), "bottom top") } ?? true, "标签位置须为 bottom 或 top。")
             try check(!font.name.isEmpty && (6...16).contains(font.size), "菜单栏需要字体名称和 6 至 16 点的字号。")
             try check(font.weight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "字重须为 light、regular、medium、semibold、bold 或 heavy。")
             if let lf = labelFont {
@@ -346,6 +372,7 @@ final class ConfigFile {
         }
         let m = c.menubar
         try checkMenuBasics(m.layout, m.labelPosition, m.font, m.labelFont, m.leftPadding, m.rightPadding, m.itemSpacing)
+        @inline(never)
         func checkRunner(_ runner: Config.Menu.Runner) throws {
             try check(RunnerStyle(rawValue: runner.style) != nil, "动态图标样式须为 cat、dog、bird、turbine 或 custom。")
             try check(RunnerPosition(rawValue: runner.position) != nil, "动态图标位置须为 leading 或 trailing。")
@@ -356,11 +383,11 @@ final class ConfigFile {
                 let trimmedName = state.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 try check(!trimmedName.isEmpty, "动态图标状态需要非空名称。")
                 let trigger = state.resolvedTrigger
-                try check(inWordSet(trigger, "metric idle alert manual"), "动态图标状态触发方式须为 metric、idle、alert 或 manual。")
+                try check(tickerInDelimitedSet(trigger, "metric idle alert manual"), "动态图标状态触发方式须为 metric、idle、alert 或 manual。")
                 if trigger == "metric" {
                     let metric = state.metric ?? ""
                     let op = state.op ?? ""
-                    try check(!metric.isEmpty && isKnownMetric(metric) && inWordSet(op, "> < >= <= == !=") && state.value != nil && (state.duration ?? 0) >= 0,
+                    try check(!metric.isEmpty && isKnownMetric(metric) && tickerInDelimitedSet(op, "> < >= <= == !=") && state.value != nil && (state.duration ?? 0) >= 0,
                               "动态图标状态指标条件需要有效指标、比较符、目标值和非负持续时间。")
                     if case .text(let value) = state.value, !isValidRuleText(value, for: metric) {
                         throw Problem(message: L("状态 %@ 的条件值无效。", trimmedName))
@@ -385,12 +412,13 @@ final class ConfigFile {
             }
         }
         try checkRunner(m.runner)
+        @inline(never)
         func checkItem(_ item: Config.Menu.Item) throws {
             if item.isRunner { return }
             try check(!item.metric.isEmpty && (item.sparkWidth.map { (2...256).contains($0) } ?? true), "菜单栏项目需要指标名称，迷你曲线宽度须为 2 至 256 点。")
             try check(item.fontSize.map { (6...16).contains($0) } ?? true, "项目字号须为 6 至 16 点。")
             try check(item.fontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "字重须为 light、regular、medium、semibold、bold 或 heavy。")
-            try check(item.labelPosition.map { inWordSet($0.lowercased(), "bottom top") } ?? true, "标签位置须为 bottom 或 top。")
+            try check(item.labelPosition.map { tickerInDelimitedSet($0.lowercased(), "bottom top") } ?? true, "标签位置须为 bottom 或 top。")
             try check(item.labelFontSize.map { (5...11).contains($0) } ?? true, "标签字号须为 5 至 11 点。")
             try check(item.labelFontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "字重须为 light、regular、medium、semibold、bold 或 heavy。")
             try check(item.graph.map { MenuBarGraph(rawValue: $0.lowercased()) != nil } ?? true, "微图表类型须为 none、sparkline、histogram、bar 或 ring。")
@@ -403,24 +431,24 @@ final class ConfigFile {
             if let lo = item.graphMin, let hi = item.graphMax {
                 try check(lo < hi, "图表下限须小于上限。")
             }
-            try check(item.layout.map { inWordSet($0.lowercased(), "single stacked") } ?? true, "项目布局须为 single 或 stacked。")
+            try check(item.layout.map { tickerInDelimitedSet($0.lowercased(), "single stacked") } ?? true, "项目布局须为 single 或 stacked。")
             if let u = item.unit, !MetricFormat.unitChoices(for: item.metric).contains(u) {
                 throw Problem(message: L("%@ 的显示单位无效。", MetricFormat.label(item.metric).name))
             }
         }
-        try m.items.forEach(checkItem)
+        for item in m.items { try checkItem(item) }
         for preset in m.presets ?? [] {
-            try preset.items.forEach(checkItem)
+            for item in preset.items { try checkItem(item) }
             if let runner = preset.runner { try checkRunner(runner) }
             try check(!preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "自定义预设需要非空名称。")
             try checkMenuBasics(preset.layout, preset.labelPosition, preset.font, preset.labelFont, preset.leftPadding, preset.rightPadding, preset.itemSpacing)
         }
         for (metric, threshold) in m.thresholds {
             if let dir = threshold.direction {
-                try check(inWordSet(dir.lowercased(), "above below"), "阈值方向须为 above 或 below。")
+                try check(tickerInDelimitedSet(dir.lowercased(), "above below"), "阈值方向须为 above 或 below。")
             }
             if let mode = threshold.mode {
-                try check(inWordSet(mode.lowercased(), "step smooth"), "阈值过渡模式须为 step 或 smooth。")
+                try check(tickerInDelimitedSet(mode.lowercased(), "step smooth"), "阈值过渡模式须为 step 或 smooth。")
             }
             if let base = threshold.baseColor, !isValidHexColor(base) {
                 throw Problem(message: L("阈值 %@ 的颜色须为 #RRGGBB 格式。", metric))
@@ -443,7 +471,7 @@ final class ConfigFile {
             if case .text(let value) = rule.value, !isValidRuleText(value, for: rule.metric) {
                 throw Problem(message: L("告警 %@ 需要数值。mem.pressure 也可使用 normal、warning 或 critical。", rule.metric))
             }
-            try check(!rule.metric.isEmpty && inWordSet(rule.op, "> < >= <= == !=") && rule.action == "notify" && (rule.duration ?? 0) >= 0 && (rule.cooldown.map { (0...86400).contains($0) } ?? true), "告警需要指标、比较符、非负持续时间及 notify 动作。")
+            try check(!rule.metric.isEmpty && tickerInDelimitedSet(rule.op, "> < >= <= == !=") && rule.action == "notify" && (rule.duration ?? 0) >= 0 && (rule.cooldown.map { (0...86400).contains($0) } ?? true), "告警需要指标、比较符、非负持续时间及 notify 动作。")
         }
         return c
     }
@@ -460,14 +488,17 @@ final class ConfigFile {
         @inline(never)
         func check(_ value: Any?, _ path: String, _ keys: StaticString) {
             guard let fields = value as? [String: Any] else { return }
-            for key in fields.keys where !inWordSet(key, keys) { NSLog("Ticker: ignoring unknown field %@%@", path, key) }
+            for key in fields.keys where !tickerInDelimitedSet(key, keys) { NSLog("Ticker: ignoring unknown field %@%@", path, key) }
         }
         check(object, "", "version sampling menubar panel ports updates alerts hotkey theme language")
         check(object["updates"], "updates.", "autoCheck autoInstall channel mirror")
         check(object["sampling"], "sampling.", "active onBattery panelOpen idle processes recordWhileLockedOnAC recordWhileLockedOnBattery throttleBackgroundMetrics")
-        check(object["panel"], "panel.", "width height cards hiddenCards hiddenMetrics curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
+        check(object["panel"], "panel.", "width height layout cards hiddenCards hiddenMetrics tiles curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
+        if let panel = object.object("panel"), let tiles = panel["tiles"] as? [Any] {
+            for tile in tiles { check(tile, "panel.tiles.", "id span hidden style") }
+        }
         check(object["ports"], "ports.", "defaultSubPage processSort groupProcesses processLimit refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
-        let menu = object["menubar"] as? [String: Any]
+        let menu = object.object("menubar")
         check(menu, "menubar.", "layout labelPosition font labelFont separator leftPadding rightPadding itemSpacing items thresholds hideWhenIdle runner presets groupOptions")
         check(menu?["font"], "menubar.font.", "name size weight")
         check(menu?["labelFont"], "menubar.labelFont.", "name size weight")
@@ -548,14 +579,14 @@ final class ConfigFile {
     }
 
     private static func mutateMenu(in document: inout [String: Any], _ body: (inout [String: Any]) -> Void) {
-        var menu = document["menubar"] as? [String: Any] ?? [:]
+        var menu = document.object("menubar") ?? [:]
         body(&menu)
         document["menubar"] = menu
     }
 
     private static func mutateRunner(in document: inout [String: Any], _ body: (inout [String: Any]) -> Void) {
         mutateMenu(in: &document) { menu in
-            var runner = menu["runner"] as? [String: Any] ?? [:]
+            var runner = menu.object("runner") ?? [:]
             body(&runner)
             menu["runner"] = runner
         }
@@ -591,7 +622,7 @@ final class ConfigFile {
         var items = layout.items.map { $0.toDict() }
         let options = raw as? [String: Any] ?? [:]
         var result = [String: Any]()
-        if let index = rows.firstIndex(where: { $0["metric"] as? String == Config.Menu.Item.runnerMetric }) {
+        if let index = rows.firstIndex(where: { $0.string("metric") == Config.Menu.Item.runnerMetric }) {
             let id = rows[index]["group"] as? String
             let members = rows.indices.filter { rows[$0]["group"] as? String == id }
             if let id, members.count == 1 {
@@ -617,7 +648,7 @@ final class ConfigFile {
         normalizeGroups(in: &document)
         mutateMenu(in: &document) { menu in
             let layout = preset.makeMenu()
-            var font = menu["font"] as? [String: Any] ?? [:]
+            var font = menu.object("font") ?? [:]
             font["name"] = layout.font.name
             font["size"] = layout.font.size
             font["weight"] = layout.font.weight

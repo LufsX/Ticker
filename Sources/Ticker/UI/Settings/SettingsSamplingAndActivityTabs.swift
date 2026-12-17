@@ -4,7 +4,7 @@ extension SettingsView {
     // MARK: Sampling Tab
 
     @inline(never)
-    func samplingCard(at index: Int) -> SurfaceCard {
+    func samplingCard(at index: Int, reduced: Bool = false) -> SurfaceCard {
         switch index {
         case 0:
             return sectionCard(title: L("采样预设"), icon: "leaf", subtitle: L("一键套用采集与刷新频率")) {
@@ -89,18 +89,18 @@ extension SettingsView {
         let num = draft.doubleBinding(key, default: fallback)
         return erasedHStack(spacing: 8) {
             erasedVStack(alignment: .leading, spacing: 1.5) {
-                Text(title).font(.system(size: 12, weight: .medium))
-                settingsText(detail, font: .caption, style: .secondary)
+                uiText(title, size: 12, weight: .medium)
+                uiCaption(detail)
             }
             Spacer(minLength: 4)
             TextField(title, text: text, prompt: Text(fallbackText))
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 58)
+                .erasedFrame(width: 58)
                 .monospacedDigit()
                 .accessibilityLabel(title)
             Stepper(title, value: num, in: intervals, step: 0.25)
                 .labelsHidden()
-            settingsText(L("秒"), font: .caption, style: .secondary)
+            uiCaption(L("秒"))
         }
     }
 
@@ -108,11 +108,11 @@ extension SettingsView {
 
     @inline(never)
     private func activityOptions(_ title: String, selection: Binding<String>, choices: [(id: String, label: String)]) -> AnyView {
-        AnyView(HStack {
-            Text(title).font(.system(size: 12))
+        erasedHStack {
+            uiText(title, size: 12)
             Spacer()
             ChoiceChipStrip(choices: choices.map { ($0.id, $0.label) }, selection: selection)
-        })
+        }
     }
 
     @inline(never)
@@ -129,8 +129,8 @@ extension SettingsView {
                     toggleRow(L("默认合并同名进程"), detail: L("同名多实例合并为一行"), key: "ports.groupProcesses")
                     erasedVStack(alignment: .leading, spacing: 6) {
                         erasedVStack(alignment: .leading, spacing: 1) {
-                            Text(L("进程显示数量")).font(.system(size: 12, weight: .medium))
-                            settingsText(L("列表中最多显示的进程数，选不限制可查看全部"), font: .caption, style: .secondary)
+                            uiText(L("进程显示数量"), size: 12, weight: .medium)
+                            uiCaption(L("列表中最多显示的进程数，选不限制可查看全部"))
                         }
                         let limit = draft.intBinding("ports.processLimit", default: 40)
                         let presets: [(String, String)] = [("20", "20"), ("40", "40"), ("80", "80"), ("150", "150"), ("0", L("不限制"))]
@@ -177,7 +177,7 @@ extension SettingsView {
         }
     }
 
-    func toggleRow(_ title: String, detail: String? = nil, key: String) -> SwitchRow {
+    func toggleRow(_ title: String, detail: String? = nil, key: String) -> AnyView {
         SwitchRow(title: title, detail: detail, isOn: draft.boolBinding(key))
     }
 

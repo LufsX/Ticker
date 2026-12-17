@@ -376,6 +376,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     var onRescanPorts: (() -> Void)?
     var onRescanProcesses: (() -> Void)?
     var onSetRunnerPreview: ((RunnerPreviewPlayback?, ObjectIdentifier, Bool, @escaping (Int) -> Void) -> Void)?
+    var onTilesPreviewActive: ((Bool) -> Void)?
     var onSaved: (() -> Void)?
     var onRecordingHotkey: ((Bool) -> Void)?
     var onDidClose: (() -> Void)?
@@ -530,6 +531,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         } else {
             preview = PreviewSampleModel()
             preview.setRunnerPreview = onSetRunnerPreview
+            preview.onTilesPreviewActive = onTilesPreviewActive
             previewSamplesModel = preview
         }
         return (draft, preview)
@@ -670,8 +672,8 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     func updateLivePreview(values: [String: Double], trends: [String: [MetricPoint]], force: Bool = false) {
-        guard force || (showing(.settings) && previewSamplesModel?.isMenuTabActive == true) else { return }
-        previewSamplesModel?.frame = (values, trends)
+        guard force || (showing(.settings) && (previewSamplesModel?.isMenuTabActive == true || previewSamplesModel?.isTilesPreviewActive == true)) else { return }
+        previewSamplesModel?.deliverLiveFrame(values: values, trends: trends, force: force)
     }
 
     func show(page target: DashboardPage? = nil, historyMetric: String? = nil, processSort: ProcessSort? = nil,
@@ -788,11 +790,12 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             if !needsProcesses { processesModel = nil }
             ProcessIconCache.shared.clear()
         }
-        if active != .settings || miniaturized {
+        if active == .settings && miniaturized {
             previewSamplesModel?.frame = ([:], [:])
+            previewSamplesModel?.tileFrame = ([:], [:])
         }
         if active != .settings {
-            previewSamplesModel?.previewAllAnimations = false
+            previewSamplesModel?.clearPreviews()
             if !hasDirtySettings {
                 settingsDraft = nil
                 previewSamplesModel = nil
@@ -978,8 +981,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         processesModel?.close()
         processesModel = nil
         settingsDraft = nil
-        previewSamplesModel?.frame = ([:], [:])
-        previewSamplesModel?.previewAllAnimations = false
+        previewSamplesModel?.clearPreviews()
         previewSamplesModel = nil
         releaseTransientUICaches()
         onDidClose?()

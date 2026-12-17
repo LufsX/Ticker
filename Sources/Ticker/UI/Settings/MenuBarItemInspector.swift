@@ -33,7 +33,7 @@ extension MenuBarItemsEditor {
     func groupInspector(_ group: MenuBarSlotSpec) -> AnyView {
         let id = group.slotID
         let width: CGFloat = L10n.resolved == .en ? 84 : 68
-        let name = Binding<String>(get: { groupFields(id)["name"] as? String ?? "" }, set: { text in
+        let name = Binding<String>(get: { groupFields(id).string("name") ?? "" }, set: { text in
             let value = String(text.prefix(Config.Menu.GroupOption.nameLimit))
             updateGroup(id) { $0["name"] = value.isEmpty ? nil : value }
         })
@@ -80,9 +80,9 @@ extension MenuBarItemsEditor {
             }
             if group.clickAction == .auto || group.clickAction == .history {
                 let detail = group.resolvedAction == .history ? group.primaryMetric : nil
-                settingsText(detail.map { L("点击查看「%@」历史曲线", MetricFormat.label($0).name) }
-                    ?? L("点击打开%@", group.resolvedAction.title), font: .system(size: 11), style: .secondary, lineLimit: 1)
-                    .padding(.leading, width + 8)
+                uiText(detail.map { L("点击查看「%@」历史曲线", MetricFormat.label($0).name) }
+                    ?? L("点击打开%@", group.resolvedAction.title), size: 11, style: .secondary, lineLimit: 1)
+                    .erasedPadding(.leading, width + 8)
             }
         }
     }
@@ -115,7 +115,7 @@ extension MenuBarItemsEditor {
                     menuSpacingSlider(L("左边距"), spacing("leftPadding", fallback: global.leftPadding))
                     menuSpacingSlider(L("右边距"), spacing("rightPadding", fallback: global.rightPadding))
                     menuSpacingSlider(L("项间距"), spacing("itemSpacing", fallback: global.itemSpacing))
-                }.padding(.top, 7)
+                }.erasedPadding(.top, 7)
             }
         }
     }
@@ -136,15 +136,15 @@ extension MenuBarItemsEditor {
         return erasedVStack(alignment: .leading, spacing: 3) {
             choiceFormRow(title, width: width, choices: choices, selection: selection)
             if let custom {
-                settingsText(L("自定义「%@」", custom), font: .system(size: 11), style: .secondary, lineLimit: 1)
-                    .padding(.leading, width + 8)
+                uiText(L("自定义「%@」", custom), size: 11, style: .secondary, lineLimit: 1)
+                    .erasedPadding(.leading, width + 8)
             }
         }
     }
 
     @inline(never)
     func itemInspector(_ i: Int, row: Entry) -> AnyView {
-        let key = row["metric"] as? String ?? ""
+        let key = row.string("metric") ?? ""
         let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 68
         return erasedVStack(alignment: .leading, spacing: 9) {
             inspectorMetricAndFormat(i, key: key, row: row, labelWidth: labelWidth)
@@ -157,8 +157,8 @@ extension MenuBarItemsEditor {
     @inline(never)
     private func setUnit(at i: Int, key: String, native: String, selected: String) {
         mutate(at: i) { entry in
-            let old = entry["unit"] as? String ?? native
-            var format = entry["template"] as? String ?? MetricFormat.menuTemplate(for: key)
+            let old = entry.string("unit") ?? native
+            var format = entry.string("template") ?? MetricFormat.menuTemplate(for: key)
             for token in ["{v}", "{min}", "{max}"] {
                 for space in ["", " "] {
                     format = format.replacingOccurrences(of: token + space + old, with: token + space + "{u}")
@@ -190,7 +190,7 @@ extension MenuBarItemsEditor {
     @inline(never)
     private func unitPicker(at i: Int, key: String, row: Entry, native: String, units: [String]) -> AnyView {
         AnyView(Picker(L("单位"), selection: Binding(
-            get: { row["unit"] as? String ?? native },
+            get: { row.string("unit") ?? native },
             set: { setUnit(at: i, key: key, native: native, selected: $0) }
         )) {
             ForEach(units, id: \.self) { Text($0).tag($0) }
@@ -201,14 +201,21 @@ extension MenuBarItemsEditor {
     }
 
     @inline(never)
+    private func textBinding(at index: Int, key: String, value: String, inheritWhenEmpty: Bool = true) -> Binding<String> {
+        Binding(get: { value }, set: { text in
+            mutate(at: index) { $0[key] = inheritWhenEmpty && text.isEmpty ? nil : text }
+        })
+    }
+
+    @inline(never)
     private func formatSection(at i: Int, key: String, row: Entry, labelWidth: CGFloat) -> AnyView {
-        let currentTemplate = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate
+        let currentTemplate = Config.Menu.Item(metric: key, template: row.string("template")).displayTemplate
         return erasedVStack(alignment: .leading, spacing: 5) {
             FormRow(L("显示格式"), width: labelWidth, spacing: 6) {
-                TextField(L("例如 {v}{u}"), text: Binding(
-                    get: { currentTemplate },
-                    set: { newText in mutate(at: i) { $0["template"] = newText } }
-                ))
+                TextField(
+                    L("例如 {v}{u}"),
+                    text: textBinding(at: i, key: "template", value: currentTemplate, inheritWhenEmpty: false)
+                )
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 11.5).monospaced())
                 if row["template"] != nil {
@@ -217,17 +224,17 @@ extension MenuBarItemsEditor {
                             mutate(at: i) { $0.removeValue(forKey: "template") }
                         }
                     }
-                    .transition(PanelMotion.badge(reduced: reduced))
+                    .erasedTransition(.badge, reduced: reduced)
                 }
             }
-            .animation(PanelMotion.quick(reduced: reduced), value: row["template"] != nil)
+            .erasedMotion(.quick, reduced: reduced, value: row["template"] != nil)
             erasedHStack(spacing: 4) {
-                settingsText(L("插入占位符"), font: .system(size: 10.5), style: .tertiary)
-                    .frame(width: labelWidth, alignment: .leading)
+                uiText(L("插入占位符"), size: 10.5, style: .tertiary)
+                    .erasedFrame(width: labelWidth, alignment: .leading)
                 ForEach([("{v}", L("值")), ("{u}", L("单位")), ("{min}", L("低")), ("{max}", L("高"))], id: \.0) { token, desc in
                     ActionButton(title: "\(token) \(desc)", mini: true) {
                         mutate(at: i) { entry in
-                            let base = entry["template"] as? String ?? MetricFormat.menuTemplate(for: key)
+                            let base = entry.string("template") ?? MetricFormat.menuTemplate(for: key)
                             entry["template"] = base + token
                         }
                     }
@@ -246,14 +253,16 @@ extension MenuBarItemsEditor {
 
     @inline(never)
     private func inspectorLayoutSection(_ i: Int, key: String, row: Entry, labelWidth: CGFloat) -> AnyView {
-        let customLayout = (row["layout"] as? String)?.lowercased()
+        let customLayout = row.string("layout")?.lowercased() ?? ""
         let itemIsStacked = resolvedStacked(for: row)
 
         return erasedVStack(alignment: .leading, spacing: 0) {
-            choiceFormRow(L("布局样式"), width: labelWidth, choices: [("", L("跟随全局")), ("single", L("单行")), ("stacked", L("双行"))], selection: Binding(
-                get: { (customLayout == "single" || customLayout == "stacked") ? (customLayout ?? "") : "" },
-                set: { picked in mutate(at: i) { $0["layout"] = picked.isEmpty ? nil : picked } }
-            ))
+            choiceFormRow(
+                L("布局样式"), width: labelWidth,
+                choices: [("", L("跟随全局")), ("single", L("单行")), ("stacked", L("双行"))],
+                selection: textBinding(at: i, key: "layout",
+                                       value: customLayout == "single" || customLayout == "stacked" ? customLayout : "")
+            )
 
             StagedDisclosure(isExpanded: itemIsStacked) {
                 stackedLayoutDetails(at: i, key: key, row: row, labelWidth: labelWidth)
@@ -266,9 +275,9 @@ extension MenuBarItemsEditor {
         let labelMeta = MetricFormat.label(key)
         let pair = networkPair(for: i)
         let currentlyPaired = pair?.paired == true
-        let labelHidden = (row["label"] as? String)?.isEmpty == true
-        let customLabelPos = (row["labelPosition"] as? String)?.lowercased()
-        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+        let labelHidden = row.string("label")?.isEmpty == true
+        let customLabelPos = row.string("labelPosition")?.lowercased() ?? ""
+        return erasedVStack(alignment: .leading, spacing: 0) {
             if let pair {
                 FormRow(L("网速排布"), width: labelWidth) {
                     ChoiceChipStrip(choices: [("paired", L("合并两行")), ("split", L("拆成两列"))], selection: Binding(
@@ -279,32 +288,34 @@ extension MenuBarItemsEditor {
                         ActionButton(title: L("上下互换"), icon: "arrow.up.arrow.down", mini: true) {
                             swapNetworkPair(pair)
                         }
-                        .transition(PanelMotion.badge(reduced: reduced))
+                        .erasedTransition(.badge, reduced: reduced)
                     }
                     Spacer(minLength: 0)
                 }
-                .animation(PanelMotion.quick(reduced: reduced), value: currentlyPaired)
-                .padding(.bottom, 9)
+                .erasedMotion(.quick, reduced: reduced, value: currentlyPaired)
+                .erasedPadding(.bottom, 9)
             }
             StagedDisclosure(isExpanded: !currentlyPaired) {
-                choiceFormRow(L("标签位置"), width: labelWidth, choices: [("", L("跟随全局")), ("bottom", L("标签在下")), ("top", L("标签在上"))], selection: Binding(
-                    get: { (customLabelPos == "bottom" || customLabelPos == "top") ? (customLabelPos ?? "") : "" },
-                    set: { picked in mutate(at: i) { $0["labelPosition"] = picked.isEmpty ? nil : picked } }
-                ))
-                .padding(.bottom, 9)
+                choiceFormRow(
+                    L("标签位置"), width: labelWidth,
+                    choices: [("", L("跟随全局")), ("bottom", L("标签在下")), ("top", L("标签在上"))],
+                    selection: textBinding(at: i, key: "labelPosition",
+                                           value: customLabelPos == "bottom" || customLabelPos == "top" ? customLabelPos : "")
+                )
+                .erasedPadding(.bottom, 9)
             }
             FormRow(L("标签文案"), width: labelWidth) {
                 if row["label"] != nil {
-                    TextField(L("留空隐藏"), text: Binding(
-                        get: { row["label"] as? String ?? "" },
-                        set: { text in mutate(at: i) { $0["label"] = text } }
-                    ))
+                    TextField(
+                        L("留空隐藏"),
+                        text: textBinding(at: i, key: "label", value: row.string("label") ?? "", inheritWhenEmpty: false)
+                    )
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11.5))
-                    .transition(.opacity)
+                    .erasedTransition()
                 } else {
-                    settingsText(currentlyPaired ? L("默认：合并网速") : L("默认：%@", labelMeta.caption), font: .caption, style: .tertiary)
-                        .transition(.opacity)
+                    uiCaption(currentlyPaired ? L("默认：合并网速") : L("默认：%@", labelMeta.caption), style: .tertiary)
+                        .erasedTransition()
                     Spacer(minLength: 4)
                 }
                 SettingsSwitch(
@@ -319,37 +330,36 @@ extension MenuBarItemsEditor {
                     accessibilityLabel: L("自定义标签文案")
                 )
             }
-            .animation(PanelMotion.quick(reduced: reduced), value: row["label"] != nil)
+            .erasedMotion(.quick, reduced: reduced, value: row["label"] != nil)
             StagedDisclosure(isExpanded: !currentlyPaired && !labelHidden) {
                 labelFontControls(at: i, row: row, labelWidth: labelWidth)
-                    .padding(.top, 9)
+                    .erasedPadding(.top, 9)
             }
         }
-        .padding(.top, 9)
-        .padding(.bottom, 3))
+        .padding(horizontal: 0, top: 9, bottom: 3)
+    }
+
+    @inline(never)
+    private func fontFamilyRow(_ title: String, at index: Int, row: Entry, key: String, width: CGFloat) -> AnyView {
+        let name = row.string(key) ?? ""
+        let selection = textBinding(at: index, key: key, value: name == "System-Bold" ? "System-Regular" : name)
+        return AnyView(FormRow(title, width: width) {
+            FontFamilyPicker(selection: selection, allowInherit: true)
+            Spacer(minLength: 0)
+        })
     }
 
     @inline(never)
     private func labelFontControls(at i: Int, row: Entry, labelWidth: CGFloat) -> AnyView {
-        let rawLabelFont = row["labelFontName"] as? String ?? ""
-        let rawLabelWeight = (row["labelFontWeight"] as? String)?.lowercased() ?? ""
+        let rawLabelWeight = row.string("labelFontWeight")?.lowercased() ?? ""
         return erasedVStack(alignment: .leading, spacing: 9) {
-            FormRow(L("标签字体"), width: labelWidth) {
-                FontFamilyPicker(
-                    selection: Binding(
-                        get: { rawLabelFont == "System-Bold" ? "System-Regular" : rawLabelFont },
-                        set: { picked in mutate(at: i) { $0["labelFontName"] = picked.isEmpty ? nil : picked } }
-                    ),
-                    allowInherit: true
-                )
-                Spacer(minLength: 0)
-            }
+            fontFamilyRow(L("标签字体"), at: i, row: row, key: "labelFontName", width: labelWidth)
 
             FormRow(L("标签样式"), width: labelWidth) {
-                FontOptionPicker(label: L("标签字重"), kind: .weight, selection: Binding(
-                    get: { rawLabelWeight },
-                    set: { picked in mutate(at: i) { $0["labelFontWeight"] = picked.isEmpty ? nil : picked } }
-                ))
+                FontOptionPicker(
+                    label: L("标签字重"), kind: .weight,
+                    selection: textBinding(at: i, key: "labelFontWeight", value: rawLabelWeight)
+                )
                 .frame(width: 100)
                 fontSizePicker(at: i, row: row, caption: true)
                 Spacer(minLength: 0)
@@ -360,22 +370,12 @@ extension MenuBarItemsEditor {
     @inline(never)
     private func inspectorFontSection(_ i: Int, row: Entry, labelWidth: CGFloat) -> AnyView {
         erasedVStack(alignment: .leading, spacing: 9) {
-            FormRow(L("字体覆写"), width: labelWidth) {
-                let rawFontName = row["fontName"] as? String ?? ""
-                FontFamilyPicker(
-                    selection: Binding(
-                        get: { rawFontName == "System-Bold" ? "System-Regular" : rawFontName },
-                        set: { picked in mutate(at: i) { $0["fontName"] = picked.isEmpty ? nil : picked } }
-                    ),
-                    allowInherit: true
-                )
-                Spacer(minLength: 0)
-            }
+            fontFamilyRow(L("字体覆写"), at: i, row: row, key: "fontName", width: labelWidth)
 
             FormRow(L("字重字号"), width: labelWidth) {
                 fontWeightPicker(at: i, row: row)
                 fontSizePicker(at: i, row: row, caption: false)
-                    .help(L("双行布局中，带底部标签最高 12 pt，合并网速最高 10 pt"))
+                    .erasedHelp(L("双行布局中，带底部标签最高 12 pt，合并网速最高 10 pt"))
                 Spacer(minLength: 0)
             }
         }
@@ -383,14 +383,14 @@ extension MenuBarItemsEditor {
 
     @inline(never)
     private func fontWeightPicker(at i: Int, row: Entry) -> AnyView {
-        let explicitWeight = (row["fontWeight"] as? String)?.lowercased() ?? ""
-        let displayWeight = explicitWeight.isEmpty && (row["fontName"] as? String) == "System-Bold" ? MenuBarFontWeight.bold.rawValue : explicitWeight
+        let explicitWeight = row.string("fontWeight")?.lowercased() ?? ""
+        let displayWeight = explicitWeight.isEmpty && row.string("fontName") == "System-Bold" ? MenuBarFontWeight.bold.rawValue : explicitWeight
         return AnyView(FontOptionPicker(label: L("字重"), kind: .weight, selection: Binding(
             get: { displayWeight },
             set: { picked in
                 mutate(at: i) { entry in
                     entry["fontWeight"] = picked.isEmpty ? nil : picked
-                    if (entry["fontName"] as? String) == "System-Bold" {
+                    if entry.string("fontName") == "System-Bold" {
                         entry["fontName"] = "System-Regular"
                     }
                 }
@@ -439,12 +439,14 @@ extension MenuBarItemsEditor {
         let colorMode = Self.resolvedGraphColor(for: row)
         let scaleMode = Self.resolvedGraphScale(for: row)
         let paired = networkPair(for: i)?.paired == true
-        let hasCaption = resolvedStacked(for: row) && !paired && (row["label"] as? String)?.isEmpty != true
-        let textEmpty = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate.isEmpty
-        let customW = (row["sparkWidth"] as? NSNumber)?.doubleValue
-        let customH = (row["graphHeight"] as? NSNumber)?.doubleValue
-        let customGap = (row["graphSpacing"] as? NSNumber)?.doubleValue
-        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+        let hasCaption = resolvedStacked(for: row) && !paired && row.string("label")?.isEmpty != true
+        let textEmpty = Config.Menu.Item(metric: key, template: row.string("template")).displayTemplate.isEmpty
+        let customW = row.draftNumber("sparkWidth")
+        let customH = row.draftNumber("graphHeight")
+        let customGap = row.draftNumber("graphSpacing")
+        let graphSharesVertical = hasCaption && textEmpty
+        let defaultH: Double = paired ? 8 : (graph == .ring ? (graphSharesVertical ? 10 : 12) : (graphSharesVertical ? 11 : 14))
+        return erasedVStack(alignment: .leading, spacing: 0) {
             choiceFormRow(L("图表着色"), width: labelWidth, choices: MenuBarGraphColor.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
                 get: { colorMode.rawValue },
                 set: { picked in
@@ -456,85 +458,22 @@ extension MenuBarItemsEditor {
             ))
 
             StagedDisclosure(isExpanded: graph.hasWidth) {
-                let defaultW = graph == .histogram ? 28.0 : 24.0
-                let widthVal = customW ?? defaultW
-                FormRow(L("图表宽度"), width: labelWidth) {
-                    SmoothSlider(value: Binding(
-                        get: { min(64, max(8, widthVal)) },
-                        set: { v in mutate(at: i) { $0["sparkWidth"] = v.rounded() } }
-                    ), range: 8...64, step: 2)
-                    Text("\(Int(widthVal.rounded())) pt")
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 36, alignment: .trailing)
-                    if customW != nil {
-                        ActionButton(title: L("自动"), mini: true) {
-                            withAnimation(PanelMotion.quick(reduced: reduced)) {
-                                mutate(at: i) { $0.removeValue(forKey: "sparkWidth") }
-                            }
-                        }
-                        .transition(PanelMotion.badge(reduced: reduced))
-                    }
-                }
-                .animation(PanelMotion.quick(reduced: reduced), value: customW != nil)
-                .padding(.top, 7)
+                graphMetricSliderRow(
+                    at: i, title: L("图表宽度"), key: "sparkWidth", labelWidth: labelWidth,
+                    custom: customW, defaultValue: graph == .histogram ? 28.0 : 24.0, range: 8...64, step: 2
+                )
             }
 
-            FormRow(L("图表高度"), width: labelWidth) {
-                let graphSharesVertical = hasCaption && textEmpty
-                let defaultH: Double = {
-                    if paired { return 8 }
-                    switch graph {
-                    case .sparkline, .histogram: return graphSharesVertical ? 11 : 14
-                    case .bar: return graphSharesVertical ? 11 : 14
-                    case .ring: return graphSharesVertical ? 10 : 12
-                    case .none: return 14
-                    }
-                }()
-                let heightVal = customH ?? defaultH
-                SmoothSlider(value: Binding(
-                    get: { min(20, max(6, heightVal)) },
-                    set: { v in mutate(at: i) { $0["graphHeight"] = v.rounded() } }
-                ), range: 6...20, step: 1)
-                Text("\(Int(heightVal.rounded())) pt")
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36, alignment: .trailing)
-                if customH != nil {
-                    ActionButton(title: L("自动"), mini: true) {
-                        withAnimation(PanelMotion.quick(reduced: reduced)) {
-                            mutate(at: i) { $0.removeValue(forKey: "graphHeight") }
-                        }
-                    }
-                    .transition(PanelMotion.badge(reduced: reduced))
-                }
-            }
-            .animation(PanelMotion.quick(reduced: reduced), value: customH != nil)
-            .padding(.top, 7)
+            graphMetricSliderRow(
+                at: i, title: L("图表高度"), key: "graphHeight", labelWidth: labelWidth,
+                custom: customH, defaultValue: defaultH, range: 6...20, step: 1
+            )
 
             StagedDisclosure(isExpanded: !textEmpty) {
-                let defaultGap: Double = hasCaption ? 2 : 0
-                let gapVal = customGap ?? defaultGap
-                FormRow(L("图表间距"), width: labelWidth) {
-                    SmoothSlider(value: Binding(
-                        get: { min(16, max(0, gapVal)) },
-                        set: { v in mutate(at: i) { $0["graphSpacing"] = v.rounded() } }
-                    ), range: 0...16, step: 1)
-                    Text("\(Int(gapVal.rounded())) pt")
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 36, alignment: .trailing)
-                    if customGap != nil {
-                        ActionButton(title: L("自动"), mini: true) {
-                            withAnimation(PanelMotion.quick(reduced: reduced)) {
-                                mutate(at: i) { $0.removeValue(forKey: "graphSpacing") }
-                            }
-                        }
-                        .transition(PanelMotion.badge(reduced: reduced))
-                    }
-                }
-                .animation(PanelMotion.quick(reduced: reduced), value: customGap != nil)
-                .padding(.top, 7)
+                graphMetricSliderRow(
+                    at: i, title: L("图表间距"), key: "graphSpacing", labelWidth: labelWidth,
+                    custom: customGap, defaultValue: hasCaption ? 2 : 0, range: 0...16, step: 1
+                )
             }
 
             StagedDisclosure(isExpanded: graph.hasWidth) {
@@ -550,14 +489,45 @@ extension MenuBarItemsEditor {
 
                     StagedDisclosure(isExpanded: scaleMode == .fixed) {
                         fixedBoundsRow(at: i, key: key, row: row, labelWidth: labelWidth)
-                            .padding(.top, 7)
+                            .erasedPadding(.top, 7)
                     }
                 }
-                .padding(.top, 7)
+                .erasedPadding(.top, 7)
             }
         }
-        .padding(.top, 7)
-        .padding(.bottom, 3))
+        .padding(horizontal: 0, top: 7, bottom: 3)
+    }
+
+    @inline(never)
+    private func graphMetricSliderRow(
+        at i: Int,
+        title: String,
+        key: String,
+        labelWidth: CGFloat,
+        custom: Double?,
+        defaultValue: Double,
+        range: ClosedRange<Double>,
+        step: Double
+    ) -> AnyView {
+        let value = custom ?? defaultValue
+        return FormRow(title, width: labelWidth) {
+            SmoothSlider(value: Binding(
+                get: { min(range.upperBound, max(range.lowerBound, value)) },
+                set: { v in mutate(at: i) { $0[key] = v.rounded() } }
+            ), range: range, step: step)
+            uiText("\(Int(value.rounded())) pt", size: 11, style: .secondary, monospacedDigit: true)
+                .erasedFrame(width: 36, alignment: .trailing)
+            if custom != nil {
+                ActionButton(title: L("自动"), mini: true) {
+                    withAnimation(PanelMotion.quick(reduced: reduced)) {
+                        mutate(at: i) { $0.removeValue(forKey: key) }
+                    }
+                }
+                .erasedTransition(.badge, reduced: reduced)
+            }
+        }
+        .erasedMotion(.quick, reduced: reduced, value: custom != nil)
+        .erasedPadding(.top, 7)
     }
 
     @inline(never)
@@ -570,7 +540,7 @@ extension MenuBarItemsEditor {
         func boundBinding(_ fieldKey: String) -> Binding<Double?> {
             Binding(
                 get: {
-                    guard let v = (row[fieldKey] as? NSNumber)?.doubleValue, v.isFinite else { return nil }
+                    guard let v = row.draftNumber(fieldKey), v.isFinite else { return nil }
                     return (v / unit.scale * 100).rounded() / 100
                 },
                 set: { displayVal in
@@ -584,12 +554,12 @@ extension MenuBarItemsEditor {
                 }
             )
         }
-        return AnyView(FormRow(L("上下限"), width: labelWidth, spacing: 5) {
+        return FormRow(L("上下限"), width: labelWidth, spacing: 5) {
             OptionalDoubleTextField(placeholder: defLo, value: boundBinding("graphMin"), width: 54)
-            settingsText("–", font: .system(size: 11), style: .secondary)
+            uiText("–", size: 11, style: .secondary)
             OptionalDoubleTextField(placeholder: defHi, value: boundBinding("graphMax"), width: 54)
             if !unit.label.isEmpty {
-                settingsText(unit.label, font: .system(size: 11), style: .secondary)
+                uiText(unit.label, size: 11, style: .secondary)
             }
             if hasCustom {
                 ActionButton(title: L("恢复默认"), mini: true) {
@@ -600,10 +570,10 @@ extension MenuBarItemsEditor {
                         }
                     }
                 }
-                .transition(PanelMotion.badge(reduced: reduced))
+                .erasedTransition(.badge, reduced: reduced)
             }
             Spacer(minLength: 0)
         }
-        .animation(PanelMotion.quick(reduced: reduced), value: hasCustom))
+        .erasedMotion(.quick, reduced: reduced, value: hasCustom)
     }
 }

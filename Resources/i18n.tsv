@@ -232,9 +232,7 @@ SoC 封装	SoC 封裝	SoC Package
 粗体	粗體	Bold
 特粗		Heavy
 暂无显示项目	尚無顯示項目	No Menu Bar Items
-点击下方添加指标	點擊下方新增指標	Add a metric below
 添加项目	新增項目	Add Item
-快速添加 %@	快速新增 %@	Quick-add %@
 拖拽调整顺序	拖曳調整順序	Drag to reorder
 无标签	無標籤	No Label
 上移		Move Up
@@ -256,7 +254,6 @@ SoC 封装	SoC 封裝	SoC Package
 留空隐藏	留空隱藏	Blank to hide
 默认：合并网速	預設：合併網速	Default: Paired Net
 默认：%@	預設：%@	Default: %@
-自定义底部标签	自訂底部標籤	Custom caption
 字体覆写	字體覆寫	Font
 字重字号	字重字號	Style
 字重		Weight
@@ -508,7 +505,6 @@ CPU 系统态	CPU 系統態	CPU System
 圆环	圓環	Ring
 微图表	微圖表	Mini Graph
 曲线宽度	曲線寬度	Spark Width
-微图表类型须为 none、sparkline、bar 或 ring。	微圖表類型須為 none、sparkline、bar 或 ring。	Mini graph must be none, sparkline, bar, or ring.
 蓝牙外设	藍牙周邊	Bluetooth Devices
 已连接蓝牙设备的电量（无设备时自动隐藏）	已連線藍牙裝置的電量（無裝置時自動隱藏）	Battery levels of connected Bluetooth accessories (auto-hidden when empty)
 左		L
@@ -635,7 +631,6 @@ theme.json 无效或未找到可用的动画资源。	theme.json 無效或未找
 素材库	素材庫	Library
 已加载宠物包「%@」	已載入寵物包「%@」	Pet pack “%@” loaded
 一键生成	一鍵產生	Auto-Fill
-补充当前宠物包的推荐状态规则	補充目前寵物包的推薦狀態規則	Add recommended state rules from the current pet pack
 + 高温	+ 高溫	+ Hot
 + GPU		+ GPU
 + 空闲休眠	+ 閒置休眠	+ Idle Sleep
@@ -790,7 +785,6 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 %d 条规则	%d 條規則	%d rules
 可选	可選	Optional
 自上而下匹配，未命中则用主图标	由上而下配對，未命中則用主圖示	Matched top to bottom; falls back to Primary Icon
-可一键生成高负载、高温、休眠等推荐规则	可一鍵產生高負載、高溫、休眠等推薦規則	One-click presets for high load, high temp, idle, and more
 同主图标	同主圖示	Same as Primary
 其他素材/宠物包	其他素材/寵物包	Other Asset / Pack
 跟随主速度	跟隨主速度	Follow Primary Speed
@@ -902,10 +896,9 @@ Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker -
 性能核占用	效能核心佔用	Performance Cores
 能效核占用	節能核心佔用	Efficiency Cores
 统一内存	統一記憶體	Unified memory
-内存压力：正常	記憶體壓力：正常	Pressure normal
 内存压力：%@	記憶體壓力：%@	Pressure %@
 物理已用	實體已用	Physical
-功耗		Power consumption
+功耗		Power
 均值 / 峰值		Avg / Max
 平均 %.2f W   峰值 %.2f W		Avg %.2f W   Max %.2f W
 输入	輸入	In
@@ -1070,9 +1063,7 @@ Ticker（%@）		Ticker (%@)
 新建分组	新增分組	New Group
 新分组	新分組	New Group
 移至新分组	移至新分組	Move to New Group
-添加常用指标	新增常用指標	Add Metric
 列表内可跨组拖拽，菜单栏中按住 ⌘ 拖动分组可调整位置	列表內可跨組拖曳，選單列中按住 ⌘ 拖動分組可調整位置	Drag across groups here; ⌘-drag groups in the menu bar to arrange
-将项目拖到这里，或点击右上角「+」添加	將項目拖到這裡，或點擊右上角「+」新增	Drag items here, or click + to add
 + %@		+ %@
 点击打开%@	點擊開啟%@	Opens %@
 │		│
@@ -1095,3 +1086,117 @@ Ticker（%@）		Ticker (%@)
 点击下方「添加项目」浏览并选择指标	點擊下方「新增項目」瀏覽並選擇指標	Click “Add Item” below to browse and pick metrics
 补充 %d 条推荐状态规则	補充 %d 條推薦狀態規則	Add %d recommended state rules
 选择指标	選擇指標	Pick Metrics
+%@ · 约 %@ 充满	%@ · 約 %@ 充滿	%@ · %@ to full
+%@ · 约可用 %@	%@ · 約可用 %@	%@ · %@ left
+上传 %@	上傳 %@	Upload %@
+健康 %d%%		Health %d%%
+其他功耗		Other Power
+列表		List
+前 5 个内存或 CPU 占用最高的进程	前 5 個記憶體或 CPU 佔用最高的程序	Top 5 processes by memory or CPU
+前往「设置 → 面板」开启并排列磁贴	前往「設定 → 面板」開啟並排列磁貼	Open “Settings → Panel” to enable and arrange tiles
+前往「设置 → 面板」自定义磁贴布局	前往「設定 → 面板」自訂磁貼佈局	Customize Tiles layout in “Settings → Panel”
+半宽	半寬	Half
+可释放 %@	可釋放 %@	Purgeable %@
+已充满	已充滿	Fully Charged
+已运行 %@	已執行 %@	Uptime %@
+循环 %d 次	循環 %d 次	%d cycles
+打开完整进程列表	開啟完整行程列表	Open full process list
+拖拽调整磁贴顺序，点击磁贴翻转配置样式与尺寸	拖曳調整磁貼順序，點擊磁貼翻轉設定樣式與尺寸	Drag to reorder tiles, or click a tile to flip and configure
+暂无已连接外设	暫無已連接周邊	No connected devices
+暂无显示的磁贴	暫無顯示的磁貼	No visible tiles
+更新 %@		Update %@
+本机电池 %d%%	本機電池 %d%%	Mac Battery %d%%
+概览视图	概覽檢視	Overview View
+正在读取进程…	正在讀取行程…	Loading processes…
+用户 %d%% · 系统 %d%%	使用者 %d%% · 系統 %d%%	User %d%% · Sys %d%%
+目标 %d	目標 %d	Target %d
+磁贴	磁貼	Tiles
+磁贴布局	磁貼佈局	Tiles Layout
+系统摘要	系統摘要	System Summary
+自定义磁贴布局	自訂磁貼佈局	Customize Tiles Layout
+芯片型号、内存容量、系统版本与运行时间	晶片型號、記憶體容量、系統版本與執行時間	Chip, memory, macOS version, and uptime
+范围 %d–%d RPM	範圍 %d–%d RPM	Range %d–%d RPM
+虚拟内存交换	虛擬記憶體交換	Virtual memory swap
+计算 %@ · 其他 %@	計算 %@ · 其他 %@	Compute %@ · Other %@
+读 %@ · 写 %@	讀 %@ · 寫 %@	R %@ · W %@
+输入 %@	輸入 %@	In %@
+适配器 %dW	電源轉換器 %dW	%dW Adapter
+适配器输入	電源輸入	Adapter In
+适配器输入、整机功耗、计算功耗与其他功耗	電源輸入、整機功耗、計算功耗與其他功耗	Adapter input, system load, compute, and other power
+通栏	全寬	Full
+高占用进程	高佔用行程	Top Processes
+核柱		Cores
+进度条	進度條	Bar
+仪表盘	儀表板	Gauge
+实时布局预览	即時佈局預覽	Live Layout Preview
+已隐藏全部磁贴，点击下方磁贴即可恢复	已隱藏全部磁貼，點擊下方磁貼即可恢復	All tiles hidden — click below to restore
+已隐藏的磁贴	已隱藏的磁貼	Hidden Tiles
+翻转设置	翻轉設定	Flip to edit
+拖拽排序，点击翻转设置	拖曳排序，點擊翻轉設定	Drag to reorder, click to flip and edit
+固定布局	固定佈局	Fixed Layout
+此磁贴使用专用布局	此磁貼使用專用佈局	This tile uses a dedicated layout
+翻转回预览	翻轉回預覽	Flip back to preview
+前移		Move earlier
+后移	後移	Move later
+隐藏此磁贴	隱藏此磁貼	Hide this tile
+负载 %.2f	負載 %.2f	Load %.2f
+%d%% · 最高 %d RPM		%d%% · %d RPM max
+CPU		CPU
+GPU		GPU
+% CPU		% CPU
+矩阵	矩陣	Matrix
+压力	壓力	Pressure
+流向		Flow
+脉冲	脈衝	Pulse
+镜像	鏡像	Duplex
+均衡		Balanced
+精简	精簡	Minimal
+续航	續航	Battery
+创作	創作	Creative
+本地服务	本機服務	Local Services
+开发监听端口速览与浏览器快捷打开	開發監聽連接埠速覽與瀏覽器快速開啟	Dev listening ports with quick browser launch
+摘要		Summary
+复制当前系统状态摘要	複製目前系統狀態摘要	Copy current system summary
+切换图表样式	切換圖表樣式	Chart Style
+切换为半宽	切換為半寬	Switch to Half Width
+切换为通栏	切換為全寬	Switch to Full Width
+自定义磁贴布局…	自訂磁貼佈局…	Customize Tiles Layout…
+查看 CPU 温度历史	檢視 CPU 溫度歷史	View CPU temperature history
+渲染 %d%% · 分块 %d%%	算繪 %d%% · 分塊 %d%%	Renderer %d%% · Tiler %d%%
+压缩 %@	壓縮 %@	Comp %@
+交换 %@	交換 %@	Swap %@
+直接剩余 %@ · 可释放 %@	直接剩餘 %@ · 可釋放 %@	Physical %@ · Purgeable %@
+在访达中打开 %@	在 Finder 中開啟 %@	Open %@ in Finder
+点击复制本机 IP：%@	點擊複製本機 IP：%@	Click to copy local IP: %@
+静音停转 · 最高 %d	靜音停轉 · 最高 %d	Silent · %d max
+停转	停轉	Off
+另有 %d 台已连接设备	另有 %d 台已連接裝置	+%d more connected
+左耳		Left
+右耳		Right
+充电盒	充電盒	Case
+计算 %@	計算 %@	Compute %@
+电池充电	電池充電	Charging
+电池待机	電池待機	Idle
+打开完整端口列表	開啟完整連接埠列表	Open full ports list
+暂无运行中的开发服务	暫無執行中的開發服務	No running dev services
+暂无监听端口	暫無監聽連接埠	No listening ports
+所有接口	所有介面	All Interfaces
+在浏览器中打开 %@	在瀏覽器中開啟 %@	Open %@ in browser
+拖拽排序 · 点击磁贴翻转设置 · 点击空槽可快速补齐	拖曳排序 · 點擊磁貼翻轉設定 · 點擊空槽可快速補齊	Drag to reorder · Click tile to flip · Click empty slot to fill
+将「%@」改为通栏	將「%@」改為全寬	Expand “%@” to Full Width
+补入「%@」	補入「%@」	Add “%@” Here
+填补空位	填補空位	Fill Slot
+拖入磁贴，或点击快速补齐空位	拖入磁貼，或點擊快速補齊空位	Drop a tile here or click to fill the slot
+电池补电	電池補電	Battery Boost
+整机消耗	整機消耗	System Load
+消耗		Load
+供电不足	供電不足	Adapter Deficit
+总功耗	總功耗	Total Power
+显存	顯存	VRAM
+复制地址	拷貝位址	Copy URL
+在浏览器中打开	在瀏覽器中打開	Open in Browser
+查看进程详情	檢視程序詳情	Inspect Process
+热节流	熱節流	Thermal Throttling
+点击或拖拽添加到布局	點擊或拖曳加入版面	Click or drag to add
+松开隐藏此磁贴	放開以隱藏此磁貼	Drop to hide tile
+授权读取耳机电量	授權讀取耳機電量	Authorize Audio Battery

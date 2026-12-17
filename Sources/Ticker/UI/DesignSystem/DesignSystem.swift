@@ -406,13 +406,37 @@ private func _onEnvironmentScrollHover(
     AnyView(content.modifier(EnvironmentScrollHoverModifier(id: id, isHovered: isHovered)))
 }
 
-extension View {
-    func padding(horizontal: CGFloat, vertical: CGFloat) -> some View {
-        padding(EdgeInsets(top: vertical, leading: horizontal, bottom: vertical, trailing: horizontal))
+extension AnyView {
+    @inline(__always)
+    func padding(horizontal: CGFloat, vertical: CGFloat) -> AnyView {
+        _erasedPaddingHV(self, horizontal, vertical)
     }
 
-    func padding(horizontal: CGFloat, top: CGFloat = 0, bottom: CGFloat = 0) -> some View {
-        padding(EdgeInsets(top: top, leading: horizontal, bottom: bottom, trailing: horizontal))
+    @inline(__always)
+    func padding(horizontal: CGFloat, top: CGFloat = 0, bottom: CGFloat = 0) -> AnyView {
+        _erasedPadding(self, top, horizontal, bottom, horizontal)
+    }
+
+    @inline(__always)
+    func cardSurface(
+        radius: CGFloat = 8,
+        fill: Color? = nil,
+        stroke: Color? = nil,
+        lineWidth: CGFloat = 0.75
+    ) -> AnyView {
+        _cardSurface(self, radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth)
+    }
+}
+
+extension View {
+    @inline(__always)
+    func padding(horizontal: CGFloat, vertical: CGFloat) -> AnyView {
+        _erasedPaddingHV(AnyView(self), horizontal, vertical)
+    }
+
+    @inline(__always)
+    func padding(horizontal: CGFloat, top: CGFloat = 0, bottom: CGFloat = 0) -> AnyView {
+        _erasedPadding(AnyView(self), top, horizontal, bottom, horizontal)
     }
 
     @MainActor @inline(__always)
@@ -643,6 +667,10 @@ enum TickerMeta {
         case "disk": return CardMeta(id: id, title: L("磁盘"), subtitle: L("可用容量（含可释放）与读写速率"), icon: "internaldrive", tint: .gray)
         case "battery": return CardMeta(id: id, title: L("电池"), subtitle: L("电量、输入功率、整机功耗与健康度"), icon: "battery.75percent", tint: .green)
         case "bluetooth": return CardMeta(id: id, title: L("蓝牙外设"), subtitle: L("已连接蓝牙设备的电量（无设备时自动隐藏）"), icon: "dot.radiowaves.left.and.right", tint: .blue)
+        case "system": return CardMeta(id: id, title: L("系统摘要"), subtitle: L("芯片型号、内存容量、系统版本与运行时间"), icon: "desktopcomputer", tint: .accentColor)
+        case "processes": return CardMeta(id: id, title: L("高占用进程"), subtitle: L("前 5 个内存或 CPU 占用最高的进程"), icon: "list.bullet.rectangle.portrait", tint: .indigo)
+        case "ports": return CardMeta(id: id, title: L("本地服务"), subtitle: L("开发监听端口速览与浏览器快捷打开"), icon: "point.3.connected.trianglepath.dotted", tint: .green)
+        case "power": return CardMeta(id: id, title: L("功耗"), subtitle: L("适配器输入、整机功耗、计算功耗与其他功耗"), icon: "bolt.fill", tint: .yellow)
         default: return CardMeta(id: id, title: id, subtitle: "", icon: "square.grid.2x2", tint: .accentColor)
         }
     }
@@ -829,7 +857,7 @@ extension Color {
 // MARK: - Font Weight SwiftUI Bridge
 
 extension MenuBarFontWeight {
-    var swiftUIWeight: Font.Weight {
+    var uiWeight: UIWeight {
         switch self {
         case .light: return .light
         case .regular: return .regular
@@ -843,52 +871,51 @@ extension MenuBarFontWeight {
 
 // MARK: - Reusable Surface & Pill Components
 
-/// Reusable rounded fill + border background that avoids repeating generic shape/overlay trees.
-struct RoundedCardSurface: View {
-    let radius: CGFloat
-    let fill: Color
-    var stroke: Color = .clear
-    var lineWidth: CGFloat = 0.75
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        shape.fill(fill)
-            .overlay(shape.strokeBorder(stroke, lineWidth: lineWidth))
-    }
+@inline(never)
+func RoundedCardSurface(
+    radius: CGFloat,
+    fill: Color,
+    stroke: Color? = nil,
+    lineWidth: CGFloat = 0.75
+) -> AnyView {
+    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+    return AnyView(shape.fill(fill).overlay(shape.strokeBorder(stroke ?? .clear, lineWidth: lineWidth)))
 }
 
 @inline(never)
 private func _cardSurface(
     _ content: AnyView,
     radius: CGFloat,
-    fill: Color,
-    stroke: Color,
+    fill: Color?,
+    stroke: Color?,
     lineWidth: CGFloat
 ) -> AnyView {
-    AnyView(content.background(RoundedCardSurface(radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth)))
+    let f = fill ?? primaryInk(0.035)
+    let s = stroke ?? primaryInk(0.07)
+    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+    return AnyView(content.background(shape.fill(f).overlay(shape.strokeBorder(s, lineWidth: lineWidth))))
 }
 
 extension View {
     @inline(__always)
     func cardSurface(
         radius: CGFloat = 8,
-        fill: Color = Color.primary.opacity(0.035),
-        stroke: Color = Color.primary.opacity(0.07),
+        fill: Color? = nil,
+        stroke: Color? = nil,
         lineWidth: CGFloat = 0.75
     ) -> AnyView {
         _cardSurface(AnyView(self), radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth)
     }
 }
 
-struct CapsuleSurface: View {
-    let fill: Color
-    var stroke: Color = .clear
-    var lineWidth: CGFloat = 0.75
-
-    var body: some View {
-        let shape = Capsule(style: .continuous)
-        shape.fill(fill).overlay(shape.strokeBorder(stroke, lineWidth: lineWidth))
-    }
+@inline(never)
+func CapsuleSurface(
+    fill: Color,
+    stroke: Color? = nil,
+    lineWidth: CGFloat = 0.75
+) -> AnyView {
+    let shape = Capsule(style: .continuous)
+    return AnyView(shape.fill(fill).overlay(shape.strokeBorder(stroke ?? .clear, lineWidth: lineWidth)))
 }
 
 /// The tab bars and their selection indicators share the same fill and hairline.
@@ -903,90 +930,59 @@ struct SegmentSurface: View {
             radius: radius,
             fill: selected
                 ? Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.88 : 0.85)
-                : (isLight ? Color.black.opacity(0.06) : Color.primary.opacity(0.055)),
+                : (isLight ? Color.black.opacity(0.06) : primaryInk(0.055)),
             stroke: isLight
                 ? Color.black.opacity(selected ? 0.11 : 0.07)
-                : Color.primary.opacity(selected ? 0.10 : 0.06),
+                : primaryInk(selected ? 0.10 : 0.06),
             lineWidth: 0.5
         )
     }
 }
 
-struct SectionIconBadge: View {
-    let icon: String
-    var tint: Color = .accentColor
-    var size: CGFloat = 20
-
-    var body: some View {
-        Image(systemName: icon)
-            .font(.system(size: size * 0.54, weight: .semibold))
-            .foregroundStyle(tint)
-            .frame(width: size, height: size)
-            .cardSurface(radius: size * 0.29, fill: tint.opacity(0.13), stroke: tint.opacity(0.22), lineWidth: 0.5)
-    }
+@inline(never)
+func SectionIconBadge(icon: String, tint: Color = .accentColor, size: CGFloat = 20) -> AnyView {
+    uiIcon(icon, size: size * 0.54, weight: .semibold, color: tint)
+        .erasedFrame(width: size, height: size)
+        .cardSurface(radius: size * 0.29, fill: tint.opacity(0.13), stroke: tint.opacity(0.22), lineWidth: 0.5)
 }
 
-/// Concrete card container that seals nested SwiftUI generic view trees before modifiers like `.draggable` / `.transition`.
-struct CardBox: View {
-    let radius: CGFloat
-    let fill: Color
-    let stroke: Color
-    let lineWidth: CGFloat
-    let hPad: CGFloat
-    let vPad: CGFloat
-    let expandWidth: Bool
-    let content: AnyView
+@inline(never)
+func CardBox(
+    erasedRadius radius: CGFloat = 8,
+    fill: Color? = nil,
+    stroke: Color? = nil,
+    lineWidth: CGFloat = 0.75,
+    hPad: CGFloat = 0,
+    vPad: CGFloat = 0,
+    expandWidth: Bool = false,
+    content: AnyView
+) -> AnyView {
+    let sized = expandWidth ? content.erasedFlexFrame(maxWidth: .infinity, alignment: .leading) : content
+    let padded = (hPad == 0 && vPad == 0) ? sized : sized.padding(horizontal: hPad, vertical: vPad)
+    return _cardSurface(padded, radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth)
+}
 
-    @inline(never)
-    init(
-        erasedRadius radius: CGFloat = 8,
-        fill: Color = Color.primary.opacity(0.035),
-        stroke: Color = Color.primary.opacity(0.07),
-        lineWidth: CGFloat = 0.75,
-        hPad: CGFloat = 0,
-        vPad: CGFloat = 0,
-        expandWidth: Bool = false,
-        content: AnyView
-    ) {
-        self.radius = radius
-        self.fill = fill
-        self.stroke = stroke
-        self.lineWidth = lineWidth
-        self.hPad = hPad
-        self.vPad = vPad
-        self.expandWidth = expandWidth
-        self.content = content
-    }
-
-    init(
-        radius: CGFloat = 8,
-        fill: Color = Color.primary.opacity(0.035),
-        stroke: Color = Color.primary.opacity(0.07),
-        lineWidth: CGFloat = 0.75,
-        hPad: CGFloat = 0,
-        vPad: CGFloat = 0,
-        expandWidth: Bool = false,
-        @ErasedViewBuilder content: () -> AnyView
-    ) {
-        self.init(
-            erasedRadius: radius,
-            fill: fill,
-            stroke: stroke,
-            lineWidth: lineWidth,
-            hPad: hPad,
-            vPad: vPad,
-            expandWidth: expandWidth,
-            content: content()
-        )
-    }
-
-    @inline(never)
-    var body: some View {
-        content
-            .frame(maxWidth: expandWidth ? .infinity : nil, alignment: .leading)
-            .padding(horizontal: hPad, vertical: vPad)
-            .background(RoundedCardSurface(radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth))
-    }
+@inline(__always)
+func CardBox(
+    radius: CGFloat = 8,
+    fill: Color? = nil,
+    stroke: Color? = nil,
+    lineWidth: CGFloat = 0.75,
+    hPad: CGFloat = 0,
+    vPad: CGFloat = 0,
+    expandWidth: Bool = false,
+    @ErasedViewBuilder content: () -> AnyView
+) -> AnyView {
+    CardBox(
+        erasedRadius: radius,
+        fill: fill,
+        stroke: stroke,
+        lineWidth: lineWidth,
+        hPad: hPad,
+        vPad: vPad,
+        expandWidth: expandWidth,
+        content: content()
+    )
 }
 
 struct SurfaceCard: View {
@@ -1056,7 +1052,7 @@ struct SurfaceCard: View {
                 shape.fill(Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.78 : 0.62))
                     .overlay {
                         if highlighted {
-                            shape.strokeBorder(Color.accentColor.opacity(0.46), lineWidth: 1)
+                            shape.strokeBorder(accentInk(0.46), lineWidth: 1)
                         } else if cornerRadius == 10, let border = isLight ? Self.lightBorder : Self.darkBorder {
                             border
                         } else {

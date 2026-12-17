@@ -12,11 +12,13 @@ struct RunnerDraftStore {
 
     private static let prefix = "menubar.runner."
     private func key(_ name: String) -> String { Self.prefix + name }
-    private func str(_ name: String) -> String? { draft.value(forKey: key(name)) as? String }
+    private func str(_ name: String) -> String? { draft.string(forKey: key(name)) }
     private func nonEmptyStr(_ name: String) -> String? { str(name).flatMap { $0.isEmpty ? nil : $0 } }
     private func set(_ name: String, _ value: Any?) { draft.setValue(value, forKey: key(name)) }
     private func setMany(_ pairs: [String: Any?]) {
-        draft.setValues(Dictionary(uniqueKeysWithValues: pairs.map { (key($0.key), $0.value) }))
+        var updates = [String: Any?](minimumCapacity: pairs.count)
+        for (name, value) in pairs { updates.updateValue(value, forKey: key(name)) }
+        draft.setValues(updates)
     }
 
     var enabled: Bool { str("enabled") == "true" }
@@ -81,6 +83,21 @@ struct RunnerDraftStore {
         writeStates(copy)
     }
 
+    @inline(never)
+    func setStateField(at index: Int, _ key: String, to value: Any?) {
+        mutateState(at: index) { $0[key] = value }
+    }
+
+    @inline(never)
+    func setStateAsset(at index: Int, path: String, template: Bool) {
+        mutateState(at: index) { entry in
+            entry["style"] = RunnerStyle.custom.rawValue
+            entry["customPath"] = path
+            entry.removeValue(forKey: "animation")
+            entry["template"] = template
+        }
+    }
+
     func renameState(at index: Int, to newName: String) {
         var copy = states
         guard copy.indices.contains(index) else { return }
@@ -97,17 +114,17 @@ struct RunnerDraftStore {
     }
 
     func effectiveStyle(for row: Entry) -> String {
-        (row["style"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? style
+        row.string("style").flatMap { $0.isEmpty ? nil : $0 } ?? style
     }
 
     func effectiveCustomPath(for row: Entry) -> String? {
         guard effectiveStyle(for: row) == RunnerStyle.custom.rawValue else { return nil }
-        if let raw = row["customPath"] as? String, !raw.isEmpty { return raw }
+        if let raw = row.string("customPath"), !raw.isEmpty { return raw }
         return customPath
     }
 
     func effectiveAnimation(for row: Entry) -> String? {
-        if let a = row["animation"] as? String, !a.isEmpty { return a }
+        if let a = row.string("animation"), !a.isEmpty { return a }
         if effectiveCustomPath(for: row) == customPath {
             return defaultAnimation.isEmpty ? nil : defaultAnimation
         }
@@ -116,12 +133,12 @@ struct RunnerDraftStore {
 
     func usage(for storedPath: String) -> (isDefault: Bool, stateCount: Int) {
         let isDef = style == RunnerStyle.custom.rawValue && customPath == storedPath
-        let count = states.filter { ($0["customPath"] as? String) == storedPath }.count
+        let count = states.filter { $0.string("customPath") == storedPath }.count
         return (isDef, count)
     }
 
     func uniqueStateName(_ base: String) -> String {
-        let existing = Set(states.compactMap { $0["name"] as? String })
+        let existing = Set(states.compactMap { $0.string("name") })
         if !existing.contains(base) { return base }
         var n = 2
         while existing.contains("\(base) \(n)") { n += 1 }
@@ -129,8 +146,8 @@ struct RunnerDraftStore {
     }
 
     static func trigger(of row: Entry) -> String {
-        ((row["trigger"] as? String)?.lowercased()).flatMap { $0.isEmpty ? nil : $0 }
-            ?? ((row["metric"] as? String)?.isEmpty == false ? "metric" : "manual")
+        (row.string("trigger")?.lowercased()).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (row.string("metric")?.isEmpty == false ? "metric" : "manual")
     }
 }
 
@@ -240,14 +257,14 @@ struct AsyncRunnerIconBadge: View {
                     frameUpdates: frameUpdates
                 )
             } else {
-                settingsSymbol((RunnerStyle(rawValue: style) ?? .cat).symbol, font: .system(size: 12), style: .secondary)
+                uiIcon((RunnerStyle(rawValue: style) ?? .cat).symbol, size: 12, style: .secondary)
             }
         }
         .frame(width: badgeWidth, height: badgeHeight)
         .background {
             if showBackground {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.primary.opacity(0.055))
+                    .fill(primaryInk(0.055))
             }
         }
         .modifier(ViewportTrackingModifier(enabled: playing, inViewport: $inViewport))

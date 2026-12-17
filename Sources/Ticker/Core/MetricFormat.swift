@@ -283,15 +283,24 @@ enum MetricFormat {
             }
             digits = i > 0 ? 1 : 0
         }
+        return (decimal(number, digits: digits), unit)
+    }
+
+    static func compactWatts(_ watts: Double) -> String {
+        let value = max(0, watts)
+        return decimal(value, digits: value >= 100 ? 0 : 1) + "W"
+    }
+
+    static func decimal(_ number: Double, digits: Int) -> String {
         let factor = digits == 0 ? 1 : digits == 1 ? 10 : 100
         let magnitude = (abs(number) * Double(factor)).rounded()
-        guard magnitude < Double(Int.max) else { return (String(number), unit) }
+        guard magnitude < Double(Int.max) else { return String(number) }
         let scaled = Int(magnitude), remainder = scaled % factor
         var text = (number < 0 && scaled != 0 ? "−" : "") + String(scaled / factor)
         if digits > 0 {
             text += (digits == 2 && remainder < 10 ? ".0" : ".") + String(remainder)
         }
-        return (text, unit)
+        return text
     }
     static func display(_ key: String, _ value: Double) -> String {
         let (text, unit) = parts(key, value)

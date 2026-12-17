@@ -83,11 +83,6 @@ private final class MenuBarPreviewCache: ObservableObject {
 
     typealias Output = (slots: [Slot], playback: RunnerPreviewPlayback?, assetRequest: PreviewRunnerAsset?)
 
-    func cachedOutput() -> Output {
-        for slot in slots { slot.renderer.releaseRunnerAsset() }
-        return (slots, nil, nil)
-    }
-
     func segments(
         config: Config.Menu,
         samples: PreviewSampleModel,
@@ -248,20 +243,25 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
         private var runnerHost: RunnerSpriteLayerHost?
         private var playing: RunnerPreviewPlayback?
         private var animationRevision = 0
-
-        private var runnerSuspended: Bool { playback == nil && renderer?.activeRunnerConfig != nil }
+        private var activeSub: AnyCancellable?
 
         init(samples: PreviewSampleModel) {
             self.samples = samples
             super.init(frame: .zero)
             wantsLayer = true
+            activeSub = samples.menuTabActiveSubject
+                .dropFirst()
+                .sink { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.syncPlayback()
+                    }
+                }
         }
 
         required init?(coder: NSCoder) { nil }
 
         override func layout() {
             super.layout()
-            guard !runnerSuspended else { return }
             runnerHost?.layout(in: self, renderer: renderer, leftPadding: 0,
                               barHeight: MenuBarRenderer.barHeight, scale: window?.backingScaleFactor ?? 2)
         }
@@ -283,10 +283,6 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
                 layer?.addSublayer(host.layer)
                 runnerHost = host
             }
-            guard !runnerSuspended else {
-                runnerHost?.releaseFrames()
-                return
-            }
             let scale = window?.backingScaleFactor ?? 2
             let effAppearance = appearance ?? effectiveAppearance
             runnerHost?.sync(in: self, renderer: renderer, leftPadding: 0,
@@ -294,7 +290,7 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
         }
 
         func syncPlayback() {
-            let next = window != nil && playback?.isAnimated == true ? playback : nil
+            let next = window != nil && samples.isMenuTabActive && playback?.isAnimated == true ? playback : nil
             guard playing != next else { return }
             let restart = playing?.runner.style != next?.runner.style || playing?.firstFrame != next?.firstFrame
                 || playing?.timing != next?.timing
@@ -308,6 +304,15 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
                 guard let self, self.animationRevision == revision else { return }
                 self.setFrame(frame)
             }
+        }
+
+        func teardown() {
+            activeSub?.cancel()
+            activeSub = nil
+            playback = nil
+            syncPlayback()
+            renderer = nil
+            syncSprites()
         }
 
         private func setFrame(_ frame: Int, force: Bool = false) {
@@ -325,10 +330,7 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: DrawingView, coordinator: ()) {
-        view.playback = nil
-        view.syncPlayback()
-        view.renderer = nil
-        view.syncSprites()
+        view.teardown()
     }
 
     func updateNSView(_ view: DrawingView, context: Context) {
@@ -358,10 +360,16 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
     }
 }
 
-struct MenuBarPreviewCard: View {
+struct MenuBarPreviewCard: View, Equatable {
     let draft: SettingsDraft
     let samples: PreviewSampleModel
-    var isActive: Bool = true
+    var language: AppLanguage.Resolved = L10n.resolved
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.draft === rhs.draft
+            && lhs.samples === rhs.samples
+            && lhs.language == rhs.language
+    }
 
     private static let slotGap: CGFloat = 9
     @StateObject private var cache = MenuBarPreviewCache()
@@ -370,7 +378,6 @@ struct MenuBarPreviewCard: View {
     @State private var measuredRunnerWidth = MenuBarRunner.width
     @State private var loadedRunnerAsset: (request: PreviewRunnerAsset, asset: MenuBarRunner.CustomAsset?)?
     @State private var screenRevision = 0
-    @Namespace private var backdropNamespace
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -384,18 +391,16 @@ struct MenuBarPreviewCard: View {
     var body: AnyView {
         let config = draft.previewMenuConfig()
         let previewRunnerState = draft.previewRunnerState
-        let widthKey = isActive && config.runner.enabled ? RunnerSlotSignature(config.runner) : nil
+        let widthKey = config.runner.enabled ? RunnerSlotSignature(config.runner) : nil
         let runnerWidth = widthKey == nil ? MenuBarRunner.width : measuredRunnerWidth
-        let preview = isActive
-            ? cache.segments(
-                config: config,
-                samples: samples,
-                alertLevel: alertLevel,
-                previewRunnerState: previewRunnerState,
-                width: runnerWidth,
-                loadedAsset: loadedRunnerAsset
-            )
-            : cache.cachedOutput()
+        let preview = cache.segments(
+            config: config,
+            samples: samples,
+            alertLevel: alertLevel,
+            previewRunnerState: previewRunnerState,
+            width: runnerWidth,
+            loadedAsset: loadedRunnerAsset
+        )
         let totalWidth = preview.slots.reduce(CGFloat.zero) { $0 + $1.width }
             + CGFloat(max(0, preview.slots.count - 1)) * Self.slotGap
         let widths = cache.widths
@@ -417,12 +422,11 @@ struct MenuBarPreviewCard: View {
             }
         })
         .onChange(of: widths, initial: true) { _, measured in
-            samples.slotWidths = measured
+            if samples.slotWidths != measured { samples.slotWidths = measured }
             if let id = samples.selectedSlotID, measured[id] == nil { samples.selectedSlotID = nil }
             if let id = samples.hoveredSlotID, measured[id] == nil { samples.hoveredSlotID = nil }
         }
         .onChange(of: draft.menuEditorRev) { samples.clearSlotFocus() }
-        .onChange(of: isActive) { if !isActive { samples.clearSlotFocus() } }
         .onDisappear { samples.clearSlotFocus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
             screenRevision &+= 1
@@ -471,25 +475,25 @@ struct MenuBarPreviewCard: View {
         notchAvailable: CGFloat?,
         exceedsNotchSafeWidth: Bool
     ) -> AnyView {
-        AnyView(erasedHStack(spacing: 5) {
+        erasedHStack(spacing: 5) {
             previewHeaderTitle(totalWidth: totalWidth, widest: widest, exceedsNotchSafeWidth: exceedsNotchSafeWidth)
                 .layoutPriority(2)
             if exceedsNotchSafeWidth, let available = notchAvailable {
                 notchWarningIcon(totalWidth: totalWidth, available: available)
                     .layoutPriority(2)
-                    .transition(PanelMotion.badge(reduced: reduced))
+                    .erasedTransition(.badge, reduced: reduced)
             }
             if let previewState = previewRunnerState, !previewState.isEmpty {
                 previewStateBadge(previewState)
                     .layoutPriority(1)
-                    .transition(PanelMotion.badge(reduced: reduced))
+                    .erasedTransition(.badge, reduced: reduced)
             }
             Spacer(minLength: 2)
             previewHeaderControls(hasThresholds: hasThresholds)
                 .layoutPriority(2)
         }
-        .animation(PanelMotion.standard(reduced: reduced), value: previewRunnerState)
-        .animation(PanelMotion.micro(reduced: reduced), value: exceedsNotchSafeWidth))
+        .erasedMotion(.standard, reduced: reduced, value: previewRunnerState)
+        .erasedMotion(.micro, reduced: reduced, value: exceedsNotchSafeWidth)
     }
 
     @inline(never)
@@ -498,49 +502,38 @@ struct MenuBarPreviewCard: View {
         let detail = widest.map { L("最宽分组约 %d pt，含系统间距共约 %d pt", Int($0.rounded()), Int(totalWidth.rounded())) }
         return erasedHStack(spacing: 5) {
             SectionIconBadge(icon: "eye.fill", tint: .accentColor)
-            Text(L("菜单栏预览"))
-                .font(.system(size: 12.5, weight: .semibold))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+            uiText(L("菜单栏预览"), size: 12.5, weight: .semibold, lineLimit: 1)
+                .erasedFixedSize(horizontal: true, vertical: false)
             StatusPill(text: estimate, color: exceedsNotchSafeWidth ? .orange : .secondary)
-                .help(detail ?? estimate)
+                .erasedHelp(detail ?? estimate)
                 .accessibilityLabel(detail ?? estimate)
         }
     }
 
     @inline(never)
     private func notchWarningIcon(totalWidth: CGFloat, available: CGFloat) -> AnyView {
-        AnyView(Image(systemName: "exclamationmark.triangle.fill")
-            .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(.orange)
-            .help(L(
+        uiIcon("exclamationmark.triangle.fill", size: 10.5, weight: .semibold, color: .orange)
+            .erasedHelp(L(
                 "当前宽度约 %d pt，在刘海屏右侧可用空间（约 %d pt）中可能被刘海遮挡，建议精简项目或改用双行布局",
                 Int(totalWidth.rounded()),
                 Int(available.rounded())
-            )))
+            ))
     }
 
     @inline(never)
     private func previewStateBadge(_ previewState: String) -> AnyView {
-        AnyView(Button {
+        erasedPlainButton {
             withAnimation(PanelMotion.micro(reduced: reduced)) { draft.previewRunnerState = nil }
         } label: {
             erasedHStack(spacing: 3) {
-                Image(systemName: "eye.fill")
-                    .font(.system(size: 8.5, weight: .semibold))
-                Text(previewState)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "xmark")
-                    .font(.system(size: 8, weight: .bold))
+                uiIcon("eye.fill", size: 8.5, weight: .semibold, color: .purple)
+                uiText(previewState, size: 10, weight: .medium, color: .purple, lineLimit: 1, truncation: .tail)
+                uiIcon("xmark", size: 8, weight: .bold, color: .purple)
             }
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(Color.purple)
             .padding(horizontal: 6, vertical: 2.5)
-            .background(CapsuleSurface(fill: Color.purple.opacity(0.14), stroke: Color.purple.opacity(0.35)))
+            .erasedCapsuleSurface(fill: Color.purple.opacity(0.14), stroke: Color.purple.opacity(0.35))
         }
-        .buttonStyle(.plain)
-        .help(L("正在预览「%@」，点击退出", previewState)))
+        .erasedHelp(L("正在预览「%@」，点击退出", previewState))
     }
 
     @inline(never)
@@ -554,14 +547,22 @@ struct MenuBarPreviewCard: View {
                 backdropButton(isDark: true, icon: "moon.fill", helpText: L("深色背景"))
                 backdropButton(isDark: false, icon: "sun.max.fill", helpText: L("浅色背景"))
             }
-            .padding(2)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background {
+                SlidingTrackHighlight(
+                    count: 2, selectedIndex: darkBackdrop ? 0 : 1, spacing: 2,
+                    surface: AnyView(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                        .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5))
+                )
+            }
+            .erasedPadding(2)
+            .erasedRoundedFill(primaryInk(0.06), radius: 7)
         }
     }
 
     @inline(never)
     private func previewBarStrip(_ preview: MenuBarPreviewCache.Output) -> AnyView {
-        AnyView(GeometryReader { geo in
+        GeometryReader { geo in
             ScrollView(.horizontal, showsIndicators: false) {
                 erasedHStack(spacing: Self.slotGap) {
                     Spacer(minLength: 10)
@@ -572,22 +573,22 @@ struct MenuBarPreviewCard: View {
                     }
                     previewSystemTray
                 }
-                .frame(minWidth: geo.size.width, minHeight: 28, alignment: .trailing)
+                .erasedFlexFrame(minWidth: geo.size.width, minHeight: 28, alignment: .trailing)
             }
             .defaultScrollAnchor(.trailing)
         }
-        .frame(height: 28)
+        .erasedFrame(height: 28)
         .background { previewStripBackdrop }
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+                .strokeBorder(primaryInk(0.14), lineWidth: 0.75)
         )
-        .animation(PanelMotion.standard(reduced: reduced), value: darkBackdrop))
+        .erasedMotion(.standard, reduced: reduced, value: darkBackdrop)
     }
 
     @inline(never)
     private func previewDrawingBadge(_ slot: MenuBarPreviewCache.Slot, playback: RunnerPreviewPlayback?) -> AnyView {
-        let drawing = AnyView(MenuBarPreviewDrawing(
+        let drawing = MenuBarPreviewDrawing(
             renderer: slot.renderer,
             segments: slot.buffer,
             samples: samples,
@@ -599,23 +600,22 @@ struct MenuBarPreviewCard: View {
             runnerRGB: slot.runnerRGB,
             dark: darkBackdrop
         )
-        .frame(width: slot.renderer.width, height: MenuBarRenderer.barHeight)
-        .padding(EdgeInsets(top: 0, leading: CGFloat(slot.config.leftPadding), bottom: 0, trailing: CGFloat(slot.config.rightPadding)))
-        .frame(height: 24)
-        .allowsHitTesting(false))
+        .erasedFrame(width: slot.renderer.width, height: MenuBarRenderer.barHeight)
+        .erasedPadding(leading: CGFloat(slot.config.leftPadding), trailing: CGFloat(slot.config.rightPadding))
+        .erasedFrame(height: 24)
+        .erasedAllowsHitTesting(false)
         return AnyView(PreviewSlotButton(samples: samples, id: slot.id, help: slot.help, dark: darkBackdrop, drawing: drawing))
     }
 
     @inline(never)
     private var previewSystemTray: AnyView {
-        AnyView(erasedHStack(spacing: 8) {
-            Image(systemName: "wifi")
-            Image(systemName: "battery.75percent")
-            Text("12:30").monospacedDigit()
+        let fg = darkBackdrop ? Color.white.opacity(0.85) : Color.black.opacity(0.82)
+        return erasedHStack(spacing: 8) {
+            uiIcon("wifi", size: 11.5, weight: .medium, color: fg)
+            uiIcon("battery.75percent", size: 11.5, weight: .medium, color: fg)
+            uiText("12:30", size: 11.5, weight: .medium, color: fg, monospacedDigit: true)
         }
-        .font(.system(size: 11.5, weight: .medium))
-        .foregroundStyle(darkBackdrop ? Color.white.opacity(0.85) : Color.black.opacity(0.82))
-        .padding(.trailing, 10))
+        .erasedPadding(.trailing, 10)
     }
 
     @inline(never)
@@ -625,60 +625,46 @@ struct MenuBarPreviewCard: View {
                 .fill(LinearGradient(colors: [Color(red: 0.89, green: 0.91, blue: 0.95), Color(red: 0.94, green: 0.95, blue: 0.97)], startPoint: .leading, endPoint: .trailing))
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(LinearGradient(colors: [Color(red: 0.13, green: 0.15, blue: 0.20), Color(red: 0.17, green: 0.19, blue: 0.24)], startPoint: .leading, endPoint: .trailing))
-                .opacity(darkBackdrop ? 1 : 0)
+                .erasedOpacity(darkBackdrop ? 1 : 0)
         }
     }
 
     @inline(never)
     private func backdropButton(isDark: Bool, icon: String, helpText: String) -> AnyView {
         let active = darkBackdrop == isDark
-        return AnyView(Button {
-            withAnimation(PanelMotion.tactile(reduced: reduced)) { darkBackdrop = isDark }
+        return erasedPlainButton {
+            darkBackdrop = isDark
         } label: {
-            Image(systemName: icon)
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(active ? .primary : .secondary)
-                .frame(width: 22, height: 20)
-                .background {
-                    if active {
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color(nsColor: .controlBackgroundColor))
-                            .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5)
-                            .matchedGeometryEffect(id: "preview-backdrop-pill", in: backdropNamespace)
-                    }
-                }
-                .contentShape(Rectangle())
+            uiIcon(icon, size: 9.5, weight: .semibold, style: active ? .primary : .secondary)
+                .erasedFrame(width: 22, height: 20)
+                .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .help(helpText))
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .erasedHelp(helpText)
     }
 
     @inline(never)
     private func alertChip(title: String, icon: String, tint: Color, level: PreviewAlertLevel, help: String) -> AnyView {
         let active = alertLevel == level
-        return AnyView(Button {
+        let fg: Color = active ? tint : .secondary
+        return erasedPlainButton {
             withAnimation(PanelMotion.quick(reduced: reduced)) {
                 alertLevel = active ? .none : level
             }
         } label: {
             erasedHStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
-                    .lineLimit(1)
+                uiIcon(icon, size: 9.5, weight: .semibold, color: fg)
+                uiText(title, size: 10.5, weight: active ? .semibold : .medium, color: fg, lineLimit: 1)
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(active ? tint : .secondary)
+            .erasedFixedSize(horizontal: true, vertical: false)
             .padding(horizontal: 6, vertical: 3.5)
-            .background(CapsuleSurface(
-                fill: active ? tint.opacity(0.16) : Color.primary.opacity(0.045),
-                stroke: active ? tint.opacity(0.45) : Color.primary.opacity(0.08)
-            ))
+            .erasedCapsuleSurface(
+                fill: active ? tint.opacity(0.16) : primaryInk(0.045),
+                stroke: active ? tint.opacity(0.45) : primaryInk(0.08)
+            )
         }
-        .buttonStyle(.plain)
-        .animation(PanelMotion.quick(reduced: reduced), value: active)
-        .help(help))
+        .erasedMotion(.quick, reduced: reduced, value: active)
+        .erasedHelp(help)
     }
 }
 
@@ -690,22 +676,22 @@ private struct PreviewSlotButton: View {
     let drawing: AnyView
     @Environment(\.accessibilityReduceMotion) private var reduced
 
+    @inline(never)
     var body: AnyView {
         let selected = samples.selectedSlotID == id
         let highlighted = samples.highlights(id)
         let base = dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
-        return AnyView(Button {
+        return AnyView(erasedPlainButton {
             samples.selectedSlotID = selected ? nil : id
         } label: {
             drawing
                 .cardSurface(radius: 4, fill: highlighted ? Color.white.opacity(0.16) : base,
                              stroke: highlighted ? Color.accentColor : .clear, lineWidth: selected ? 1.5 : 1)
-                .contentShape(Rectangle())
-                .animation(PanelMotion.micro(reduced: reduced), value: highlighted)
+                .erasedContentRect()
+                .erasedMotion(.micro, reduced: reduced, value: highlighted)
         }
-        .buttonStyle(.plain)
-        .onHover { samples.hoverSlot(id, over: $0) }
-        .help(help)
+        .erasedOnHover { samples.hoverSlot(id, over: $0) }
+        .erasedHelp(help)
         .accessibilityLabel(help)
         .accessibilityAddTraits(selected ? .isSelected : []))
     }

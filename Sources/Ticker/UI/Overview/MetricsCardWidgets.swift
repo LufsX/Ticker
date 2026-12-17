@@ -38,7 +38,7 @@ struct CoreGridCanvas: View, Equatable {
 
                 let barY = y + cellH - barH
                 let track = Path(roundedRect: CGRect(x: x, y: barY, width: cellW, height: barH), cornerRadius: barH / 2)
-                context.fill(track, with: .color(Color.primary.opacity(0.08)))
+                context.fill(track, with: .color(primaryInk(0.08)))
                 let fillW = max(clamped > 0 ? 2 : 0, cellW * CGFloat(clamped) / 100)
                 if fillW > 0 {
                     let fill = Path(roundedRect: CGRect(x: x, y: barY, width: fillW, height: barH), cornerRadius: barH / 2)
@@ -48,7 +48,7 @@ struct CoreGridCanvas: View, Equatable {
         }
         .frame(height: canvasHeight)
         .padding(7)
-        .cardSurface(radius: 7, fill: Color.primary.opacity(0.03), stroke: Color.primary.opacity(0.06), lineWidth: 0.5)
+        .cardSurface(radius: 7, fill: primaryInk(0.03), stroke: primaryInk(0.06), lineWidth: 0.5)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             NSWorkspace.shared.isVoiceOverEnabled
@@ -61,61 +61,48 @@ struct CoreGridCanvas: View, Equatable {
 @inline(never)
 func batteryStatusStrip(state: Int, minutes: Double?, adapterWatts: Double? = nil) -> AnyView {
     let info = TickerMeta.batteryStateInfo(state)
-    return AnyView(erasedHStack(spacing: 6) {
+    return erasedHStack(spacing: 6) {
         StatusPill(text: info.label, color: info.color)
         if let minutes, minutes > 0 {
             let dur = L10n.duration(Int(minutes.rounded()) * 60)
-            Text(state == 1 ? L("预计 %@ 后充满", dur) : L("预计可用 %@", dur))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            uiText(state == 1 ? L("预计 %@ 后充满", dur) : L("预计可用 %@", dur), size: 10.5, style: .secondary, monospacedDigit: true)
         }
         Spacer(minLength: 4)
         if let w = adapterWatts, w > 0 {
             StatusPill(text: "\(Int(w.rounded()))W", color: .blue)
         }
     }
-    .padding(.vertical, 1))
+    .erasedPadding(.vertical, 1)
 }
 
 @inline(never)
 private func legendDot(color: Color, text: String) -> AnyView {
     erasedHStack(spacing: 3.5) {
-        Circle()
-            .fill(color)
-            .frame(width: 5.5, height: 5.5)
-        Text(text)
-            .font(.system(size: 10))
-            .foregroundStyle(.secondary)
-            .monospacedDigit()
-            .lineLimit(1)
+        uiDot(color, size: 5.5)
+        uiText(text, size: 10, style: .secondary, monospacedDigit: true, lineLimit: 1)
     }
 }
 
 @inline(never)
 func cpuSummaryStrip(system: Double, user: Double, uptimeSeconds: Int) -> AnyView {
-    AnyView(erasedHStack(spacing: 8) {
+    erasedHStack(spacing: 8) {
         legendDot(color: .red, text: "\(L("系统")) \(Int(system.rounded()))%")
         legendDot(color: .blue, text: "\(L("用户")) \(Int(user.rounded()))%")
         Spacer(minLength: 4)
-        Text(L("运行 %@", L10n.duration(uptimeSeconds)))
-            .font(.system(size: 10))
-            .foregroundStyle(.tertiary)
-            .monospacedDigit()
-            .lineLimit(1)
+        uiText(L("运行 %@", L10n.duration(uptimeSeconds)), size: 10, style: .tertiary, monospacedDigit: true, lineLimit: 1)
     }
-    .padding(.top, 1.5))
+    .erasedPadding(.top, 1.5)
 }
 
 @inline(never)
 func memoryLegendStrip() -> AnyView {
-    AnyView(erasedHStack(spacing: 8) {
+    erasedHStack(spacing: 8) {
         legendDot(color: .teal, text: L("应用"))
         legendDot(color: .orange, text: L("固定"))
         legendDot(color: .purple, text: L("压缩"))
         Spacer(minLength: 0)
     }
-    .padding(.top, 1.5))
+    .erasedPadding(.top, 1.5)
 }
 
 struct ScrollHoverRowButton: View {
@@ -149,13 +136,12 @@ struct ScrollHoverRowButton: View {
         self.label = label
     }
 
-    @inline(never)
     init(
         hoverID: String,
         hPad: CGFloat = 6,
         vPad: CGFloat = 3.5,
         radius: CGFloat = 6,
-        hoverFill: Color = Color.primary.opacity(0.055),
+        hoverFill: Color = primaryInk(0.055),
         action: @escaping () -> Void,
         @ErasedViewBuilder label: @escaping (Bool) -> AnyView
     ) {
@@ -167,99 +153,80 @@ struct ScrollHoverRowButton: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(Button(action: action) {
+        AnyView(erasedPlainButton(action: action) {
             label(hovered)
                 .padding(horizontal: hPad, vertical: vPad)
-                .background(
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(hovered ? hoverFill : Color.clear)
-                )
-                .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-                .contentShape(Rectangle())
+                .erasedRoundedFill(hovered ? hoverFill : Color.clear, radius: radius)
+                .erasedMotion(.micro, reduced: reduced, value: hovered)
+                .erasedContentRect()
         }
-        .buttonStyle(.plain)
         .onEnvironmentScrollHover(id: hoverID, isHovered: $hovered))
     }
 }
 
-struct SummaryMetricRow: View {
-    let title: String
-    let trailingText: String
-    var pillColor: Color? = nil
-    var secondaryPillText: String? = nil
-    let helpText: String
-    let onTap: () -> Void
-
-    @inline(never)
-    var body: AnyView {
-        AnyView(ScrollHoverRowButton(hoverID: "summary:\(title)", action: onTap) { hovered in
-            erasedHStack(spacing: 6) {
-                Text(title)
-                    .foregroundStyle(.secondary)
-                if hovered {
-                    Image(systemName: "chart.xyaxis.line")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
-                        .transition(.opacity)
-                }
-                Spacer(minLength: 4)
-                if let pillColor {
-                    erasedHStack(spacing: 4) {
-                        StatusPill(text: trailingText, color: pillColor)
-                        if let secondaryPillText {
-                            StatusPill(text: secondaryPillText, color: pillColor)
-                        }
+@inline(never)
+func summaryMetricRow(
+    title: String,
+    trailingText: String,
+    pillColor: Color? = nil,
+    secondaryPillText: String? = nil,
+    helpText: String,
+    onTap: @escaping () -> Void
+) -> AnyView {
+    ScrollHoverRowButton(hoverID: "summary:\(title)", action: onTap) { hovered in
+        erasedHStack(spacing: 6) {
+            Text(title)
+                .foregroundStyle(.secondary)
+            if hovered {
+                uiIcon("chart.xyaxis.line", size: 9.5, style: .tertiary)
+                    .erasedTransition()
+            }
+            Spacer(minLength: 4)
+            if let pillColor {
+                erasedHStack(spacing: 4) {
+                    StatusPill(text: trailingText, color: pillColor)
+                    if let secondaryPillText {
+                        StatusPill(text: secondaryPillText, color: pillColor)
                     }
-                } else {
-                    Text(trailingText)
-                        .font(.system(size: 11.5))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
                 }
+            } else {
+                uiText(trailingText, size: 11.5, style: .secondary, monospacedDigit: true, lineLimit: 1)
             }
         }
-        .help(helpText))
     }
+    .erasedHelp(helpText)
 }
 
 @inline(never)
 func overviewDivider() -> AnyView {
-    AnyView(Rectangle()
-        .fill(Color.primary.opacity(0.06))
-        .frame(height: 0.5)
-        .padding(horizontal: 6, vertical: 2))
+    Rectangle()
+        .fill(primaryInk(0.06))
+        .erasedFrame(height: 0.5)
+        .padding(horizontal: 6, vertical: 2)
 }
 
-struct CardFooterActionRow: View {
-    let title: String
-    let icon: String
-    let action: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    @inline(never)
-    var body: AnyView {
-        AnyView(ScrollHoverRowButton(
-            hoverID: "footer:\(title)",
-            vPad: 4,
-            hoverFill: Color.accentColor.opacity(0.09),
-            action: action
-        ) { hovered in
-            erasedHStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(hovered ? Color.accentColor : .secondary)
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(hovered ? Color.accentColor : .secondary)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(hovered ? Color.accentColor.opacity(0.9) : Color.secondary.opacity(0.55))
-                    .offset(x: hovered && !reduced ? 1.5 : 0)
-            }
-        })
-    }
+@inline(never)
+func cardFooterActionRow(
+    title: String,
+    icon: String,
+    reduced: Bool,
+    action: @escaping () -> Void
+) -> AnyView {
+    AnyView(ScrollHoverRowButton(
+        hoverID: "footer:\(title)",
+        vPad: 4,
+        hoverFill: accentInk(0.09),
+        action: action
+    ) { hovered in
+        erasedHStack(spacing: 6) {
+            let fg: Color = hovered ? .accentColor : .secondary
+            uiIcon(icon, size: 10.5, weight: .medium, color: fg)
+            uiText(title, size: 11.5, weight: .medium, color: fg)
+            Spacer(minLength: 4)
+            uiIcon("chevron.right", size: 9, weight: .semibold, color: hovered ? accentInk(0.9) : Color.secondary.opacity(0.55))
+                .offset(x: hovered && !reduced ? 1.5 : 0)
+        }
+    })
 }
 
 struct ThermalThrottleBadge: Equatable {
@@ -280,42 +247,33 @@ func thermalThrottleBadgeInfo(_ stateValue: Double?) -> ThermalThrottleBadge? {
     }
 }
 
-struct MetricCardHeader: View {
-    let meta: CardMeta
-    let hero: String?
-    let heroColor: Color
-    let collapsed: Bool
-    var badge: ThermalThrottleBadge? = nil
-    let toggle: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    @inline(never)
-    var body: AnyView {
-        AnyView(ScrollHoverRowButton(hoverID: "card:\(meta.id)", vPad: 4, radius: 7, action: toggle) { hovered in
-            erasedHStack(spacing: 7) {
-                SectionIconBadge(icon: meta.icon, tint: meta.tint)
-                Text(meta.title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                if let badge {
-                    StatusPill(text: badge.text, color: badge.color, filled: badge.filled)
-                        .transition(PanelMotion.badge(reduced: reduced))
-                }
-                Spacer(minLength: 4)
-                if let hero {
-                    Text(hero)
-                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(heroColor)
-                }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(hovered ? .secondary : .tertiary)
-                    .rotationEffect(.degrees(collapsed ? -90 : 0))
+@inline(never)
+func metricCardHeader(
+    meta: CardMeta,
+    hero: String?,
+    heroColor: Color,
+    collapsed: Bool,
+    badge: ThermalThrottleBadge? = nil,
+    reduced: Bool,
+    toggle: @escaping () -> Void
+) -> AnyView {
+    AnyView(ScrollHoverRowButton(hoverID: "card:\(meta.id)", vPad: 4, radius: 7, action: toggle) { hovered in
+        erasedHStack(spacing: 7) {
+            SectionIconBadge(icon: meta.icon, tint: meta.tint)
+            uiText(meta.title, size: 12.5, weight: .semibold, style: .primary)
+            if let badge {
+                StatusPill(text: badge.text, color: badge.color, filled: badge.filled)
+                    .erasedTransition(.badge, reduced: reduced)
             }
-            .animation(PanelMotion.micro(reduced: reduced), value: badge)
-        })
-    }
+            Spacer(minLength: 4)
+            if let hero {
+                uiText(hero, size: 13.5, weight: .semibold, design: .rounded, color: heroColor, monospacedDigit: true)
+            }
+            uiIcon("chevron.down", size: 9.5, weight: .semibold, style: hovered ? .secondary : .tertiary)
+                .rotationEffect(.degrees(collapsed ? -90 : 0))
+        }
+        .erasedMotion(.micro, reduced: reduced, value: badge?.text)
+    })
 }
 
 struct InteractiveMetricRow: View, Equatable {
@@ -362,50 +320,44 @@ struct InteractiveMetricRow: View, Equatable {
     @inline(never)
     var body: AnyView {
         let matchActive = isMatched && !reduced
-        return AnyView(ScrollHoverRowButton(hoverID: "metric:\(metricKey)", action: onTap) { hovered in
+        return ScrollHoverRowButton(hoverID: "metric:\(metricKey)", action: onTap) { hovered in
             erasedHStack(spacing: 6) {
                 Text(label)
                     .foregroundStyle(subtle ? .secondary : .primary)
                     .lineLimit(1)
                     .optionalMatchedGeometry(id: "metric-label-\(metricKey)", in: metricNamespace, active: matchActive)
                 if hovered {
-                    Image(systemName: "chart.xyaxis.line")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
-                        .transition(.opacity)
+                    uiIcon("chart.xyaxis.line", size: 9.5, style: .tertiary)
+                        .erasedTransition()
                 }
                 Spacer(minLength: 4)
                 let hasPoints = points?.isEmpty == false
                 if expectsSparkline || hasPoints {
-                    ZStack {
+                    erasedZStack {
                         if let points, !points.isEmpty {
                             let banded = metricKey.hasPrefix("temp.") || metricKey == "mem.used" || metricKey == "disk.free"
                             AreaSparkline(points: points, overlayPoints: overlayPoints, overlayTint: overlayTint,
                                           end: end, percentage: percent, banded: banded, tint: tint)
                                 .equatable()
                                 .optionalMatchedGeometry(id: "metric-plot-\(metricKey)", in: metricNamespace, active: matchActive)
-                                .transition(.opacity)
+                                .erasedTransition()
                         }
                     }
-                    .frame(width: 60, height: 17)
-                    .animation(PanelMotion.quick(reduced: reduced), value: hasPoints)
+                    .erasedFrame(width: 60, height: 17)
+                    .erasedMotion(.quick, reduced: reduced, value: hasPoints)
                     .accessibilityHidden(true)
                 }
                 if let value {
-                    Text(value)
-                        .font(.system(size: subtle ? 11.5 : 12, weight: subtle ? .regular : .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(subtle ? .secondary : .primary)
-                        .lineLimit(1)
-                        .frame(width: 78, alignment: .trailing)
+                    uiText(value, size: subtle ? 11.5 : 12, weight: subtle ? .regular : .medium, style: subtle ? .secondary : .primary, monospacedDigit: true, lineLimit: 1)
+                        .erasedFrame(width: 78, alignment: .trailing)
                 } else {
                     Text("—")
                         .foregroundStyle(.tertiary)
-                        .frame(width: 78, alignment: .trailing)
+                        .erasedFrame(width: 78, alignment: .trailing)
                 }
             }
         }
-        .help(L("点击查看「%@」历史曲线", label)))
+        .erasedHelp(L("点击查看「%@」历史曲线", label))
     }
 }
 

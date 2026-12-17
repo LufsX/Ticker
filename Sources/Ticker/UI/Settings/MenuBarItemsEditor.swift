@@ -22,7 +22,7 @@ struct MenuBarItemsEditor: View {
 
     private func resolvedIDs(for count: Int) -> [UUID] {
         // First enable can insert the icon ahead of an expanded metric.
-        if count == rowIDs.count + 1, let index = rows.firstIndex(where: { $0["metric"] as? String == Config.Menu.Item.runnerMetric }) {
+        if count == rowIDs.count + 1, let index = rows.firstIndex(where: { $0.string("metric") == Config.Menu.Item.runnerMetric }) {
             var ids = rowIDs
             ids.insert(UUID(), at: index)
             return ids
@@ -43,12 +43,12 @@ struct MenuBarItemsEditor: View {
 
     private func write(_ next: [Entry]) {
         draft.setValue(next, forKey: "menubar.items")
-        if let id = pendingGroupID, next.contains(where: { $0["group"] as? String == id }) {
+        if let id = pendingGroupID, next.contains(where: { $0.string("group") == id }) {
             pendingGroupID = nil
             samples.selectedSlotID = id
         }
         if let id = expandedGroup,
-           !next.contains(where: { ($0["group"] as? String ?? MenuBarGrouping.main) == id }) {
+           !next.contains(where: { ($0.string("group") ?? MenuBarGrouping.main) == id }) {
             expandedGroup = nil
         }
     }
@@ -148,7 +148,7 @@ struct MenuBarItemsEditor: View {
     @inline(never)
     private func setMetric(at index: Int, to newKey: String) {
         mutate(at: index) { row in
-            if let oldKey = row["metric"] as? String, let template = row["template"] as? String {
+            if let oldKey = row.string("metric"), let template = row.string("template") {
                 let old = Config.Menu.Item(metric: oldKey, template: template)
                 let standard = MetricFormat.menuTemplate(for: oldKey)
                 let nativeUnit = MetricFormat.parts(oldKey, 0).1
@@ -157,10 +157,10 @@ struct MenuBarItemsEditor: View {
                     row.removeValue(forKey: "template")
                 }
             }
-            if let unit = row["unit"] as? String, !MetricFormat.unitChoices(for: newKey).contains(unit) {
+            if let unit = row.string("unit"), !MetricFormat.unitChoices(for: newKey).contains(unit) {
                 row.removeValue(forKey: "unit")
             }
-            if (row["metric"] as? String) != newKey {
+            if row.string("metric") != newKey {
                 row.removeValue(forKey: "graphMin")
                 row.removeValue(forKey: "graphMax")
             }
@@ -194,8 +194,8 @@ struct MenuBarItemsEditor: View {
         return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             if slots.count > 1 {
                 erasedHStack(spacing: 5) {
-                    settingsSymbol("command", font: .system(size: 10, weight: .medium), style: .secondary)
-                    settingsText(L("列表内可跨组拖拽，菜单栏中按住 ⌘ 拖动分组可调整位置"), font: .system(size: 11), style: .secondary, lineLimit: 1)
+                    uiIcon("command", size: 10, weight: .medium, style: .secondary)
+                    uiText(L("列表内可跨组拖拽，菜单栏中按住 ⌘ 拖动分组可调整位置"), size: 11, style: .secondary, lineLimit: 1)
                         .minimumScaleFactor(0.88)
                 }
             }
@@ -206,7 +206,7 @@ struct MenuBarItemsEditor: View {
                 groupCard(group, entries: currentRows, ids: ids)
             }
             if let pendingGroupID {
-                pendingCard(pendingGroupID).transition(PanelMotion.card(reduced: reduced))
+                pendingCard(pendingGroupID).erasedTransition(.card, reduced: reduced)
             }
             addMetricBar()
         }
@@ -249,26 +249,25 @@ struct MenuBarItemsEditor: View {
     @inline(never)
     private func groupHeader(_ group: MenuBarSlotSpec) -> AnyView {
         let id = group.slotID
-        return AnyView(erasedHStack(spacing: 4) {
-            Button { toggleGroup(id) } label: {
+        return erasedHStack(spacing: 4) {
+            erasedPlainButton { toggleGroup(id) } label: {
                 erasedHStack(spacing: 5) {
-                    settingsSymbol(group.isRunnerOnly ? "figure.run" : "square.stack.3d.up", font: .system(size: 11, weight: .medium), tint: .accentColor)
-                    settingsText(group.title, font: .system(size: 12, weight: .semibold), style: .primary, lineLimit: 1)
+                    uiIcon(group.isRunnerOnly ? "figure.run" : "square.stack.3d.up", size: 11, weight: .medium, color: .accentColor)
+                    uiText(group.title, size: 12, weight: .semibold, lineLimit: 1)
                     if group.hasMetrics {
                         StatusPill(text: L("%d 项", group.metricCount))
                     }
                     GroupWidthLabel(samples: samples, id: id, runnerOnly: group.isRunnerOnly)
                     Spacer(minLength: 0)
                 }
-                .contentShape(Rectangle())
+                .erasedContentRect()
             }
-            .buttonStyle(.plain)
-            .help(group.title)
+            .erasedHelp(group.title)
             if group.clickAction != .metrics {
-                settingsSymbol("cursorarrow.click", font: .system(size: 10), tint: .accentColor).help(group.clickAction.title)
+                uiIcon("cursorarrow.click", size: 10, color: .accentColor).erasedHelp(group.clickAction.title)
             }
             if group.option?.hasLayout == true || group.option?.hideWhenIdle != nil {
-                settingsSymbol("paintbrush", font: .system(size: 10), style: .secondary).help(L("自定义样式"))
+                uiIcon("paintbrush", size: 10, style: .secondary).erasedHelp(L("自定义样式"))
             }
             groupAddButton(groupID: id, title: group.title)
             SettingsInspectorButton(expanded: expandedGroup == id, help: L("分组设置")) { toggleGroup(id) }
@@ -277,16 +276,16 @@ struct MenuBarItemsEditor: View {
                 EditorIconButton(systemName: "arrow.triangle.merge", help: L("合并回主分组")) { merge(group) }
                     .accessibilityLabel(L("合并回主分组"))
             }
-        }.padding(.horizontal, 3))
+        }.erasedPadding(.horizontal, 3)
     }
 
     @inline(never)
     private func pendingCard(_ id: String) -> AnyView {
         let targeted = dropGroup == id
-        let card = AnyView(erasedVStack(alignment: .leading, spacing: 6) {
+        let card = erasedVStack(alignment: .leading, spacing: 6) {
             erasedHStack(spacing: 5) {
-                settingsSymbol("square.stack.3d.up", font: .system(size: 11), tint: .accentColor)
-                settingsText(L("新分组"), font: .system(size: 12, weight: .semibold), style: .primary)
+                uiIcon("square.stack.3d.up", size: 11, color: .accentColor)
+                uiText(L("新分组"), size: 12, weight: .semibold)
                 Spacer()
                 groupAddButton(groupID: id, title: L("新分组"))
                 EditorIconButton(systemName: "xmark", help: L("取消")) {
@@ -294,7 +293,7 @@ struct MenuBarItemsEditor: View {
                 }
             }
             erasedHStack(spacing: 8) {
-                settingsText(L("拖入现有项目，或直接选择指标加入此分组"), font: .system(size: 11), style: .secondary)
+                uiText(L("拖入现有项目，或直接选择指标加入此分组"), size: 11, style: .secondary)
                 Spacer(minLength: 4)
                 NativeMetricMenuButton(openMenu: { view in
                     showMetricMenu(from: view, primary: MetricMenuTarget(id: id, title: L("新分组"), isNew: true))
@@ -302,14 +301,14 @@ struct MenuBarItemsEditor: View {
                     ActionButton(title: L("选择指标"), icon: "plus", mini: true, action: open)
                 }
             }
-            .padding(.bottom, 2)
+            .erasedPadding(.bottom, 2)
         }
         .padding(horizontal: 9, vertical: 7)
-        .cardSurface(radius: 10, fill: Color.accentColor.opacity(targeted ? 0.12 : 0.035), stroke: .clear)
+        .cardSurface(radius: 10, fill: accentInk(targeted ? 0.12 : 0.035), stroke: .clear)
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(Color.accentColor.opacity(targeted ? 1 : 0.45), style: StrokeStyle(lineWidth: targeted ? 1.5 : 1, dash: [5, 3])))
-        .animation(PanelMotion.micro(reduced: reduced), value: targeted)
-        .contentShape(Rectangle()))
+            .strokeBorder(accentInk(targeted ? 1 : 0.45), style: StrokeStyle(lineWidth: targeted ? 1.5 : 1, dash: [5, 3])))
+        .erasedMotion(.micro, reduced: reduced, value: targeted)
+        .erasedContentRect()
         return dropArea(card, id: id)
     }
 
@@ -330,7 +329,7 @@ struct MenuBarItemsEditor: View {
     @inline(never)
     private func makeIconMenu(_ icon: String, help: String, items: AnyView) -> AnyView {
         AnyView(Menu { items } label: {
-            settingsSymbol(icon, font: .system(size: 11, weight: .medium), style: .secondary)
+            uiIcon(icon, size: 11, weight: .medium, style: .secondary)
                 .frame(width: 20, height: 20).contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
@@ -386,7 +385,7 @@ struct MenuBarItemsEditor: View {
                 let key = entries[i]["metric"] as? String ?? ""
                 let name = key == Config.Menu.Item.runnerMetric ? L("动态图标") : MetricFormat.label(key).name
                 itemCard(i, id: rowID, key: key, name: name, row: entries[i], group: group)
-                    .transition(PanelMotion.card(reduced: reduced))
+                    .erasedTransition(.card, reduced: reduced)
                     .settingsReorderable(
                         id: rowID,
                         payload: rowID.uuidString,
@@ -434,7 +433,7 @@ struct MenuBarItemsEditor: View {
 
     @inline(never)
     private func addMetricBar() -> AnyView {
-        return AnyView(erasedHStack(spacing: 6) {
+        erasedHStack(spacing: 6) {
             NativeMetricMenuButton(openMenu: { view in
                 let targets = bottomMenuTargets()
                 showMetricMenu(from: view, primary: targets.primary, others: targets.others,
@@ -455,14 +454,14 @@ struct MenuBarItemsEditor: View {
                 .accessibilityLabel(L("分组设置"))
             }
         }
-        .padding(.top, 2))
+        .erasedPadding(.top, 2)
     }
 
     func resolvedStacked(for row: Entry) -> Bool {
-        let custom = (row["layout"] as? String)?.lowercased()
+        let custom = row.string("layout")?.lowercased()
         if custom == "stacked" { return true }
         if custom == "single" { return false }
-        let id = row["group"] as? String ?? MenuBarGrouping.main
+        let id = row.string("group") ?? MenuBarGrouping.main
         return slots.first { $0.slotID == id }?.config.layout == "stacked"
     }
 
@@ -508,51 +507,44 @@ struct MenuBarItemsEditor: View {
     private func networkPairConnector(_ pair: MenuBarSlotSpec.NetworkPair) -> AnyView {
         let paired = pair.paired
         let line = Rectangle()
-            .fill(paired ? Color.accentColor.opacity(0.28) : Color.primary.opacity(0.08))
-            .frame(height: 0.75)
-        return AnyView(erasedHStack(spacing: 6) {
+            .fill(paired ? accentInk(0.28) : primaryInk(0.08))
+            .erasedFrame(height: 0.75)
+        return erasedHStack(spacing: 6) {
             line
-            Button {
+            erasedPlainButton {
                 setNetworkPair(!paired, pair: pair)
             } label: {
                 erasedHStack(spacing: 4) {
-                    Image(systemName: paired ? "link" : "arrow.left.and.right")
-                        .font(.system(size: 9.5, weight: .semibold))
-                    Text(paired ? L("上下行已合并，点击拆分") : L("上下行已拆分，点击合并"))
-                        .font(.system(size: 10, weight: .medium))
-                        .lineLimit(1)
+                    uiIcon(paired ? "link" : "arrow.left.and.right", size: 9.5, weight: .semibold, color: paired ? .accentColor : .secondary)
+                    uiText(paired ? L("上下行已合并，点击拆分") : L("上下行已拆分，点击合并"), size: 10, weight: .medium, color: paired ? .accentColor : .secondary, lineLimit: 1)
                 }
-                .foregroundStyle(paired ? Color.accentColor : Color.secondary)
                 .padding(horizontal: 8, vertical: 2.5)
-                .background(
-                    CapsuleSurface(
-                        fill: paired ? Color.accentColor.opacity(0.11) : Color.primary.opacity(0.045),
-                        stroke: paired ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.10),
-                        lineWidth: 0.6
-                    )
+                .erasedCapsuleSurface(
+                    fill: paired ? accentInk(0.11) : primaryInk(0.045),
+                    stroke: paired ? accentInk(0.32) : primaryInk(0.10),
+                    lineWidth: 0.6
                 )
             }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
+            .erasedFixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
-            .help(paired ? L("将上传与下载拆分为独立两列显示") : L("将相邻的上传与下载合并为上下两行"))
+            .erasedHelp(paired ? L("将上传与下载拆分为独立两列显示") : L("将相邻的上传与下载合并为上下两行"))
             line
         }
-        .padding(horizontal: 12, vertical: -1))
+        .padding(horizontal: 12, vertical: -1)
     }
 
     static func resolvedGraph(for row: Entry) -> MenuBarGraph {
-        if let raw = (row["graph"] as? String)?.lowercased(), let g = MenuBarGraph(rawValue: raw) { return g }
-        return (row["sparkline"] as? Bool) == true ? .sparkline : .none
+        if let raw = row.string("graph")?.lowercased(), let g = MenuBarGraph(rawValue: raw) { return g }
+        return row.draftFlag("sparkline") == true ? .sparkline : .none
     }
 
     static func resolvedGraphColor(for row: Entry) -> MenuBarGraphColor {
-        if let raw = (row["graphColor"] as? String)?.lowercased(), let c = MenuBarGraphColor(rawValue: raw) { return c }
-        return (row["gradient"] as? Bool) == true ? .gradient : .mono
+        if let raw = row.string("graphColor")?.lowercased(), let c = MenuBarGraphColor(rawValue: raw) { return c }
+        return row.draftFlag("gradient") == true ? .gradient : .mono
     }
 
     static func resolvedGraphScale(for row: Entry) -> MenuBarGraphScale {
-        if let raw = (row["graphScale"] as? String)?.lowercased(), let s = MenuBarGraphScale(rawValue: raw) { return s }
+        if let raw = row.string("graphScale")?.lowercased(), let s = MenuBarGraphScale(rawValue: raw) { return s }
         return .fixed
     }
 
@@ -571,12 +563,12 @@ struct MenuBarItemsEditor: View {
     @inline(never)
     private func itemCardPills(key: String, row: Entry) -> [(id: String, text: String, color: Color)] {
         let graph = Self.resolvedGraph(for: row)
-        let template = Config.Menu.Item(metric: key, template: row["template"] as? String).displayTemplate
-        let customLabel = row["label"] as? String
-        let customLabelPos = ((row["labelPosition"] as? String)?.lowercased()).flatMap(MenuBarLabelPosition.init(rawValue:))
-        let customUnit = row["unit"] as? String
-        let customLayout = (row["layout"] as? String)?.lowercased()
-        let customWeight = ((row["fontWeight"] as? String)?.lowercased()).flatMap(MenuBarFontWeight.init(rawValue:))
+        let template = Config.Menu.Item(metric: key, template: row.string("template")).displayTemplate
+        let customLabel = row.string("label")
+        let customLabelPos = (row.string("labelPosition")?.lowercased()).flatMap(MenuBarLabelPosition.init(rawValue:))
+        let customUnit = row.string("unit")
+        let customLayout = row.string("layout")?.lowercased()
+        let customWeight = (row.string("fontWeight")?.lowercased()).flatMap(MenuBarFontWeight.init(rawValue:))
 
         var pills: [(id: String, text: String, color: Color)] = [("tpl", template, .secondary)]
         if let customLayout, customLayout == "single" || customLayout == "stacked" {
@@ -605,50 +597,47 @@ struct MenuBarItemsEditor: View {
     @inline(never)
     private func itemCardHeader(_ i: Int, id rowID: UUID, key: String, name: String, row: Entry, expanded: Bool, group: MenuBarSlotSpec) -> AnyView {
         let runner = key == Config.Menu.Item.runnerMetric
-        return AnyView(erasedHStack(spacing: 7) {
+        return erasedHStack(spacing: 7) {
             SettingsDragHandle(help: L("拖拽调整顺序"))
             if runner {
                 RunnerItemLabel(draft: draft, name: name)
                 Spacer(minLength: 4)
             } else {
-                Circle()
-                    .fill(TickerMeta.metricColor(for: key))
-                    .frame(width: 7, height: 7)
+                uiDot(TickerMeta.metricColor(for: key), size: 7)
                 itemCardTitleButton(id: rowID, name: name, pills: itemCardPills(key: key, row: row), expanded: expanded)
             }
             itemCardActions(i, id: rowID, expanded: expanded, group: group, runner: runner)
-                .fixedSize()
+                .erasedFixedSize()
         }
-        .padding(horizontal: 9, vertical: 7))
+        .padding(horizontal: 9, vertical: 7)
     }
 
     @inline(never)
     private func itemCardTitleButton(id rowID: UUID, name: String, pills: [(id: String, text: String, color: Color)], expanded: Bool) -> AnyView {
-        AnyView(Button {
+        erasedPlainButton {
             withAnimation(PanelMotion.snappy(reduced: reduced)) {
                 expandedID = expanded ? nil : rowID
             }
         } label: {
             erasedHStack(spacing: 5) {
-                settingsText(name, font: .system(size: 12, weight: .medium), style: .primary, lineLimit: 1)
+                uiText(name, size: 12, weight: .medium, lineLimit: 1)
                     .layoutPriority(1)
                 ViewThatFits(in: .horizontal) {
                     erasedHStack(spacing: 5) {
                         ForEach(pills, id: \.id) { pill in
                             StatusPill(text: pill.text, color: pill.color)
-                                .transition(PanelMotion.badge(reduced: reduced))
+                                .erasedTransition(.badge, reduced: reduced)
                         }
                     }
                     if let first = pills.first { StatusPill(text: first.text, color: first.color) }
-                    Color.clear.frame(width: 0, height: 0)
+                    Color.clear.erasedFrame(width: 0, height: 0)
                 }
                 Spacer(minLength: 4)
             }
-            .animation(PanelMotion.micro(reduced: reduced), value: pills.map(\.id))
-            .contentShape(Rectangle())
+            .erasedMotion(.micro, reduced: reduced, value: pills.map(\.id))
+            .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .help(pills.isEmpty ? name : L("%@（%@）", name, pills.map(\.text).joined(separator: " "))))
+        .erasedHelp(pills.isEmpty ? name : L("%@（%@）", name, pills.map(\.text).joined(separator: " ")))
     }
 
     @inline(never)
@@ -687,8 +676,8 @@ private struct RunnerItemLabel: View {
 
     var body: some View {
         let style = RunnerStyle(rawValue: RunnerDraftStore(draft: draft).style) ?? .cat
-        settingsSymbol(style.symbol, font: .system(size: 12), tint: .accentColor)
-        settingsText(name, font: .system(size: 12, weight: .medium), style: .primary, lineLimit: 1)
+        uiIcon(style.symbol, size: 12, color: .accentColor)
+        uiText(name, size: 12, weight: .medium, lineLimit: 1)
         StatusPill(text: style.title, color: .accentColor)
     }
 }
@@ -736,8 +725,8 @@ private struct GroupHighlight: ViewModifier {
         let hover = Binding(get: { samples.hoveredSlotID == id }, set: { samples.hoverSlot(id, over: $0) })
         return AnyView(content
             .background(RoundedCardSurface(
-                radius: 10, fill: compact ? .clear : Color.primary.opacity(0.035),
-                stroke: highlight ? Color.accentColor.opacity(targeted ? 1 : 0.68) : Color.primary.opacity(compact ? 0 : 0.10),
+                radius: 10, fill: compact ? .clear : primaryInk(0.035),
+                stroke: highlight ? accentInk(targeted ? 1 : 0.68) : primaryInk(compact ? 0 : 0.10),
                 lineWidth: targeted ? 1.5 : 1
             ).animation(PanelMotion.micro(reduced: reduced), value: highlight))
             .padding(compact ? -3 : 0)
@@ -757,7 +746,7 @@ private struct GroupWidthLabel: View {
             if runnerOnly {
                 StatusPill(text: estimate)
             } else {
-                settingsText(estimate, font: .system(size: 10.5, weight: .medium).monospacedDigit(), style: .secondary, lineLimit: 1)
+                uiText(estimate, size: 10.5, weight: .medium, style: .secondary, monospacedDigit: true, lineLimit: 1)
             }
         }
     }

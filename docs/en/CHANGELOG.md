@@ -6,8 +6,15 @@
 
 ### 2026-12-17
 
+#### New Features
+
+- Added a customizable Tiles layout for Overview with half-width/full-width pairing, multiple visualization styles (including a 3-column power flow diagram, top processes, and local services), and a one-click List/Tiles switcher at the top.
+- Added a live tile layout editor in Settings with drag-and-drop ordering, quick empty-slot filling, flip-to-configure styles and widths, presets with undo, and opt-in Bluetooth headset battery authorization; fanless or desktop Macs automatically hide unsupported fan/battery items.
+
 #### Experience & Performance
 
+- Dramatically sped up switching between the Menu Bar and Panel tabs in Settings, eliminating tab-switch lag.
+- Added smooth sliding and directional transitions for the Overview List/Tiles bar, Settings category bars, tile Half/Full width switches, and slider taps.
 - Stopped prompting for Bluetooth permission automatically; headset batteries are now read only after permission is granted or explicitly enabled.
 
 ### 2026-12-16

@@ -148,59 +148,57 @@ struct AboutAndUpdatesView: View {
                     versionTitleRow(displayVersion: displayVersion)
                     headerSubtitleRow
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
 
                 headerActionControl
-                    .frame(minHeight: 26, alignment: .trailing)
-                    .animation(PanelMotion.quick(reduced: reduced), value: headerActionKey)
+                    .erasedFlexFrame(minHeight: 26, alignment: .trailing)
+                    .erasedMotion(.quick, reduced: reduced, value: headerActionKey)
             }
 
             StagedDisclosure(isExpanded: hasBanner) {
                 if let bannerState = Self.isBannerState(updater.state) ? updater.state : ui.lastBannerState {
                     updateBanner(for: bannerState)
-                        .padding(.top, 9)
+                        .erasedPadding(.top, 9)
                 }
             }
-            .animation(PanelMotion.standard(reduced: reduced), value: bannerStateKey)
+            .erasedMotion(.standard, reduced: reduced, value: bannerStateKey)
         }
     }
 
     @inline(never)
     private func versionTitleRow(displayVersion: String) -> AnyView {
-        AnyView(erasedHStack(alignment: .center, spacing: 6) {
-            Button { copyVersion(displayVersion) } label: {
+        erasedHStack(alignment: .center, spacing: 6) {
+            erasedPlainButton { copyVersion(displayVersion) } label: {
                 erasedHStack(spacing: 4) {
-                    settingsText(displayVersion, font: .system(size: 11.5, weight: .semibold, design: .monospaced), style: .primary, lineLimit: 1)
-                        .truncationMode(.middle)
+                    uiText(displayVersion, size: 11.5, weight: .semibold, design: .monospaced, lineLimit: 1, truncation: .middle)
                     Image(systemName: ui.copiedVersion ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(ui.copiedVersion ? Color.green : Color.secondary.opacity(0.75))
                         .contentTransition(.symbolEffect(.replace))
                 }
-                .contentShape(Rectangle())
+                .erasedContentRect()
             }
-            .buttonStyle(.plain)
-            .help(L("复制版本号"))
+            .erasedHelp(L("复制版本号"))
 
             if isUpToDate {
                 StatusPill(text: L("已是最新"), color: .green)
                     .layoutPriority(1)
-                    .transition(PanelMotion.badge(reduced: reduced))
+                    .erasedTransition(.badge, reduced: reduced)
             }
         }
-        .frame(height: 20, alignment: .leading)
-        .animation(PanelMotion.quick(reduced: reduced), value: isUpToDate))
+        .erasedFrame(height: 20, alignment: .leading)
+        .erasedMotion(.quick, reduced: reduced, value: isUpToDate)
     }
 
     @inline(never)
     private var headerSubtitleRow: AnyView {
-        AnyView(erasedHStack(spacing: 5) {
+        erasedHStack(spacing: 5) {
             if isChecking {
                 ProgressView()
                     .controlSize(.mini)
                     .scaleEffect(0.72)
-                    .frame(width: 11, height: 11)
-                    .transition(PanelMotion.badge(reduced: reduced))
+                    .erasedFrame(width: 11, height: 11)
+                    .erasedTransition(.badge, reduced: reduced)
             }
             Text(headerSubtitle)
                 .font(.caption2)
@@ -209,8 +207,8 @@ struct AboutAndUpdatesView: View {
                 .truncationMode(.middle)
                 .contentTransition(.opacity)
         }
-        .frame(height: 15, alignment: .leading)
-        .animation(PanelMotion.quick(reduced: reduced), value: isChecking))
+        .erasedFrame(height: 15, alignment: .leading)
+        .erasedMotion(.quick, reduced: reduced, value: isChecking)
     }
 
     @inline(never)
@@ -230,7 +228,7 @@ struct AboutAndUpdatesView: View {
     }
 
     @inline(never)
-    private func updateBanner(for state: AppUpdater.State) -> CardBox {
+    private func updateBanner(for state: AppUpdater.State) -> AnyView {
         let tint: Color
         let muted: Bool
         switch state {
@@ -257,28 +255,19 @@ struct AboutAndUpdatesView: View {
             return erasedVStack(alignment: .leading, spacing: 8) {
                 erasedHStack(alignment: .center, spacing: 6) {
                     StatusPill(text: release.isNightly ? "Nightly" : L("新版"), color: .accentColor)
-                    Text(release.version)
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    uiText(release.version, size: 11.5, weight: .semibold, design: .monospaced, lineLimit: 1, truncation: .middle)
                     Spacer(minLength: 6)
                     if let sizeText = Self.formatAssetSize(release.assetSize) {
-                        Text(sizeText)
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .fixedSize()
+                        uiText(sizeText, size: 10.5, weight: .medium, design: .monospaced, style: .secondary)
+                            .erasedFixedSize()
                     }
                 }
 
                 if !release.notes.isEmpty {
                     erasedVStack(alignment: .leading, spacing: 3) {
                         ForEach(Array(release.notes.enumerated()), id: \.offset) { _, line in
-                            Text("• \(line)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
+                            uiCaption("• \(line)", lineLimit: 2)
+                                .erasedFixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -306,16 +295,10 @@ struct AboutAndUpdatesView: View {
         case .downloading(let release, let mirrorName, let progress):
             return erasedVStack(alignment: .leading, spacing: 6) {
                 erasedHStack(spacing: 6) {
-                    Text(L("正在通过 %@ 下载 %@…", mirrorName, release.version))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    uiText(L("正在通过 %@ 下载 %@…", mirrorName, release.version), size: 11, style: .secondary, lineLimit: 1, truncation: .middle)
                     Spacer(minLength: 6)
-                    Text("\(progress)%")
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
+                    uiText("\(progress)%", size: 10.5, weight: .medium, design: .monospaced, style: .secondary)
+                        .erasedFixedSize()
                 }
                 MiniProgressBar(fraction: Double(progress) / 100, tint: .accentColor)
             }
@@ -325,12 +308,8 @@ struct AboutAndUpdatesView: View {
                 ProgressView()
                     .controlSize(.small)
                     .scaleEffect(0.72)
-                    .frame(width: 13, height: 13)
-                Text(L("正在校验并安装 %@…", version))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .erasedFrame(width: 13, height: 13)
+                uiText(L("正在校验并安装 %@…", version), size: 11, style: .secondary, lineLimit: 1, truncation: .middle)
                 Spacer(minLength: 0)
             }
 
@@ -339,18 +318,11 @@ struct AboutAndUpdatesView: View {
                 erasedVStack(alignment: .leading, spacing: 3) {
                     erasedHStack(spacing: 6) {
                         StatusPill(text: L("已就绪"), color: .green)
-                        Text(version)
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        uiText(version, size: 11.5, weight: .semibold, design: .monospaced, lineLimit: 1, truncation: .middle)
                     }
-                    Text(L("关闭面板后将自动重启生效"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    uiCaption(L("关闭面板后将自动重启生效"), small: true, lineLimit: 1)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
 
                 ActionButton(title: L("立即重启"), icon: "arrow.clockwise.circle", prominent: true) {
                     updater.relaunchReadyUpdate()
@@ -359,14 +331,9 @@ struct AboutAndUpdatesView: View {
 
         case .failed(let message, let releaseURL):
             return erasedHStack(spacing: 7) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.orange)
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                uiIcon("exclamationmark.triangle.fill", size: 11, color: .orange)
+                uiText(message, size: 11, color: .orange, lineLimit: 2)
+                    .erasedFixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 if let releaseURL {
                     ActionButton(title: L("前往下载"), icon: "arrow.up.right.square") {
@@ -383,7 +350,7 @@ struct AboutAndUpdatesView: View {
     @inline(never)
     private func updateSourceControls(labelWidth: CGFloat) -> AnyView {
         let busy = updater.isBusy
-        return AnyView(erasedVStack(alignment: .leading, spacing: 9) {
+        return erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("更新通道"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
                     choices: UpdateChannel.allCases.map { ($0.rawValue, $0.title) },
@@ -404,17 +371,17 @@ struct AboutAndUpdatesView: View {
                     }
                     StagedDisclosure(isExpanded: mirrorHint != nil) {
                         if let hint = mirrorHint ?? ui.lastMirrorHint {
-                            settingsText(hint, font: .caption2, style: .secondary)
-                                .padding(.top, 5)
+                            uiCaption(hint, small: true)
+                                .erasedPadding(.top, 5)
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .disabled(busy)
-        .opacity(busy ? 0.55 : 1)
-        .animation(PanelMotion.quick(reduced: reduced), value: busy))
+        .erasedDisabled(busy)
+        .erasedOpacity(busy ? 0.55 : 1)
+        .erasedMotion(.quick, reduced: reduced, value: busy)
     }
 
     @inline(never)
@@ -435,9 +402,9 @@ struct AboutAndUpdatesView: View {
                         : L("当前运行位置不可写入，请移至「应用程序」目录后启用"),
                     isOn: canInstall ? $autoInstall : .constant(false)
                 )
-                .disabled(!canInstall)
-                .opacity(canInstall ? 1 : 0.6)
-                .padding(.top, 9)
+                .erasedDisabled(!canInstall)
+                .erasedOpacity(canInstall ? 1 : 0.6)
+                .erasedPadding(.top, 9)
             }
         }
     }

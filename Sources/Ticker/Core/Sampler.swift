@@ -485,8 +485,26 @@ final class Sampler {
     var onPorts: (([PortRow]?, Bool) -> Void)?
     var onProcesses: (([ProcessRow]?, Bool) -> Void)?
 
-    private var panelWantsPorts: Bool { portsOpen && activitySubPage == .ports }
-    private var panelWantsProcesses: Bool { portsOpen && activitySubPage == .processes }
+    static let tilePreviewTrendKeys: [String] = [
+        "cpu.usage", "cpu.system", "gpu.usage", "mem.pressure",
+        "disk.read", "disk.write", "net.down", "net.up",
+        "temp.cpu", "battery.systemLoad", "power.total",
+        "battery.pct", "fan.rpm", "swap.used",
+    ]
+
+    private var overviewWantsProcesses = false
+    private var overviewWantsPorts = false
+    private var settingsTilePreview = false
+
+    private var previewActive: Bool {
+        settingsTilePreview && (settingsOpen || dashboard.settingsVisible)
+    }
+    private var panelWantsPorts: Bool {
+        (portsOpen && activitySubPage == .ports) || (panelOpen && overviewWantsPorts) || previewActive
+    }
+    private var panelWantsProcesses: Bool {
+        (portsOpen && activitySubPage == .processes) || (panelOpen && overviewWantsProcesses) || previewActive
+    }
     private var wantsPorts: Bool { panelWantsPorts || dashboard.ports }
     private var wantsProcesses: Bool { panelWantsProcesses || dashboard.processes }
     private var portsScanActive: Bool {
@@ -579,6 +597,49 @@ final class Sampler {
         }
     }
 
+    func setOverviewDemand(trendKeys: [String]?, processes: Bool, ports: Bool) {
+        queue.async {
+            self.overviewTrendKeys = trendKeys
+            guard self.overviewWantsProcesses != processes || self.overviewWantsPorts != ports else { return }
+            let hadProcesses = self.wantsProcesses
+            let wasScanningPorts = self.portsScanActive
+            let wasScanningProcesses = self.processesScanActive
+            self.overviewWantsProcesses = processes
+            self.overviewWantsPorts = ports
+            self.deliveryLock.withLock {
+                if !self.wantsProcesses { self.pendingDelivery.processes = nil }
+                if !self.wantsPorts { self.pendingDelivery.ports = nil }
+            }
+            self.reconcileActivityScanners(
+                hadProcesses: hadProcesses,
+                wasScanningPorts: wasScanningPorts,
+                wasScanningProcesses: wasScanningProcesses
+            )
+            if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
+        }
+    }
+
+    func setSettingsTilePreview(_ active: Bool) {
+        queue.async {
+            guard self.settingsTilePreview != active else { return }
+            let hadProcesses = self.wantsProcesses
+            let wasScanningPorts = self.portsScanActive
+            let wasScanningProcesses = self.processesScanActive
+            self.settingsTilePreview = active
+            self.refreshFastSamplingDemand()
+            self.deliveryLock.withLock {
+                if !self.wantsProcesses { self.pendingDelivery.processes = nil }
+                if !self.wantsPorts { self.pendingDelivery.ports = nil }
+            }
+            self.reconcileActivityScanners(
+                hadProcesses: hadProcesses,
+                wasScanningPorts: wasScanningPorts,
+                wasScanningProcesses: wasScanningProcesses
+            )
+            if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
+        }
+    }
+
     func setPage(_ page: PanelPage?, activity subPage: ActivitySubPage) {
         queue.async {
             let hadProcesses = self.wantsProcesses
@@ -614,12 +675,12 @@ final class Sampler {
             if previous != next {
                 self.portsRefreshPaused = false
                 self.processesRefreshPaused = false
-                self.reconcileActivityScanners(
-                    hadProcesses: hadProcesses,
-                    wasScanningPorts: wasScanningPorts,
-                    wasScanningProcesses: wasScanningProcesses
-                )
             }
+            self.reconcileActivityScanners(
+                hadProcesses: hadProcesses,
+                wasScanningPorts: wasScanningPorts,
+                wasScanningProcesses: wasScanningProcesses
+            )
             if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
             self.evictColdHistoryIfIdle()
         }
@@ -702,10 +763,6 @@ final class Sampler {
 
     func setPowerNotificationInstalled(_ installed: Bool) {
         queue.async { self.hasPowerNotification = installed }
-    }
-
-    func setOverviewTrendKeys(_ keys: [String]?) {
-        queue.async { self.overviewTrendKeys = keys }
     }
 
     func start() {
@@ -1129,11 +1186,57 @@ final class Sampler {
 
     @inline(never)
     private func refreshFastSamplingDemand() {
-        if panelOpen || (dashboard.overview && !dashboard.compactHUD) || !file.config.sampling.throttleBackgroundMetrics {
+        let panel = file.config.panel
+        if (panelOpen && panel.resolvedLayout == .list) || previewActive || (dashboard.overview && !dashboard.compactHUD) || !file.config.sampling.throttleBackgroundMetrics {
             fastSampling = FastSamplingDemand(report: HardwareProvider.reportFlagAll, thermal: HardwareProvider.thermalMaskAll, options: .max)
             return
         }
         var demand = configFastSampling
+        if panelOpen {
+            // Only accelerate metrics displayed by the active tiles. Menu, alert and
+            // history demands are additive and keep their own sampling cadence.
+            for tile in panel.tiles where !tile.hidden {
+                switch tile.id {
+                case "system":
+                    demand.include("mem.pressure")
+                    demand.include("battery.watt")
+                case "cpu":
+                    demand.include("cpu.freq")
+                    demand.include("cpu.power")
+                    demand.include("temp.cpu")
+                    demand.include("cpu.load1")
+                    let cpuStyle = tile.resolvedStyle
+                    if cpuStyle == .cores || cpuStyle == .matrix { demand.options |= FastSamplingDemand.cores }
+                case "gpu":
+                    demand.include("gpu.usage")
+                    demand.include("gpu.freq")
+                    demand.include("gpu.power")
+                    demand.include("temp.gpu")
+                case "memory":
+                    demand.include("mem.pressure")
+                    let memStyle = tile.resolvedStyle
+                    if memStyle == .pressure || (tile.span == 2 && memStyle == .bar) { demand.include("swap.used") }
+                case "disk":
+                    demand.include("disk.free")
+                case "network": demand.include("net.down")
+                case "thermal":
+                    demand.include("temp.cpu")
+                    demand.include("temp.gpu")
+                    demand.include("temp.soc")
+                    if tile.span == 2 || tile.resolvedStyle == .matrix {
+                        demand.include("temp.ane")
+                    }
+                    if tile.span == 2 && tile.resolvedStyle == .matrix { demand.include("battery.temp") }
+                case "power":
+                    demand.include("power.total")
+                    demand.include("battery.systemLoad")
+                case "battery": demand.include("battery.watt")
+                case "swap": demand.include("swap.used")
+                case "fan": demand.include("fan.rpm")
+                default: break
+                }
+            }
+        }
         if historyOpen && !historyPaused {
             demand.include(historyMetric, history: true)
             demand.include(historyOverlayMetric, history: true)
@@ -1185,7 +1288,8 @@ final class Sampler {
             }
         }
         let fast = fastSampling
-        let needsPurgeable = panelOpen || (dashboard.overview && !dashboard.compactHUD)
+        let needsPurgeable = (panelOpen && fast.options & FastSamplingDemand.diskSpace != 0)
+            || (dashboard.overview && !dashboard.compactHUD)
             || (configFastSampling.options & FastSamplingDemand.diskSpace != 0)
             || (historyOpen && (Self.needsPurgeableMetric(historyMetric) || Self.needsPurgeableMetric(historyOverlayMetric)))
             || (dashboard.history && (Self.needsPurgeableMetric(dashboard.historyMetric) || Self.needsPurgeableMetric(dashboard.historyOverlayMetric)))
@@ -1286,8 +1390,17 @@ final class Sampler {
             lastMenuRunner = activeRunner
         }
         let previewVisible = settingsOpen || dashboard.settingsVisible
+        let activeTrendKeys: [String] = {
+            guard previewActive else { return trendKeys }
+            var merged = trendKeys
+            merged.reserveCapacity(trendKeys.count + Self.tilePreviewTrendKeys.count)
+            for key in Self.tilePreviewTrendKeys where !merged.contains(key) {
+                merged.append(key)
+            }
+            return merged
+        }()
         let trends = ((menuDue && menuVisible) || previewVisible)
-            ? store.menuTrends(keys: trendKeys, reusing: snapshot?.recent ?? [:]) : [:]
+            ? store.menuTrends(keys: activeTrendKeys, reusing: snapshot?.recent ?? [:]) : [:]
         let needsSample = menuDue || panelOpen || historyOpen || portsOpen || settingsOpen || dashboard.isOpen
         if needsSample {
             delivery.sample = (values, trends, isIdle, activeRunner, menuDue, snapshot, panelHistory.history)

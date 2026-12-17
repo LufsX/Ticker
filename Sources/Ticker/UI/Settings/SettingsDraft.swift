@@ -63,11 +63,13 @@ final class SettingsDraft {
     c:menubar.presets
     n:panel.width:面板宽度
     n:panel.height:面板高度
+    t:panel.layout
     b:panel.closeOnClickOutside
     n:panel.autoCloseIdleSeconds:闲置自动关闭时间
     c:panel.cards
     c:panel.hiddenCards
     c:panel.hiddenMetrics
+    c:panel.tiles
     c:panel.curveWindow
     b:panel.persistHistory
     t:ports.defaultSubPage
@@ -112,6 +114,8 @@ final class SettingsDraft {
     @ObservationIgnored private var dirtyKeys = Set<String>()
     @ObservationIgnored private var cachedPreviewMenu: Config.Menu?
     @ObservationIgnored private var cachedMenuLayout: Config.Menu?
+    @ObservationIgnored private var cachedEditorSlots: (language: AppLanguage.Resolved, slots: [MenuBarSlotSpec])?
+    @ObservationIgnored private var cachedPanelTiles: [Config.Panel.Tile]?
     @ObservationIgnored private var statesParsed = false
     @ObservationIgnored private var cachedStates: [Config.Menu.Runner.StateRule]?
     @ObservationIgnored private var cachedItemsRev = -1
@@ -138,6 +142,8 @@ final class SettingsDraft {
     // Domain-scoped revision tokens so editing one section never invalidates sibling cards.
     private(set) var generalRev = 0
     private(set) var panelRev = 0
+    private var panelTilesRev = 0
+    private(set) var reloadRevision = 0
     private(set) var samplingRev = 0
     private(set) var portsRev = 0
     private(set) var alertsRev = 0
@@ -163,7 +169,7 @@ final class SettingsDraft {
     var loaded = false
 
     private enum Domain: Int, CaseIterable {
-        case general, panel, sampling, ports, alerts
+        case general, panel, panelTiles, sampling, ports, alerts
         case menuPresets, menuRunner, runnerEnabled, runnerStyle, runnerSpeed, menuLayout, menuItems, menuGroups, menuThresholds
 
         static func of(_ key: String) -> Domain {
@@ -181,6 +187,7 @@ final class SettingsDraft {
             if key == "menubar.groupOptions" { return .menuGroups }
             if key == "menubar.presets" { return .menuPresets }
             if key.hasPrefix("menubar.") { return .menuLayout }
+            if key == "panel.tiles" { return .panelTiles }
             if key.hasPrefix("panel.") { return .panel }
             if key.hasPrefix("sampling.") { return .sampling }
             if key.hasPrefix("ports.") { return .ports }
@@ -207,6 +214,7 @@ final class SettingsDraft {
         switch Domain.of(key) {
         case .general: _ = generalRev
         case .panel: _ = panelRev
+        case .panelTiles: _ = panelTilesRev
         case .sampling: _ = samplingRev
         case .ports: _ = portsRev
         case .alerts: _ = alertsRev
@@ -226,22 +234,29 @@ final class SettingsDraft {
         switch domain {
         case .general: generalRev &+= 1
         case .panel: panelRev &+= 1
+        case .panelTiles:
+            cachedPanelTiles = nil
+            panelTilesRev &+= 1
         case .sampling: samplingRev &+= 1
         case .ports: portsRev &+= 1
         case .alerts: alertsRev &+= 1
         case .menuPresets: menuPresetsRev &+= 1
         case .menuRunner: menuRunnerRev &+= 1
-        case .runnerEnabled: runnerEnabledRev &+= 1
+        case .runnerEnabled:
+            cachedEditorSlots = nil
+            runnerEnabledRev &+= 1
         case .runnerStyle: runnerStyleRev &+= 1
         case .runnerSpeed: runnerSpeedRev &+= 1
         case .menuLayout:
             cachedMenuLayout = nil
             menuLayoutRev &+= 1
         case .menuItems:
+            cachedEditorSlots = nil
             cachedMenuLayout = nil
             cachedGroupsRev = -1
             menuItemsRev &+= 1
         case .menuGroups:
+            cachedEditorSlots = nil
             cachedMenuLayout = nil
             menuGroupsRev &+= 1
         case .menuThresholds: menuThresholdsRev &+= 1
@@ -256,18 +271,18 @@ final class SettingsDraft {
     private func commitChanges(for changedKeys: [String]) {
         var changedKeys = changedKeys
         // Once inserted, the runner row retains its position even while disabled.
-        let enabling = changedKeys.contains("menubar.runner.enabled") && storage["menubar.runner.enabled"] as? String == "true"
+        let enabling = changedKeys.contains("menubar.runner.enabled") && storage.string("menubar.runner.enabled") == "true"
         let itemsChanged = changedKeys.contains("menubar.items") || changedKeys.contains("menubar.runner.standalone")
         if itemsChanged || enabling {
             let current = storage["menubar.items"] as? [[String: Any]] ?? []
-            if itemsChanged || !current.contains(where: { $0["metric"] as? String == Config.Menu.Item.runnerMetric }) {
+            if itemsChanged || !current.contains(where: { $0.string("metric") == Config.Menu.Item.runnerMetric }) {
                 let rows = MenuBarGrouping.normalizedRows(current,
-                    enabled: storage["menubar.runner.enabled"] as? String == "true",
-                    standalone: storage["menubar.runner.standalone"] as? String == "true",
-                    trailing: storage["menubar.runner.position"] as? String == "trailing")
+                    enabled: storage.string("menubar.runner.enabled") == "true",
+                    standalone: storage.string("menubar.runner.standalone") == "true",
+                    trailing: storage.string("menubar.runner.position") == "trailing")
                 if applyStorageUpdate(rows, forKey: "menubar.items") { changedKeys.append("menubar.items") }
                 if applyStorageUpdate(nil, forKey: "menubar.runner.standalone") { changedKeys.append("menubar.runner.standalone") }
-                if let options = storage["menubar.groupOptions"] as? [String: Any] {
+                if let options = storage.object("menubar.groupOptions") {
                     let remaining = ConfigFile.normalizedGroupOptions(options, items: rows)
                     if applyStorageUpdate(remaining, forKey: "menubar.groupOptions") { changedKeys.append("menubar.groupOptions") }
                 }
@@ -300,6 +315,11 @@ final class SettingsDraft {
         return storage[key]
     }
 
+    @inline(never)
+    func string(forKey key: String) -> String? {
+        value(forKey: key) as? String
+    }
+
     func rawValue(forKey key: String) -> Any? {
         storage[key]
     }
@@ -328,14 +348,14 @@ final class SettingsDraft {
 
     func stringBinding(_ key: String, default fallback: String = "") -> Binding<String> {
         Binding(
-            get: { self.value(forKey: key) as? String ?? fallback },
+            get: { self.string(forKey: key) ?? fallback },
             set: { self.setValue($0, forKey: key) }
         )
     }
 
     func boolBinding(_ key: String) -> Binding<Bool> {
         Binding(
-            get: { (self.value(forKey: key) as? String) == "true" },
+            get: { self.string(forKey: key) == "true" },
             set: { self.setValue($0 ? "true" : "false", forKey: key) }
         )
     }
@@ -343,7 +363,7 @@ final class SettingsDraft {
     func doubleBinding(_ key: String, default fallback: Double) -> Binding<Double> {
         Binding(
             get: {
-                guard let text = self.value(forKey: key) as? String, let v = Double(text), v.isFinite else { return fallback }
+                guard let text = self.string(forKey: key), let v = Double(text), v.isFinite else { return fallback }
                 return v
             },
             set: { self.setValue(cleanNumberString($0, decimals: 2), forKey: key) }
@@ -352,7 +372,7 @@ final class SettingsDraft {
 
     func intBinding(_ key: String, default fallback: Int) -> Binding<Int> {
         Binding(
-            get: { Int(Double(self.value(forKey: key) as? String ?? "") ?? Double(fallback)) },
+            get: { Int(Double(self.string(forKey: key) ?? "") ?? Double(fallback)) },
             set: { self.setValue(String($0), forKey: key) }
         )
     }
@@ -388,6 +408,7 @@ final class SettingsDraft {
     @discardableResult
     func resetToDefaults() -> String {
         menuEditorRev &+= 1
+        reloadRevision &+= 1
         let doc = Config.defaultDocument()
         let lookup = doc as NSDictionary
         var updates = [String: Any?]()
@@ -397,7 +418,7 @@ final class SettingsDraft {
         }
         previewRunnerState = nil
         setValues(updates)
-        return doc["theme"] as? String ?? "system"
+        return doc.string("theme") ?? "system"
     }
 
     private func resetCaches() {
@@ -455,6 +476,19 @@ final class SettingsDraft {
         catch { message = error.localizedDescription }
     }
 
+    // Only advance drafts based on the exact document this quick action replaced.
+    func acceptSavedPanelField(_ field: String, value: Any?, replacing previous: Data?, saved: Data) {
+        guard loaded, !repair, baseline == previous, var panel = document.object("panel") else { return }
+        diskReadRevision &+= 1
+        baseline = saved
+        panel[field] = value
+        document["panel"] = panel
+        let key = "panel." + field
+        original[key] = value
+        if !dirtyKeys.contains(key) { storage[key] = value }
+        commitChanges(for: [key])
+    }
+
     private func reconcileDisk(_ current: Data?) throws {
         guard !loaded || current != baseline else { return }
         if dirty {
@@ -499,6 +533,8 @@ final class SettingsDraft {
         baseline = disk
         original = fields
         storage = fields
+        previewRunnerState = nil
+        reloadRevision &+= 1
         menuEditorRev &+= 1
         resetCaches()
         loaded = true
@@ -556,7 +592,7 @@ final class SettingsDraft {
         )
         let dict = preset.toDict()
         var list = storage["menubar.presets"] as? [[String: Any]] ?? []
-        if let idx = list.firstIndex(where: { ($0["name"] as? String) == name }) {
+        if let idx = list.firstIndex(where: { $0.string("name") == name }) {
             list[idx] = dict
         } else {
             list.append(dict)
@@ -624,7 +660,7 @@ final class SettingsDraft {
         _ = samplingRev
         _ = portsRev
         return preset.keyValuePairs.allSatisfy { key, target in
-            guard let cur = Double(storage[key] as? String ?? ""), let exp = Double(target) else { return false }
+            guard let cur = Double(storage.string(key) ?? ""), let exp = Double(target) else { return false }
             return abs(cur - exp) < 0.001
         }
     }
@@ -634,7 +670,7 @@ final class SettingsDraft {
             cachedItemsRev = menuItemsRev
             if let rawItems = storage["menubar.items"] as? [[String: Any]] {
                 cachedItems = MenuBarGrouping.normalized(rawItems.map { row in
-                    Config.Menu.Item.fromResilientDict(row) ?? Config.Menu.Item(metric: "", group: row["group"] as? String)
+                    Config.Menu.Item.fromResilientDict(row) ?? Config.Menu.Item(metric: "", group: row.string("group"))
                 })
             } else {
                 cachedItems = []
@@ -655,21 +691,36 @@ final class SettingsDraft {
         return cachedGroups
     }
 
+    var panelTiles: [Config.Panel.Tile] {
+        _ = panelTilesRev
+        if let cachedPanelTiles { return cachedPanelTiles }
+        let tiles = Config.Panel.Tile.parseList(storage["panel.tiles"])
+        cachedPanelTiles = tiles
+        return tiles
+    }
+
     // Group titles, ordering and pairing depend only on the rows, group overrides,
     // global layout mode and icon visibility. The icon label observes its own style.
     func menuEditorSlots() -> [MenuBarSlotSpec] {
+        _ = menuItemsRev
+        _ = menuGroupsRev
+        _ = runnerEnabledRev
+        let language = L10n.resolved
+        if let cachedEditorSlots, cachedEditorSlots.language == language { return cachedEditorSlots.slots }
         var menu = Config.Menu(layout: menuLayoutMode, items: menuItems, thresholds: [:], groupOptions: groupOptions)
-        menu.runner.enabled = value(forKey: "menubar.runner.enabled") as? String == "true"
-        return MenuBarGrouping.slots(for: menu)
+        menu.runner.enabled = string(forKey: "menubar.runner.enabled") == "true"
+        let slots = MenuBarGrouping.slots(for: menu)
+        cachedEditorSlots = (language, slots)
+        return slots
     }
 
     private var menuLayoutMode: String {
         _ = menuGroupsRev
-        return storage["menubar.layout"] as? String == "single" ? "single" : "stacked"
+        return storage.string("menubar.layout") == "single" ? "single" : "stacked"
     }
 
     private func menuNumber(_ key: String) -> Double? {
-        guard let s = storage[key] as? String, let v = Double(s), v.isFinite else { return nil }
+        guard let s = storage.string(key), let v = Double(s), v.isFinite else { return nil }
         return v
     }
 
@@ -679,7 +730,7 @@ final class SettingsDraft {
         _ = menuItemsRev
         _ = menuGroupsRev
         if let cachedMenuLayout { return cachedMenuLayout }
-        func str(_ key: String) -> String? { storage[key] as? String }
+        func str(_ key: String) -> String? { storage.string(key) }
         func clampPad(_ key: String) -> Int {
             Int(min(24, max(0, menuNumber(key) ?? 1)))
         }
@@ -721,7 +772,7 @@ final class SettingsDraft {
         _ = menuPreviewRev
         if let cachedPreviewMenu { return cachedPreviewMenu }
         var menu = menuLayoutConfig()
-        func str(_ key: String) -> String? { storage[key] as? String }
+        func str(_ key: String) -> String? { storage.string(key) }
         var runner = Config.Menu.Runner()
         runner.enabled = str("menubar.runner.enabled") == "true"
         runner.standalone = str("menubar.runner.standalone") == "true"
@@ -769,20 +820,14 @@ final class SettingsDraft {
     func save() -> Bool {
         do {
             var object = document
-            func assign(_ value: Any, to path: ArraySlice<Substring>, in dict: inout [String: Any]) {
+            func assign(_ value: Any?, to path: ArraySlice<Substring>, in dict: inout [String: Any]) {
                 guard let first = path.first else { return }
                 let key = String(first)
                 if path.count == 1 { dict[key] = value; return }
-                var child = dict[key] as? [String: Any] ?? [:]
+                let existing = dict.object(key)
+                guard existing != nil || value != nil else { return }
+                var child = existing ?? [:]
                 assign(value, to: path.dropFirst(), in: &child)
-                dict[key] = child
-            }
-            func remove(at path: ArraySlice<Substring>, in dict: inout [String: Any]) {
-                guard let first = path.first else { return }
-                let key = String(first)
-                if path.count == 1 { dict.removeValue(forKey: key); return }
-                guard var child = dict[key] as? [String: Any] else { return }
-                remove(at: path.dropFirst(), in: &child)
                 dict[key] = child
             }
             let data: Data
@@ -796,7 +841,7 @@ final class SettingsDraft {
                     if let cur, cur.isEqual(orig) { continue }
                     let path = field.id.split(separator: ".")[...]
                     guard let entry = cur else {
-                        remove(at: path, in: &object)
+                        assign(nil, to: path, in: &object)
                         continue
                     }
                     let text = entry as? String ?? ""
@@ -804,7 +849,7 @@ final class SettingsDraft {
                     switch field.kind {
                     case .text: value = text
                     case .optionalText:
-                        if text.isEmpty { remove(at: path, in: &object); continue }
+                        if text.isEmpty { assign(nil, to: path, in: &object); continue }
                         value = text
                     case .toggle, .optionalToggle: value = text == "true"
                     case .number:
@@ -814,7 +859,7 @@ final class SettingsDraft {
                         value = number
                     case .optionalNumber:
                         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmed.isEmpty { remove(at: path, in: &object); continue }
+                        if trimmed.isEmpty { assign(nil, to: path, in: &object); continue }
                         guard let number = Double(trimmed), number.isFinite else {
                             throw ConfigFile.Problem(message: L("%@需要有效数字。", L10n.string(field.label)))
                         }

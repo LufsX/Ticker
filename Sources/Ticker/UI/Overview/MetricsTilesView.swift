@@ -1,0 +1,2584 @@
+import AppKit
+import SwiftUI
+
+// MARK: - Overview Layout Mode Bar (List / Tiles Switcher)
+
+struct OverviewLayoutSegmentedPicker: View {
+    let layout: PanelOverviewLayout
+    let onSelectLayout: (PanelOverviewLayout) -> Void
+    @State private var hoveredMode: PanelOverviewLayout?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(erasedHStack(spacing: 2) {
+            ForEach(PanelOverviewLayout.allCases) { mode in
+                let active = layout == mode
+                let isHovered = hoveredMode == mode && !active
+                erasedPlainButton {
+                    guard layout != mode else { return }
+                    onSelectLayout(mode)
+                } label: {
+                    erasedHStack(spacing: 4) {
+                        uiIcon(mode.icon, size: 10, weight: active ? .semibold : .regular, color: active ? .accentColor : (isHovered ? .primary : .secondary))
+                        uiText(mode.title, size: 11, weight: active ? .semibold : .medium, color: active ? .primary : (isHovered ? primaryInk(0.85) : .secondary), lineLimit: 1)
+                    }
+                    .animation(nil, value: layout)
+                    .erasedFrame(width: 58, height: 21)
+                    .background {
+                        if isHovered {
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .fill(primaryInk(0.045))
+                        }
+                    }
+                    .erasedAnimation(active ? nil : PanelMotion.quick(reduced: reduced), value: isHovered)
+                    .erasedContentRect()
+                }
+                .erasedOnHover { over in
+                    hoveredMode = over ? mode : (hoveredMode == mode ? nil : hoveredMode)
+                }
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .background {
+            SlidingTrackHighlight(count: 2, selectedIndex: layout == .tiles ? 1 : 0, spacing: 2)
+        }
+        .erasedPadding(2)
+        .background(SegmentSurface(radius: 7.5)))
+    }
+}
+
+private extension PanelMotion {
+    // The exit transition can outlive the Reduce Motion setting at insertion.
+    private struct SlideOffset: ViewModifier {
+        let distance: CGFloat
+        @Environment(\.accessibilityReduceMotion) private var reduced
+
+        func body(content: Content) -> some View {
+            content.offset(x: reduced ? 0 : distance)
+        }
+    }
+
+    static func overviewSlide(for layout: PanelOverviewLayout) -> AnyTransition {
+        let distance: CGFloat = layout == .tiles ? 14 : -14
+        let identity = SlideOffset(distance: 0)
+        return .opacity.combined(with: .asymmetric(
+            insertion: .modifier(active: SlideOffset(distance: distance), identity: identity),
+            removal: .modifier(active: SlideOffset(distance: distance * 0.45), identity: identity)
+        ))
+    }
+}
+
+// SwiftUI keeps the outgoing page's original transition. Each layout
+// enters and leaves on its own side, even when a switch is interrupted.
+@MainActor @inline(never)
+func overviewLayoutStage(
+    _ layout: PanelOverviewLayout,
+    reduced: Bool,
+    @ErasedViewBuilder content: () -> AnyView
+) -> AnyView {
+    let slide = PanelMotion.overviewSlide(for: layout)
+    return erasedZStack(alignment: .topLeading) {
+        content().id(layout).erasedTransition(slide)
+    }
+    .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
+    .erasedPadding(3)
+    .erasedClipped()
+    .erasedPadding(-3)
+    .erasedMotion(.stage, reduced: reduced, value: layout)
+}
+
+struct OverviewModeBar: View {
+    let layout: PanelOverviewLayout
+    let onSelectLayout: (PanelOverviewLayout) -> Void
+    var copySummaryText: (() -> String)? = nil
+    let onOpenTilesSettings: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: AnyView {
+        let showTileActions = layout == .tiles
+        return AnyView(erasedHStack(spacing: 6) {
+            OverviewLayoutSegmentedPicker(layout: layout, onSelectLayout: onSelectLayout)
+
+            Spacer(minLength: 4)
+
+            if showTileActions, let copySummaryText {
+                CopyActionButton(title: L("摘要"), mini: true, text: copySummaryText)
+                    .erasedHelp(L("复制当前系统状态摘要"))
+                    .erasedTransition(.badge, reduced: reduced)
+            }
+
+            if showTileActions {
+                EditorIconButton(
+                    systemName: "slider.horizontal.3",
+                    help: L("前往「设置 → 面板」自定义磁贴布局"),
+                    action: onOpenTilesSettings
+                )
+                .accessibilityLabel(L("自定义磁贴布局"))
+                .erasedTransition(.badge, reduced: reduced)
+            }
+        }
+        .erasedMotion(.micro, reduced: reduced, value: showTileActions))
+    }
+}
+
+// MARK: - Tiles Grid Overview
+
+enum TileRow: Identifiable {
+    case full(Config.Panel.Tile)
+    case pair(Config.Panel.Tile, Config.Panel.Tile?)
+
+    var id: String {
+        switch self {
+        case .full(let tile), .pair(let tile, _): return tile.id
+        }
+    }
+
+    var wideTile: Config.Panel.Tile? {
+        if case .full(let tile) = self { return tile }
+        return nil
+    }
+
+    var lastID: String {
+        if case .pair(_, let right?) = self { return right.id }
+        return id
+    }
+
+    static func isAvailable(_ id: String, values v: [String: Double], hasBluetooth: Bool) -> Bool {
+        switch id {
+        case "battery": return v["battery.pct"] != nil
+        case "fan": return v["fan.rpm"] != nil
+        case "bluetooth": return hasBluetooth
+        case "swap": return v["swap.used"] != nil || v["swap.total"] != nil
+        case "power":
+            return v["battery.systemLoad"] != nil || v["power.total"] != nil
+                || v["battery.inputPower"] != nil || v["cpu.power"] != nil || v["gpu.power"] != nil
+        default: return true
+        }
+    }
+
+    static func pack(_ tiles: [Config.Panel.Tile], available: (String) -> Bool = { _ in true }) -> [TileRow] {
+        var rows: [TileRow] = []
+        rows.reserveCapacity(tiles.count)
+        var pendingHalf: Config.Panel.Tile?
+        for tile in tiles where !tile.hidden && available(tile.id) {
+            if tile.span == 2 {
+                if let left = pendingHalf {
+                    rows.append(.pair(left, nil))
+                    pendingHalf = nil
+                }
+                rows.append(.full(tile))
+            } else if let left = pendingHalf {
+                rows.append(.pair(left, tile))
+                pendingHalf = nil
+            } else {
+                pendingHalf = tile
+            }
+        }
+        if let left = pendingHalf {
+            rows.append(.pair(left, nil))
+        }
+        return rows
+    }
+}
+
+struct TileLayoutMenu: View {
+    let tile: Config.Panel.Tile
+    let canMoveEarlier: Bool
+    let canMoveLater: Bool
+    let onSelectStyle: (PanelTileStyle) -> Void
+    let onSelectSpan: (Int) -> Void
+    let onMoveEarlier: () -> Void
+    let onMoveLater: () -> Void
+    let onHide: () -> Void
+
+    var body: some View {
+        let styles = PanelTileStyle.supported(for: tile.id)
+        if styles.count > 1 {
+            Menu(L("切换图表样式")) {
+                ForEach(styles) { candidate in
+                    Button {
+                        onSelectStyle(candidate)
+                    } label: {
+                        Label(candidate.title, systemImage: tile.resolvedStyle == candidate ? "checkmark" : candidate.icon)
+                    }
+                }
+            }
+        }
+        if Config.Panel.Tile.allowsHalfWidth(tile.id) {
+            Button(tile.span == 2 ? L("切换为半宽") : L("切换为通栏")) {
+                onSelectSpan(tile.span == 2 ? 1 : 2)
+            }
+        }
+        if canMoveEarlier || canMoveLater {
+            Button(L("前移"), action: onMoveEarlier).disabled(!canMoveEarlier)
+            Button(L("后移"), action: onMoveLater).disabled(!canMoveLater)
+        }
+        Button(L("隐藏此磁贴"), action: onHide)
+    }
+}
+
+struct MetricsTilesView: View {
+    let snapshot: PanelSnapshot
+    let coreKeys: [String]
+    let activeNetwork: ActiveNetworkInfo?
+    var mountedVolumes: [MountedVolumeInfo] = []
+    let bluetoothDevices: [BluetoothDeviceBattery]
+    let topProcesses: OverviewProcesses
+    let topPorts: OverviewPorts
+    let tiles: [Config.Panel.Tile]
+    let rows: [TileRow]
+    let onInspectMetric: (String) -> Void
+    let onInspectProcesses: (ProcessSortColumn, ProcessRow?) -> Void
+    let onInspectPort: (PortRow?, Bool) -> Void
+    var onMutateTiles: (([Config.Panel.Tile]) -> Void)? = nil
+    let onOpenUpdates: () -> Void
+    let onOpenTilesSettings: () -> Void
+    var interactive: Bool = true
+    var singleTile: (tile: Config.Panel.Tile, wide: Bool)? = nil
+
+    @State private var dropTargetTileID: String?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var hasDedicatedBluetoothTile: Bool {
+        tiles.contains { $0.id == "bluetooth" && !$0.hidden }
+    }
+
+    @inline(never)
+    var body: AnyView {
+        if let single = singleTile {
+            return renderTile(single.tile, wide: single.wide)
+        }
+
+        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+            if rows.isEmpty {
+                EmptyStateView(
+                    icon: "square.grid.2x2",
+                    title: L("暂无显示的磁贴"),
+                    detail: L("前往「设置 → 面板」开启并排列磁贴"),
+                    actionTitle: L("前往设置"),
+                    action: onOpenTilesSettings
+                )
+            } else {
+                ForEach(rows) { row in
+                    switch row {
+                    case .full(let tile):
+                        renderTile(tile, wide: true)
+                            .erasedFixedSize(horizontal: false, vertical: true)
+                    case .pair(let left, let right):
+                        erasedHStack(alignment: .top, spacing: 8) {
+                            renderTile(left, wide: false)
+                                .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
+                            if let right {
+                                renderTile(right, wide: false)
+                                    .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
+                            } else {
+                                emptyLiveHalfSlot(after: left)
+                                    .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                        }
+                        .erasedFixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        })
+    }
+
+    // MARK: - Dedicated Tile Dispatch
+
+    @inline(never)
+    private func renderTile(_ tile: Config.Panel.Tile, wide: Bool) -> AnyView {
+        let style = tile.resolvedStyle
+        let view: AnyView
+        switch tile.id {
+        case "system": view = systemTile()
+        case "cpu": view = cpuTile(wide: wide, style: style)
+        case "gpu": view = gpuTile(wide: wide, style: style)
+        case "memory": view = memoryTile(wide: wide, style: style)
+        case "disk": view = diskTile(wide: wide, style: style)
+        case "network": view = networkTile(wide: wide, style: style)
+        case "thermal": view = thermalTile(wide: wide, style: style)
+        case "power": view = powerTile(wide: wide, style: style)
+        case "battery": view = batteryTile(wide: wide, style: style)
+        case "processes":
+            view = AnyView(ProcessesTile(model: topProcesses, onInspectProcesses: onInspectProcesses).equatable())
+        case "ports":
+            view = AnyView(PortsTile(model: topPorts, wide: wide, interactive: interactive, onInspectPort: onInspectPort).equatable())
+        case "fan": view = fanTile(wide: wide, style: style)
+        case "swap": view = swapTile(wide: wide, style: style)
+        case "bluetooth": view = bluetoothTile(wide: wide)
+        default: return AnyView(EmptyView())
+        }
+        let withMenu = attachTileContextMenu(view, tile: tile)
+        return attachTileLiveDrag(withMenu, tile: tile)
+    }
+
+    @inline(never)
+    private func emptyLiveHalfSlot(after left: Config.Panel.Tile) -> AnyView {
+        guard interactive, let onMutateTiles else { return AnyView(Color.clear) }
+        let slotID = "empty:\(left.id)"
+        let targeted = dropTargetTileID == slotID
+        let tiles = self.tiles
+        let reduced = self.reduced
+        return AnyView(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(targeted ? accentInk(0.08) : Color.clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(style: StrokeStyle(lineWidth: targeted ? 1.2 : 0, dash: [4, 4]))
+                        .foregroundStyle(targeted ? accentInk(0.75) : Color.clear)
+                )
+                .contentShape(Rectangle())
+                .dropDestination(for: String.self) { items, _ in
+                    dropTargetTileID = nil
+                    guard let dragged = items.first,
+                          dragged != left.id,
+                          Config.Panel.Tile.allowsHalfWidth(dragged),
+                          let src = tiles.firstIndex(where: { $0.id == dragged }) else { return false }
+                    var next = tiles
+                    var item = next.remove(at: src)
+                    guard let anchor = next.firstIndex(where: { $0.id == left.id }) else { return false }
+                    item.hidden = false
+                    item.span = 1
+                    next.insert(item, at: anchor + 1)
+                    withAnimation(PanelMotion.reorder(reduced: reduced)) {
+                        onMutateTiles(next)
+                    }
+                    return true
+                } isTargeted: { inside in
+                    if inside {
+                        dropTargetTileID = slotID
+                    } else if dropTargetTileID == slotID {
+                        dropTargetTileID = nil
+                    }
+                }
+        )
+    }
+
+    @inline(never)
+    private func attachTileLiveDrag(_ content: AnyView, tile: Config.Panel.Tile) -> AnyView {
+        guard interactive, let onMutateTiles else { return content }
+        let meta = TickerMeta.card(tile.id)
+        let targeted = dropTargetTileID == tile.id
+        let tiles = self.tiles
+        let reduced = self.reduced
+        return AnyView(content
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(accentInk(targeted ? 0.85 : 0), lineWidth: targeted ? 1.5 : 0)
+                    .allowsHitTesting(false)
+            )
+            .zIndex(targeted ? 2 : 0)
+            .draggable(tile.id) { settingsDragPill(meta.title, icon: meta.icon) }
+            .dropDestination(for: String.self) { items, _ in
+                dropTargetTileID = nil
+                guard let dragged = items.first,
+                      let src = tiles.firstIndex(where: { $0.id == dragged }),
+                      let dst = tiles.firstIndex(where: { $0.id == tile.id }),
+                      src != dst else { return false }
+                var next = tiles
+                let item = next.remove(at: src)
+                next.insert(item, at: dst)
+                withAnimation(PanelMotion.reorder(reduced: reduced)) {
+                    onMutateTiles(next)
+                }
+                return true
+            } isTargeted: { inside in
+                if inside {
+                    dropTargetTileID = tile.id
+                } else if dropTargetTileID == tile.id {
+                    dropTargetTileID = nil
+                }
+            })
+    }
+
+    @inline(never)
+    private func attachTileContextMenu(_ content: AnyView, tile: Config.Panel.Tile) -> AnyView {
+        guard interactive, let onMutateTiles else { return content }
+        let tiles = self.tiles
+        let rows = self.rows
+        let onOpenTilesSettings = self.onOpenTilesSettings
+        func change(_ edit: (inout Config.Panel.Tile) -> Void) {
+            var next = tiles
+            guard let index = next.firstIndex(where: { $0.id == tile.id }) else { return }
+            edit(&next[index])
+            onMutateTiles(next)
+        }
+        func move(_ step: Int) {
+            guard let source = tiles.firstIndex(where: { $0.id == tile.id }) else { return }
+            var target = source + step
+            while tiles.indices.contains(target) {
+                let id = tiles[target].id
+                if rows.contains(where: { $0.id == id || $0.lastID == id }) {
+                    var next = tiles
+                    next.swapAt(source, target)
+                    onMutateTiles(next)
+                    return
+                }
+                target += step
+            }
+        }
+        return AnyView(content.contextMenu {
+            TileLayoutMenu(
+                tile: tile,
+                canMoveEarlier: rows.first?.id != tile.id,
+                canMoveLater: rows.last?.lastID != tile.id,
+                onSelectStyle: { style in
+                    change { $0.style = style == PanelTileStyle.supported(for: tile.id).first ? nil : style }
+                },
+                onSelectSpan: { span in change { $0.span = span } },
+                onMoveEarlier: { move(-1) },
+                onMoveLater: { move(1) },
+                onHide: { change { $0.hidden = true } }
+            )
+            Divider()
+            Button(L("自定义磁贴布局…"), action: onOpenTilesSettings)
+        })
+    }
+
+    // MARK: - Shared Tile Chrome
+
+    @inline(__always)
+    private func tileCard(
+        id: String,
+        icon: String,
+        iconTint: Color,
+        title: String,
+        subtitle: String? = nil,
+        badge: (text: String, color: Color)? = nil,
+        customBadge: AnyView? = nil,
+        badgeHelp: String? = nil,
+        badgeMetric: String? = nil,
+        alertTint: Color? = nil,
+        metric: String? = nil,
+        @ErasedViewBuilder content: () -> AnyView
+    ) -> AnyView {
+        tileSurface(
+            id: id,
+            icon: icon,
+            iconTint: iconTint,
+            title: title,
+            subtitle: subtitle,
+            badge: badge,
+            customBadge: customBadge,
+            badgeHelp: badgeHelp,
+            badgeMetric: badgeMetric,
+            alertTint: alertTint,
+            metric: metric,
+            content: content()
+        )
+    }
+
+    // Pass the completed tile body to keep one shared header and interaction implementation.
+    @inline(never)
+    private func tileSurface(
+        id: String,
+        icon: String,
+        iconTint: Color,
+        title: String,
+        subtitle: String?,
+        badge: (text: String, color: Color)?,
+        customBadge: AnyView?,
+        badgeHelp: String?,
+        badgeMetric: String?,
+        alertTint: Color?,
+        metric: String?,
+        content: AnyView
+    ) -> AnyView {
+        let card = SurfaceCard(padding: 10, cornerRadius: 11) {
+            erasedVStack(alignment: .leading, spacing: 5.5) {
+                erasedHStack(spacing: 4.5) {
+                    uiIcon(icon, size: 11, weight: .semibold, color: iconTint)
+                    uiText(title, size: 11.5, weight: .semibold, style: .secondary, lineLimit: 1, minScale: 0.88)
+                        .layoutPriority(1)
+                    if let subtitle, !subtitle.isEmpty {
+                        uiText(subtitle, size: 10.5, style: .tertiary, lineLimit: 1)
+                    }
+                    Spacer(minLength: 2)
+                    if let customBadge {
+                        customBadge
+                    } else if let badge {
+                        let pill = AnyView(StatusPill(text: badge.text, color: badge.color, compact: true))
+                        if interactive, let badgeMetric {
+                            _erasedPlainButton(label: pill) { [onInspectMetric] in
+                                onInspectMetric(badgeMetric)
+                            }
+                            .erasedHelp(badgeHelp ?? "")
+                        } else {
+                            pill
+                        }
+                    }
+                }
+                content
+            }
+            .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        let decorated = alertTint.map { tint in
+            AnyView(card.overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(tint.opacity(0.45), lineWidth: 1.0)
+            ))
+        } ?? AnyView(card)
+        guard interactive, let metric else { return decorated }
+        return AnyView(TileTapWrapper(hoverID: "tile:\(id)", action: { [onInspectMetric] in
+            onInspectMetric(metric)
+        }, content: decorated))
+    }
+
+    @inline(never)
+    private func heroValue(_ number: String, unit: String = "", color: Color = .primary) -> AnyView {
+        erasedHStack(alignment: .firstTextBaseline, spacing: 2.5) {
+            uiText(number, size: 23, weight: .bold, design: .rounded, color: color, monospacedDigit: true, lineLimit: 1, minScale: 0.7)
+            if !unit.isEmpty {
+                uiText(unit, size: 11.5, weight: .medium, style: .secondary, lineLimit: 1, minScale: 0.8)
+            }
+        }
+    }
+
+    @inline(never)
+    private func tileFooter(_ text: String) -> AnyView {
+        uiText(text, size: 10.5, style: .secondary, monospacedDigit: true, lineLimit: 1, minScale: 0.8)
+    }
+
+    @inline(never)
+    private func legendItem(color: Color, label: String, value: String, dimmed: Bool = false) -> AnyView {
+        erasedHStack(spacing: 3) {
+            uiDot(color, size: 5.5)
+            uiText(label, size: 10, style: .secondary, lineLimit: 1, minScale: 0.82)
+            uiText(value, size: 10, weight: .medium, color: primaryInk(0.85), monospacedDigit: true, lineLimit: 1, minScale: 0.82)
+        }
+        .erasedOpacity(dimmed ? 0.45 : 1)
+    }
+
+    @inline(never)
+    private func tileBody(
+        center: Bool = false,
+        gap: CGFloat = 5.5,
+        content: AnyView,
+        footer: AnyView
+    ) -> AnyView {
+        erasedVStack(alignment: .leading, spacing: 0) {
+            if center { Spacer(minLength: 0) }
+            content
+            Spacer(minLength: gap)
+            footer
+        }
+    }
+
+    @inline(never)
+    private func tileMiniBar(fraction: Double, tint: Color, vPad: CGFloat = 7) -> AnyView {
+        MiniProgressBar(fraction: fraction, tint: tint, height: 6).erasedPadding(.vertical, vPad)
+    }
+
+    @inline(never)
+    private func tileSegBar(segments: [ProgressBarSegment], vPad: CGFloat = 7) -> AnyView {
+        SegmentedProgressBar(segments: segments, height: 6).erasedPadding(.vertical, vPad)
+    }
+
+    @inline(never)
+    private func tileSparkline(
+        points: [MetricPoint],
+        overlayPoints: [MetricPoint]? = nil,
+        overlayTint: Color = .red,
+        percentage: Bool,
+        banded: Bool = false,
+        tint: Color
+    ) -> AnyView {
+        AreaSparkline(
+            points: points,
+            overlayPoints: overlayPoints,
+            overlayTint: overlayTint,
+            end: snapshot.timestamp,
+            percentage: percentage,
+            banded: banded,
+            tint: tint
+        )
+        .equatable()
+        .erasedFrame(height: 22)
+    }
+
+    private func compactFreq(_ mhz: Double) -> String {
+        if mhz >= 1000 {
+            return MetricFormat.parts(kind: .freq, mhz, displayUnit: "GHz").0 + " GHz"
+        }
+        return "\(Int(mhz.rounded())) MHz"
+    }
+
+    // MARK: - 1. System Summary Strip (No arbitrary score — pure hardware metadata)
+
+    private static let osText: String = {
+        let osVer = ProcessInfo.processInfo.operatingSystemVersion
+        return osVer.patchVersion > 0
+            ? "macOS \(osVer.majorVersion).\(osVer.minorVersion).\(osVer.patchVersion)"
+            : "macOS \(osVer.majorVersion).\(osVer.minorVersion)"
+    }()
+
+    private static let coreTopologyText: String? = {
+        var s = 0, p = 0, e = 0
+        for kind in CPUProvider.clusterKinds {
+            switch kind {
+            case 3: s += 1
+            case 2: p += 1
+            case 1: e += 1
+            default: break
+            }
+        }
+        var parts: [String] = []
+        parts.reserveCapacity(3)
+        if s > 0 { parts.append("\(s)S") }
+        if p > 0 { parts.append("\(p)P") }
+        if e > 0 { parts.append("\(e)E") }
+        if !parts.isEmpty { return parts.joined(separator: "+") }
+        let total = ChipProfile.current.totalCores
+        return total > 0 ? "\(total)C" : nil
+    }()
+
+    @inline(never)
+    private func systemTile() -> AnyView {
+        let chip = ChipProfile.current
+        let uptimeText = L("已运行 %@", L10n.duration(OverviewExtras.systemUptimeSeconds()))
+        let updateVersion: String? = {
+            guard AppUpdater.isInitialized else { return nil }
+            switch AppUpdater.shared.state {
+            case .available(let info): return info.version
+            case .readyToRelaunch(let ver): return ver
+            default: return nil
+            }
+        }()
+
+        let v = snapshot.values
+        let thermalState = Int((v["thermal.state"] ?? 0).rounded())
+        let memPressure = Int((v["mem.pressure"] ?? 0).rounded())
+        let batState = Int((v["battery.state"] ?? 0).rounded())
+        let isDeficit = ((v["battery.inputPower"] ?? 0) > 0.5 || batState > 0) && (v["battery.watt"] ?? 0) < -0.4
+
+        return FlowChipRow(spacing: 5) {
+            uiText(chip.shortBrand, size: 10.5, weight: .semibold, color: .accentColor)
+                .padding(horizontal: 7.5, vertical: 2.5)
+                .erasedRoundedFill(accentInk(0.13), radius: 5.5)
+            if let coreBadge = Self.coreTopologyText { systemChip(coreBadge) }
+            if chip.memoryGB > 0 { systemChip("\(chip.memoryGB) GB") }
+            systemChip(Self.osText)
+            systemChip(uptimeText)
+            if thermalState >= 2 {
+                systemAlertChip(L("热节流"), color: .red, metric: "thermal.state")
+            }
+            if memPressure >= 2 {
+                systemAlertChip(L("内存压力"), color: memPressure >= 4 ? .red : .orange, metric: "mem.pressure")
+            }
+            if isDeficit {
+                systemAlertChip(L("供电不足"), color: .orange, metric: "battery.watt")
+            }
+            if let ver = updateVersion {
+                erasedPlainButton(action: onOpenUpdates) {
+                    uiText(L("更新 %@", ver), size: 10.5, weight: .semibold, color: .green)
+                        .padding(horizontal: 7, vertical: 2.5)
+                        .erasedRoundedFill(Color.green.opacity(0.15), radius: 5.5)
+                }
+            }
+        }
+        .erasedPadding(.horizontal, 1)
+    }
+
+    @inline(never)
+    private func systemAlertChip(_ text: String, color: Color, metric: String) -> AnyView {
+        let pill = erasedHStack(spacing: 3.5) {
+            uiDot(color, size: 5)
+            uiText(text, size: 10, weight: .semibold, color: color)
+        }
+        .padding(horizontal: 6.5, vertical: 2.5)
+        .erasedRoundedFill(color.opacity(0.14), radius: 5.5)
+        return tileMetricLink(pill, metric: metric, interactive: interactive, inspect: onInspectMetric)
+    }
+
+    @inline(never)
+    private func systemChip(_ text: String) -> AnyView {
+        uiText(text, size: 10.5, weight: .medium, style: .secondary, monospacedDigit: true)
+            .padding(horizontal: 7, vertical: 2.5)
+            .erasedRoundedFill(primaryInk(0.065), radius: 5.5)
+    }
+
+    @inline(never)
+    private func ringSplitBody(
+        number: String,
+        unit: String,
+        footer: String,
+        segments: [ProgressBarSegment],
+        centerText: String? = nil,
+        centerIcon: String? = nil,
+        ringSize: CGFloat = 46
+    ) -> AnyView {
+        tileBody(
+            center: true,
+            gap: 5.5,
+            content: erasedHStack(alignment: .center, spacing: 5) {
+                heroValue(number, unit: unit)
+                Spacer(minLength: 2)
+                TileRingGauge(
+                    segments: segments,
+                    centerText: centerText,
+                    centerIcon: centerIcon,
+                    size: ringSize,
+                    lineWidth: 4.5
+                )
+            },
+            footer: tileFooter(footer)
+        )
+    }
+
+    @inline(never)
+    private func arcGaugeBody(
+        fraction: Double,
+        tint: Color,
+        number: String,
+        unit: String,
+        footer: String
+    ) -> AnyView {
+        tileBody(
+            center: true,
+            gap: 4,
+            content: TileArcGauge(fraction: fraction, tint: tint, valueText: number, unitText: unit)
+                .erasedFrame(height: 52),
+            footer: tileFooter(footer)
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+        )
+    }
+
+    @inline(never)
+    private func chartBody(
+        number: String, unit: String, footer: String, fraction: Double, tint: Color,
+        trend: String? = nil
+    ) -> AnyView {
+        tileBody(
+            content: erasedVStack(alignment: .leading, spacing: 5.5) {
+                heroValue(number, unit: unit)
+                if let trend, let points = snapshot.recent[trend], !points.isEmpty {
+                    let isPercent = trend == "cpu.usage" || trend == "gpu.usage" || trend == "battery.pct"
+                    let isBanded = trend == "temp.cpu" || trend == "swap.used"
+                    tileSparkline(
+                        points: points,
+                        overlayPoints: trend == "cpu.usage" ? snapshot.recent["cpu.system"] : nil,
+                        percentage: isPercent,
+                        banded: isBanded,
+                        tint: tint
+                    )
+                } else {
+                    tileMiniBar(fraction: fraction, tint: tint)
+                }
+            },
+            footer: tileFooter(footer)
+        )
+    }
+
+    // MARK: - 2. CPU Tile
+
+    @inline(never)
+    private func cpuTile(wide: Bool, style: PanelTileStyle) -> AnyView {
+        let v = snapshot.values
+        let rawUsage = v["cpu.usage"]
+        let usage = rawUsage ?? 0
+        let temp = v["temp.cpu"]
+        let badge: (String, Color)? = temp.map { ("\(Int($0.rounded()))°C", TickerMeta.temperatureColor($0)) }
+        var footerParts: [String] = []
+        footerParts.reserveCapacity(3)
+        if style == .matrix, let badge {
+            footerParts.append(badge.0)
+        } else if let pf = v["cpu.freq.p"] ?? v["cpu.freq.s"] ?? v["cpu.freq"], pf > 0 {
+            footerParts.append(compactFreq(pf))
+        } else if let l1 = v["cpu.load1"] {
+            footerParts.append(L("负载 %.2f", l1))
+        }
+        if let pwr = v["cpu.power"] { footerParts.append(MetricFormat.compactWatts(pwr / 1000.0)) }
+        if wide, let l1 = v["cpu.load1"], let l5 = v["cpu.load5"], let l15 = v["cpu.load15"] {
+            footerParts.append("\(L("平均负载")) \(MetricFormat.decimal(l1, digits: 2)) · \(MetricFormat.decimal(l5, digits: 2)) · \(MetricFormat.decimal(l15, digits: 2))")
+        } else if wide, let user = v["cpu.user"], let sys = v["cpu.system"] {
+            footerParts.append(L("用户 %d%% · 系统 %d%%", Int(user.rounded()), Int(sys.rounded())))
+        }
+        let footer = footerParts.isEmpty ? "—" : footerParts.joined(separator: " · ")
+        let numText = rawUsage.map { "\(Int($0.rounded()))" } ?? "—"
+        let unitText = rawUsage != nil ? "%" : ""
+        let loadTint = TickerMeta.loadColor(percent: usage, base: .blue)
+        func ringSegments() -> [ProgressBarSegment] {
+            if let user = v["cpu.user"], let sys = v["cpu.system"] {
+                return [
+                    ProgressBarSegment(fraction: sys / 100, color: .red),
+                    ProgressBarSegment(fraction: user / 100, color: .blue),
+                ]
+            }
+            return [ProgressBarSegment(fraction: usage / 100, color: loadTint)]
+        }
+
+        return tileCard(
+            id: "cpu",
+            icon: "cpu",
+            iconTint: .blue,
+            title: L("CPU"),
+            badge: style == .matrix && rawUsage != nil ? ("\(numText)%", loadTint) : badge,
+            badgeHelp: style == .matrix ? nil : L("查看 CPU 温度历史"),
+            badgeMetric: style != .matrix && temp != nil ? "temp.cpu" : nil,
+            metric: "cpu.usage"
+        ) {
+            switch style {
+            case .matrix:
+                let rows = buildCPUClusterRows(values: v)
+                let matrixBody: AnyView = !rows.isEmpty
+                    ? AnyView(CPUClusterMatrixView(
+                        rows: rows,
+                        wide: wide,
+                        interactive: interactive,
+                        onInspectMetric: onInspectMetric
+                    ).equatable())
+                    : erasedVStack(alignment: .leading, spacing: 5.5) {
+                        heroValue(numText, unit: unitText)
+                        tileMiniBar(fraction: usage / 100, tint: loadTint, vPad: 6)
+                    }
+                let matrixFooter = temp != nil
+                    ? tileMetricLink(tileFooter(footer), metric: "temp.cpu", interactive: interactive, inspect: onInspectMetric)
+                    : tileFooter(footer)
+                tileBody(center: !rows.isEmpty, content: matrixBody, footer: matrixFooter)
+            case .ring:
+                if wide {
+                    erasedHStack(alignment: .center, spacing: 10) {
+                        erasedVStack(alignment: .leading, spacing: 5) {
+                            heroValue(numText, unit: unitText)
+                            if let user = v["cpu.user"], let sys = v["cpu.system"] {
+                                FlowChipRow(spacing: 8) {
+                                    legendItem(color: .blue, label: L("用户"), value: "\(Int(user.rounded()))%")
+                                    legendItem(color: .red, label: L("系统"), value: "\(Int(sys.rounded()))%")
+                                }
+                            }
+                            tileFooter(footer)
+                        }
+                        Spacer(minLength: 4)
+                        TileRingGauge(segments: ringSegments(), centerIcon: "cpu", size: 54)
+                    }
+                } else {
+                    ringSplitBody(number: numText, unit: unitText, footer: footer, segments: ringSegments(), centerIcon: "cpu")
+                }
+            case .gauge:
+                arcGaugeBody(fraction: usage / 100, tint: loadTint, number: numText, unit: unitText, footer: footer)
+            case .sparkline:
+                chartBody(number: numText, unit: unitText, footer: footer, fraction: usage / 100,
+                          tint: .blue, trend: "cpu.usage")
+            case .bar:
+                tileBody(
+                    content: erasedVStack(alignment: .leading, spacing: 5.5) {
+                        heroValue(numText, unit: unitText)
+                        tileSegBar(segments: ringSegments())
+                    },
+                    footer: tileFooter(footer)
+                )
+            default:
+                tileBody(
+                    content: erasedVStack(alignment: .leading, spacing: 5.5) {
+                        if wide {
+                            erasedHStack(alignment: .firstTextBaseline, spacing: 6) {
+                                heroValue(numText, unit: unitText)
+                                Spacer(minLength: 4)
+                                FlowChipRow(spacing: 8) {
+                                    if let s = v["cpu.usage.s"] {
+                                        legendItem(color: .red, label: "S", value: "\(Int(s.rounded()))%")
+                                    }
+                                    if let p = v["cpu.usage.p"] {
+                                        let pf = v["cpu.freq.p"].flatMap { $0 > 0 ? " " + compactFreq($0) : nil } ?? ""
+                                        legendItem(color: .blue, label: "P", value: "\(Int(p.rounded()))%\(pf)")
+                                    }
+                                    if let e = v["cpu.usage.e"] {
+                                        let ef = v["cpu.freq.e"].flatMap { $0 > 0 ? " " + compactFreq($0) : nil } ?? ""
+                                        legendItem(color: .green, label: "E", value: "\(Int(e.rounded()))%\(ef)")
+                                    }
+                                }
+                            }
+                        } else {
+                            heroValue(numText, unit: unitText)
+                        }
+                        if !coreKeys.isEmpty {
+                            let percents = coreKeys.map { Int((v[$0] ?? 0).rounded()) }
+                            TileCoreBarsCanvas(percents: percents)
+                                .equatable()
+                                .erasedFrame(height: 22)
+                        } else {
+                            tileMiniBar(fraction: usage / 100, tint: loadTint)
+                        }
+                    },
+                    footer: tileFooter(footer)
+                )
+            }
+        }
+    }
+
+    private static let previewClusterKinds: [UInt8] = [2, 2, 2, 2, 2, 2, 1, 1, 1, 1]
+
+    private func buildCPUClusterRows(values v: [String: Double]) -> [CPUClusterRowData] {
+        guard !coreKeys.isEmpty else { return [] }
+        let kinds = CPUProvider.clusterKinds.count == coreKeys.count
+            ? CPUProvider.clusterKinds
+            : (interactive ? CPUProvider.clusterKinds : Self.previewClusterKinds)
+        guard kinds.count == coreKeys.count else {
+            let all = coreKeys.map { Int((v[$0] ?? 0).rounded()) }
+            return [CPUClusterRowData(
+                label: "C",
+                metricKey: "cpu.usage",
+                tint: .blue,
+                percents: all,
+                freqText: (v["cpu.freq.p"] ?? v["cpu.freq"]).flatMap { $0 > 0 ? compactFreq($0) : nil },
+                usagePct: v["cpu.usage"].map { Int($0.rounded()) }
+            )]
+        }
+
+        let specs: [(kind: UInt8, label: String, key: String, freqKey: String, tint: Color)] = [
+            (3, "S", "cpu.usage.s", "cpu.freq.s", .red),
+            (2, "P", "cpu.usage.p", "cpu.freq.p", .blue),
+            (1, "E", "cpu.usage.e", "cpu.freq.e", .green),
+        ]
+        var rows: [CPUClusterRowData] = []
+        rows.reserveCapacity(3)
+        for spec in specs {
+            var percents: [Int] = []
+            percents.reserveCapacity(coreKeys.count)
+            for (idx, k) in coreKeys.enumerated() where kinds[idx] == spec.kind {
+                percents.append(Int((v[k] ?? 0).rounded()))
+            }
+            guard !percents.isEmpty else { continue }
+            let freqText = v[spec.freqKey].flatMap { $0 > 0 ? compactFreq($0) : nil }
+            let usagePct = v[spec.key].map { Int($0.rounded()) }
+            rows.append(CPUClusterRowData(
+                label: spec.label,
+                metricKey: spec.key,
+                tint: spec.tint,
+                percents: percents,
+                freqText: freqText,
+                usagePct: usagePct
+            ))
+        }
+        return rows
+    }
+
+    // MARK: - 3. GPU Tile
+
+    @inline(never)
+    private func gpuTile(wide: Bool, style: PanelTileStyle) -> AnyView {
+        let v = snapshot.values
+        let rawUsage = v["gpu.usage"]
+        let usage = rawUsage ?? 0
+        let hasVram = (v["gpu.mem.inUse"] ?? 0) > 0
+        let badge: (String, Color)? = {
+            if let vram = v["gpu.mem.inUse"], vram > 0 {
+                return (MetricFormat.display("gpu.mem.inUse", vram), .purple)
+            }
+            if let t = v["temp.gpu"] {
+                return ("\(Int(t.rounded()))°C", TickerMeta.temperatureColor(t))
+            }
+            return nil
+        }()
+        let badgeMetric: String? = hasVram ? "gpu.mem.inUse" : (v["temp.gpu"] != nil ? "temp.gpu" : nil)
+        var footerParts: [String] = []
+        footerParts.reserveCapacity(4)
+        if let freq = v["gpu.freq"], freq > 0 {
+            footerParts.append(compactFreq(freq))
+        }
+        if let pwr = v["gpu.power"] {
+            footerParts.append(MetricFormat.compactWatts(pwr / 1000.0))
+        }
+        if wide, style != .matrix, let r = v["gpu.renderer"], let t = v["gpu.tiler"] {
+            footerParts.append(L("渲染 %d%% · 分块 %d%%", Int(r.rounded()), Int(t.rounded())))
+        }
+        if wide, style != .matrix, let ane = v["ane.power"], ane > 50 {
+            footerParts.append("ANE " + MetricFormat.compactWatts(ane / 1000.0))
+        }
+        let footer = footerParts.isEmpty ? "—" : footerParts.joined(separator: " · ")
+        let numText = rawUsage.map { "\(Int($0.rounded()))" } ?? "—"
+        let unitText = rawUsage != nil ? "%" : ""
+        let tint = TickerMeta.loadColor(percent: usage, base: .purple)
+
+        return tileCard(
+            id: "gpu",
+            icon: "square.grid.3x3.topleft.filled",
+            iconTint: .purple,
+            title: L("GPU"),
+            badge: style == .matrix && rawUsage != nil ? ("\(numText)%", tint) : badge,
+            badgeMetric: style == .matrix ? nil : badgeMetric,
+            metric: "gpu.usage"
+        ) {
+            switch style {
+            case .matrix:
+                let rows = buildGPUPipelineRows(values: v, wide: wide)
+                let gpuMatrixBody: AnyView = !rows.isEmpty
+                    ? AnyView(GPUPipelineMatrixView(
+                        rows: rows,
+                        wide: wide,
+                        interactive: interactive,
+                        onInspectMetric: onInspectMetric
+                    ).equatable())
+                    : erasedVStack(alignment: .leading, spacing: 5.5) {
+                        heroValue(numText, unit: unitText)
+                        tileMiniBar(fraction: usage / 100, tint: tint, vPad: 6)
+                    }
+                tileBody(center: !rows.isEmpty, content: gpuMatrixBody, footer: tileFooter(footer))
+            case .ring:
+                ringSplitBody(
+                    number: numText,
+                    unit: unitText,
+                    footer: footer,
+                    segments: [ProgressBarSegment(fraction: usage / 100, color: tint)],
+                    centerIcon: "square.grid.3x3.topleft.filled"
+                )
+            case .gauge:
+                arcGaugeBody(fraction: usage / 100, tint: tint, number: numText, unit: unitText, footer: footer)
+            default:
+                chartBody(number: numText, unit: unitText, footer: footer, fraction: usage / 100,
+                          tint: style == .bar ? tint : .purple, trend: style == .sparkline ? "gpu.usage" : nil)
+            }
+        }
+    }
+
+    private func buildGPUPipelineRows(values v: [String: Double], wide: Bool) -> [GPUPipelineRowData] {
+        var rows: [GPUPipelineRowData] = []
+        rows.reserveCapacity(4)
+        if let r = v["gpu.renderer"] {
+            rows.append(GPUPipelineRowData(label: L("渲染"), metricKey: "gpu.renderer", fraction: r / 100, valueText: "\(Int(r.rounded()))%", tint: .purple))
+        }
+        if let t = v["gpu.tiler"] {
+            rows.append(GPUPipelineRowData(label: L("分块"), metricKey: "gpu.tiler", fraction: t / 100, valueText: "\(Int(t.rounded()))%", tint: .indigo))
+        }
+        if let inUse = v["gpu.mem.inUse"], inUse > 0 {
+            let alloc = max(v["gpu.mem.alloc"] ?? 0, inUse)
+            let memTotal = max(v["mem.total"] ?? alloc, alloc, 1)
+            let denom = alloc > inUse * 1.02 ? alloc : memTotal
+            let val = wide && alloc > inUse * 1.02
+                ? "\(MetricFormat.display("gpu.mem.inUse", inUse)) / \(MetricFormat.display("gpu.mem.alloc", alloc))"
+                : MetricFormat.display("gpu.mem.inUse", inUse)
+            rows.append(GPUPipelineRowData(label: L("显存"), metricKey: "gpu.mem.inUse", fraction: inUse / denom, valueText: val, tint: .pink))
+        }
+        if (wide || rows.count < 3), let ane = v["ane.power"] {
+            let aneW = max(0, ane / 1000.0)
+            // Apple Silicon ANE typically peaks ~8-12W under heavy CoreML workloads
+            rows.append(GPUPipelineRowData(label: "ANE", metricKey: "ane.power", fraction: min(aneW / 8.0, 1), valueText: MetricFormat.compactWatts(aneW), tint: .mint))
+        }
+        return rows
+    }
+
+    // MARK: - 4. Memory Tile
+
+    @inline(never)
+    private func memoryTile(wide: Bool, style: PanelTileStyle) -> AnyView {
+        let v = snapshot.values
+        let rawPct = v["mem.pct"]
+        let pct = rawPct ?? 0
+        let rawPressure = v["mem.pressure"]
+        let pressureLevel = Int((rawPressure ?? 0).rounded())
+        let pressureInfo = rawPressure.map(TickerMeta.pressureInfo)
+        let alertTint: Color? = pressureLevel >= 4 ? .red : (pressureLevel >= 2 ? .orange : nil)
+        let usedStr = v["mem.used"].map { MetricFormat.display("mem.used", $0) }
+        let totalStr = v["mem.total"].map { MetricFormat.display("mem.total", $0) }
+        let footer: String = {
+            if let u = usedStr, let t = totalStr { return "\(u) / \(t)" }
+            return usedStr ?? "—"
+        }()
+        let badge: (String, Color)? = {
+            if style == .pressure {
+                return usedStr != nil ? (footer, .secondary) : nil
+            }
+            return pressureInfo.map { info in
+                if let pp = v["mem.pressurePct"] {
+                    return ("\(info.label) \(Int(pp.rounded()))%", info.color)
+                }
+                return (info.label, info.color)
+            }
+        }()
+        let total = v["mem.total"] ?? 0
+        let hasBreakdown = style != .gauge && style != .pressure && total > 0
+            && (v["mem.app"] != nil || v["mem.wired"] != nil || v["mem.compressed"] != nil)
+        let segments: [ProgressBarSegment] = (style == .gauge || style == .pressure) ? [] : hasBreakdown
+            ? [
+                ProgressBarSegment(fraction: (v["mem.app"] ?? 0) / total, color: .teal),
+                ProgressBarSegment(fraction: (v["mem.wired"] ?? 0) / total, color: .orange),
+                ProgressBarSegment(fraction: (v["mem.compressed"] ?? 0) / total, color: .purple)
+            ]
+            : [ProgressBarSegment(fraction: pct / 100, color: TickerMeta.loadColor(percent: pct, base: .teal))]
+        let numText = rawPct.map { "\(Int($0.rounded()))" } ?? "—"
+        let unitText = rawPct != nil ? "%" : ""
+
+        return tileCard(
+            id: "memory",
+            icon: "memorychip",
+            iconTint: .teal,
+            title: L("内存"),
+            badge: badge,
+            badgeMetric: style != .pressure && rawPressure != nil ? "mem.pressure" : nil,
+            alertTint: alertTint,
+            metric: style == .pressure ? "mem.pressure" : "mem.pct"
+        ) {
+            switch style {
+            case .pressure:
+                let pInfo = pressureInfo ?? (label: "—", color: Color.secondary)
+                let bins = bucketMemoryPressure(snapshot.recent["mem.pressure"], current: rawPressure, end: snapshot.timestamp, count: wide ? 20 : 12)
+                let compStr = v["mem.compressed"].map { MetricFormat.display("mem.compressed", $0) }
+                let swapVal = v["swap.used"]
+                let swapStr = swapVal.map { MetricFormat.display("swap.used", $0) }
+                tileBody(
+                    content: erasedVStack(alignment: .leading, spacing: 5.5) {
+                        erasedHStack(alignment: .firstTextBaseline, spacing: 6) {
+                            uiDot(pInfo.color, size: 8)
+                            uiText(pInfo.label, size: 19, weight: .bold, design: .rounded, lineLimit: 1)
+                            if let pp = v["mem.pressurePct"] {
+                                uiText("\(Int(pp.rounded()))%", size: 11, weight: .medium, style: .secondary, monospacedDigit: true)
+                            }
+                            Spacer(minLength: 2)
+                            if wide && rawPct != nil {
+                                uiText("\(numText)%", size: 12, weight: .semibold, design: .rounded, style: .secondary, monospacedDigit: true)
+                            }
+                        }
+                        MemoryPressureStripCanvas(levels: bins)
+                            .equatable()
+                            .erasedFrame(height: 16)
+                    },
+                    footer: erasedHStack(spacing: 6) {
+                        if let compStr {
+                            tileFooter(L("压缩 %@", compStr))
+                        }
+                        Spacer(minLength: 4)
+                        if let swapStr {
+                            tileMetricLink(tileFooter(L("交换 %@", swapStr)), metric: "swap.used",
+                                           interactive: interactive, inspect: onInspectMetric)
+                        }
+                    }
+                )
+            case .ring:
+                if wide {
+                    erasedHStack(alignment: .center, spacing: 10) {
+                        erasedVStack(alignment: .leading, spacing: 5) {
+                            heroValue(numText, unit: unitText)
+                            tileFooter(footer)
+                            if hasBreakdown {
+                                FlowChipRow(spacing: 8) {
+                                    legendItem(color: .teal, label: L("应用"), value: MetricFormat.display("mem.app", v["mem.app"] ?? 0))
+                                    legendItem(color: .orange, label: L("固定"), value: MetricFormat.display("mem.wired", v["mem.wired"] ?? 0))
+                                    legendItem(color: .purple, label: L("压缩"), value: MetricFormat.display("mem.compressed", v["mem.compressed"] ?? 0))
+                                }
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        TileRingGauge(segments: segments, centerIcon: "memorychip", size: 54)
+                    }
+                } else {
+                    ringSplitBody(number: numText, unit: unitText, footer: footer, segments: segments, centerIcon: "memorychip")
+                }
+            case .gauge:
+                arcGaugeBody(
+                    fraction: pct / 100,
+                    tint: TickerMeta.loadColor(percent: pct, base: .teal),
+                    number: numText,
+                    unit: unitText,
+                    footer: footer
+                )
+            default:
+                tileBody(
+                    content: erasedVStack(alignment: .leading, spacing: 5.5) {
+                        heroValue(numText, unit: unitText)
+                        if hasBreakdown {
+                            tileSegBar(segments: segments)
+                        } else {
+                            tileMiniBar(fraction: pct / 100, tint: TickerMeta.loadColor(percent: pct, base: .teal))
+                        }
+                    },
+                    footer: wide
+                        ? erasedHStack(spacing: 6) {
+                            tileFooter(footer)
+                            Spacer(minLength: 4)
+                            if let swap = v["swap.used"], swap > 1_000_000 {
+                                tileFooter(L("交换空间") + " " + MetricFormat.display("swap.used", swap))
+                            }
+                        }
+                        : tileFooter(footer)
+                )
+            }
+        }
+    }
+
+    private func bucketMemoryPressure(_ points: [MetricPoint]?, current: Double?, end: Double, count: Int) -> [UInt8] {
+        var bins = [UInt8](repeating: 0, count: count)
+        if let points, !points.isEmpty {
+            let start = end - 60.0
+            let span = 60.0 / Double(count)
+            for pt in points where pt.timestamp >= start && pt.timestamp <= end {
+                let idx = min(count - 1, max(0, Int((pt.timestamp - start) / span)))
+                let lvl = UInt8(min(4, max(0, Int(pt.value.rounded()))))
+                if lvl > bins[idx] { bins[idx] = lvl }
+            }
+        }
+        if let current, count > 0, bins[count - 1] == 0 {
+            bins[count - 1] = UInt8(min(4, max(0, Int(current.rounded()))))
+        }
+        return bins
+    }
+
+    // MARK: - 5. Disk Tile
+
+    @inline(never)
+    private func diskTile(wide: Bool, style: PanelTileStyle) -> AnyView {
+        let v = snapshot.values
+        let rawFree = v["disk.free"]
+        let free = rawFree ?? 0
+        let total = v["disk.total"] ?? 0
+        let purgeable = v["disk.purgeable"] ?? 0
+        let (freeNum, freeUnit) = rawFree != nil ? MetricFormat.parts("disk.free", free) : ("—", "")
+        let badge: (String, Color)? = total > 0 ? (MetricFormat.display("disk.total", total), .secondary) : nil
+        let usedFrac = total > 0 ? min(max((total - free) / total, 0), 1) : 0
+        let purgeFrac = total > 0 && purgeable > 0 ? min(max(purgeable / total, 0), max(0, 1 - usedFrac)) : 0
+        let tint = TickerMeta.diskUsageColor(fraction: usedFrac)
+        let readRate = v["disk.read"] ?? 0
+        let writeRate = v["disk.write"] ?? 0
+        let readStr = formatCompactRate(readRate)
+        let writeStr = formatCompactRate(writeRate)
+        let footer = L("读 %@ · 写 %@", readStr, writeStr)
+        let diskHelp: String? = {
+            guard total > 0 else { return nil }
+            if let phys = v["disk.physicalFree"], purgeable >= 1_000_000_000 {
+                return L("直接剩余 %@ · 可释放 %@", MetricFormat.display("disk.physicalFree", phys), MetricFormat.display("disk.purgeable", purgeable))
+            }
+            return nil
+        }()
+
+        return tileCard(
+            id: "disk",
+            icon: "internaldrive",
+            iconTint: .gray,
+            title: style == .pulse ? L("磁盘 I/O") : L("可用空间"),
+            badge: style == .pulse ? (rawFree != nil ? ("\(freeNum) \(freeUnit)", .secondary) : nil) : badge,
+            metric: style == .pulse ? "disk.write" : "disk.free"
+        ) {
+            switch style {
+            case .pulse:
+                let binCount = wide ? 24 : 12
+                let rBins = DiskPulseHeatmapCanvas.binRates(snapshot.recent["disk.read"], end: snapshot.timestamp, count: binCount)
+                let wBins = DiskPulseHeatmapCanvas.binRates(snapshot.recent["disk.write"], end: snapshot.timestamp, count: binCount)
+                let totalIO = readRate + writeRate
+                let (ioNum, ioUnit) = totalIO < 1000 ? ("<1", "KB/s") : MetricFormat.parts("disk.read", totalIO)
+                tileBody(
+                    content: erasedVStack(alignment: .leading, spacing: 5.5) {
+                        heroValue(ioNum, unit: ioUnit)
+                        DiskPulseHeatmapCanvas(readBins: rBins, writeBins: wBins)
+                            .equatable()
+                            .erasedFrame(height: 22)
+                    },
+                    footer: erasedHStack(spacing: 6) {
+                        tileMetricLink(legendItem(color: .cyan, label: L("读"), value: readStr),
+                                       metric: "disk.read", interactive: interactive, inspect: onInspectMetric)
+                        Spacer(minLength: 4)
+                        tileMetricLink(legendItem(color: .orange, label: L("写"), value: writeStr),
+                                       metric: "disk.write", interactive: interactive, inspect: onInspectMetric)
+                    }
+                )
+            case .ring:
+                let ringSegs = purgeFrac > 0.01
+                    ? [
+                        ProgressBarSegment(fraction: usedFrac, color: tint),
+                        ProgressBarSegment(fraction: purgeFrac, color: .secondary.opacity(0.32)),
+                    ]
+                    : [ProgressBarSegment(fraction: usedFrac, color: tint)]
+                if wide {
+                    erasedVStack(alignment: .leading, spacing: 6) {
+                        erasedHStack(alignment: .center, spacing: 10) {
+                            erasedVStack(alignment: .leading, spacing: 5) {
+                                heroValue(freeNum, unit: freeUnit)
+                                    .erasedHelp(diskHelp ?? "")
+                                if let phys = v["disk.physicalFree"], purgeable >= 1_000_000_000 {
+                                    FlowChipRow(spacing: 8) {
+                                        legendItem(color: tint, label: L("直接剩余"), value: MetricFormat.display("disk.physicalFree", phys))
+                                        legendItem(color: .secondary.opacity(0.55), label: L("可释放"), value: MetricFormat.display("disk.purgeable", purgeable))
+                                    }
+                                }
+                                tileFooter(footer)
+                            }
+                            Spacer(minLength: 4)
+                            TileRingGauge(
+                                segments: ringSegs,
+                                centerText: total > 0 ? "\(Int((usedFrac * 100).rounded()))%" : nil,
+                                size: 54
+                            )
+                        }
+                        mountedVolumeChips()
+                    }
+                } else {
+                    ringSplitBody(
+                        number: freeNum,
+                        unit: freeUnit,
+                        footer: footer,
+                        segments: ringSegs,
+                        centerText: total > 0 ? "\(Int((usedFrac * 100).rounded()))%" : nil
+                    )
+                }
+            case .gauge:
+                arcGaugeBody(fraction: usedFrac, tint: tint, number: freeNum, unit: freeUnit, footer: footer)
+            default:
+                tileBody(
+                    content: erasedVStack(alignment: .leading, spacing: 5.5) {
+                        heroValue(freeNum, unit: freeUnit)
+                            .erasedHelp(diskHelp ?? "")
+                        if purgeFrac > 0.01 {
+                            tileSegBar(segments: [
+                                ProgressBarSegment(fraction: usedFrac, color: tint),
+                                ProgressBarSegment(fraction: purgeFrac, color: .secondary.opacity(0.32)),
+                            ])
+                            .erasedHelp(diskHelp ?? "")
+                        } else {
+                            tileMiniBar(fraction: usedFrac, tint: tint)
+                        }
+                    },
+                    footer: erasedVStack(alignment: .leading, spacing: 5.5) {
+                        if wide, purgeable >= 1_000_000_000 {
+                            erasedHStack(spacing: 6) {
+                                tileFooter(footer)
+                                Spacer(minLength: 4)
+                                tileFooter(L("可释放 %@", MetricFormat.display("disk.purgeable", purgeable)))
+                            }
+                        } else {
+                            tileFooter(footer)
+                        }
+                        if wide { mountedVolumeChips() }
+                    }
+                )
+            }
+        }
+    }
+
+    @inline(never)
+    private func mountedVolumeChips() -> AnyView {
+        guard !mountedVolumes.isEmpty else { return AnyView(EmptyView()) }
+        return AnyView(FlowChipRow(spacing: 6) {
+            ForEach(mountedVolumes.prefix(3)) { vol in
+                let volColor = TickerMeta.diskUsageColor(fraction: vol.usedFraction)
+                let pill = erasedHStack(spacing: 4) {
+                    uiDot(volColor, size: 5)
+                    uiText("\(vol.name) \(MetricFormat.display("disk.free", vol.available))", size: 9.5, weight: .medium, style: .secondary, monospacedDigit: true, lineLimit: 1)
+                }
+                .padding(horizontal: 6, vertical: 2)
+                .erasedCapsuleSurface(fill: primaryInk(0.055))
+                if interactive {
+                    _erasedPlainButton(label: pill) {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: vol.path))
+                    }
+                    .erasedHelp(L("在访达中打开 %@", vol.name))
+                } else {
+                    pill
+                }
+            }
+        })
+    }
+
+    private func formatCompactRate(_ bytesPerSec: Double) -> String {
+        if bytesPerSec < 1000 { return "<1 KB/s" }
+        return MetricFormat.display("disk.read", bytesPerSec)
+    }
+
+    // MARK: - 6. Network Tile
+
+    @inline(never)
+    private func networkTile(wide: Bool, style: PanelTileStyle) -> AnyView {
+        let v = snapshot.values
+        let down = v["net.down"] ?? 0
+        let up = v["net.up"] ?? 0
+        let (downNum, downUnit) = MetricFormat.parts("net.down", down)
+        let customBadge: AnyView? = activeNetwork.map { net in
+            let prefix = net.vpnActive ? "VPN · \(net.interface)" : net.interface
+            let label = (wide && !net.ip.isEmpty) ? "\(prefix) · \(net.ip)" : prefix
+            return AnyView(NetworkCopyBadge(
+                label: label,
+                ip: net.ip,
+                tint: net.vpnActive ? .blue : .cyan,
+                timestamp: snapshot.timestamp,
+                interactive: interactive
+            ))
+        }
+        let upDisplay = MetricFormat.display("net.up", up)
+        let upText = L("上传 %@", upDisplay)
+        let totalRate = max(down + up, 1)
+        return tileCard(
+            id: "network",
+            icon: "network",
+            iconTint: .cyan,
+            title: L("网络"),
+            customBadge: customBadge,
+            metric: "net.down"
+        ) {
+            tileBody(
+                content: erasedVStack(alignment: .leading, spacing: 5.5) {
+                    if wide {
+                        erasedHStack(alignment: .firstTextBaseline, spacing: 6) {
+                            heroValue(downNum, unit: downUnit)
+                            Spacer(minLength: 4)
+                            let upPill = erasedHStack(spacing: 3) {
+                                uiIcon("arrow.up", size: 9.5, weight: .bold, color: .blue)
+                                uiText(upDisplay, size: 12, weight: .semibold, design: .rounded, color: primaryInk(0.85), monospacedDigit: true)
+                            }
+                            tileMetricLink(upPill, metric: "net.up", interactive: interactive, inspect: onInspectMetric)
+                        }
+                    } else {
+                        heroValue(downNum, unit: downUnit)
+                    }
+                    if style == .duplex {
+                        DuplexWaveformCanvas(
+                            down: snapshot.recent["net.down"],
+                            up: snapshot.recent["net.up"],
+                            end: snapshot.timestamp
+                        )
+                            .equatable()
+                            .erasedFrame(height: 24)
+                    } else if style == .sparkline, let downPts = snapshot.recent["net.down"], !downPts.isEmpty {
+                        tileSparkline(
+                            points: downPts,
+                            overlayPoints: snapshot.recent["net.up"],
+                            overlayTint: .blue,
+                            percentage: false,
+                            tint: .cyan
+                        )
+                    } else {
+                        tileSegBar(segments: [
+                            ProgressBarSegment(fraction: down > 100 ? down / totalRate : 0, color: .cyan),
+                            ProgressBarSegment(fraction: up > 100 ? up / totalRate : 0, color: .blue)
+                        ])
+                    }
+                },
+                footer: {
+                    if wide, let sessDown = v["net.sessionDown"], let sessUp = v["net.sessionUp"] {
+                        return erasedHStack(spacing: 6) {
+                            tileMetricLink(tileFooter("Σ ↓\(MetricFormat.display("net.sessionDown", sessDown))"), metric: "net.sessionDown", interactive: interactive, inspect: onInspectMetric)
+                            Spacer(minLength: 4)
+                            tileMetricLink(tileFooter("Σ ↑\(MetricFormat.display("net.sessionUp", sessUp))"), metric: "net.sessionUp", interactive: interactive, inspect: onInspectMetric)
+                        }
+                    }
+                    return tileMetricLink(tileFooter(upText), metric: "net.up", interactive: interactive, inspect: onInspectMetric)
+                }()
+            )
+        }
+    }
+
+    // MARK: - 7. Thermal Tile
+
+    @inline(never)
+    private func thermalTile(wide: Bool, style: PanelTileStyle) -> AnyView {
+        let v = snapshot.values
+        let cpuT = v["temp.cpu"]
+        let state = Int((v["thermal.state"] ?? 0).rounded())
+        let stateLabel = MetricFormat.display("thermal.state", Double(state))
+        let stateColor: Color = state == 0 ? .green : (state == 1 ? .orange : .red)
+        let alertTint: Color? = state >= 2 ? .red : (state == 1 ? .orange : nil)
+        let fraction = cpuT.map { min(max(($0 - 30) / 70, 0.05), 1.0) } ?? 0
+        let tint = cpuT.map(TickerMeta.temperatureColor) ?? .green
+        let tempNum = cpuT.map { "\(Int($0.rounded()))" } ?? "—"
+
+        let footer: String = {
+            guard style != .matrix else { return "" }
+            var parts: [String] = []
+            parts.reserveCapacity(3)
+            if let gpuT = v["temp.gpu"] { parts.append("GPU \(Int(gpuT.rounded()))°C") }
+            if let socT = v["temp.soc"] { parts.append("SoC \(Int(socT.rounded()))°C") }
+            if wide, let aneT = v["temp.ane"] { parts.append("ANE \(Int(aneT.rounded()))°C") }
+            return parts.isEmpty ? ChipProfile.current.shortBrand : parts.joined(separator: " · ")
+        }()
+
+        return tileCard(
+            id: "thermal",
+            icon: "thermometer.medium",
+            iconTint: tint,
+            title: L("温度"),
+            badge: (stateLabel, stateColor),
+            alertTint: alertTint,
+            metric: "temp.cpu"
+        ) {
+            switch style {
+            case .matrix:
+                let zones = buildThermalZones(values: v, wide: wide)
+                let hottest = zones.max(by: { $0.temp < $1.temp })?.metricKey
+                if zones.isEmpty {
+                    tileFooter("—")
+                } else {
+                    erasedVStack(alignment: .leading, spacing: 0) {
+                        Spacer(minLength: 0)
+                        ThermalZoneMatrixView(
+                            zones: zones,
+                            hottestKey: hottest,
+                            interactive: interactive,
+                            onInspectMetric: onInspectMetric
+                        )
+                        .equatable()
+                        Spacer(minLength: 0)
+                    }
+                }
+            case .sparkline:
+                chartBody(number: cpuT != nil ? "\(tempNum)°C" : "—", unit: "", footer: footer,
+                          fraction: fraction, tint: tint, trend: "temp.cpu")
+            case .gauge:
+                arcGaugeBody(fraction: fraction, tint: tint, number: tempNum, unit: cpuT != nil ? "°C" : "", footer: footer)
+            case .ring:
+                ringSplitBody(
+                    number: tempNum,
+                    unit: cpuT != nil ? "°C" : "",
+                    footer: footer,
+                    segments: [ProgressBarSegment(fraction: fraction, color: tint)],
+                    centerIcon: "thermometer.medium"
+                )
+            default:
+                chartBody(number: cpuT != nil ? "\(tempNum)°C" : "—", unit: "", footer: footer,
+                          fraction: fraction, tint: tint)
+            }
+        }
+    }
+
+    private func buildThermalZones(values v: [String: Double], wide: Bool) -> [ThermalZoneEntry] {
+        var zones: [ThermalZoneEntry] = []
+        zones.reserveCapacity(5)
+        if let t = v["temp.cpu"] { zones.append(ThermalZoneEntry(label: "CPU", metricKey: "temp.cpu", temp: t)) }
+        if let t = v["temp.gpu"] { zones.append(ThermalZoneEntry(label: "GPU", metricKey: "temp.gpu", temp: t)) }
+        if let t = v["temp.soc"] { zones.append(ThermalZoneEntry(label: "SoC", metricKey: "temp.soc", temp: t)) }
+        if let t = v["temp.ane"] { zones.append(ThermalZoneEntry(label: "ANE", metricKey: "temp.ane", temp: t)) }
+        if wide, let t = v["battery.temp"] { zones.append(ThermalZoneEntry(label: L("电池"), metricKey: "battery.temp", temp: t)) }
+        return zones
+    }
+
+    // MARK: - 8. Signature Power Telemetry Tile (Adapter Input / System Load / Compute / Other)
+
+    @inline(never)
+    private func powerTile(wide: Bool, style: PanelTileStyle) -> AnyView {
+        let v = snapshot.values
+        let sysW = v["battery.systemLoad"]
+        let inputW = v["battery.inputPower"]
+        let inputV = v["battery.inputVoltage"]
+        let inputA = v["battery.inputCurrent"]
+        let adapterW = v["battery.adapter"]
+        let batW = v["battery.watt"]
+
+        let cpuW = max(0, (v["cpu.power"] ?? 0) / 1000.0)
+        let gpuW = max(0, (v["gpu.power"] ?? 0) / 1000.0)
+        let aneW = max(0, (v["ane.power"] ?? 0) / 1000.0)
+        let dramW = max(0, (v["dram.power"] ?? 0) / 1000.0)
+        let computeW = max(0, v["power.total"] ?? (cpuW + gpuW + aneW))
+        let otherW: Double? = sysW.map { max(0, $0 - computeW - dramW) }
+        let primaryW = sysW ?? computeW
+        let denom = max(primaryW, computeW, 0.1)
+
+        let batState = Int((v["battery.state"] ?? 0).rounded())
+        let hasExternal = (inputW ?? 0) > 0.5 || batState > 0
+        let isDeficit = hasExternal && (batW ?? 0) < -0.4
+
+        let inputDetail: String? = {
+            if wide, let iv = inputV, let ia = inputA, iv > 1, ia > 0.05 {
+                return "\(MetricFormat.decimal(iv, digits: 1))V · \(MetricFormat.decimal(ia, digits: 2))A"
+            }
+            return nil
+        }()
+        let badge: (String, Color) = {
+            if isDeficit && !wide { return (L("供电不足"), .orange) }
+            if let inputDetail { return (inputDetail, .green) }
+            if style == .flow, !wide, let adp = adapterW, adp > 0, hasExternal {
+                return (L("适配器 %dW", Int(adp.rounded())), .green)
+            }
+            if let inp = inputW, inp > 0.5 {
+                return (L("输入 %@", MetricFormat.compactWatts(inp)), .green)
+            }
+            if let adp = adapterW, adp > 0, batState > 0 {
+                return (L("适配器 %dW", Int(adp.rounded())), .blue)
+            }
+            return sysW != nil ? (L("整机功耗"), .yellow) : (L("计算功耗"), .orange)
+        }()
+
+        let subtitle: String? = {
+            guard wide else { return nil }
+            if let adp = adapterW, adp > 0, batState > 0 {
+                return L("适配器 %dW", Int(adp.rounded()))
+            }
+            return nil
+        }()
+
+        let segments = style == .flow ? [] : [
+            ProgressBarSegment(fraction: cpuW / denom, color: .blue),
+            ProgressBarSegment(fraction: gpuW / denom, color: .purple),
+            ProgressBarSegment(fraction: aneW / denom, color: .mint),
+            ProgressBarSegment(fraction: sysW == nil ? 0 : dramW / denom, color: .orange),
+            ProgressBarSegment(fraction: (otherW ?? 0) > 0.05 ? (otherW ?? 0) / denom : 0, color: .secondary.opacity(0.65)),
+        ]
+        let primaryNum = style == .flow ? "" : MetricFormat.decimal(primaryW, digits: 1)
+        let halfFooter = wide ? "" : otherW.map { L("计算 %@ · 其他 %@", MetricFormat.compactWatts(computeW), MetricFormat.compactWatts($0)) }
+            ?? "CPU \(MetricFormat.compactWatts(cpuW)) · GPU \(MetricFormat.compactWatts(gpuW))"
+
+        return tileCard(
+            id: "power",
+            icon: "bolt.fill",
+            iconTint: .yellow,
+            title: L("功耗"),
+            subtitle: subtitle,
+            badge: badge,
+            badgeMetric: inputW != nil ? "battery.inputPower" : nil,
+            alertTint: isDeficit ? .orange : nil,
+            metric: sysW != nil ? "battery.systemLoad" : "power.total"
+        ) {
+            if style == .flow {
+                let diagram = AnyView(PowerFlowDiagram(
+                    wide: wide,
+                    adapterWatts: adapterW,
+                    inputWatts: inputW,
+                    inputDetail: inputDetail,
+                    systemWatts: sysW,
+                    computeWatts: computeW,
+                    cpuWatts: cpuW,
+                    gpuWatts: gpuW,
+                    aneWatts: v["ane.power"] != nil ? aneW : nil,
+                    dramWatts: v["dram.power"] != nil ? dramW : nil,
+                    batteryWatts: batW,
+                    batteryState: batState,
+                    interactive: interactive,
+                    onInspectMetric: onInspectMetric
+                ))
+                if wide {
+                    diagram
+                } else {
+                    tileBody(
+                        center: true,
+                        gap: 5.5,
+                        content: diagram,
+                        footer: tileFooter(halfFooter)
+                    )
+                }
+            } else if style == .sparkline {
+                let primaryKey = sysW != nil ? "battery.systemLoad" : "power.total"
+                let mainPts = snapshot.recent[primaryKey] ?? snapshot.recent["power.total"] ?? []
+                let overlayPts = sysW != nil ? snapshot.recent["power.total"] : nil
+                tileBody(
+                    content: erasedVStack(alignment: .leading, spacing: 5.5) {
+                        erasedHStack(alignment: .firstTextBaseline, spacing: 6) {
+                            heroValue(primaryNum, unit: "W")
+                            if wide {
+                                Spacer(minLength: 4)
+                                uiText(sysW != nil ? L("整机功耗") : L("计算功耗"), size: 10, style: .tertiary, lineLimit: 1)
+                            }
+                        }
+                        if !mainPts.isEmpty {
+                            tileSparkline(
+                                points: mainPts,
+                                overlayPoints: overlayPts,
+                                overlayTint: .blue,
+                                percentage: false,
+                                tint: isDeficit ? .orange : .yellow
+                            )
+                        } else {
+                            tileSegBar(segments: segments)
+                        }
+                    },
+                    footer: wide
+                        ? powerLegendRow(
+                            cpuW: cpuW,
+                            gpuW: gpuW,
+                            aneW: v["ane.power"] != nil ? aneW : nil,
+                            dramW: v["dram.power"] != nil ? dramW : nil,
+                            otherW: otherW
+                        )
+                        : tileFooter(halfFooter)
+                )
+            } else if wide {
+                erasedVStack(alignment: .leading, spacing: 8) {
+                    erasedHStack(alignment: .center, spacing: 8) {
+                        if style == .ring {
+                            TileRingGauge(segments: segments, centerText: MetricFormat.compactWatts(primaryW), size: 48, lineWidth: 5)
+                        }
+                        erasedVStack(alignment: .leading, spacing: 2) {
+                            heroValue(primaryNum, unit: "W")
+                            uiText(sysW != nil ? L("整机功耗") : L("计算功耗"), size: 10, style: .tertiary, lineLimit: 1)
+                        }
+                        Spacer(minLength: 4)
+                        FlowChipRow(spacing: 9) {
+                            if let inp = inputW, inp > 0.5 {
+                                powerStatPill(label: L("适配器输入"), value: MetricFormat.compactWatts(inp), tint: .green)
+                            }
+                            if sysW != nil {
+                                powerStatPill(label: L("计算功耗"), value: MetricFormat.compactWatts(computeW), tint: .blue)
+                            }
+                            if let otherW {
+                                powerStatPill(label: L("其他功耗"), value: MetricFormat.compactWatts(otherW), tint: .secondary)
+                            } else if let batW, abs(batW) > 0.3 {
+                                let sign = batW > 0 ? "+" : "−"
+                                powerStatPill(label: L("电池功率"), value: sign + MetricFormat.compactWatts(abs(batW)), tint: batW > 0 ? .green : .orange)
+                            }
+                        }
+                    }
+                    if style == .bar { SegmentedProgressBar(segments: segments, height: 6) }
+                    powerLegendRow(
+                        cpuW: cpuW,
+                        gpuW: gpuW,
+                        aneW: v["ane.power"] != nil ? aneW : nil,
+                        dramW: v["dram.power"] != nil ? dramW : nil,
+                        otherW: otherW
+                    )
+                }
+            } else if style == .ring {
+                ringSplitBody(number: primaryNum, unit: "W", footer: halfFooter, segments: segments, centerIcon: "bolt.fill")
+            } else {
+                tileBody(
+                    content: erasedVStack(alignment: .leading, spacing: 5.5) {
+                        heroValue(primaryNum, unit: "W")
+                        tileSegBar(segments: segments)
+                    },
+                    footer: tileFooter(halfFooter)
+                )
+            }
+        }
+    }
+
+    @inline(never)
+    private func powerLegendRow(
+        cpuW: Double,
+        gpuW: Double,
+        aneW: Double?,
+        dramW: Double?,
+        otherW: Double?
+    ) -> AnyView {
+        var entries: [(color: Color, label: String, watts: Double, metric: String)] = [
+            (.blue, "CPU", cpuW, "cpu.power"),
+            (.purple, "GPU", gpuW, "gpu.power"),
+        ]
+        if let aneW { entries.append((.mint, "ANE", aneW, "ane.power")) }
+        if let dramW { entries.append((.orange, "DRAM", dramW, "dram.power")) }
+        if let otherW { entries.append((.secondary.opacity(0.65), L("其他"), otherW, "battery.systemLoad")) }
+
+        return AnyView(FlowChipRow(spacing: 7) {
+            ForEach(entries.indices, id: \.self) { idx in
+                let item = entries[idx]
+                tileMetricLink(
+                    legendItem(
+                        color: item.color,
+                        label: item.label,
+                        value: MetricFormat.compactWatts(item.watts),
+                        dimmed: item.watts < 0.05
+                    ),
+                    metric: item.metric,
+                    interactive: interactive,
+                    inspect: onInspectMetric
+                )
+            }
+        })
+    }
+
+    @inline(never)
+    private func powerStatPill(label: String, value: String, tint: Color) -> AnyView {
+        erasedVStack(alignment: .trailing, spacing: 1.5) {
+            uiText(label, size: 9.5, style: .tertiary, lineLimit: 1, minScale: 0.8)
+            uiText(value, size: 12, weight: .semibold, design: .rounded, color: tint == .secondary ? primaryInk(0.85) : tint, monospacedDigit: true, lineLimit: 1, minScale: 0.8)
+        }
+    }
+
+    // MARK: - 9. Battery Tile (Wide with Device Rings / Half Ring or Bar)
+
+    @inline(never)
+    private func batteryTile(wide: Bool, style: PanelTileStyle) -> AnyView {
+        let v = snapshot.values
+        let rawPct = v["battery.pct"]
+        let pct = rawPct ?? 0
+        let state = Int((v["battery.state"] ?? 0).rounded())
+        let cycles = wide ? v["battery.cycles"].map { L("循环 %d 次", Int($0.rounded())) } : nil
+        let healthBadge: (String, Color)? = v["battery.health"].map { h in
+            (L("健康 %d%%", Int(h.rounded())), h >= 80 ? .green : .orange)
+        }
+        let tint = TickerMeta.batteryColor(percent: pct)
+        let alertTint: Color? = (rawPct != nil && state == 0 && pct <= 20) ? (pct <= 10 ? .red : .orange) : nil
+        let power: (text: String, metric: String)? = {
+            if let watt = v["battery.watt"], abs(watt) > 0.3 {
+                let sign = watt > 0 ? "+" : "−"
+                return (sign + MetricFormat.compactWatts(abs(watt)), "battery.watt")
+            }
+            if let input = v["battery.inputPower"], input > 0.5 {
+                return (MetricFormat.compactWatts(input), "battery.inputPower")
+            }
+            return nil
+        }()
+        let shortState = (state == 2 && pct >= 99) ? L("已充满") : TickerMeta.batteryStateInfo(state).label
+        let statusText: String = {
+            var base: String
+            if state == 2 && pct >= 99 {
+                base = shortState
+            } else if let mins = v["battery.time"], mins > 0 {
+                let dur = L10n.duration(Int(mins.rounded()) * 60)
+                base = state == 1 ? L("%@ · 约 %@ 充满", shortState, dur) : L("%@ · 约可用 %@", shortState, dur)
+            } else {
+                base = shortState
+            }
+            if wide, let bt = v["battery.temp"], bt > 0 {
+                base += " · \(Int(bt.rounded()))°C"
+            }
+            return base
+        }()
+        let pctText = rawPct.map { "\(Int($0.rounded()))" } ?? "—"
+        let halfFooter = wide ? "" : power.map { "\(shortState) · \($0.text)" } ?? statusText
+
+        func inlineChargeHeader() -> AnyView {
+            erasedHStack(alignment: .firstTextBaseline, spacing: 7) {
+                heroValue(rawPct != nil ? "\(pctText)%" : "—", color: .primary)
+                if let power {
+                    let pill = erasedHStack(spacing: 2) {
+                        uiIcon("bolt.fill", size: 10.5, color: state > 0 ? .green : .secondary)
+                        uiText(power.text, size: 12.5, weight: .semibold, style: .secondary, monospacedDigit: true)
+                    }
+                    tileMetricLink(pill, metric: power.metric, interactive: interactive, inspect: onInspectMetric)
+                }
+            }
+        }
+
+        return tileCard(
+            id: "battery",
+            icon: state == 1 ? "battery.100percent.bolt" : "battery.75percent",
+            iconTint: tint,
+            title: L("电池"),
+            subtitle: cycles,
+            badge: healthBadge,
+            badgeMetric: healthBadge != nil ? "battery.health" : nil,
+            alertTint: alertTint,
+            metric: "battery.pct"
+        ) {
+            if style == .sparkline {
+                if wide {
+                    erasedVStack(alignment: .leading, spacing: 7) {
+                        erasedHStack(alignment: .firstTextBaseline, spacing: 7) {
+                            inlineChargeHeader().erasedFixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 4)
+                            tileFooter(statusText)
+                        }
+                        if let pts = snapshot.recent["battery.pct"], !pts.isEmpty {
+                            tileSparkline(points: pts, percentage: true, tint: tint)
+                        } else {
+                            tileMiniBar(fraction: pct / 100, tint: tint)
+                        }
+                    }
+                } else {
+                    chartBody(number: pctText, unit: rawPct != nil ? "%" : "", footer: halfFooter,
+                              fraction: pct / 100, tint: tint, trend: "battery.pct")
+                }
+            } else if wide {
+                let charge = inlineChargeHeader()
+                if style == .bar {
+                    erasedVStack(alignment: .leading, spacing: 7) {
+                        erasedHStack(alignment: .firstTextBaseline, spacing: 7) {
+                            charge.erasedFixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 4)
+                            tileFooter(statusText)
+                        }
+                        MiniProgressBar(fraction: pct / 100, tint: tint, height: 6)
+                    }
+                } else {
+                    erasedHStack(alignment: .center, spacing: 10) {
+                        erasedVStack(alignment: .leading, spacing: 4) {
+                            charge
+                            tileFooter(statusText)
+                        }
+                        Spacer(minLength: 4)
+                        erasedHStack(spacing: 8) {
+                            batteryRingBadge(percent: pct, icon: "laptopcomputer", tint: tint)
+                                .erasedHelp(L("本机电池 %d%%", Int(pct.rounded())))
+                            if !hasDedicatedBluetoothTile {
+                                ForEach(bluetoothDevices.prefix(2)) { dev in
+                                    let devPct = Double(dev.minPercent)
+                                    batteryRingBadge(
+                                        percent: devPct,
+                                        icon: dev.icon,
+                                        tint: TickerMeta.batteryColor(percent: devPct)
+                                    )
+                                    .erasedHelp("\(dev.name) \(dev.minPercent)%")
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if style == .ring {
+                ringSplitBody(
+                    number: pctText,
+                    unit: rawPct != nil ? "%" : "",
+                    footer: halfFooter,
+                    segments: [ProgressBarSegment(fraction: pct / 100, color: tint)],
+                    centerIcon: state == 1 ? "bolt.fill" : "laptopcomputer"
+                )
+            } else {
+                tileBody(
+                    content: erasedVStack(alignment: .leading, spacing: 5.5) {
+                        heroValue(pctText, unit: rawPct != nil ? "%" : "")
+                        tileMiniBar(fraction: pct / 100, tint: tint)
+                    },
+                    footer: tileFooter(halfFooter)
+                )
+            }
+        }
+    }
+
+    // MARK: - 11. Fan Tile
+
+    @inline(never)
+    private func fanTile(wide: Bool, style: PanelTileStyle) -> AnyView {
+        let v = snapshot.values
+        let rawRpm = v["fan.rpm"]
+        let rpm = rawRpm ?? 0
+        let minR = v["fan.min"] ?? 0
+        let maxR = v["fan.max"] ?? 6000
+        let frac = maxR > minR ? min(max((rpm - minR) / (maxR - minR), 0), 1) : 0
+        let targetBadge: (String, Color)? = v["fan.target"].map { tgt in
+            let diff = tgt - rpm
+            let arrow = abs(diff) >= 100 ? (diff > 0 ? " ↑" : " ↓") : ""
+            return (L("目标 %d", Int(tgt.rounded())) + arrow, .mint)
+        }
+        let stopped = rawRpm != nil && rpm < 1
+        let footer = wide
+            ? L("范围 %d–%d RPM", Int(minR.rounded()), Int(maxR.rounded()))
+            : (stopped ? L("静音停转 · 最高 %d", Int(maxR.rounded())) : L("%d%% · 最高 %d RPM", Int((frac * 100).rounded()), Int(maxR.rounded())))
+        let rpmNum = rawRpm == nil ? "—" : (stopped ? L("停转") : "\(Int(rpm.rounded()))")
+        let rpmUnit = (rawRpm != nil && !stopped) ? "RPM" : ""
+        return tileCard(
+            id: "fan",
+            icon: "fan",
+            iconTint: .mint,
+            title: L("风扇"),
+            badge: targetBadge,
+            metric: "fan.rpm"
+        ) {
+            let gaugeFrac = max(frac, rpm > 0 ? 0.06 : 0)
+            switch style {
+            case .sparkline:
+                chartBody(number: rpmNum, unit: rpmUnit, footer: footer, fraction: frac, tint: .mint, trend: "fan.rpm")
+            case .gauge:
+                if wide {
+                    erasedHStack(alignment: .center, spacing: 10) {
+                        erasedVStack(alignment: .leading, spacing: 5) {
+                            heroValue(rpmNum, unit: rpmUnit)
+                            tileFooter(stopped ? L("静音停转 · 最高 %d", Int(maxR.rounded())) : "\(Int((frac * 100).rounded()))% · \(footer)")
+                        }
+                        Spacer(minLength: 4)
+                        TileArcGauge(fraction: gaugeFrac, tint: .mint, valueText: "\(Int((frac * 100).rounded()))", unitText: "%")
+                            .erasedFrame(width: 96, height: 52)
+                    }
+                } else {
+                    arcGaugeBody(fraction: gaugeFrac, tint: .mint, number: rpmNum, unit: rpmUnit, footer: footer)
+                }
+            case .ring:
+                if wide {
+                    erasedHStack(alignment: .center, spacing: 10) {
+                        erasedVStack(alignment: .leading, spacing: 5) {
+                            heroValue(rpmNum, unit: rpmUnit)
+                            tileFooter(stopped ? L("静音停转 · 最高 %d", Int(maxR.rounded())) : "\(Int((frac * 100).rounded()))% · \(footer)")
+                        }
+                        Spacer(minLength: 4)
+                        TileRingGauge(segments: [ProgressBarSegment(fraction: gaugeFrac, color: .mint)], centerIcon: "fan", size: 52)
+                    }
+                } else {
+                    ringSplitBody(
+                        number: rpmNum,
+                        unit: rpmUnit,
+                        footer: footer,
+                        segments: [ProgressBarSegment(fraction: gaugeFrac, color: .mint)],
+                        centerIcon: "fan"
+                    )
+                }
+            default:
+                chartBody(number: rpmNum, unit: rpmUnit, footer: footer, fraction: frac, tint: .mint)
+            }
+        }
+    }
+
+    // MARK: - 12. Swap Tile
+
+    @inline(never)
+    private func swapTile(wide: Bool, style: PanelTileStyle) -> AnyView {
+        let v = snapshot.values
+        let used = v["swap.used"] ?? 0
+        let total = v["swap.total"] ?? 0
+        let (num, unit) = MetricFormat.parts("swap.used", used)
+        let totalText = total > 0 ? MetricFormat.display("swap.total", total) : nil
+        let badge = totalText.map { ($0, Color.indigo) }
+        let frac = total > 0 ? min(max(used / total, 0), 1) : 0
+        let footer = totalText.map { "\(num) \(unit) / \($0)" } ?? L("虚拟内存交换")
+        return tileCard(
+            id: "swap",
+            icon: "arrow.left.arrow.right.square",
+            iconTint: .indigo,
+            title: L("交换空间"),
+            badge: badge,
+            metric: "swap.used"
+        ) {
+            switch style {
+            case .ring:
+                ringSplitBody(
+                    number: num,
+                    unit: unit,
+                    footer: footer,
+                    segments: [ProgressBarSegment(fraction: frac, color: .indigo)],
+                    centerText: total > 0 ? "\(Int((frac * 100).rounded()))%" : nil,
+                    centerIcon: total > 0 ? nil : "arrow.left.arrow.right.square"
+                )
+            default:
+                chartBody(number: num, unit: unit, footer: footer, fraction: frac,
+                          tint: .indigo, trend: style == .sparkline ? "swap.used" : nil)
+            }
+        }
+    }
+
+    // MARK: - 13. Bluetooth Tile (Per-Part Battery Dock)
+
+    @inline(never)
+    private func bluetoothTile(wide: Bool) -> AnyView {
+        let minPct = bluetoothDevices.first?.minPercent ?? 100
+        let displayDevices = bluetoothDevices.prefix(wide ? 3 : 1)
+        let overflow = max(0, bluetoothDevices.count - displayDevices.count)
+
+        return tileCard(
+            id: "bluetooth",
+            icon: "dot.radiowaves.left.and.right",
+            iconTint: .blue,
+            title: L("蓝牙外设"),
+            badge: bluetoothDevices.isEmpty ? nil : ("\(minPct)%", TickerMeta.batteryColor(percent: Double(minPct))),
+            alertTint: (!bluetoothDevices.isEmpty && minPct <= 15) ? .orange : nil
+        ) {
+            if bluetoothDevices.isEmpty {
+                erasedVStack(alignment: .leading, spacing: 0) {
+                    Spacer(minLength: 4)
+                    tileFooter(L("暂无已连接外设"))
+                    Spacer(minLength: 4)
+                }
+            } else if !wide, let first = displayDevices.first {
+                if overflow > 0 {
+                    tileBody(
+                        center: true,
+                        gap: 5.5,
+                        content: bluetoothDeviceView(first),
+                        footer: tileFooter(L("另有 %d 台已连接设备", overflow))
+                    )
+                } else {
+                    erasedVStack(alignment: .leading, spacing: 0) {
+                        Spacer(minLength: 0)
+                        bluetoothDeviceView(first)
+                        Spacer(minLength: 0)
+                    }
+                }
+            } else {
+                erasedVStack(alignment: .leading, spacing: 6) {
+                    FlowChipRow(spacing: 10, constrainWidth: true) {
+                        ForEach(displayDevices) { dev in
+                            bluetoothDeviceView(dev)
+                        }
+                    }
+                    if overflow > 0 {
+                        tileFooter(L("另有 %d 台已连接设备", overflow))
+                    }
+                }
+            }
+        }
+    }
+
+    @inline(never)
+    private func bluetoothDeviceView(_ dev: BluetoothDeviceBattery) -> AnyView {
+        let devPct = Double(dev.minPercent)
+        if dev.parts.count > 1 {
+            return erasedVStack(alignment: .leading, spacing: 3) {
+                erasedHStack(spacing: 4) {
+                    uiIcon(dev.icon, size: 10.5, weight: .medium, style: .secondary)
+                    uiText(dev.name, size: 11, weight: .medium, lineLimit: 1)
+                }
+                FlowChipRow(spacing: 5, constrainWidth: true) {
+                    ForEach(dev.parts.indices, id: \.self) { index in
+                        let part = dev.parts[index]
+                        let pColor = TickerMeta.batteryColor(percent: Double(part.percent))
+                        let isLow = part.percent <= 20
+                        erasedHStack(spacing: 2.5) {
+                            if let lbl = part.label, !lbl.isEmpty {
+                                uiText(lbl, size: 9.5, style: .secondary)
+                            }
+                            uiText("\(part.percent)%", size: 10, weight: isLow ? .bold : .semibold, design: .rounded, color: isLow ? pColor : primaryInk(0.88), monospacedDigit: true)
+                        }
+                        .padding(horizontal: 5, vertical: 2)
+                        .erasedRoundedFill(isLow ? pColor.opacity(0.14) : primaryInk(0.055), radius: 5)
+                    }
+                }
+            }
+        }
+        let isLow = dev.minPercent <= 20
+        let devColor = TickerMeta.batteryColor(percent: devPct)
+        return erasedHStack(spacing: 6) {
+            batteryRingBadge(
+                percent: devPct,
+                icon: dev.icon,
+                tint: devColor,
+                size: 28
+            )
+            erasedVStack(alignment: .leading, spacing: 1) {
+                uiText(dev.name, size: 11, weight: .medium, lineLimit: 1)
+                uiText("\(dev.minPercent)%", size: 10, weight: isLow ? .semibold : .regular, color: isLow ? devColor : .secondary, monospacedDigit: true)
+            }
+        }
+    }
+}
+
+// MARK: - Tile Sub-Components
+
+private struct ProcessesTile: View, Equatable {
+    let model: OverviewProcesses
+    private let language = L10n.resolved
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model && lhs.language == rhs.language
+    }
+
+    let onInspectProcesses: (ProcessSortColumn, ProcessRow?) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: AnyView {
+        let rows = model.rows
+        let column = model.column
+        let peak = max(rows.first.map { value($0, column) } ?? 0, column == .cpu ? 20 : 0.5)
+        return AnyView(SurfaceCard(padding: 10, cornerRadius: 11) {
+            erasedVStack(alignment: .leading, spacing: 6) {
+                erasedHStack(spacing: 5) {
+                    erasedPlainButton {
+                        onInspectProcesses(column, nil)
+                    } label: {
+                        erasedHStack(spacing: 4) {
+                            uiIcon("list.bullet.rectangle.portrait", size: 11, weight: .semibold, color: .indigo)
+                            uiText(L("高占用进程"), size: 11.5, weight: .semibold, style: .secondary, lineLimit: 1, minScale: 0.85)
+                            uiIcon("chevron.right", size: 9.5, weight: .semibold, style: .secondary)
+                        }
+                        .erasedContentRect()
+                    }
+                    .erasedHelp(L("打开完整进程列表"))
+                    Spacer(minLength: 0)
+                    columnButton(.memory, width: 59)
+                    columnButton(.cpu, width: 40)
+                    columnButton(.diskIO, width: 70)
+                    columnButton(.wakeups, width: 48)
+                }
+                .erasedPadding(.horizontal, 5)
+
+                if rows.isEmpty {
+                    uiText(L("正在读取进程…"), size: 11, style: .tertiary)
+                        .erasedPadding(.vertical, 8)
+                } else {
+                    erasedVStack(alignment: .leading, spacing: 2) {
+                        ForEach(rows) { proc in
+                            processRow(proc, column: column, peak: peak)
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    private func value(_ row: ProcessRow, _ column: ProcessSortColumn) -> Double {
+        switch column {
+        case .memory: return Double(row.memoryBytes)
+        case .diskIO:
+            let rate = row.diskReadPerSec + row.diskWritePerSec
+            return rate >= 1 ? rate : 0
+        case .wakeups: return row.wakeupsPerSec >= 0.5 ? row.wakeupsPerSec : 0
+        default: return row.cpuPercent
+        }
+    }
+
+    @inline(never)
+    private func processRow(_ row: ProcessRow, column: ProcessSortColumn, peak: Double) -> AnyView {
+        let share = min(value(row, column) / peak, 1)
+        let tint: Color = switch column {
+        case .memory: .indigo
+        case .diskIO: .teal
+        case .wakeups: .orange
+        default: row.cpuPercent >= 50 ? .orange : .blue
+        }
+        return AnyView(ScrollHoverRowButton(hoverID: "tile-proc:\(row.pid)", hPad: 5) {
+            onInspectProcesses(column, row)
+        } label: { _ in
+            erasedHStack(spacing: 5) {
+                uiText(row.name, size: 11.5, weight: .medium, lineLimit: 1, truncation: .middle)
+                    .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+                cell(MetricFormat.display("mem.used", Double(row.memoryBytes)), active: column == .memory, width: 59)
+                cell(MetricFormat.decimal(row.cpuPercent, digits: 1), active: column == .cpu, width: 40)
+                cell(formatProcessDiskRate(row.diskReadPerSec + row.diskWritePerSec), active: column == .diskIO, width: 70)
+                cell(formatProcessWakeups(row.wakeupsPerSec), active: column == .wakeups, width: 48)
+            }
+            .background(
+                GeometryReader { geo in
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(tint.opacity(0.1))
+                        .frame(width: share > 0 ? max(3, geo.size.width * share) : 0)
+                }
+                .allowsHitTesting(false)
+            )
+        })
+    }
+
+    @inline(never)
+    private func cell(_ text: String, active: Bool, width: CGFloat) -> AnyView {
+        uiText(text, size: 11, color: active ? .primary : .secondary, monospacedDigit: true, lineLimit: 1, minScale: 0.85)
+            .erasedFrame(width: width, alignment: .trailing)
+    }
+
+    @inline(never)
+    private func columnButton(_ target: ProcessSortColumn, width: CGFloat) -> AnyView {
+        let active = model.column == target
+        return erasedPlainButton {
+            withAnimation(PanelMotion.quick(reduced: reduced)) { model.select(target) }
+        } label: {
+            uiText(target == .cpu ? L("% CPU") : target.compactTitle, size: 10.5, weight: active ? .semibold : .regular, color: active ? .accentColor : .secondary, lineLimit: 1)
+                .erasedFrame(width: width, height: 16, alignment: .trailing)
+                .erasedContentRect()
+        }
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .erasedHelp(L("按%@排序", target.title))
+    }
+}
+
+private struct TileTapWrapper: View {
+    let hoverID: String
+    let action: () -> Void
+    let content: AnyView
+
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: AnyView {
+        AnyView(content
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(accentInk(hovered ? 0.35 : 0), lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
+            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .accessibilityAddTraits(.isButton)
+            .onEnvironmentScrollHover(id: hoverID, isHovered: $hovered))
+    }
+}
+
+/// Compact per-core vertical bar visualizer for the CPU tile.
+private struct TileCoreBarsCanvas: View, Equatable {
+    let percents: [Int]
+
+    var body: some View {
+        Canvas { context, size in
+            let count = percents.count
+            guard count > 0, size.width > 0, size.height > 0 else { return }
+            let pitch = size.width / CGFloat(count)
+            let gap = min(pitch * 0.45, count > 16 ? 2 : (count > 10 ? 3 : 4))
+            let barW = pitch - gap + gap / CGFloat(count)
+            let radius = min(3.5, barW * 0.35)
+            for (i, raw) in percents.enumerated() {
+                let pct = min(max(raw, 0), 100)
+                let x = CGFloat(i) * (barW + gap)
+                let minH: CGFloat = 3
+                let fillH = max(minH, size.height * CGFloat(pct) / 100.0)
+                let rect = CGRect(x: x, y: size.height - fillH, width: barW, height: fillH)
+                let color: Color
+                if pct >= 85 {
+                    color = .red
+                } else if pct >= 55 {
+                    color = .orange
+                } else if pct >= 25 {
+                    color = .blue
+                } else {
+                    color = .green
+                }
+                let trackRect = CGRect(x: x, y: 0, width: barW, height: size.height)
+                context.fill(
+                    Path(roundedRect: trackRect, cornerRadius: radius),
+                    with: .color(primaryInk(0.055))
+                )
+                context.fill(
+                    Path(roundedRect: rect, cornerRadius: radius),
+                    with: .color(color.opacity(pct > 2 ? 0.9 : 0.45))
+                )
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Compare half-percent increments to skip imperceptible redraws on small dials.
+private struct TileDial: View, Equatable {
+    let segments: [ProgressBarSegment]
+    let lineWidth: CGFloat
+    var openArc = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.lineWidth == rhs.lineWidth && lhs.openArc == rhs.openArc &&
+            lhs.segments.elementsEqual(rhs.segments) {
+                $0.color == $1.color && ($0.fraction > 0.005) == ($1.fraction > 0.005) &&
+                    ($0.fraction * 200).rounded() == ($1.fraction * 200).rounded()
+            }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            let center = CGPoint(x: size.width / 2, y: size.height * (openArc ? 0.60 : 0.5))
+            let outer = openArc ? min(size.width * 0.42, size.height * 0.58) : min(size.width, size.height) / 2
+            let radius = outer - lineWidth / 2
+            guard radius > 0 else { return }
+            let sweep = openArc ? 240.0 : 360.0
+            var start = openArc ? 150.0 : -90.0
+            func arc(_ span: Double) -> Path {
+                var path = Path()
+                path.addArc(center: center, radius: radius, startAngle: .degrees(start),
+                            endAngle: .degrees(start + span), clockwise: false)
+                return path
+            }
+            let round = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+            context.stroke(arc(sweep), with: .color(primaryInk(0.09)), style: round)
+            var count = 0
+            var total = 0.0
+            for segment in segments where segment.fraction > 0.005 {
+                count += 1
+                total += segment.fraction
+            }
+            let scale = sweep / max(1, total)
+            let style = count > 1 ? StrokeStyle(lineWidth: lineWidth) : round
+            for segment in segments where segment.fraction > 0.005 {
+                let span = segment.fraction * scale
+                let fill = count > 1 ? max(2, span - 6) : span
+                context.stroke(arc(fill), with: .color(segment.color), style: style)
+                start += span
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+@MainActor
+@inline(never)
+private func TileRingGauge(
+    segments: [ProgressBarSegment],
+    centerText: String? = nil,
+    centerIcon: String? = nil,
+    size: CGFloat = 52,
+    lineWidth: CGFloat = 5.5
+) -> AnyView {
+    erasedZStack {
+        TileDial(segments: segments, lineWidth: lineWidth).equatable()
+        if let centerText, !centerText.isEmpty {
+            uiText(centerText, size: size * 0.21, weight: .semibold, design: .rounded, style: .secondary, monospacedDigit: true, lineLimit: 1, minScale: 0.7)
+        } else if let centerIcon {
+            uiIcon(centerIcon, size: size * 0.29, weight: .medium, style: .secondary)
+        }
+    }
+    .erasedFrame(width: size, height: size)
+}
+
+@MainActor
+@inline(never)
+private func TileArcGauge(
+    fraction: Double,
+    tint: Color,
+    valueText: String,
+    unitText: String = ""
+) -> AnyView {
+    let segment = ProgressBarSegment(fraction: fraction, color: tint)
+    return erasedZStack {
+        TileDial(segments: [segment], lineWidth: 5, openArc: true).equatable()
+        erasedVStack(spacing: 0) {
+            uiText(valueText, size: 14.5, weight: .bold, design: .rounded, monospacedDigit: true, lineLimit: 1, minScale: 0.68)
+            if !unitText.isEmpty {
+                uiText(unitText, size: 8.5, weight: .medium, style: .secondary, lineLimit: 1)
+            }
+        }
+        .erasedPadding(.horizontal, 12)
+        .offset(y: 5.5)
+    }
+    .erasedFlexFrame(maxWidth: .infinity)
+}
+
+@MainActor
+@inline(never)
+private func batteryRingBadge(percent: Double, icon: String, tint: Color, size: CGFloat = 34) -> AnyView {
+    let segment = ProgressBarSegment(fraction: percent / 100, color: tint)
+    return TileRingGauge(segments: [segment], centerIcon: icon, size: size, lineWidth: 2.8)
+}
+
+/// Cached realistic telemetry fixture for rendering real Tiles inside Settings live preview.
+@MainActor
+final class TilePreviewFixture {
+    static let shared = TilePreviewFixture()
+
+    let snapshot: PanelSnapshot
+    let coreKeys: [String]
+    let activeNetwork: ActiveNetworkInfo
+    let topProcesses = OverviewProcesses()
+    let topPorts = OverviewPorts()
+
+    private var bluetoothDevices: [BluetoothDeviceBattery] {
+        [
+            BluetoothDeviceBattery(id: "ap", name: "AirPods Pro", icon: "airpodspro", parts: [
+                BluetoothBatteryPart(label: L("左耳"), percent: 88),
+                BluetoothBatteryPart(label: L("右耳"), percent: 84),
+                BluetoothBatteryPart(label: L("充电盒"), percent: 18),
+            ]),
+            BluetoothDeviceBattery(id: "mm", name: "Magic Mouse", icon: "magicmouse", parts: [
+                BluetoothBatteryPart(label: nil, percent: 64),
+            ]),
+        ]
+    }
+
+    private static let sampleSpec = """
+        cpu.usage=48 cpu.usage.p=62 cpu.usage.e=22 cpu.user=35 cpu.system=13 cpu.power=6400 cpu.freq.p=3480 cpu.freq.e=1840 cpu.load1=2.41 cpu.load5=2.18 cpu.load15=1.95
+        gpu.usage=19 gpu.renderer=18 gpu.tiler=12 gpu.freq=1398 gpu.mem.inUse=1.8g gpu.mem.alloc=2.6g gpu.power=2100 ane.power=400 dram.power=1300 power.total=8.9
+        mem.pct=68 mem.used=16.4g mem.total=24g mem.app=9.8g mem.wired=3.4g mem.compressed=3.2g mem.pressure=1 mem.pressurePct=46
+        disk.free=372g disk.physicalFree=343.6g disk.total=994g disk.purgeable=28.4g disk.read=85200000 disk.write=12400000
+        net.down=3840000 net.up=642000 net.sessionDown=1.42g net.sessionUp=268000000
+        temp.soc=56 temp.cpu=58 temp.gpu=52 temp.ane=44 battery.temp=33 thermal.state=0
+        battery.pct=94 battery.state=2 battery.watt=28.4 battery.systemLoad=21.8 battery.inputPower=50.2 battery.adapter=67 battery.inputVoltage=20 battery.inputCurrent=2.51 battery.health=94 battery.cycles=112 battery.time=24
+        fan.rpm=2180 fan.min=1200 fan.max=5800 fan.target=2400 swap.used=1.4g swap.total=4g
+        """
+
+    private static let recentSpec = """
+        cpu.usage=28,34,42,56,52,46,58,62,54,49,45,48
+        cpu.system=8,10,11,14,13,12,16,15,13,12,12,13
+        gpu.usage=8,12,10,18,25,22,16,20,29,24,18,19
+        mem.pressure=1,1,1,1,1,2,2,1,1,1,1,1
+        disk.read=2e5,8e5,4e6,22e6,9e6,1e6,3e5,14e6,48e6,85e6,18e6,4e6
+        disk.write=1e5,2e5,1e6,6e6,18e6,42e6,25e6,12e6,8e6,3e6,12e6,6e6
+        net.down=0.8e6,1.4e6,2.9e6,4.1e6,3.6e6,5.2e6,4.8e6,3.1e6,3.9e6,4.4e6,3.5e6,3.84e6
+        net.up=0.2e6,0.3e6,0.5e6,0.9e6,0.7e6,0.6e6,0.8e6,0.5e6,0.6e6,0.7e6,0.6e6,0.64e6
+        temp.cpu=49,51,53,56,61,63,60,58,57,59,58,58
+        battery.systemLoad=15.2,16.8,19.4,24.1,27.6,25,22.4,20.8,21.5,22.9,21.4,21.8
+        power.total=5.4,6.2,7.8,11.2,13.8,11.4,9.6,8.2,8.8,9.5,8.6,8.9
+        battery.pct=90,90,91,91,92,92,93,93,93,94,94,94
+        fan.rpm=1200,1200,1450,1800,2250,2500,2400,2280,2200,2190,2180,2180
+        swap.used=1.1g,1.1g,1.2g,1.2g,1.3g,1.3g,1.35g,1.4g,1.4g,1.4g
+        """
+
+    private init() {
+        let now: Double = 1000
+        let gb: Double = 1024 * 1024 * 1024
+        func parseVal(_ token: Substring) -> Double {
+            if token.hasSuffix("g"), let n = Double(token.dropLast()) { return n * gb }
+            return Double(token) ?? 0
+        }
+
+        var values: [String: Double] = [:]
+        values.reserveCapacity(72)
+        for pair in Self.sampleSpec.split(whereSeparator: { $0 == " " || $0 == "\n" }) {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 { values[String(kv[0])] = parseVal(kv[1]) }
+        }
+        let coreVals: [Double] = [78, 72, 66, 60, 46, 36, 26, 20, 14, 10]
+        var keys: [String] = []
+        keys.reserveCapacity(coreVals.count)
+        for (i, v) in coreVals.enumerated() {
+            let k = "cpu.core.\(i)"
+            keys.append(k)
+            values[k] = v
+        }
+
+        var recent: [String: [MetricPoint]] = [:]
+        recent.reserveCapacity(14)
+        for line in Self.recentSpec.split(separator: "\n") {
+            let kv = line.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2 else { continue }
+            let vals = kv[1].split(separator: ",").map(parseVal)
+            let step = 60.0 / Double(max(1, vals.count - 1))
+            recent[String(kv[0])] = vals.enumerated().map {
+                MetricPoint(timestamp: now - 60 + Double($0.offset) * step, value: $0.element)
+            }
+        }
+
+        self.snapshot = PanelSnapshot(timestamp: now, values: values, recent: recent)
+        self.coreKeys = keys
+        self.activeNetwork = ActiveNetworkInfo(interface: "en0", ip: "192.168.1.42", vpnActive: false)
+        topProcesses.update([
+            ProcessRow(pid: 101, start: 1, name: "Code", cpuPercent: 14.7, memoryBytes: 2_211_908_157, threads: 48, diskReadPerSec: 2_500_000, wakeupsPerSec: 68),
+            ProcessRow(pid: 102, start: 2, name: "WindowServer", cpuPercent: 22.4, memoryBytes: 345_000_000, threads: 24, wakeupsPerSec: 134),
+            ProcessRow(pid: 103, start: 3, name: "Raycast", cpuPercent: 1.4, memoryBytes: 184_000_000, threads: 18, diskWritePerSec: 18_200, wakeupsPerSec: 8),
+        ])
+        topPorts.update([
+            PortRow(pid: 201, start: 1, uid: 501, name: "node", path: "/usr/local/bin/node", localAddress: "127.0.0.1", localPort: 3000, remoteAddress: "", remotePort: 0, transport: "TCP", state: "LISTEN"),
+            PortRow(pid: 202, start: 2, uid: 501, name: "vite", path: "/usr/local/bin/node", localAddress: "127.0.0.1", localPort: 5173, remoteAddress: "", remotePort: 0, transport: "TCP", state: "LISTEN"),
+            PortRow(pid: 203, start: 3, uid: 501, name: "postgres", path: "/opt/homebrew/bin/postgres", localAddress: "127.0.0.1", localPort: 5432, remoteAddress: "", remotePort: 0, transport: "TCP", state: "LISTEN"),
+        ])
+    }
+
+    private func cachedMergedLive(from live: PreviewSampleModel) -> (PanelSnapshot, [String])? {
+        // Subscribe even on cache hits. The model invalidates its own merge on every frame.
+        let frame = live.tileFrame
+        let values = frame.values
+        guard !values.isEmpty else { return nil }
+        if let cached = live.mergedTileFrame { return cached }
+        let trends = frame.trends
+        let liveCoreIDs = CoreKeyExtractor.sortedCoreIDs(from: values)
+        let resolvedCores = liveCoreIDs.isEmpty ? coreKeys : liveCoreIDs.map { "cpu.core.\($0)" }
+        let liveEnd = trends.values.compactMap(\.last?.timestamp).max() ?? Date().timeIntervalSince1970
+        var mergedRecent = trends
+        // Keep realistic curve fallback only for metrics that have not accumulated points yet.
+        for (k, pts) in snapshot.recent where mergedRecent[k]?.isEmpty ?? true {
+            let shift = liveEnd - snapshot.timestamp
+            mergedRecent[k] = pts.map { MetricPoint(timestamp: $0.timestamp + shift, value: $0.value) }
+        }
+        let merged = PanelSnapshot(timestamp: liveEnd, values: values, recent: mergedRecent)
+        live.mergedTileFrame = (merged, resolvedCores)
+        return (merged, resolvedCores)
+    }
+
+    @inline(never)
+    func tileView(_ tile: Config.Panel.Tile, wide: Bool, live: PreviewSampleModel? = nil) -> AnyView {
+        var resolvedSnapshot = snapshot
+        var resolvedCoreKeys = coreKeys
+        var resolvedNetwork: ActiveNetworkInfo? = activeNetwork
+        var resolvedVolumes: [MountedVolumeInfo] = []
+        var resolvedBluetooth: [BluetoothDeviceBattery] = tile.id == "bluetooth" || tile.id == "battery" ? bluetoothDevices : []
+        var resolvedProcesses = topProcesses
+        var resolvedPorts = topPorts
+
+        // Scoped observation: each tile subscribes ONLY to its slice of PreviewSampleModel (tileFrame
+        // is mutated exclusively while the Panel tab is active, so hidden tiles never re-render).
+        if let live {
+            switch tile.id {
+            case "processes":
+                if !live.tileProcesses.rows.isEmpty { resolvedProcesses = live.tileProcesses }
+            case "ports":
+                if live.tilePorts.loaded { resolvedPorts = live.tilePorts }
+            case "bluetooth":
+                let bt = live.tileBluetooth
+                if !bt.isEmpty { resolvedBluetooth = bt }
+            default:
+                if let (merged, cores) = cachedMergedLive(from: live),
+                   TileRow.isAvailable(tile.id, values: merged.values, hasBluetooth: false) {
+                    resolvedSnapshot = merged
+                    resolvedCoreKeys = cores
+                    if tile.id == "network" {
+                        resolvedNetwork = live.tileNetwork
+                    } else if tile.id == "disk" {
+                        resolvedVolumes = live.tileVolumes
+                    } else if tile.id == "battery" {
+                        resolvedBluetooth = live.tileBluetooth
+                    }
+                }
+            }
+        }
+
+        let view = MetricsTilesView(
+            snapshot: resolvedSnapshot,
+            coreKeys: resolvedCoreKeys,
+            activeNetwork: resolvedNetwork,
+            mountedVolumes: resolvedVolumes,
+            bluetoothDevices: resolvedBluetooth,
+            topProcesses: resolvedProcesses,
+            topPorts: resolvedPorts,
+            tiles: [],
+            rows: [],
+            onInspectMetric: { _ in },
+            onInspectProcesses: { _, _ in },
+            onInspectPort: { _, _ in },
+            onOpenUpdates: {},
+            onOpenTilesSettings: {},
+            interactive: false,
+            singleTile: (tile, wide)
+        )
+        if tile.id == "system" {
+            return AnyView(
+                SurfaceCard(padding: 6, cornerRadius: 10) {
+                    AnyView(view.allowsHitTesting(false))
+                }
+            )
+        }
+        return AnyView(view.allowsHitTesting(false))
+    }
+}

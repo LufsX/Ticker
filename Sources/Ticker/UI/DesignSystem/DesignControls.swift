@@ -111,89 +111,65 @@ struct ChoiceChipStrip: View {
     }
 }
 
-struct FormRow: View {
-    let label: String
-    let width: CGFloat
-    let spacing: CGFloat
-    let primary: Bool
-    let alignment: VerticalAlignment
-    let labelTopPadding: CGFloat
-    let content: AnyView
-
-    @inline(never)
-    fileprivate init(
-        erasedLabel label: String,
-        width: CGFloat,
-        spacing: CGFloat,
-        primary: Bool,
-        alignment: VerticalAlignment,
-        labelTopPadding: CGFloat,
-        content: AnyView
-    ) {
-        self.label = label
-        self.width = width
-        self.spacing = spacing
-        self.primary = primary
-        self.alignment = alignment
-        self.labelTopPadding = labelTopPadding
-        self.content = content
-    }
-
-    init(
-        _ label: String,
-        width: CGFloat,
-        spacing: CGFloat = 8,
-        primary: Bool = false,
-        alignment: VerticalAlignment = .center,
-        labelTopPadding: CGFloat = 0,
-        @ErasedViewBuilder content: () -> AnyView
-    ) {
-        self.init(
-            erasedLabel: label,
-            width: width,
-            spacing: spacing,
-            primary: primary,
-            alignment: alignment,
-            labelTopPadding: labelTopPadding,
-            content: content()
-        )
-    }
-
-    @inline(never)
-    var body: AnyView {
-        erasedHStack(alignment: alignment, spacing: spacing) {
-            Text(label)
-                .font(.system(size: primary ? 12 : 11.5))
-                .foregroundStyle(primary ? Color.primary : Color.secondary)
-                .frame(width: width, alignment: .leading)
-                .padding(.top, labelTopPadding)
-            content
-        }
+@inline(never)
+private func _formRow(
+    _ label: String,
+    width: CGFloat,
+    spacing: CGFloat,
+    primary: Bool,
+    alignment: UIVAlign,
+    labelTopPadding: CGFloat,
+    content: AnyView
+) -> AnyView {
+    erasedHStack(alignment: alignment, spacing: spacing) {
+        uiText(label, size: primary ? 12 : 11.5, style: primary ? .primary : .secondary)
+            .erasedFrame(width: width, alignment: .leading)
+            .erasedPadding(.top, labelTopPadding)
+        content
     }
 }
 
-struct SwitchRow: View {
-    let title: String
-    var detail: String? = nil
-    @Binding var isOn: Bool
-    var mini: Bool = false
+@inline(__always)
+func FormRow(
+    _ label: String,
+    width: CGFloat,
+    spacing: CGFloat = 8,
+    primary: Bool = false,
+    alignment: UIVAlign = .center,
+    labelTopPadding: CGFloat = 0,
+    @ErasedViewBuilder content: () -> AnyView
+) -> AnyView {
+    _formRow(
+        label,
+        width: width,
+        spacing: spacing,
+        primary: primary,
+        alignment: alignment,
+        labelTopPadding: labelTopPadding,
+        content: content()
+    )
+}
 
-    @inline(never)
-    var body: AnyView {
-        erasedHStack(alignment: .center, spacing: mini ? 8 : 12) {
-            erasedVStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: mini ? 11.5 : 12))
-                if let detail, !detail.isEmpty {
-                    Text(detail).font(mini ? .caption2 : .caption).foregroundStyle(.secondary)
-                }
+@inline(never)
+func SwitchRow(
+    title: String,
+    detail: String? = nil,
+    isOn: Binding<Bool>,
+    mini: Bool = false
+) -> AnyView {
+    erasedHStack(alignment: .center, spacing: mini ? 8 : 12) {
+        erasedVStack(alignment: .leading, spacing: 1) {
+            uiText(title, size: mini ? 11.5 : 12)
+            if let detail, !detail.isEmpty {
+                uiCaption(detail, small: mini, style: .secondary)
             }
-            Spacer(minLength: mini ? 4 : 8)
-            Toggle("", isOn: $isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(mini ? .mini : .small)
-                .accessibilityLabel(title)
         }
+        Spacer(minLength: mini ? 4 : 8)
+        Toggle("", isOn: isOn)
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(mini ? .mini : .small)
+            .accessibilityLabel(title)
     }
 }
 
@@ -236,56 +212,47 @@ struct TickerButtonStyle: ButtonStyle {
                 if prominent {
                     return isEnabled
                         ? tint.opacity(pressed ? 0.8 : (hovered ? 0.92 : 1.0))
-                        : Color.primary.opacity(0.065)
+                        : primaryInk(0.065)
                 }
-                if !isEnabled { return Color.primary.opacity(0.04) }
+                if !isEnabled { return primaryInk(0.04) }
                 if destructive { return Color.red.opacity(pressed ? 0.16 : (hovered ? 0.11 : 0.05)) }
                 return Color(nsColor: .controlBackgroundColor).opacity(pressed ? 0.72 : (hovered ? 0.96 : 0.82))
             }()
             let stroke: Color = {
-                if prominent { return isEnabled ? Color.white.opacity(0.18) : Color.primary.opacity(0.08) }
-                if !isEnabled { return Color.primary.opacity(0.06) }
+                if prominent { return isEnabled ? Color.white.opacity(0.18) : primaryInk(0.08) }
+                if !isEnabled { return primaryInk(0.06) }
                 if destructive { return Color.red.opacity(hovered ? 0.35 : 0.2) }
-                return Color.primary.opacity(hovered ? 0.2 : 0.12)
+                return primaryInk(hovered ? 0.2 : 0.12)
             }()
 
-            return AnyView(configuration.label
+            return configuration.label
                 .font(.system(size: mini ? 10.5 : 11, weight: prominent ? .semibold : .medium))
                 .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                .erasedFixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(fg)
-                .padding(.horizontal, mini ? 7 : 8.5)
-                .frame(height: mini ? 19 : 22)
+                .erasedPadding(.horizontal, mini ? 7 : 8.5)
+                .erasedFrame(height: mini ? 19 : 22)
                 .cardSurface(radius: mini ? 5 : 5.5, fill: bg, stroke: stroke)
                 .scaleEffect(pressed && isEnabled && !reduced ? 0.97 : 1.0)
-                .animation(PanelMotion.micro(reduced: reduced), value: (hovered ? 2 : 0) | (pressed ? 1 : 0))
-                .onHover { hovered = $0 })
+                .erasedMotion(.micro, reduced: reduced, value: (hovered ? 2 : 0) | (pressed ? 1 : 0))
+                .erasedOnHover { hovered = $0 }
         }
     }
 }
 
-struct ActionButton: View {
-    let title: String
-    var icon: String? = nil
-    var prominent: Bool = false
-    var mini: Bool = false
-    var destructive: Bool = false
-    let action: () -> Void
-
-    @inline(never)
-    var body: AnyView {
-        let role: ButtonRole? = destructive ? .destructive : nil
-        return AnyView(Button(role: role, action: action) { labelView }
-            .buttonStyle(TickerButtonStyle(prominent: prominent, destructive: destructive, mini: mini)))
-    }
-
-    @inline(never)
-    private var labelView: AnyView {
-        if let icon {
-            return AnyView(Label(title, systemImage: icon))
-        }
-        return AnyView(Text(title))
-    }
+@inline(never)
+func ActionButton(
+    title: String,
+    icon: String? = nil,
+    prominent: Bool = false,
+    mini: Bool = false,
+    destructive: Bool = false,
+    action: @escaping () -> Void
+) -> AnyView {
+    let role: ButtonRole? = destructive ? .destructive : nil
+    let label = icon.map { AnyView(Label(title, systemImage: $0)) } ?? AnyView(Text(title))
+    return AnyView(Button(role: role, action: action) { label }
+        .buttonStyle(TickerButtonStyle(prominent: prominent, destructive: destructive, mini: mini)))
 }
 
 struct CopyActionButton: View {
@@ -299,7 +266,7 @@ struct CopyActionButton: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(Button(action: performCopy) {
+        Button(action: performCopy) {
             erasedHStack(spacing: mini ? 3.5 : 4.5) {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .foregroundStyle(copied ? Color.green : Color.primary)
@@ -309,8 +276,8 @@ struct CopyActionButton: View {
             }
         }
         .buttonStyle(TickerButtonStyle(mini: mini))
-        .animation(PanelMotion.quick(reduced: reduced), value: copied)
-        .onDisappear { resetTask?.cancel() })
+        .erasedMotion(.quick, reduced: reduced, value: copied)
+        .erasedOnDisappear { resetTask?.cancel() }
     }
 
     @inline(never)
@@ -332,26 +299,21 @@ struct CopyActionButton: View {
     }
 }
 
-struct StatusPill: View {
-    let text: String
-    var color: Color = .secondary
-    var filled: Bool = false
-
-    @inline(never)
-    var body: AnyView {
-        AnyView(Text(text)
-            .font(.system(size: 10, weight: .medium))
-            .monospacedDigit()
-            .foregroundStyle(filled ? .white : color)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(horizontal: 6.5, vertical: 2)
-            .background(CapsuleSurface(
-                fill: filled ? color : color.opacity(0.13),
-                stroke: color.opacity(filled ? 0 : 0.24),
-                lineWidth: 0.5
-            )))
-    }
+@inline(never)
+func StatusPill(
+    text: String,
+    color: Color = .secondary,
+    filled: Bool = false,
+    compact: Bool = false
+) -> AnyView {
+    uiText(text, size: 10, weight: .medium, color: filled ? .white : color, monospacedDigit: true, lineLimit: 1, minScale: compact ? 0.8 : 1)
+        .erasedFixedSize(horizontal: !compact, vertical: false)
+        .padding(horizontal: 6.5, vertical: 2)
+        .erasedCapsuleSurface(
+            fill: filled ? color : color.opacity(0.13),
+            stroke: color.opacity(filled ? 0 : 0.24),
+            lineWidth: 0.5
+        )
 }
 
 struct TactilePressStyle: ButtonStyle {
@@ -360,9 +322,9 @@ struct TactilePressStyle: ButtonStyle {
 
     @inline(never)
     func makeBody(configuration: Configuration) -> AnyView {
-        AnyView(configuration.label
+        configuration.label
             .scaleEffect(configuration.isPressed && !reduced ? scale : 1.0)
-            .animation(PanelMotion.micro(reduced: reduced), value: configuration.isPressed))
+            .erasedMotion(.micro, reduced: reduced, value: configuration.isPressed)
     }
 }
 
@@ -377,69 +339,52 @@ struct FilterChipButton: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(Button(action: action) {
+        let fg: Color = active ? .accentColor : (hovered ? .primary : .secondary)
+        return erasedTactileButton(scale: 0.965, action: action) {
             erasedHStack(spacing: compact ? 3 : 4) {
                 if let icon {
-                    Image(systemName: icon)
-                        .font(.system(size: compact ? 9.5 : 10, weight: .semibold))
+                    uiIcon(icon, size: compact ? 9.5 : 10, weight: .semibold, color: fg)
                 }
-                Text(title)
-                    .font(.system(size: compact ? 11 : 11.5, weight: active ? .semibold : .medium))
-                    .lineLimit(1)
+                uiText(title, size: compact ? 11 : 11.5, weight: active ? .semibold : .medium, color: fg, lineLimit: 1)
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(active ? Color.accentColor : (hovered ? Color.primary : Color.secondary))
+            .erasedFixedSize(horizontal: true, vertical: false)
             .padding(horizontal: compact ? 6.5 : 8, vertical: compact ? 3.5 : 4)
-            .background(CapsuleSurface(
-                fill: active ? Color.accentColor.opacity(hovered ? 0.19 : 0.14) : Color.primary.opacity(hovered ? 0.085 : 0.045),
-                stroke: active ? Color.accentColor.opacity(0.4) : Color.primary.opacity(hovered ? 0.14 : 0.08)
-            ))
-            .animation(PanelMotion.micro(reduced: reduced), value: (active ? 2 : 0) | (hovered ? 1 : 0))
+            .erasedCapsuleSurface(
+                fill: active ? accentInk(hovered ? 0.19 : 0.14) : primaryInk(hovered ? 0.085 : 0.045),
+                stroke: active ? accentInk(0.4) : primaryInk(hovered ? 0.14 : 0.08)
+            )
+            .erasedMotion(.micro, reduced: reduced, value: (active ? 2 : 0) | (hovered ? 1 : 0))
         }
-        .buttonStyle(TactilePressStyle(scale: 0.965))
-        .onHover { hovered = $0 })
+        .erasedOnHover { hovered = $0 }
     }
 }
 
-struct EmptyStateView: View {
-    let icon: String
-    let title: String
-    var detail: String? = nil
-    var actionTitle: String? = nil
-    var action: (() -> Void)? = nil
-
-    @inline(never)
-    private var iconBadge: AnyView {
-        AnyView(Image(systemName: icon)
-            .font(.system(size: 20, weight: .regular))
-            .foregroundStyle(.secondary)
-            .frame(width: 44, height: 44)
-            .background(Color.primary.opacity(0.05), in: Circle())
-            .overlay(Circle().strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75)))
-    }
-
-    @inline(never)
-    var body: AnyView {
-        AnyView(erasedVStack(spacing: 8) {
-            iconBadge
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.primary.opacity(0.82))
-            if let detail, !detail.isEmpty {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .buttonStyle(TickerButtonStyle(prominent: true))
-                    .padding(.top, 2)
-            }
+@inline(never)
+func EmptyStateView(
+    icon: String,
+    title: String,
+    detail: String? = nil,
+    actionTitle: String? = nil,
+    action: (() -> Void)? = nil
+) -> AnyView {
+    let iconBadge = AnyView(uiIcon(icon, size: 20, style: .secondary)
+        .erasedFrame(width: 44, height: 44)
+        .background(primaryInk(0.05), in: Circle())
+        .overlay(Circle().strokeBorder(primaryInk(0.07), lineWidth: 0.75)))
+    return erasedVStack(spacing: 8) {
+        iconBadge
+        uiText(title, size: 13, weight: .medium, color: primaryInk(0.82))
+        if let detail, !detail.isEmpty {
+            uiCaption(detail, style: .secondary)
+                .multilineTextAlignment(.center)
         }
-        .frame(maxWidth: .infinity)
-        .padding(horizontal: 16, vertical: 28))
+        if let actionTitle, let action {
+            ActionButton(title: actionTitle, prominent: true, action: action)
+                .erasedPadding(.top, 2)
+        }
     }
+    .erasedFlexFrame(maxWidth: .infinity)
+    .padding(horizontal: 16, vertical: 28)
 }
 
 private struct DisclosureClipShape: Shape {
@@ -475,7 +420,6 @@ struct StagedDisclosure: View {
         _cache = State(initialValue: nil)
     }
 
-    @inline(never)
     init(isExpanded: Bool, freezeOnCollapse: Bool = false, @ErasedViewBuilder content: @escaping () -> AnyView) {
         self.init(erasedIsExpanded: isExpanded, freezeOnCollapse: freezeOnCollapse, content: content)
     }
@@ -571,7 +515,7 @@ struct SmoothSlider: View {
     let range: ClosedRange<Double>
     var step: Double = 1
     @State private var hovered = false
-    @State private var dragging = false
+    @GestureState private var dragging = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -582,66 +526,65 @@ struct SmoothSlider: View {
             let knob: CGFloat = 12
             let travel = max(1, geo.size.width - knob)
             let active = hovered || dragging
+            let positionAnimation = dragging || reduced ? nil : PanelMotion.tactile(reduced: reduced)
+            let updateValue: (CGFloat) -> Void = { x in
+                let progress = min(max((x - knob / 2) / travel, 0), 1)
+                let snapped = range.lowerBound + (progress * span / step).rounded() * step
+                value = min(range.upperBound, max(range.lowerBound, snapped))
+            }
             erasedZStack(alignment: .leading) {
                 Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(0.11))
+                    .fill(primaryInk(0.11))
                     .frame(height: 4)
                 Capsule(style: .continuous)
                     .fill(Color.accentColor)
                     .frame(width: max(4, fraction * travel + knob / 2), height: 4)
-                    .animation(dragging || reduced ? nil : PanelMotion.tactile(reduced: false), value: fraction)
+                    .animation(positionAnimation, value: fraction)
                 Circle()
                     .fill(Color.white)
                     .shadow(color: .black.opacity(active ? 0.28 : 0.2), radius: active ? 2 : 1.5, y: 0.5)
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5))
                     .frame(width: knob, height: knob)
                     .scaleEffect(active && !reduced ? 1.14 : 1.0)
-                    .offset(x: fraction * travel)
                     .animation(PanelMotion.tactile(reduced: reduced), value: active)
-                    .animation(dragging || reduced ? nil : PanelMotion.tactile(reduced: false), value: fraction)
+                    .offset(x: fraction * travel)
+                    .animation(positionAnimation, value: fraction)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { drag in
-                        if !dragging { dragging = true }
-                        let raw = range.lowerBound + min(max(Double((drag.location.x - knob / 2) / travel), 0), 1) * span
-                        let snapped = (raw / step).rounded() * step
-                        value = min(range.upperBound, max(range.lowerBound, snapped))
+                    .updating($dragging) { drag, started, _ in
+                        if abs(drag.translation.width) > 2 { started = true }
                     }
-                    .onEnded { _ in dragging = false }
+                    .onChanged { drag in
+                        // Wait for a drag before moving the thumb without animation.
+                        if dragging || abs(drag.translation.width) > 2 { updateValue(drag.location.x) }
+                    }
+                    .onEnded { updateValue($0.location.x) }
             )
         }
         .frame(height: 18))
     }
 }
 
-struct IssueBanner: View {
-    let message: String
-    var actionTitle: String? = nil
-    var action: (() -> Void)? = nil
-
-    @inline(never)
-    var body: AnyView {
-        AnyView(erasedHStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(.orange)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-            Spacer(minLength: 4)
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .buttonStyle(TickerButtonStyle(mini: true))
-            }
+@inline(never)
+func IssueBanner(
+    message: String,
+    actionTitle: String? = nil,
+    action: (() -> Void)? = nil
+) -> AnyView {
+    erasedHStack(spacing: 8) {
+        uiIcon("exclamationmark.triangle.fill", size: 12, color: .orange)
+        uiCaption(message, style: .primary, lineLimit: 2)
+        Spacer(minLength: 4)
+        if let actionTitle, let action {
+            ActionButton(title: actionTitle, mini: true, action: action)
         }
-        .padding(horizontal: 10, vertical: 7)
-        .cardSurface(radius: 8, fill: Color.orange.opacity(0.11), stroke: Color.orange.opacity(0.28)))
     }
+    .padding(horizontal: 10, vertical: 7)
+    .cardSurface(radius: 8, fill: Color.orange.opacity(0.11), stroke: Color.orange.opacity(0.28))
 }
 
 @inline(never)

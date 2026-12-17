@@ -35,7 +35,6 @@ final class RunnerEditorUI {
     var importError: String?
     var importBusy = false
     var dropTargeted = false
-    var previewAllAnimations = false
     var hoveredTab: RunnerTab?
     var hoveredStateID: UUID?
     var defaultHovered = false
@@ -64,7 +63,7 @@ struct RunnerSettingsSection: View {
             headerRow(enabled: enabled)
             if !enabled {
                 RunnerPositionRow(draft: draft, previewSamples: previewSamples, labelWidth: labelWidth, enabled: false)
-                    .padding(.top, 8)
+                    .erasedPadding(.top, 8)
             }
 
             StagedDisclosure(isExpanded: enabled, freezeOnCollapse: true) {
@@ -76,20 +75,16 @@ struct RunnerSettingsSection: View {
                         let currentTab = ui.tab
                         tabView(for: currentTab)
                             .id(currentTab)
-                            .transition(tabSlide)
+                            .erasedTransition(tabSlide)
                     }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
                     .clipped()
                 }
-                .padding(.top, 9)
+                .erasedPadding(.top, 9)
             }
         }
         .onAppear {
             if store.states.isEmpty { ui.defaultExpanded = true }
-        }
-        .onChange(of: ui.previewAllAnimations) { _, on in
-            previewSamples.previewAllAnimations = on
-            MenuBarRunner.setPreviewAllActive(on)
         }
         .onDisappear { handleDisappear() }
         .task(id: countRequest, priority: .utility) {
@@ -97,7 +92,7 @@ struct RunnerSettingsSection: View {
         }
         .onChange(of: enabled) { _, on in
             if !on {
-                ui.previewAllAnimations = false
+                previewSamples.previewAllAnimations = false
                 draft.previewRunnerState = nil
                 ui.library = []
                 ui.loadedLibraryRevision = nil
@@ -112,31 +107,30 @@ struct RunnerSettingsSection: View {
     private func headerRow(enabled: Bool) -> AnyView {
         erasedHStack(alignment: .center, spacing: 8) {
             erasedVStack(alignment: .leading, spacing: 1.5) {
-                Text(L("启用动态图标"))
-                    .font(.system(size: 12, weight: .medium))
-                settingsText(L("空闲或锁屏时自动降频暂停"), font: .caption, style: .secondary)
+                uiText(L("启用动态图标"), size: 12, weight: .medium)
+                uiCaption(L("空闲或锁屏时自动降频暂停"))
             }
             Spacer(minLength: 6)
             if enabled {
                 FilterChipButton(
-                    title: ui.previewAllAnimations ? L("停止预览") : L("预览全部"),
-                    icon: ui.previewAllAnimations ? "pause.fill" : "play.fill",
-                    active: ui.previewAllAnimations,
+                    title: previewSamples.previewAllAnimations ? L("停止预览") : L("预览全部"),
+                    icon: previewSamples.previewAllAnimations ? "pause.fill" : "play.fill",
+                    active: previewSamples.previewAllAnimations,
                     compact: true
                 ) {
                     withAnimation(PanelMotion.quick(reduced: reduced)) {
-                        ui.previewAllAnimations.toggle()
+                        previewSamples.previewAllAnimations.toggle()
                     }
                 }
-                .help(L("同时播放状态规则与素材库中的全部动画"))
-                .transition(.opacity)
+                .erasedHelp(L("同时播放状态规则与素材库中的全部动画"))
+                .erasedTransition()
             }
             SettingsSwitch(isOn: Binding(
                 get: { enabled },
                 set: { on in
                     withAnimation(PanelMotion.snappy(reduced: reduced)) {
                         store.setEnabled(on)
-                        if !on { ui.previewAllAnimations = false }
+                        if !on { previewSamples.previewAllAnimations = false }
                     }
                 }
             ), mini: false)
@@ -145,11 +139,7 @@ struct RunnerSettingsSection: View {
 
     @inline(never)
     private func handleDisappear() {
-        if ui.previewAllAnimations {
-            ui.previewAllAnimations = false
-            previewSamples.previewAllAnimations = false
-            MenuBarRunner.setPreviewAllActive(false)
-        }
+        if previewSamples.previewAllAnimations { previewSamples.previewAllAnimations = false }
         ui.library = []
         ui.loadedLibraryRevision = nil
     }
@@ -207,8 +197,8 @@ struct RunnerSettingsSection: View {
                 }
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(2.5)
+        .erasedFixedSize(horizontal: false, vertical: true)
+        .erasedPadding(2.5)
         .background(SegmentSurface(radius: 8)))
     }
 
@@ -225,44 +215,30 @@ struct RunnerSettingsSection: View {
             case .appearance: return nil
             }
         }()
-        return AnyView(Button {
+        return erasedPlainButton {
             guard ui.tab != item else { return }
             ui.tabDirection = item.order >= ui.tab.order ? 1 : -1
             withAnimation(PanelMotion.stage(reduced: reduced)) { ui.tab = item }
         } label: {
             erasedHStack(spacing: 4) {
-                Image(systemName: item.icon)
-                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
-                Text(item.title)
-                    .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? Color.primary : (isHovered ? Color.primary.opacity(0.85) : Color.secondary))
-                    .lineLimit(1)
+                uiIcon(item.icon, size: 10, weight: selected ? .semibold : .regular, color: selected ? .accentColor : (isHovered ? .primary : .secondary))
+                uiText(item.title, size: 11, weight: selected ? .semibold : .medium, color: selected ? .primary : (isHovered ? primaryInk(0.85) : .secondary), lineLimit: 1)
                 if let badge {
-                    Text("\(badge)")
-                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    uiText("\(badge)", size: 9.5, weight: .semibold, color: selected ? .accentColor : .secondary, monospacedDigit: true)
                         .padding(horizontal: 4.5, vertical: 1)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.08))
-                        )
+                        .erasedCapsuleSurface(fill: selected ? accentInk(0.16) : primaryInk(0.08))
                 }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isHovered ? Color.primary.opacity(0.045) : Color.clear)
-            )
-            .animation(PanelMotion.quick(reduced: reduced), value: selected)
-            .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
-            .contentShape(Rectangle())
+            .erasedFlexFrame(maxWidth: .infinity)
+            .erasedPadding(.vertical, 5)
+            .erasedRoundedFill(isHovered ? primaryInk(0.045) : Color.clear, radius: 6)
+            .erasedMotion(.quick, reduced: reduced, value: selected)
+            .erasedMotion(.quick, reduced: reduced, value: isHovered)
+            .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .onHover { over in
+        .erasedOnHover { over in
             ui.hoveredTab = over ? item : (ui.hoveredTab == item ? nil : ui.hoveredTab)
-        })
+        }
     }
 
 
@@ -289,7 +265,7 @@ struct RunnerSettingsSection: View {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(ui.library) { item in
                         libraryRow(item)
-                            .transition(PanelMotion.card(reduced: reduced))
+                            .erasedTransition(.card, reduced: reduced)
                     }
                 }
             }
@@ -300,12 +276,9 @@ struct RunnerSettingsSection: View {
     private var libraryDropZone: AnyView {
         @Bindable var ui = ui
         return AnyView(erasedVStack(spacing: 7) {
-            Image(systemName: ui.dropTargeted ? "arrow.down.doc.fill" : "square.and.arrow.down.on.square")
-                .font(.system(size: 18))
-                .foregroundStyle(ui.dropTargeted ? Color.accentColor : Color.secondary)
-            Text(L("拖入动图或宠物包，或点击导入"))
-                .font(.system(size: 12, weight: .semibold))
-            settingsText(L("支持 GIF / APNG / WebP、图片文件夹及 ZIP 动画/宠物包"), font: .caption2, style: .secondary)
+            uiIcon(ui.dropTargeted ? "arrow.down.doc.fill" : "square.and.arrow.down.on.square", size: 18, color: ui.dropTargeted ? .accentColor : .secondary)
+            uiText(L("拖入动图或宠物包，或点击导入"), size: 12, weight: .semibold)
+            uiCaption(L("支持 GIF / APNG / WebP、图片文件夹及 ZIP 动画/宠物包"), small: true)
                 .multilineTextAlignment(.center)
             erasedHStack(spacing: 8) {
                 ActionButton(title: L("导入文件 / 文件夹…"), icon: "plus", prominent: true) {
@@ -317,43 +290,40 @@ struct RunnerSettingsSection: View {
                     }
                 }
             }
-            .padding(.top, 2)
+            .erasedPadding(.top, 2)
         }
-        .frame(maxWidth: .infinity)
+        .erasedFlexFrame(maxWidth: .infinity)
         .padding(horizontal: 10, vertical: 12)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(ui.dropTargeted ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.035))
-        )
+        .erasedRoundedFill(ui.dropTargeted ? accentInk(0.10) : primaryInk(0.035), radius: 9)
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .strokeBorder(
-                    ui.dropTargeted ? Color.accentColor : Color.primary.opacity(0.10),
+                    ui.dropTargeted ? Color.accentColor : primaryInk(0.10),
                     style: StrokeStyle(lineWidth: ui.dropTargeted ? 1.5 : 0.75, dash: [4, 3])
                 )
         )
         .onDrop(of: [.fileURL], isTargeted: $ui.dropTargeted) { handleDrop($0) }
-        .disabled(ui.importBusy))
+        .erasedDisabled(ui.importBusy))
     }
 
     @inline(never)
-    private func libraryRow(_ item: MenuBarRunner.LibraryEntry) -> CardBox {
+    private func libraryRow(_ item: MenuBarRunner.LibraryEntry) -> AnyView {
         let usage = store.usage(for: item.storedPath)
         let inUse = usage.isDefault || usage.stateCount > 0
 
         return CardBox(
             erasedRadius: 8,
-            fill: usage.isDefault ? Color.accentColor.opacity(0.06) : Color(nsColor: .controlBackgroundColor).opacity(0.55),
-            stroke: usage.isDefault ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08),
+            fill: usage.isDefault ? accentInk(0.06) : Color(nsColor: .controlBackgroundColor).opacity(0.55),
+            stroke: usage.isDefault ? accentInk(0.35) : primaryInk(0.08),
             hPad: 9,
             vPad: 7,
-            content: AnyView(erasedHStack(spacing: 9) {
+            content: erasedHStack(spacing: 9) {
                 AsyncRunnerIconBadge(
                     style: RunnerStyle.custom.rawValue,
                     path: item.storedPath,
                     animation: nil,
                     template: item.isMonochrome,
-                    playing: ui.previewAllAnimations && ui.tab == .library,
+                    playing: previewSamples.previewAllAnimations && ui.tab == .library,
                     frameUpdates: previewSamples.runnerFrame,
                     fallbackImage: item.thumb,
                     badgeWidth: 38,
@@ -365,7 +335,7 @@ struct RunnerSettingsSection: View {
                 Spacer(minLength: 4)
                 libraryRowActions(item, isDefault: usage.isDefault, inUse: inUse)
             }
-            .animation(PanelMotion.quick(reduced: reduced), value: usage.isDefault))
+            .erasedMotion(.quick, reduced: reduced, value: usage.isDefault)
         )
     }
 
@@ -373,25 +343,22 @@ struct RunnerSettingsSection: View {
     private func libraryRowMeta(_ item: MenuBarRunner.LibraryEntry, isDefault: Bool, stateCount: Int, inUse: Bool) -> AnyView {
         erasedVStack(alignment: .leading, spacing: 2) {
             erasedHStack(spacing: 5) {
-                Text(item.displayName)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
+                uiText(item.displayName, size: 12, weight: .semibold, lineLimit: 1)
                 if item.isPetPack {
                     StatusPill(text: L("宠物包（%d 个动作）", item.animationCount), color: .purple)
                 }
             }
             erasedHStack(spacing: 5) {
                 if isDefault {
-                    Text(L("平时显示使用中")).font(.caption2).foregroundStyle(Color.accentColor)
+                    uiText(L("平时显示使用中"), size: 10, color: .accentColor)
                 }
                 if stateCount > 0 {
-                    settingsText(L("%d 个状态引用", stateCount), font: .caption2, style: .secondary)
+                    uiCaption(L("%d 个状态引用", stateCount), small: true)
                 }
                 if !inUse {
-                    settingsText(L("未使用"), font: .caption2, style: .tertiary)
+                    uiCaption(L("未使用"), small: true, style: .tertiary)
                 }
-                settingsText(item.cliID, font: .system(size: 9.5, design: .monospaced), style: .tertiary, lineLimit: 1)
-                    .truncationMode(.middle)
+                uiText(item.cliID, size: 9.5, design: .monospaced, style: .tertiary, lineLimit: 1, truncation: .middle)
                     .textSelection(.enabled)
             }
         }
@@ -401,7 +368,7 @@ struct RunnerSettingsSection: View {
     private func libraryRowActions(_ item: MenuBarRunner.LibraryEntry, isDefault: Bool, inUse: Bool) -> AnyView {
         erasedHStack(spacing: 9) {
             CopyActionButton(title: L("复制 ID"), mini: true) { item.cliID }
-                .help(L("复制图标 ID（%@），可用于命令行 --icon 参数", item.cliID))
+                .erasedHelp(L("复制图标 ID（%@），可用于命令行 --icon 参数", item.cliID))
 
             if !isDefault {
                 ActionButton(title: L("设为默认"), mini: true) {
@@ -410,7 +377,7 @@ struct RunnerSettingsSection: View {
                         ui.importError = nil
                     }
                 }
-                .transition(.opacity)
+                .erasedTransition()
             }
 
             EditorIconButton(
@@ -445,7 +412,7 @@ struct RunnerSettingsSection: View {
     private var appearanceTab: AnyView {
         erasedVStack(alignment: .leading, spacing: 10) {
             RunnerPositionRow(draft: draft, previewSamples: previewSamples, labelWidth: labelWidth, enabled: true)
-            settingsText(L("在下方「显示项目」中拖拽动态图标可调整分组与顺序"), font: .caption2, style: .secondary)
+            uiCaption(L("在下方「显示项目」中拖拽动态图标可调整分组与顺序"), small: true)
             SettingsDivider(opacity: 0.4)
             appearanceColorSection
             SettingsDivider(opacity: 0.4)
@@ -481,26 +448,26 @@ struct RunnerSettingsSection: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .transition(.opacity)
+                .erasedTransition()
             }
-            settingsText(L("仅对内置图标和开启「单色模板」的剪影生效，全彩宠物包保留原色"), font: .caption2, style: .secondary)
+            uiCaption(L("仅对内置图标和开启「单色模板」的剪影生效，全彩宠物包保留原色"), small: true)
         }
     }
 
     @inline(never)
     private var appearanceCLISection: AnyView {
         erasedVStack(alignment: .leading, spacing: 5) {
-            HStack {
-                settingsText(L("命令行切换状态"), font: .system(size: 11, weight: .medium), style: .secondary)
+            erasedHStack {
+                uiText(L("命令行切换状态"), size: 11, weight: .medium, style: .secondary)
                 Spacer()
                 CopyActionButton(title: L("复制命令"), mini: true) {
                     "\(Bundle.main.executablePath ?? "Ticker") --set-state working"
                 }
             }
-            settingsText(L("Ticker --set-state <状态名|auto>"), font: .system(size: 10.5, design: .monospaced), style: .secondary)
+            uiText(L("Ticker --set-state <状态名|auto>"), size: 10.5, design: .monospaced, style: .secondary)
                 .padding(horizontal: 8, vertical: 5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+                .erasedRoundedFill(primaryInk(0.045), radius: 6)
         }
     }
 
@@ -524,8 +491,8 @@ struct RunnerSettingsSection: View {
         case "alert": return L("告警触发")
         case "manual": return L("手动")
         default:
-            let metric = row["metric"] as? String ?? "cpu.usage"
-            let op = row["op"] as? String ?? ">="
+            let metric = row.string("metric") ?? "cpu.usage"
+            let op = row.string("op") ?? ">="
             let valStr = DiscreteMetricSpec.formatValue(metric: metric, rawValue: row["value"], longLabels: false)
             return "\(MetricFormat.label(metric).caption) \(op) \(valStr)"
         }
@@ -596,12 +563,7 @@ struct RunnerSettingsSection: View {
                 case .success(let imported):
                     withAnimation(PanelMotion.snappy(reduced: reduced)) {
                         if let stateIndex {
-                            store.mutateState(at: stateIndex) { entry in
-                                entry["style"] = RunnerStyle.custom.rawValue
-                                entry["customPath"] = imported.storedPath
-                                entry.removeValue(forKey: "animation")
-                                entry["template"] = imported.asset.isMonochrome
-                            }
+                            store.setStateAsset(at: stateIndex, path: imported.storedPath, template: imported.asset.isMonochrome)
                         } else {
                             draft.selectRunnerAsset(imported.storedPath, template: imported.asset.isMonochrome)
                         }
@@ -627,12 +589,12 @@ private struct RunnerPositionRow: View {
     var body: AnyView {
         let group = enabled ? draft.menuEditorSlots().first(where: \.hasRunner) : nil
         return AnyView(FormRow(L("菜单栏位置"), width: labelWidth, primary: true) {
-            settingsText(group?.title ?? L("启用后可调整分组与顺序"), font: .system(size: 11.5), style: .secondary, lineLimit: 1)
+            uiText(group?.title ?? L("启用后可调整分组与顺序"), size: 11.5, style: .secondary, lineLimit: 1)
             Spacer(minLength: 4)
             if let group, group.hasMetrics, let id = MenuBarGrouping.nextGroupID(in: draft.menuItems) {
                 ActionButton(title: L("移至独立分组"), icon: "rectangle.stack.badge.plus", mini: true) {
                     guard var rows = draft.rawValue(forKey: "menubar.items") as? [RunnerDraftStore.Entry],
-                          let index = rows.firstIndex(where: { $0["metric"] as? String == Config.Menu.Item.runnerMetric }) else { return }
+                          let index = rows.firstIndex(where: { $0.string("metric") == Config.Menu.Item.runnerMetric }) else { return }
                     rows[index]["group"] = id
                     withAnimation(PanelMotion.reorder(reduced: reduced)) {
                         draft.setValue(rows, forKey: "menubar.items")

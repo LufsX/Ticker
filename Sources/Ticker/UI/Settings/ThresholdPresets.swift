@@ -140,25 +140,25 @@ struct ThresholdDraftRule {
     var stops: [Config.Menu.Threshold.Stop]
 
     static func parse(_ entry: [String: Any]) -> ThresholdDraftRule {
-        let enabled = (entry["enabled"] as? Bool) ?? true
-        let direction = Config.Menu.Threshold.Direction(rawValue: (entry["direction"] as? String)?.lowercased() ?? "") ?? .above
-        let mode = Config.Menu.Threshold.BlendMode(rawValue: (entry["mode"] as? String)?.lowercased() ?? "") ?? .step
+        let enabled = entry.draftFlag("enabled") ?? true
+        let direction = Config.Menu.Threshold.Direction(rawValue: entry.string("direction")?.lowercased() ?? "") ?? .above
+        let mode = Config.Menu.Threshold.BlendMode(rawValue: entry.string("mode")?.lowercased() ?? "") ?? .step
         if let rawStops = entry["stops"] as? [[String: Any]], !rawStops.isEmpty {
             let stops = rawStops.compactMap { s -> Config.Menu.Threshold.Stop? in
-                guard let v = (s["value"] as? NSNumber)?.doubleValue, v.isFinite else { return nil }
-                return Config.Menu.Threshold.Stop(value: v, color: s["color"] as? String)
+                guard let v = s.draftNumber("value"), v.isFinite else { return nil }
+                return Config.Menu.Threshold.Stop(value: v, color: s.string("color"))
             }
-            return ThresholdDraftRule(enabled: enabled, direction: direction, mode: mode, baseColor: entry["baseColor"] as? String, stops: stops)
+            return ThresholdDraftRule(enabled: enabled, direction: direction, mode: mode, baseColor: entry.string("baseColor"), stops: stops)
         }
         let colors = entry["colors"] as? [Any] ?? []
         let c0 = colors.count > 0 ? colors[0] as? String : nil
         let c1 = colors.count > 1 ? colors[1] as? String : nil
         let c2 = colors.count > 2 ? colors[2] as? String : nil
-        let warn = (entry["warn"] as? NSNumber)?.doubleValue ?? 60
-        let crit = (entry["crit"] as? NSNumber)?.doubleValue ?? 85
+        let warn = entry.draftNumber("warn") ?? 60
+        let crit = entry.draftNumber("crit") ?? 85
         return ThresholdDraftRule(
             enabled: enabled, direction: direction, mode: mode,
-            baseColor: c0 ?? entry["baseColor"] as? String,
+            baseColor: c0 ?? entry.string("baseColor"),
             stops: [.init(value: warn, color: c1), .init(value: crit, color: c2)]
         )
     }
@@ -206,7 +206,7 @@ enum ThresholdScheme: String, CaseIterable, Identifiable {
     @inline(never)
     func apply(to rule: inout [String: Any], metric: String) {
         let spec = ThresholdUnit.defaultRange(for: metric)
-        let dir = Config.Menu.Threshold.Direction(rawValue: (rule["direction"] as? String)?.lowercased() ?? "") ?? spec.direction
+        let dir = Config.Menu.Threshold.Direction(rawValue: rule.string("direction")?.lowercased() ?? "") ?? spec.direction
         let a = spec.low, b = spec.high
         let step = b - a // negative for `.below`
         let unit = ThresholdUnit.forMetric(metric)
@@ -278,7 +278,7 @@ struct ThresholdRampBar: View, Equatable {
 
     private func resolvedColor(_ hex: String?) -> Color {
         if let hex, let color = Color(hex: hex) { return color }
-        return Color.primary.opacity(0.22)
+        return primaryInk(0.22)
     }
 
     var body: some View {
@@ -288,7 +288,7 @@ struct ThresholdRampBar: View, Equatable {
                 list.append(resolvedColor(baseHex))
             }
             for hex in stopColors { list.append(resolvedColor(hex)) }
-            return list.isEmpty ? [Color.primary.opacity(0.22)] : list
+            return list.isEmpty ? [primaryInk(0.22)] : list
         }()
 
         erasedGroup {
@@ -304,7 +304,7 @@ struct ThresholdRampBar: View, Equatable {
         }
         .frame(height: height)
         .clipShape(Capsule(style: .continuous))
-        .overlay(Capsule(style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+        .overlay(Capsule(style: .continuous).strokeBorder(primaryInk(0.12), lineWidth: 0.5))
         .animation(PanelMotion.standard(reduced: reduced), value: smooth)
     }
 }

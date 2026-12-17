@@ -46,18 +46,19 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
         switch self {
         case .stackedClassic:
             break
-        case .minimalSingle:
+        case .minimalSingle, .sparklineCompact:
+            let showTrend = self == .sparklineCompact
             menu.layout = "single"
             menu.font = Config.Menu.Font(name: "System-Regular", size: 11)
-            menu.separator = " · "
+            menu.separator = showTrend ? " | " : " · "
             menu.leftPadding = 2
             menu.rightPadding = 2
             menu.itemSpacing = 3
             var items: [Config.Menu.Item] = []
             items.reserveCapacity(3)
-            Self.appendItem(&items, metric: "cpu.usage", template: "CPU {v}%")
-            Self.appendItem(&items, metric: "mem.pct", template: "MEM {v}%")
-            Self.appendItem(&items, metric: "net.down", template: "↓ {v} {u}")
+            Self.appendItem(&items, metric: "cpu.usage", template: "CPU {v}%", sparkWidth: showTrend ? 26 : nil)
+            Self.appendItem(&items, metric: "mem.pct", template: "MEM {v}%", sparkWidth: showTrend ? 22 : nil)
+            Self.appendItem(&items, metric: "net.down", template: "↓ {v} {u}", sparkWidth: showTrend ? 24 : nil)
             menu.items = items
         case .developerFull:
             menu.layout = "stacked"
@@ -71,19 +72,6 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
             for metric in "cpu.usage,gpu.usage,mem.pct,temp.cpu,power.total,net.up,net.down".split(separator: ",") {
                 Self.appendItem(&items, metric: String(metric))
             }
-            menu.items = items
-        case .sparklineCompact:
-            menu.layout = "single"
-            menu.font = Config.Menu.Font(name: "System-Regular", size: 11)
-            menu.separator = " | "
-            menu.leftPadding = 2
-            menu.rightPadding = 2
-            menu.itemSpacing = 3
-            var items: [Config.Menu.Item] = []
-            items.reserveCapacity(3)
-            Self.appendItem(&items, metric: "cpu.usage", template: "CPU {v}%", sparkWidth: 26)
-            Self.appendItem(&items, metric: "mem.pct", template: "MEM {v}%", sparkWidth: 22)
-            Self.appendItem(&items, metric: "net.down", template: "↓ {v} {u}", sparkWidth: 24)
             menu.items = items
         }
         return menu

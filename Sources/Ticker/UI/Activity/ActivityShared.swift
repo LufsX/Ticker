@@ -272,36 +272,27 @@ private struct HexagonShape: Shape {
     }
 }
 
-struct ProcessIconView: View {
-    let icon: ProcessIcon
-
-    @inline(never)
-    var body: AnyView {
-        switch icon {
-        case .image(let image):
-            return AnyView(Image(nsImage: image)
-                .resizable()
-                .frame(width: 18, height: 18))
-        case .symbol(let name, let tint):
-            return AnyView(Image(systemName: name)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 18, height: 18)
-                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)))
-        case .badge(let label, let tint, let hexagon):
-            let bg: AnyView = hexagon
-                ? AnyView(HexagonShape()
-                    .fill(tint.opacity(0.18))
-                    .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9)))
-                : AnyView(RoundedCardSurface(radius: 4.5, fill: tint.opacity(0.16), stroke: tint.opacity(0.45), lineWidth: 0.75))
-            return AnyView(ZStack {
-                bg
-                Text(label)
-                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(tint)
-            }
-            .frame(width: 18, height: 18))
+@inline(never)
+func ProcessIconView(icon: ProcessIcon) -> AnyView {
+    switch icon {
+    case .image(let image):
+        return AnyView(Image(nsImage: image).resizable())
+            .erasedFrame(width: 18, height: 18)
+    case .symbol(let name, let tint):
+        return uiIcon(name, size: 10.5, weight: .semibold, color: tint)
+            .erasedFrame(width: 18, height: 18)
+            .erasedRoundedFill(tint.opacity(0.14), radius: 4.5)
+    case .badge(let label, let tint, let hexagon):
+        let bg: AnyView = hexagon
+            ? AnyView(HexagonShape()
+                .fill(tint.opacity(0.18))
+                .overlay(HexagonShape().stroke(tint.opacity(0.65), lineWidth: 0.9)))
+            : RoundedCardSurface(radius: 4.5, fill: tint.opacity(0.16), stroke: tint.opacity(0.45), lineWidth: 0.75)
+        return erasedZStack {
+            bg
+            uiText(label, size: 8.5, weight: .bold, design: .rounded, color: tint)
         }
+        .erasedFrame(width: 18, height: 18)
     }
 }
 
@@ -715,14 +706,12 @@ var activityDetailLabelWidth: CGFloat {
 @MainActor @inline(never)
 private func makeProcessDetailRow(
     title: String,
-    alignment: VerticalAlignment,
+    alignment: UIVAlign,
     content: AnyView
 ) -> AnyView {
     erasedHStack(alignment: alignment, spacing: 6) {
-        Text(title)
-            .font(.system(size: 10.5))
-            .foregroundStyle(.secondary)
-            .frame(width: activityDetailLabelWidth, alignment: .leading)
+        uiText(title, size: 10.5, style: .secondary)
+            .erasedFrame(width: activityDetailLabelWidth, alignment: .leading)
         content
     }
 }
@@ -730,7 +719,7 @@ private func makeProcessDetailRow(
 @MainActor
 func processDetailRow(
     title: String,
-    alignment: VerticalAlignment = .center,
+    alignment: UIVAlign = .center,
     @ErasedViewBuilder content: () -> AnyView
 ) -> AnyView {
     makeProcessDetailRow(title: title, alignment: alignment, content: content())
@@ -741,15 +730,11 @@ func processDetailLine(title: String, value: String, copyKey: String?, copiedFie
                        reduced: Bool, onCopy: @escaping (String, String) -> Void) -> AnyView {
     let copied = copyKey != nil && copiedField == copyKey
     return processDetailRow(title: title, alignment: .top) {
-        Text(value)
-            .font(.system(size: 11).monospaced())
-            .foregroundStyle(.primary)
+        uiText(value, size: 11, design: .monospaced, lineLimit: 2, truncation: .middle)
             .textSelection(.enabled)
-            .lineLimit(2)
-            .truncationMode(.middle)
         Spacer(minLength: 4)
         if let copyKey {
-            Button {
+            erasedPlainButton {
                 withAnimation(PanelMotion.quick(reduced: reduced)) {
                     onCopy(value, copyKey)
                 }
@@ -759,9 +744,8 @@ func processDetailLine(title: String, value: String, copyKey: String?, copiedFie
                     .foregroundStyle(copied ? .green : .secondary)
                     .contentTransition(.symbolEffect(.replace))
             }
-            .buttonStyle(.plain)
-            .animation(PanelMotion.quick(reduced: reduced), value: copied)
-            .help(copied ? L("已复制") : L("复制%@", title))
+            .erasedMotion(.quick, reduced: reduced, value: copied)
+            .erasedHelp(copied ? L("已复制") : L("复制%@", title))
         }
     }
 }
@@ -795,18 +779,16 @@ func searchFieldBar(
     text: Binding<String>,
     reduced: Bool,
     focusBinding: FocusState<Bool>.Binding? = nil
-) -> CardBox {
+) -> AnyView {
     CardBox(
         radius: 8.5,
         fill: Color(nsColor: .textBackgroundColor).opacity(0.85),
-        stroke: Color.primary.opacity(0.11),
+        stroke: primaryInk(0.11),
         hPad: 9,
         vPad: 6.5
     ) {
         erasedHStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
+            uiIcon("magnifyingglass", size: 11.5, weight: .medium, style: .secondary)
             if let focusBinding {
                 TextField(placeholder, text: text)
                     .textFieldStyle(.plain)
@@ -818,19 +800,16 @@ func searchFieldBar(
                     .font(.system(size: 12))
             }
             if !text.wrappedValue.isEmpty {
-                Button {
+                erasedPlainButton {
                     withAnimation(PanelMotion.quick(reduced: reduced)) { text.wrappedValue = "" }
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                    uiIcon("xmark.circle.fill", size: 12, style: .secondary)
                 }
-                .buttonStyle(.plain)
-                .transition(PanelMotion.badge(reduced: reduced))
-                .help(L("清空搜索"))
+                .erasedTransition(.badge, reduced: reduced)
+                .erasedHelp(L("清空搜索"))
             }
         }
-        .animation(PanelMotion.quick(reduced: reduced), value: text.wrappedValue.isEmpty)
+        .erasedMotion(.quick, reduced: reduced, value: text.wrappedValue.isEmpty)
     }
 }
 
@@ -846,32 +825,31 @@ struct ActivityToolbarTrailing: View {
 
     @inline(never)
     private var pauseButton: AnyView {
-        AnyView(Button {
+        erasedPlainButton {
             withAnimation(PanelMotion.quick(reduced: reduced)) { isPaused.toggle() }
         } label: {
             Image(systemName: isPaused ? "play.fill" : "pause.fill")
                 .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(isPaused ? Color.orange : (pauseHovered ? .primary : .secondary))
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 24, height: 22)
-                .background(
+                .erasedFrame(width: 24, height: 22)
+                .erasedRoundedFill(
                     isPaused
                         ? Color.orange.opacity(pauseHovered ? 0.22 : 0.14)
-                        : (pauseHovered ? Color.primary.opacity(0.06) : Color.clear),
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        : (pauseHovered ? primaryInk(0.06) : Color.clear),
+                    radius: 6
                 )
-                .animation(PanelMotion.quick(reduced: reduced), value: pauseHovered)
-                .animation(PanelMotion.quick(reduced: reduced), value: isPaused)
-                .contentShape(Rectangle())
+                .erasedMotion(.quick, reduced: reduced, value: pauseHovered)
+                .erasedMotion(.quick, reduced: reduced, value: isPaused)
+                .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .onHover { pauseHovered = $0 }
-        .help(isPaused ? L("恢复自动刷新") : L("暂停自动刷新")))
+        .erasedOnHover { pauseHovered = $0 }
+        .erasedHelp(isPaused ? L("恢复自动刷新") : L("暂停自动刷新"))
     }
 
     @inline(never)
     private var refreshButton: AnyView {
-        AnyView(Button {
+        erasedPlainButton {
             if !reduced {
                 withAnimation(PanelMotion.spinCurve) { spin += 360 }
             }
@@ -881,39 +859,31 @@ struct ActivityToolbarTrailing: View {
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(refreshHovered ? .primary : .secondary)
                 .rotationEffect(.degrees(reduced ? 0 : spin))
-                .frame(width: 24, height: 22)
-                .background(
-                    refreshHovered ? Color.primary.opacity(0.06) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
-                .animation(PanelMotion.quick(reduced: reduced), value: refreshHovered)
-                .contentShape(Rectangle())
+                .erasedFrame(width: 24, height: 22)
+                .erasedRoundedFill(refreshHovered ? primaryInk(0.06) : Color.clear, radius: 6)
+                .erasedMotion(.quick, reduced: reduced, value: refreshHovered)
+                .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .onHover { refreshHovered = $0 }
-        .help(L("刷新")))
+        .erasedOnHover { refreshHovered = $0 }
+        .erasedHelp(L("刷新"))
     }
 
     @inline(never)
     var body: AnyView {
         erasedHStack(spacing: 6) {
             if let countText {
-                Text(countText)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                uiText(countText, size: 10.5, weight: .medium, style: .secondary, monospacedDigit: true, lineLimit: 1)
+                    .erasedFixedSize(horizontal: true, vertical: false)
             }
 
             erasedHStack(spacing: 0) {
                 pauseButton
                 Rectangle()
-                    .fill(Color.primary.opacity(0.1))
-                    .frame(width: 0.75, height: 11)
+                    .fill(primaryInk(0.1))
+                    .erasedFrame(width: 0.75, height: 11)
                 refreshButton
             }
-            .padding(1.5)
+            .erasedPadding(1.5)
             .background(SegmentSurface(radius: 7.5))
         }
     }
@@ -921,25 +891,20 @@ struct ActivityToolbarTrailing: View {
 
 @inline(never)
 func userScopeFooter(text: String, paused: Bool = false, reduced: Bool, horizontalPadding: CGFloat = 10) -> AnyView {
-    AnyView(erasedVStack(spacing: 6) {
-        Divider().opacity(0.45)
+    erasedVStack(spacing: 6) {
+        SettingsDivider()
         erasedHStack(spacing: 5) {
-            Image(systemName: "person.crop.circle")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            uiIcon("person.crop.circle", size: 10.5, style: .tertiary)
+            uiText(text, size: 11, style: .secondary, lineLimit: 1)
             Spacer(minLength: 4)
             if paused {
                 StatusPill(text: L("已暂停"), color: .orange)
-                    .transition(PanelMotion.badge(reduced: reduced))
+                    .erasedTransition(.badge, reduced: reduced)
             }
         }
-        .animation(PanelMotion.quick(reduced: reduced), value: paused)
+        .erasedMotion(.quick, reduced: reduced, value: paused)
     }
-    .padding(.horizontal, horizontalPadding))
+    .erasedPadding(.horizontal, horizontalPadding)
 }
 
 @inline(never)
@@ -979,18 +944,18 @@ func activityWindowShell(
     onEscape: @escaping () -> Bool,
     onMoveSelection: @escaping (Int) -> Bool
 ) -> AnyView {
-    let split = AnyView(erasedHStack(spacing: 0) {
+    let split = erasedHStack(spacing: 0) {
         table
-            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            .erasedFlexFrame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
-        Divider().opacity(0.38)
+        SettingsDivider(opacity: 0.38)
         inspector
-            .frame(width: 316)
-            .frame(maxHeight: .infinity)
+            .erasedFrame(width: 316)
+            .erasedFlexFrame(maxHeight: .infinity)
             .clipped()
             .overlay(alignment: .bottom) { actionBanners }
     }
-    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity))
+    .erasedFlexFrame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
 
     let keyHandler = AnyView(WindowActivityKeyHandler(
         onFocusSearch: onFocusSearch,
@@ -998,13 +963,13 @@ func activityWindowShell(
         onEscape: onEscape,
         onMoveSelection: onMoveSelection
     )
-    .frame(width: 0, height: 0)
+    .erasedFrame(width: 0, height: 0)
     .allowsHitTesting(false))
 
     return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
         toolbar
             .padding(horizontal: 18, vertical: 10)
-        Divider().opacity(0.38)
+        SettingsDivider(opacity: 0.38)
         split
         userScopeFooter(
             text: footerText,
@@ -1012,7 +977,7 @@ func activityWindowShell(
             reduced: reduced,
             horizontalPadding: 18
         )
-        .padding(.bottom, 8)
+        .erasedPadding(.bottom, 8)
     }
     .background(keyHandler))
 }
@@ -1027,24 +992,24 @@ func activityPopoverListContainer(
     empty: () -> AnyView,
     content: () -> AnyView
 ) -> AnyView {
-    AnyView(erasedZStack(alignment: .top) {
+    erasedZStack(alignment: .top) {
         if isEmpty {
             empty()
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .transition(emptyTransition)
+                .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .erasedTransition(emptyTransition)
         } else {
             ScrollView {
                 content()
                     .padding(horizontal: 10, top: 2, bottom: 6)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
                     .trackScrollActivity(hoverTracker)
             }
             .onAppear { hoverTracker.onScrollingChanged = onScrollingChanged }
-            .transition(.opacity)
+            .erasedTransition()
         }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    .animation(emptyAnimation, value: isEmpty))
+    .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .erasedAnimation(emptyAnimation, value: isEmpty)
 }
 
 @MainActor @inline(never)
@@ -1063,20 +1028,20 @@ func activityWindowTableContainer<Selection: Hashable>(
 ) -> AnyView {
     erasedVStack(alignment: .leading, spacing: 0) {
         header
-        Divider().opacity(0.30)
+        SettingsDivider(opacity: 0.30)
 
         erasedZStack(alignment: .top) {
             if isEmpty {
                 empty()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(emptyTransition)
+                    .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
+                    .erasedTransition(emptyTransition)
             } else {
                 let listContent = content()
                 ScrollViewReader { proxy in
                     ScrollView {
                         listContent
                             .padding(horizontal: 12, vertical: 6)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
                             .trackScrollActivity(hoverTracker)
                     }
                     .onChange(of: selection, initial: scrollOnInitialSelection) { _, next in
@@ -1087,38 +1052,33 @@ func activityWindowTableContainer<Selection: Hashable>(
                     }
                 }
                 .onAppear { hoverTracker.onScrollingChanged = onScrollingChanged }
-                .transition(.opacity)
+                .erasedTransition()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(emptyAnimation, value: isEmpty)
+        .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .erasedAnimation(emptyAnimation, value: isEmpty)
     }
 }
 
 // MARK: - Window-Mode Inspector Helpers
 
-struct WindowRowBackground: View {
-    let selected: Bool
-    let hovered: Bool
-
-    @inline(never)
-    var body: AnyView {
-        if selected {
-            return AnyView(RoundedCardSurface(radius: 7.5, fill: Color.accentColor.opacity(0.13), stroke: Color.accentColor.opacity(0.35), lineWidth: 0.75))
-        }
-        if hovered {
-            return AnyView(RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                .fill(Color.primary.opacity(0.045)))
-        }
-        return AnyView(EmptyView())
+@inline(never)
+func WindowRowBackground(selected: Bool, hovered: Bool) -> AnyView {
+    if selected {
+        return RoundedCardSurface(radius: 7.5, fill: accentInk(0.13), stroke: accentInk(0.35), lineWidth: 0.75)
     }
+    if hovered {
+        return AnyView(RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+            .fill(primaryInk(0.045)))
+    }
+    return AnyView(EmptyView())
 }
 
 struct WindowSortableColumnHeader: View {
     let title: String
     let active: Bool
     let ascending: Bool
-    let alignment: Alignment
+    let alignment: UIAlign
     let reduced: Bool
     let action: () -> Void
 
@@ -1126,43 +1086,39 @@ struct WindowSortableColumnHeader: View {
 
     @inline(never)
     private var sortChevron: AnyView {
-        AnyView(Image(systemName: "chevron.up")
+        Image(systemName: "chevron.up")
             .font(.system(size: 8, weight: .bold))
             .foregroundStyle(Color.accentColor)
             .rotationEffect(.degrees(ascending ? 0 : 180))
-            .animation(PanelMotion.tactile(reduced: reduced), value: ascending))
+            .erasedMotion(.tactile, reduced: reduced, value: ascending)
     }
 
     @inline(never)
     var body: AnyView {
         let titleColor: Color = active ? .primary : (hovered ? .secondary : .secondary.opacity(0.68))
-        return AnyView(Button {
+        return erasedPlainButton {
             withAnimation(PanelMotion.tactile(reduced: reduced), action)
         } label: {
             erasedHStack(spacing: 3) {
                 if alignment == .trailing && active {
                     sortChevron
                 }
-                Text(title)
-                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
-                    .foregroundStyle(titleColor)
-                    .lineLimit(1)
+                uiText(title, size: 10.5, weight: active ? .semibold : .medium, color: titleColor, lineLimit: 1)
                 if alignment != .trailing && active {
                     sortChevron
                 }
             }
-            .frame(maxWidth: .infinity, alignment: alignment)
-            .padding(.vertical, 1)
-            .contentShape(Rectangle())
-            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
+            .erasedFlexFrame(maxWidth: .infinity, alignment: alignment)
+            .erasedPadding(.vertical, 1)
+            .erasedContentRect()
+            .erasedMotion(.micro, reduced: reduced, value: hovered)
         }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .help(active ? L("点击切换正序或逆序") : L("按%@排序", title)))
+        .erasedOnHover { hovered = $0 }
+        .erasedHelp(active ? L("点击切换正序或逆序") : L("按%@排序", title))
     }
 }
 
-@MainActor @inline(never)
+@MainActor
 func activityInspectorTitleRow(
     icon: ProcessIcon,
     title: String,
@@ -1171,18 +1127,34 @@ func activityInspectorTitleRow(
     onClearSelection: @escaping () -> Void,
     subtitle: () -> AnyView
 ) -> AnyView {
+    _activityInspectorTitleRow(
+        icon: icon,
+        title: title,
+        subtitleSpacing: subtitleSpacing,
+        reduced: reduced,
+        onClearSelection: onClearSelection,
+        subtitleView: subtitle()
+    )
+}
+
+@MainActor @inline(never)
+private func _activityInspectorTitleRow(
+    icon: ProcessIcon,
+    title: String,
+    subtitleSpacing: CGFloat,
+    reduced: Bool,
+    onClearSelection: @escaping () -> Void,
+    subtitleView: AnyView
+) -> AnyView {
     erasedHStack(alignment: .top, spacing: 10) {
         ProcessIconView(icon: icon)
             .scaleEffect(1.3)
-            .frame(width: 24, height: 24)
-            .padding(.top, 1)
+            .erasedFrame(width: 24, height: 24)
+            .erasedPadding(.top, 1)
 
         erasedVStack(alignment: .leading, spacing: subtitleSpacing) {
-            Text(title)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-            subtitle()
+            uiText(title, size: 13.5, weight: .semibold, lineLimit: 2)
+            subtitleView
         }
 
         Spacer(minLength: 4)
@@ -1199,16 +1171,16 @@ func activityInspectorScaffold(
 ) -> AnyView {
     erasedVStack(alignment: .leading, spacing: 0) {
         header
-            .padding(14)
-        Divider().opacity(0.35)
+            .erasedPadding(14)
+        SettingsDivider(opacity: 0.35)
         ScrollView {
             body
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .erasedPadding(14)
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
                 .stabilizeVerticalScroll()
         }
         if let footer {
-            Divider().opacity(0.35)
+            SettingsDivider(opacity: 0.35)
             footer
                 .padding(horizontal: 14, vertical: 10)
         }
@@ -1217,31 +1189,28 @@ func activityInspectorScaffold(
 
 @inline(never)
 func activityInspectorClearSelection(reduced: Bool, action: @escaping () -> Void) -> AnyView {
-    AnyView(Button {
+    erasedPlainButton {
         withAnimation(PanelMotion.snappy(reduced: reduced), action)
     } label: {
-        Image(systemName: "xmark")
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .frame(width: 22, height: 22)
-            .background(Color.primary.opacity(0.05), in: Circle())
+        uiIcon("xmark", size: 10, weight: .semibold, style: .secondary)
+            .erasedFrame(width: 22, height: 22)
+            .erasedCapsuleSurface(fill: primaryInk(0.05))
     }
-    .buttonStyle(.plain)
-    .help(L("取消选择")))
+    .erasedHelp(L("取消选择"))
 }
 
 @inline(never)
 func activityInspectorEndAction(isProtected: Bool, busy: Bool, compact: Bool = false, action: @escaping () -> Void) -> AnyView {
     if isProtected {
-        return AnyView(Label(L("系统保护进程"), systemImage: "lock.shield")
+        return Label(L("系统保护进程"), systemImage: "lock.shield")
             .font(.caption)
             .foregroundStyle(.secondary)
             .padding(horizontal: compact ? 7 : 8, vertical: compact ? 3 : 4)
-            .background(Color.primary.opacity(0.05), in: Capsule()))
+            .erasedCapsuleSurface(fill: primaryInk(0.05))
     }
-    return AnyView(ActionButton(title: L("结束进程…"), icon: "xmark.circle", destructive: true, action: action)
+    return ActionButton(title: L("结束进程…"), icon: "xmark.circle", destructive: true, action: action)
         .tint(.red)
-        .disabled(busy))
+        .erasedDisabled(busy)
 }
 
 @inline(never)
@@ -1276,7 +1245,7 @@ private func inspectorCopyButton(
     reduced: Bool,
     onCopy: @escaping (String, String) -> Void
 ) -> AnyView {
-    AnyView(Button {
+    erasedPlainButton {
         withAnimation(PanelMotion.quick(reduced: reduced)) {
             onCopy(value, copyKey)
         }
@@ -1284,17 +1253,15 @@ private func inspectorCopyButton(
         erasedHStack(spacing: 3) {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(copied ? .green : .secondary)
                 .contentTransition(.symbolEffect(.replace))
-            Text(copied ? L("已复制") : L("复制"))
-                .font(.system(size: 10, weight: .medium))
+            uiText(copied ? L("已复制") : L("复制"), size: 10, weight: .medium, color: copied ? .green : .secondary)
         }
-        .foregroundStyle(copied ? .green : .secondary)
         .padding(horizontal: 5.5, vertical: 2)
-        .background(Color.primary.opacity(copied ? 0.06 : 0.04), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+        .erasedRoundedFill(primaryInk(copied ? 0.06 : 0.04), radius: 4.5)
     }
-    .buttonStyle(.plain)
-    .animation(PanelMotion.quick(reduced: reduced), value: copied)
-    .help(copied ? L("已复制") : L("复制%@", title)))
+    .erasedMotion(.quick, reduced: reduced, value: copied)
+    .erasedHelp(copied ? L("已复制") : L("复制%@", title))
 }
 
 @inline(never)
@@ -1305,29 +1272,27 @@ func activityInspectorDetailBlock(
     copiedField: String? = nil,
     reduced: Bool = false,
     onCopy: @escaping (String, String) -> Void = { _, _ in },
-    valueStyle: HierarchicalShapeStyle? = nil,
+    valueStyle: UIHierarchyStyle? = nil,
     monospaced: Bool = true
 ) -> AnyView {
     let copied = copyKey != nil && copiedField == copyKey
     let header = erasedHStack(spacing: 6) {
-        Text(title)
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(.secondary)
+        uiText(title, size: 10.5, weight: .medium, style: .secondary)
         Spacer(minLength: 4)
         if let copyKey {
             inspectorCopyButton(title: title, value: value, copyKey: copyKey, copied: copied, reduced: reduced, onCopy: onCopy)
         }
     }
-    let baseFont = Font.system(size: 11)
-    let bodyText = AnyView(Text(value)
-        .font(monospaced ? baseFont.monospaced() : baseFont.monospacedDigit())
-        .foregroundStyle(valueStyle ?? (copyKey == nil && value == L("无法读取") ? .tertiary : .primary))
-        .textSelection(.enabled)
-        .lineLimit(6)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(horizontal: 8, vertical: 6)
-        .background(RoundedCardSurface(radius: 6.5, fill: Color.primary.opacity(0.038), stroke: Color.primary.opacity(0.06), lineWidth: 0.5)))
+    let bodyText = uiText(
+        value, size: 11, design: monospaced ? .monospaced : .default,
+        style: valueStyle ?? (copyKey == nil && value == L("无法读取") ? .tertiary : .primary),
+        monospacedDigit: !monospaced, lineLimit: 6
+    )
+    .textSelection(.enabled)
+    .erasedFixedSize(horizontal: false, vertical: true)
+    .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+    .padding(horizontal: 8, vertical: 6)
+    .cardSurface(radius: 6.5, fill: primaryInk(0.038), stroke: primaryInk(0.06), lineWidth: 0.5)
     return erasedVStack(alignment: .leading, spacing: 4) {
         header
         bodyText
@@ -1336,21 +1301,13 @@ func activityInspectorDetailBlock(
 
 @inline(never)
 func activityInspectorMetricTile(title: String, value: String, valueColor: Color = .primary) -> AnyView {
-    AnyView(erasedVStack(alignment: .leading, spacing: 2) {
-        Text(title)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-        Text(value)
-            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(valueColor)
-            .lineLimit(1)
-            .minimumScaleFactor(0.85)
+    erasedVStack(alignment: .leading, spacing: 2) {
+        uiText(title, size: 10, weight: .medium, style: .secondary, lineLimit: 1)
+        uiText(value, size: 13.5, weight: .semibold, design: .rounded, color: valueColor, monospacedDigit: true, lineLimit: 1, minScale: 0.85)
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
+    .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
     .padding(horizontal: 9, vertical: 7)
-    .background(RoundedCardSurface(radius: 7.5, fill: Color.primary.opacity(0.04), stroke: Color.primary.opacity(0.07), lineWidth: 0.5)))
+    .cardSurface(radius: 7.5, fill: primaryInk(0.04), stroke: primaryInk(0.07), lineWidth: 0.5)
 }
 
 @inline(never)
@@ -1376,7 +1333,7 @@ func activityInspectorEmptyView(
     detail: String,
     stats: [(title: String, value: String)]
 ) -> AnyView {
-    AnyView(erasedVStack(alignment: .leading, spacing: 14) {
+    erasedVStack(alignment: .leading, spacing: 14) {
         if !stats.isEmpty {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 ForEach(stats.indices, id: \.self) { i in
@@ -1386,24 +1343,18 @@ func activityInspectorEmptyView(
         }
         Spacer(minLength: 12)
         erasedVStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 24, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text(title)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Text(detail)
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+            uiIcon(icon, size: 24, weight: .light, style: .tertiary)
+            uiText(title, size: 12.5, weight: .semibold, style: .secondary)
+            uiText(detail, size: 11, style: .tertiary)
                 .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+                .erasedFixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 12)
+        .erasedFlexFrame(maxWidth: .infinity)
+        .erasedPadding(.horizontal, 12)
         Spacer(minLength: 24)
     }
-    .padding(16)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
+    .erasedPadding(16)
+    .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 }
 
 @inline(never)
@@ -1419,19 +1370,10 @@ func processPortChipsRow(
             ProcessPortChip(port: port, reduced: reduced, onInspect: onInspect)
         }
         if overflow > 0 {
-            Text("+\(overflow)")
-                .font(.system(size: 10, weight: .medium).monospacedDigit())
-                .foregroundStyle(.secondary)
+            uiText("+\(overflow)", size: 10, weight: .medium, style: .secondary, monospacedDigit: true)
                 .padding(horizontal: 5.5, vertical: 3)
-                .background(
-                    RoundedCardSurface(
-                        radius: 5.5,
-                        fill: Color.primary.opacity(0.04),
-                        stroke: Color.primary.opacity(0.08),
-                        lineWidth: 0.5
-                    )
-                )
-                .help(ports.dropFirst(3).map { ":\($0.localPort) \($0.transport)" }.joined(separator: ", "))
+                .cardSurface(radius: 5.5, fill: primaryInk(0.04), stroke: primaryInk(0.08), lineWidth: 0.5)
+                .erasedHelp(ports.dropFirst(3).map { ":\($0.localPort) \($0.transport)" }.joined(separator: ", "))
         }
     }
 }
@@ -1446,39 +1388,30 @@ struct ProcessPortChip: View {
     @inline(never)
     private func chipLabel(interactive: Bool) -> AnyView {
         let tint: Color = port.transport.hasPrefix("UDP") ? .purple : .green
-        return AnyView(erasedHStack(spacing: 4) {
-            Circle().fill(tint).frame(width: 5, height: 5)
-            Text(":\(port.localPort)")
-                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.primary)
-            Text(port.transport)
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.secondary)
+        return erasedHStack(spacing: 4) {
+            uiDot(tint, size: 5)
+            uiText(":\(port.localPort)", size: 10.5, weight: .semibold, design: .monospaced)
+            uiText(port.transport, size: 9, weight: .medium, style: .secondary)
             if interactive {
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(hovered ? Color.accentColor : Color.secondary)
+                uiIcon("arrow.up.right", size: 8.5, weight: .semibold, color: hovered ? .accentColor : .secondary)
             }
         }
         .padding(horizontal: 6.5, vertical: 3)
-        .background(
-            RoundedCardSurface(
-                radius: 5.5,
-                fill: hovered && interactive ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.045),
-                stroke: hovered && interactive ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.09),
-                lineWidth: 0.5
-            )
+        .cardSurface(
+            radius: 5.5,
+            fill: hovered && interactive ? accentInk(0.12) : primaryInk(0.045),
+            stroke: hovered && interactive ? accentInk(0.35) : primaryInk(0.09),
+            lineWidth: 0.5
         )
-        .animation(PanelMotion.micro(reduced: reduced), value: hovered))
+        .erasedMotion(.micro, reduced: reduced, value: hovered)
     }
 
     @inline(never)
     var body: AnyView {
         if let onInspect {
-            return AnyView(Button { onInspect(port) } label: { chipLabel(interactive: true) }
-                .buttonStyle(.plain)
-                .onHover { hovered = $0 }
-                .help(L("在端口页查看")))
+            return _erasedPlainButton(label: chipLabel(interactive: true)) { onInspect(port) }
+                .erasedOnHover { hovered = $0 }
+                .erasedHelp(L("在端口页查看"))
         }
         return chipLabel(interactive: false)
     }
@@ -1617,19 +1550,13 @@ struct ProcessActionBannersView: View {
             : "PID \(row.pid) · " + detail
         return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             erasedHStack(spacing: 6) {
-                Image(systemName: cur.force ? "bolt.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(color)
-                Text(titleText)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                uiIcon(cur.force ? "bolt.circle.fill" : "exclamationmark.triangle.fill", size: 13, color: color)
+                uiText(titleText, size: 12, weight: .semibold, lineLimit: 1)
             }
-            Text(subtitleText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            uiText(subtitleText, size: 11, style: .secondary)
             confirmationActions(color: color, force: cur.force)
         }
-        .padding(10)
+        .erasedPadding(10)
         .background(bannerCardBackground(tint: color, strokeAlpha: 0.36)))
     }
 
@@ -1637,12 +1564,10 @@ struct ProcessActionBannersView: View {
     private func waitingBanner(row: ActivityActionState.Target, isTree: Bool) -> AnyView {
         AnyView(erasedHStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text(isTree
+            uiText(isTree
                 ? L("正在等待进程树 %@（PID %d）退出…", row.name, Int(row.pid))
-                : L("正在等待 %@（PID %d）退出…", row.name, Int(row.pid)))
-                .font(.caption)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                : L("正在等待 %@（PID %d）退出…", row.name, Int(row.pid)),
+                size: 11, lineLimit: 1)
             Spacer()
             Button(L("立即强制")) {
                 if let onForce { onForce() } else { state.requestForce() }
@@ -1656,13 +1581,12 @@ struct ProcessActionBannersView: View {
     @inline(never)
     private func errorBanner(_ error: String) -> AnyView {
         AnyView(erasedHStack(spacing: 6) {
-            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
-            Text(error).font(.caption).foregroundStyle(.red)
+            uiIcon("xmark.octagon.fill", size: 13, color: .red)
+            uiText(error, size: 11, color: .red)
             Spacer()
-            Button(action: { state.error = nil }) {
-                Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary)
+            erasedPlainButton { state.error = nil } label: {
+                uiIcon("xmark", size: 10, style: .secondary)
             }
-            .buttonStyle(.plain)
         }
         .padding(horizontal: 10, vertical: 8)
         .background(bannerCardBackground(tint: .red, strokeAlpha: 0.34)))
@@ -1675,18 +1599,18 @@ struct ProcessActionBannersView: View {
             if let row = cur.confirmation {
                 confirmationBanner(row: row, cur: cur)
                     .id("confirm-\(row.pid)-\(cur.force)-\(cur.treeChildCount)")
-                    .transition(bannerTransition)
+                    .erasedTransition(bannerTransition)
             }
             if let row = cur.waitingFor {
                 let isTree = cur.treeChildCount > 0
                 waitingBanner(row: row, isTree: isTree)
                     .id("wait-\(row.pid)-\(isTree)")
-                    .transition(bannerTransition)
+                    .erasedTransition(bannerTransition)
             }
             if let error = cur.error {
                 errorBanner(error)
                     .id("err-\(error)")
-                    .transition(bannerTransition)
+                    .erasedTransition(bannerTransition)
             }
         }
         .padding(horizontal: 10, bottom: 8)

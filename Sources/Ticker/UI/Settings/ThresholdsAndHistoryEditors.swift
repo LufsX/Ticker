@@ -28,8 +28,7 @@ struct HistoryCacheRow: View {
         erasedVStack(alignment: .leading, spacing: 4) {
             if let formattedSize {
                 erasedHStack(spacing: 8) {
-                    settingsText(L("本地缓存 %@", formattedSize), font: .caption, style: .secondary)
-                        .monospacedDigit()
+                    uiCaption(L("本地缓存 %@", formattedSize), style: .secondary, monospacedDigit: true)
                     Spacer()
                     ActionButton(title: L("清除缓存"), mini: true, destructive: true) {
                         guard !clearing else { return }
@@ -55,7 +54,7 @@ struct HistoryCacheRow: View {
                 }
             }
             if let failure {
-                settingsText(failure, font: .caption, style: .secondary)
+                uiCaption(failure)
             }
         }
         .task(priority: .utility) {
@@ -135,7 +134,7 @@ struct CurveWindowsEditor: View {
 
             if !remainingPresets.isEmpty {
                 AnyView(FlowChipRow(spacing: 5) {
-                    settingsText(L("快速添加"), font: .caption, style: .secondary).padding(.vertical, 2)
+                    uiCaption(L("快速添加")).erasedPadding(.vertical, 2)
                     ForEach(remainingPresets, id: \.self) { sec in
                         ActionButton(title: "+ \(label(for: sec))", mini: true) { add(sec) }
                     }

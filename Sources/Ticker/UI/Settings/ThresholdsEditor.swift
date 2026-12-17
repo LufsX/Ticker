@@ -48,9 +48,10 @@ struct ThresholdsEditor: View {
     }
 
     @inline(never)
-    private func editStop(_ metric: String, at index: Int, _ edit: (inout Config.Menu.Threshold.Stop) -> Void) {
+    private func setStopColor(_ color: String?, metric: String, index: Int) {
         editRule(metric) { rule in
-            if rule.stops.indices.contains(index) { edit(&rule.stops[index]) }
+            guard rule.stops.indices.contains(index) else { return }
+            rule.stops[index].color = color
         }
     }
 
@@ -61,12 +62,12 @@ struct ThresholdsEditor: View {
 
         return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             if sortedKeys.isEmpty {
-                settingsText(L("暂无阈值规则"), font: .caption, style: .secondary)
+                uiCaption(L("暂无阈值规则"))
             } else {
                 ForEach(sortedKeys, id: \.self) { metric in
                     if let rule = current[metric] {
                         thresholdCard(metric: metric, rule: rule)
-                            .transition(PanelMotion.card(reduced: reduced))
+                            .erasedTransition(.card, reduced: reduced)
                     }
                 }
             }
@@ -93,26 +94,16 @@ struct ThresholdsEditor: View {
                     newMetric = nextMetric(in: edited)
                 }
             }
-            .disabled(current[newMetric] != nil)
+            .erasedDisabled(current[newMetric] != nil)
         }
     }
 
-    @inline(never)
     private static func sortStops(_ stops: inout [Config.Menu.Threshold.Stop], above: Bool) {
-        guard stops.count > 1 else { return }
-        for i in 1..<stops.count {
-            let key = stops[i]
-            var j = i - 1
-            while j >= 0 && (above ? stops[j].value > key.value : stops[j].value < key.value) {
-                stops[j + 1] = stops[j]
-                j -= 1
-            }
-            stops[j + 1] = key
-        }
+        tickerInsertionSort(&stops) { above ? $0.value < $1.value : $0.value > $1.value }
     }
 
     @inline(never)
-    private func thresholdCard(metric: String, rule: Entry) -> CardBox {
+    private func thresholdCard(metric: String, rule: Entry) -> AnyView {
         let parsed = ThresholdDraftRule.parse(rule)
         let unit = ThresholdUnit.forMetric(metric)
         let expanded = expandedMetric == metric
@@ -188,42 +179,35 @@ struct ThresholdsEditor: View {
         expanded: Bool,
         isHovered: Bool
     ) -> AnyView {
-        AnyView(Button {
+        erasedPlainButton {
             withAnimation(PanelMotion.snappy(reduced: reduced)) {
                 expandedMetric = expanded ? nil : metric
             }
         } label: {
             erasedHStack(spacing: 6) {
-                Circle()
-                    .fill(TickerMeta.metricColor(for: metric).opacity(parsed.enabled ? 1 : 0.4))
-                    .frame(width: 7, height: 7)
+                uiDot(TickerMeta.metricColor(for: metric).opacity(parsed.enabled ? 1 : 0.4), size: 7)
                 erasedVStack(alignment: .leading, spacing: 1.5) {
                     erasedHStack(spacing: 5) {
-                        Text(MetricFormat.label(metric).name)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(parsed.enabled ? .primary : .secondary)
-                            .lineLimit(1)
+                        uiText(MetricFormat.label(metric).name, size: 12, weight: .semibold, color: parsed.enabled ? .primary : .secondary, lineLimit: 1)
                         if parsed.mode == .smooth {
                             StatusPill(text: L("渐变"), color: .accentColor)
                         }
                     }
-                    settingsText(summary, font: .system(size: 10, design: .monospaced), style: .secondary, lineLimit: 1)
-                        .truncationMode(.tail)
+                    uiText(summary, size: 10, design: .monospaced, style: .secondary, lineLimit: 1)
                 }
                 Spacer(minLength: 4)
                 ThresholdRampBar(baseHex: parsed.baseColor, stopColors: orderedStops.map(\.color), smooth: parsed.mode == .smooth, height: 6)
                     .equatable()
-                    .frame(width: 54)
-                    .opacity(parsed.enabled ? 1 : 0.4)
+                    .erasedFrame(width: 54)
+                    .erasedOpacity(parsed.enabled ? 1 : 0.4)
                 SettingsChevron(
                     expanded: expanded,
                     size: 9.5,
                     color: expanded ? Color.accentColor : (isHovered ? Color.secondary : Color(nsColor: .tertiaryLabelColor))
                 )
             }
-            .contentShape(Rectangle())
+            .erasedContentRect()
         }
-        .buttonStyle(.plain))
     }
 
     @inline(never)
@@ -291,7 +275,7 @@ struct ThresholdsEditor: View {
     private func quickSchemesRow(metric: String, labelWidth: CGFloat) -> AnyView {
         erasedHStack(alignment: .top, spacing: 8) {
             SettingsFieldLabel(title: L("快捷配色"), width: labelWidth)
-                .padding(.top, 3)
+                .erasedPadding(.top, 3)
             FlowChipRow(spacing: 4) {
                 ForEach(ThresholdScheme.allCases) { scheme in
                     ActionButton(title: scheme.title, mini: true) {
@@ -299,7 +283,7 @@ struct ThresholdsEditor: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -312,21 +296,20 @@ struct ThresholdsEditor: View {
                 ThresholdColorField(hex: hex, fallbackHex: "#34C759") { next in
                     editRule(metric) { $0.baseColor = next }
                 }
-                .frame(maxWidth: 145)
+                .erasedFlexFrame(maxWidth: 145)
             } else {
-                settingsText(L("跟随系统"), font: .system(size: 11), style: .tertiary)
+                uiText(L("跟随系统"), size: 11, style: .tertiary)
                     .padding(horizontal: 8, vertical: 3.5)
-                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
+                    .erasedRoundedFill(primaryInk(0.04), radius: 5)
             }
 
             Spacer(minLength: 4)
 
-            Button(baseColor == nil ? L("自定义颜色") : L("恢复默认")) {
+            erasedPlainButton {
                 editRule(metric) { $0.baseColor = $0.baseColor == nil ? "#34C759" : nil }
+            } label: {
+                uiText(baseColor == nil ? L("自定义颜色") : L("恢复默认"), size: 10.5, color: .accentColor)
             }
-            .font(.system(size: 10.5))
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.accentColor)
         }
     }
 
@@ -367,8 +350,8 @@ struct ThresholdsEditor: View {
         outOfOrder: Bool
     ) -> AnyView {
         erasedVStack(alignment: .leading, spacing: 6) {
-            HStack {
-                settingsText(L("阈值色档 (%d/8)", parsed.stops.count), font: .system(size: 11, weight: .medium), style: .secondary)
+            erasedHStack {
+                uiText(L("阈值色档 (%d/8)", parsed.stops.count), size: 11, weight: .medium, style: .secondary)
                 Spacer()
                 if outOfOrder {
                     ActionButton(title: L("按数值排序"), icon: "arrow.up.arrow.down", mini: true) {
@@ -411,49 +394,50 @@ struct ThresholdsEditor: View {
     ) -> AnyView {
         let fallbackHex = Self.stopPalette[index % Self.stopPalette.count]
         return erasedHStack(spacing: 6) {
-            settingsText(opSymbol, font: .system(size: 11.5, weight: .semibold, design: .monospaced), style: .secondary)
-                .frame(width: 12)
+            uiText(opSymbol, size: 11.5, weight: .semibold, design: .monospaced, style: .secondary)
+                .erasedFrame(width: 12)
 
             DoubleTextField(
                 placeholder: "60",
                 value: Binding(
                     get: { (stop.value / unit.scale * 100).rounded() / 100 },
                     set: { displayVal in
-                        editStop(metric, at: index) { $0.value = displayVal * unit.scale }
+                        editRule(metric) { rule in
+                            guard rule.stops.indices.contains(index) else { return }
+                            rule.stops[index].value = displayVal * unit.scale
+                        }
                     }
                 ),
                 width: 60
             )
 
             if !unit.label.isEmpty {
-                settingsText(unit.label, font: .system(size: 10, design: .monospaced), style: .tertiary)
-                    .frame(minWidth: 24, alignment: .leading)
+                uiText(unit.label, size: 10, design: .monospaced, style: .tertiary)
+                    .erasedFlexFrame(minWidth: 24, alignment: .leading)
             }
 
             if let hex = stop.color {
                 ThresholdColorField(hex: hex, fallbackHex: fallbackHex) { next in
-                    editStop(metric, at: index) { $0.color = next.isEmpty ? nil : next }
+                    setStopColor(next.isEmpty ? nil : next, metric: metric, index: index)
                 }
-                .frame(maxWidth: 132)
+                .erasedFlexFrame(maxWidth: 132)
             } else {
-                Button(L("自定义颜色")) {
-                    editStop(metric, at: index) { $0.color = fallbackHex }
+                erasedPlainButton {
+                    setStopColor(fallbackHex, metric: metric, index: index)
+                } label: {
+                    uiText(L("自定义颜色"), size: 10.5, color: .accentColor)
                 }
-                .font(.system(size: 10.5))
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
             }
 
             Spacer(minLength: 2)
 
             if stop.color != nil {
-                Button {
-                    editStop(metric, at: index) { $0.color = nil }
+                erasedPlainButton {
+                    setStopColor(nil, metric: metric, index: index)
                 } label: {
-                    settingsSymbol("arrow.uturn.backward", font: .system(size: 9.5), style: .secondary)
+                    uiIcon("arrow.uturn.backward", size: 9.5, style: .secondary)
                 }
-                .buttonStyle(.plain)
-                .help(L("恢复跟随系统"))
+                .erasedHelp(L("恢复跟随系统"))
             }
 
             EditorIconButton(

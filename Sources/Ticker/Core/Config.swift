@@ -21,6 +21,46 @@ enum JSONValue {
     }
 }
 
+// Keep the existential lookup and cast together at a single call site per type.
+// Drafts accept bridged numbers. Strict document readers use JSONValue instead.
+extension Dictionary where Key == String, Value == Any {
+    @inline(never)
+    func string(_ key: String) -> String? { self[key] as? String }
+
+    @inline(never)
+    func object(_ key: String) -> [String: Any]? { self[key] as? [String: Any] }
+
+    @inline(never)
+    func integer(_ key: String) -> Int? { JSONValue.int(self[key]) }
+
+    @inline(never)
+    func finiteNumber(_ key: String) -> Double? { JSONValue.double(self[key]) }
+
+    @inline(never)
+    func draftFlag(_ key: String) -> Bool? { self[key] as? Bool }
+
+    @inline(never)
+    func draftNumber(_ key: String) -> Double? { (self[key] as? NSNumber)?.doubleValue }
+}
+
+// Avoid boxing absent fields while encoding sparse menu items and state rules.
+private extension Dictionary where Key == String, Value == Any {
+    @inline(never)
+    mutating func include(_ key: String, _ value: String?) {
+        if let value { self[key] = value }
+    }
+
+    @inline(never)
+    mutating func include(_ key: String, _ value: Double?) {
+        if let value { self[key] = value }
+    }
+
+    @inline(never)
+    mutating func include(_ key: String, _ value: Bool?) {
+        if let value { self[key] = value }
+    }
+}
+
 enum RuleValue: Equatable {
     case number(Double), text(String)
 
@@ -132,6 +172,174 @@ enum MenuBarLabelPosition: String, CaseIterable, Identifiable {
         switch self {
         case .bottom: return L("标签在下")
         case .top: return L("标签在上")
+        }
+    }
+}
+
+enum PanelOverviewLayout: String, CaseIterable, Identifiable, Sendable {
+    case list
+    case tiles
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .list: return L("列表")
+        case .tiles: return L("磁贴")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .list: return "list.bullet.rectangle"
+        case .tiles: return "square.grid.2x2"
+        }
+    }
+
+    init(configValue: String?) {
+        self = configValue?.lowercased() == "tiles" ? .tiles : .list
+    }
+}
+
+enum PanelTileStyle: String, CaseIterable, Identifiable, Sendable {
+    case cores
+    case matrix
+    case bar
+    case ring
+    case gauge
+    case sparkline
+    case pressure
+    case flow
+    case pulse
+    case duplex
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .cores: return L("核柱")
+        case .matrix: return L("矩阵")
+        case .bar: return L("进度条")
+        case .ring: return L("圆环")
+        case .gauge: return L("仪表盘")
+        case .sparkline: return L("折线")
+        case .pressure: return L("压力")
+        case .flow: return L("流向")
+        case .pulse: return L("脉冲")
+        case .duplex: return L("镜像")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .cores: return "chart.bar.fill"
+        case .matrix: return "square.grid.3x3.fill"
+        case .bar: return "minus"
+        case .ring: return "circle.dashed"
+        case .gauge: return "gauge.with.dots.needle.50percent"
+        case .sparkline: return "chart.xyaxis.line"
+        case .pressure: return "waveform.path.ecg"
+        case .flow: return "arrow.triangle.branch"
+        case .pulse: return "chart.bar.doc.horizontal"
+        case .duplex: return "arrow.up.arrow.down"
+        }
+    }
+
+    static func supported(for tileID: String) -> [PanelTileStyle] {
+        switch tileID {
+        case "cpu": return [.cores, .matrix, .ring, .gauge, .sparkline, .bar]
+        case "gpu": return [.sparkline, .matrix, .ring, .gauge, .bar]
+        case "memory": return [.ring, .pressure, .bar, .gauge]
+        case "disk": return [.bar, .pulse, .ring, .gauge]
+        case "network": return [.sparkline, .duplex, .bar]
+        case "thermal": return [.gauge, .matrix, .sparkline, .bar, .ring]
+        case "power": return [.bar, .flow, .sparkline, .ring]
+        case "battery": return [.ring, .bar, .sparkline]
+        case "fan": return [.gauge, .ring, .sparkline, .bar]
+        case "swap": return [.sparkline, .bar, .ring]
+        default: return []
+        }
+    }
+}
+
+enum TileLayoutPreset: Int, CaseIterable, Identifiable, Sendable {
+    case balanced
+    case minimal
+    case developer
+    case battery
+    case creative
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .balanced: return L("均衡")
+        case .minimal: return L("精简")
+        case .developer: return L("开发")
+        case .battery: return L("续航")
+        case .creative: return L("创作")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .balanced: return "square.grid.2x2"
+        case .minimal: return "rectangle.grid.2x2"
+        case .developer: return "chevron.left.forwardslash.chevron.right"
+        case .battery: return "bolt.batteryblock"
+        case .creative: return "sparkles.rectangle.stack"
+        }
+    }
+
+    private static let layouts = allCases.map { $0.makeTiles() }
+
+    var tiles: [Config.Panel.Tile] {
+        Self.layouts[rawValue]
+    }
+
+    private func makeTiles() -> [Config.Panel.Tile] {
+        typealias T = Config.Panel.Tile
+        switch self {
+        case .balanced:
+            return T.defaults
+        case .minimal:
+            return T.complete([
+                T(id: "cpu", span: 1, style: .matrix),
+                T(id: "memory", span: 1, style: .pressure),
+                T(id: "network", span: 1, style: .duplex),
+                T(id: "disk", span: 1),
+                T(id: "battery", span: 2),
+                T(id: "bluetooth", span: 2),
+            ])
+        case .developer:
+            return T.complete([
+                T(id: "cpu", span: 1, style: .matrix),
+                T(id: "memory", span: 1, style: .pressure),
+                T(id: "ports", span: 2),
+                T(id: "processes", span: 2),
+                T(id: "disk", span: 1, style: .pulse),
+                T(id: "network", span: 1, style: .duplex),
+                T(id: "power", span: 2, style: .flow),
+            ])
+        case .battery:
+            return T.complete([
+                T(id: "power", span: 2, style: .flow),
+                T(id: "battery", span: 2, style: .sparkline),
+                T(id: "thermal", span: 1, style: .matrix),
+                T(id: "cpu", span: 1, style: .matrix),
+                T(id: "bluetooth", span: 2),
+            ])
+        case .creative:
+            return T.complete([
+                T(id: "cpu", span: 1, style: .matrix),
+                T(id: "gpu", span: 1, style: .matrix),
+                T(id: "memory", span: 1),
+                T(id: "disk", span: 1, style: .pulse),
+                T(id: "power", span: 2, style: .flow),
+                T(id: "thermal", span: 1, style: .matrix),
+                T(id: "fan", span: 1),
+                T(id: "processes", span: 2),
+            ])
         }
     }
 }
@@ -251,61 +459,61 @@ struct Config: Sendable {
 
             func toDict() -> [String: Any] {
                 if isRunner { return ConfigFile.jsonFields(("metric", metric), ("group", MenuBarGrouping.extraID(group))) }
-                return ConfigFile.jsonFields(
-                    ("metric", metric),
-                    ("template", template),
-                    ("sparkline", sparkline),
-                    ("sparkWidth", sparkWidth),
-                    ("graph", graph),
-                    ("graphHeight", graphHeight),
-                    ("graphSpacing", graphSpacing),
-                    ("graphScale", graphScale),
-                    ("graphMin", graphMin),
-                    ("graphMax", graphMax),
-                    ("graphColor", graphColor),
-                    ("gradient", gradient),
-                    ("pairNetwork", pairNetwork),
-                    ("group", MenuBarGrouping.extraID(group)),
-                    ("layout", layout),
-                    ("label", label),
-                    ("labelPosition", labelPosition),
-                    ("labelFontName", labelFontName),
-                    ("labelFontSize", labelFontSize),
-                    ("labelFontWeight", labelFontWeight),
-                    ("fontName", fontName),
-                    ("fontSize", fontSize),
-                    ("fontWeight", fontWeight),
-                    ("unit", unit)
-                )
+                var fields = [String: Any](minimumCapacity: 24)
+                fields.include("metric", metric)
+                fields.include("template", template)
+                fields.include("sparkline", sparkline)
+                fields.include("sparkWidth", sparkWidth)
+                fields.include("graph", graph)
+                fields.include("graphHeight", graphHeight)
+                fields.include("graphSpacing", graphSpacing)
+                fields.include("graphScale", graphScale)
+                fields.include("graphMin", graphMin)
+                fields.include("graphMax", graphMax)
+                fields.include("graphColor", graphColor)
+                fields.include("gradient", gradient)
+                fields.include("pairNetwork", pairNetwork)
+                fields.include("group", MenuBarGrouping.extraID(group))
+                fields.include("layout", layout)
+                fields.include("label", label)
+                fields.include("labelPosition", labelPosition)
+                fields.include("labelFontName", labelFontName)
+                fields.include("labelFontSize", labelFontSize)
+                fields.include("labelFontWeight", labelFontWeight)
+                fields.include("fontName", fontName)
+                fields.include("fontSize", fontSize)
+                fields.include("fontWeight", fontWeight)
+                fields.include("unit", unit)
+                return fields
             }
 
             static func fromResilientDict(_ raw: [String: Any]) -> Item? {
-                guard let metric = raw["metric"] as? String, !metric.isEmpty else { return nil }
+                guard let metric = raw.string("metric"), !metric.isEmpty else { return nil }
                 return Item(
                     metric: metric,
-                    template: raw["template"] as? String,
-                    sparkline: raw["sparkline"] as? Bool,
-                    sparkWidth: (raw["sparkWidth"] as? NSNumber)?.doubleValue,
-                    graph: raw["graph"] as? String,
-                    graphHeight: (raw["graphHeight"] as? NSNumber)?.doubleValue,
-                    graphSpacing: (raw["graphSpacing"] as? NSNumber)?.doubleValue,
-                    graphScale: raw["graphScale"] as? String,
-                    graphMin: (raw["graphMin"] as? NSNumber)?.doubleValue,
-                    graphMax: (raw["graphMax"] as? NSNumber)?.doubleValue,
-                    graphColor: raw["graphColor"] as? String,
-                    gradient: raw["gradient"] as? Bool,
-                    pairNetwork: raw["pairNetwork"] as? Bool,
-                    group: MenuBarGrouping.extraID(raw["group"] as? String),
-                    layout: raw["layout"] as? String,
-                    label: raw["label"] as? String,
-                    fontName: raw["fontName"] as? String,
-                    fontSize: (raw["fontSize"] as? NSNumber)?.doubleValue,
-                    fontWeight: raw["fontWeight"] as? String,
-                    unit: raw["unit"] as? String,
-                    labelPosition: raw["labelPosition"] as? String,
-                    labelFontName: raw["labelFontName"] as? String,
-                    labelFontSize: (raw["labelFontSize"] as? NSNumber)?.doubleValue,
-                    labelFontWeight: raw["labelFontWeight"] as? String
+                    template: raw.string("template"),
+                    sparkline: raw.draftFlag("sparkline"),
+                    sparkWidth: raw.draftNumber("sparkWidth"),
+                    graph: raw.string("graph"),
+                    graphHeight: raw.draftNumber("graphHeight"),
+                    graphSpacing: raw.draftNumber("graphSpacing"),
+                    graphScale: raw.string("graphScale"),
+                    graphMin: raw.draftNumber("graphMin"),
+                    graphMax: raw.draftNumber("graphMax"),
+                    graphColor: raw.string("graphColor"),
+                    gradient: raw.draftFlag("gradient"),
+                    pairNetwork: raw.draftFlag("pairNetwork"),
+                    group: MenuBarGrouping.extraID(raw.string("group")),
+                    layout: raw.string("layout"),
+                    label: raw.string("label"),
+                    fontName: raw.string("fontName"),
+                    fontSize: raw.draftNumber("fontSize"),
+                    fontWeight: raw.string("fontWeight"),
+                    unit: raw.string("unit"),
+                    labelPosition: raw.string("labelPosition"),
+                    labelFontName: raw.string("labelFontName"),
+                    labelFontSize: raw.draftNumber("labelFontSize"),
+                    labelFontWeight: raw.string("labelFontWeight")
                 )
             }
         }
@@ -422,50 +630,50 @@ struct Config: Sendable {
                 }
 
                 func toDict() -> [String: Any] {
-                    ConfigFile.jsonFields(
-                        ("name", name),
-                        ("enabled", enabled),
-                        ("trigger", trigger),
-                        ("metric", metric),
-                        ("op", op),
-                        ("value", value?.jsonValue),
-                        ("for", duration),
-                        ("style", style),
-                        ("customPath", customPath),
-                        ("animation", animation),
-                        ("template", template),
-                        ("color", color),
-                        ("speedMetric", speedMetric),
-                        ("minValue", minValue),
-                        ("maxValue", maxValue),
-                        ("minSpeed", minSpeed),
-                        ("maxSpeed", maxSpeed),
-                        ("pauseBelowMin", pauseBelowMin)
-                    )
+                    var fields = [String: Any](minimumCapacity: 18)
+                    fields.include("name", name)
+                    fields.include("enabled", enabled)
+                    fields.include("trigger", trigger)
+                    fields.include("metric", metric)
+                    fields.include("op", op)
+                    fields["value"] = value?.jsonValue
+                    fields.include("for", duration)
+                    fields.include("style", style)
+                    fields.include("customPath", customPath)
+                    fields.include("animation", animation)
+                    fields.include("template", template)
+                    fields.include("color", color)
+                    fields.include("speedMetric", speedMetric)
+                    fields.include("minValue", minValue)
+                    fields.include("maxValue", maxValue)
+                    fields.include("minSpeed", minSpeed)
+                    fields.include("maxSpeed", maxSpeed)
+                    fields.include("pauseBelowMin", pauseBelowMin)
+                    return fields
                 }
 
                 static func fromResilientDict(_ raw: [String: Any]) -> StateRule? {
-                    guard let name = (raw["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    guard let name = raw.string("name")?.trimmingCharacters(in: .whitespacesAndNewlines),
                           !name.isEmpty else { return nil }
                     return StateRule(
                         name: name,
-                        enabled: raw["enabled"] as? Bool,
-                        trigger: raw["trigger"] as? String,
-                        metric: raw["metric"] as? String,
-                        op: raw["op"] as? String,
+                        enabled: raw.draftFlag("enabled"),
+                        trigger: raw.string("trigger"),
+                        metric: raw.string("metric"),
+                        op: raw.string("op"),
                         value: RuleValue.parseResilient(raw["value"]),
-                        duration: (raw["for"] as? NSNumber)?.doubleValue,
-                        style: raw["style"] as? String,
-                        customPath: raw["customPath"] as? String,
-                        animation: raw["animation"] as? String,
-                        template: raw["template"] as? Bool,
-                        color: raw["color"] as? String,
-                        speedMetric: raw["speedMetric"] as? String,
-                        minValue: (raw["minValue"] as? NSNumber)?.doubleValue,
-                        maxValue: (raw["maxValue"] as? NSNumber)?.doubleValue,
-                        minSpeed: (raw["minSpeed"] as? NSNumber)?.doubleValue,
-                        maxSpeed: (raw["maxSpeed"] as? NSNumber)?.doubleValue,
-                        pauseBelowMin: raw["pauseBelowMin"] as? Bool
+                        duration: raw.draftNumber("for"),
+                        style: raw.string("style"),
+                        customPath: raw.string("customPath"),
+                        animation: raw.string("animation"),
+                        template: raw.draftFlag("template"),
+                        color: raw.string("color"),
+                        speedMetric: raw.string("speedMetric"),
+                        minValue: raw.draftNumber("minValue"),
+                        maxValue: raw.draftNumber("maxValue"),
+                        minSpeed: raw.draftNumber("minSpeed"),
+                        maxSpeed: raw.draftNumber("maxSpeed"),
+                        pauseBelowMin: raw.draftFlag("pauseBelowMin")
                     )
                 }
             }
@@ -525,24 +733,24 @@ struct Config: Sendable {
             init() {}
 
             func toDict() -> [String: Any] {
-                ConfigFile.jsonFields(
-                    ("enabled", enabled),
-                    ("style", style),
-                    ("metric", metric),
-                    ("position", position),
-                    ("standalone", standalone),
-                    ("minValue", minValue),
-                    ("maxValue", maxValue),
-                    ("minSpeed", minSpeed),
-                    ("maxSpeed", maxSpeed),
-                    ("pauseBelowMin", pauseBelowMin),
-                    ("customPath", customPath),
-                    ("defaultAnimation", defaultAnimation),
-                    ("activeState", activeState),
-                    ("states", states?.map { $0.toDict() }),
-                    ("template", template),
-                    ("color", color)
-                )
+                var fields = [String: Any](minimumCapacity: 16)
+                fields.include("enabled", enabled)
+                fields.include("style", style)
+                fields.include("metric", metric)
+                fields.include("position", position)
+                fields.include("standalone", standalone)
+                fields.include("minValue", minValue)
+                fields.include("maxValue", maxValue)
+                fields.include("minSpeed", minSpeed)
+                fields.include("maxSpeed", maxSpeed)
+                fields.include("pauseBelowMin", pauseBelowMin)
+                fields.include("customPath", customPath)
+                fields.include("defaultAnimation", defaultAnimation)
+                fields.include("activeState", activeState)
+                fields["states"] = states?.map { $0.toDict() }
+                fields.include("template", template)
+                fields.include("color", color)
+                return fields
             }
         }
         struct GroupOption: Equatable {
@@ -579,11 +787,11 @@ struct Config: Sendable {
                 func spacing(_ key: String) -> Int? {
                     JSONValue.int(raw[key]).map { min(24, max(0, $0)) }
                 }
-                let layout = raw["layout"] as? String
-                let action = (raw["clickAction"] as? String).flatMap(MenuBarClickAction.init)
-                return Self(name: cleanName(raw["name"] as? String),
+                let layout = raw.string("layout")
+                let action = raw.string("clickAction").flatMap(MenuBarClickAction.init)
+                return Self(name: cleanName(raw.string("name")),
                             layout: layout == "single" || layout == "stacked" ? layout : nil,
-                            separator: raw["separator"] as? String, leftPadding: spacing("leftPadding"),
+                            separator: raw.string("separator"), leftPadding: spacing("leftPadding"),
                             rightPadding: spacing("rightPadding"), itemSpacing: spacing("itemSpacing"),
                             hideWhenIdle: JSONValue.bool(raw["hideWhenIdle"]), clickAction: action?.rawValue)
             }
@@ -716,14 +924,113 @@ struct Config: Sendable {
         var groupOptions: [String: GroupOption]? { get { box.f.groupOptions } set { uniq().f.groupOptions = newValue } }
     }
     struct Panel {
+        struct Tile: Equatable, Identifiable, Sendable {
+            static func encodeList(_ tiles: [Tile]) -> [[String: Any]]? {
+                tiles == defaults ? nil : tiles.map { $0.toDict() }
+            }
+
+            var id: String
+            var span: Int
+            var hidden: Bool = false
+            var style: PanelTileStyle? = nil
+
+            var resolvedStyle: PanelTileStyle {
+                style ?? PanelTileStyle.supported(for: id).first ?? .bar
+            }
+
+            static func allowsHalfWidth(_ id: String) -> Bool {
+                id != "system" && id != "processes"
+            }
+
+            static func clampedSpan(_ span: Int, for id: String) -> Int {
+                allowsHalfWidth(id) ? (span == 1 ? 1 : 2) : 2
+            }
+
+            private static func cleanStyle(_ raw: String?, for id: String) -> PanelTileStyle? {
+                guard let raw else { return nil }
+                let allowed = PanelTileStyle.supported(for: id)
+                guard !allowed.isEmpty,
+                      let parsed = PanelTileStyle(rawValue: raw.lowercased()),
+                      allowed.contains(parsed),
+                      parsed != allowed[0] else {
+                    return nil
+                }
+                return parsed
+            }
+
+            static let defaults: [Tile] = [
+                Tile(id: "system", span: 2),
+                Tile(id: "cpu", span: 1),
+                Tile(id: "gpu", span: 1),
+                Tile(id: "memory", span: 1),
+                Tile(id: "disk", span: 1),
+                Tile(id: "network", span: 1),
+                Tile(id: "thermal", span: 1),
+                Tile(id: "power", span: 2),
+                Tile(id: "battery", span: 2),
+                Tile(id: "processes", span: 2),
+                Tile(id: "fan", span: 2),
+                Tile(id: "ports", span: 2, hidden: true),
+                Tile(id: "swap", span: 1, hidden: true),
+                Tile(id: "bluetooth", span: 2, hidden: true),
+            ]
+
+            static func complete(_ visible: [Tile]) -> [Tile] {
+                var result = visible
+                let seen = Set(result.map(\.id))
+                for fallback in defaults where !seen.contains(fallback.id) {
+                    var hiddenCopy = fallback
+                    hiddenCopy.hidden = true
+                    result.append(hiddenCopy)
+                }
+                return result
+            }
+
+            private static let defaultByID = Dictionary(uniqueKeysWithValues: defaults.map { ($0.id, $0) })
+
+            static func parseList(_ raw: Any?) -> [Tile] {
+                guard let entries = raw as? [Any], !entries.isEmpty else { return defaults }
+                var seen = Set<String>()
+                var tiles: [Tile] = []
+                tiles.reserveCapacity(defaults.count)
+                for case let entry as [String: Any] in entries {
+                    guard let id = entry.string("id"), let fallback = defaultByID[id],
+                          seen.insert(id).inserted else { continue }
+                    tiles.append(Tile(
+                        id: id,
+                        span: clampedSpan(entry.integer("span") ?? fallback.span, for: id),
+                        hidden: JSONValue.bool(entry["hidden"]) ?? false,
+                        style: cleanStyle(entry.string("style"), for: id)
+                    ))
+                }
+                for fallback in defaults where !seen.contains(fallback.id) {
+                    tiles.append(fallback)
+                }
+                return tiles
+            }
+
+            func toDict() -> [String: Any] {
+                ConfigFile.jsonFields(
+                    ("id", id),
+                    ("span", span),
+                    ("hidden", hidden ? true : nil),
+                    ("style", style?.rawValue)
+                )
+            }
+        }
+
         var width = 320.0, height = 540.0
+        var layout = "list"
         var cards = ["cpu", "gpu", "memory", "network", "thermal", "disk", "battery", "bluetooth", "fan"]
         var hiddenCards: [String] = []
         var hiddenMetrics: [String] = []
+        var tiles: [Tile] = Tile.defaults
         var curveWindow = [60, 300, 3600]
         var persistHistory = false
         var closeOnClickOutside = true
         var autoCloseIdleSeconds = 60.0
+
+        var resolvedLayout: PanelOverviewLayout { PanelOverviewLayout(configValue: layout) }
     }
     struct Ports {
         static let minimumRefreshInterval = 0.25
@@ -791,7 +1098,7 @@ extension Config {
     "items":[{"metric":"cpu.usage"},{"metric":"mem.pct"},{"metric":"temp.cpu"},{"metric":"net.up"},{"metric":"net.down"}],\
     "thresholds":{"cpu.usage":{"warn":60.0,"crit":85.0,"colors":[null,"#FF9F0A","#FF453A"]}},\
     "runner":{"enabled":false,"style":"cat","metric":"cpu.usage","position":"leading"}},\
-    "panel":{"width":320.0,"height":540.0,"cards":["cpu","gpu","memory","network","thermal","disk","battery","bluetooth","fan"],"hiddenCards":[],"hiddenMetrics":[],"curveWindow":[60,300,3600],"persistHistory":false,"closeOnClickOutside":true,"autoCloseIdleSeconds":60.0},\
+    "panel":{"width":320.0,"height":540.0,"layout":"list","cards":["cpu","gpu","memory","network","thermal","disk","battery","bluetooth","fan"],"hiddenCards":[],"hiddenMetrics":[],"curveWindow":[60,300,3600],"persistHistory":false,"closeOnClickOutside":true,"autoCloseIdleSeconds":60.0},\
     "ports":{"defaultSubPage":"ports","processSort":"cpu","groupProcesses":false,"processLimit":40,"refresh":2.0,"showEstablished":false,"showListening":true,"devOnly":false,"transport":"all","excludePorts":[22],"confirmBeforeKill":true,"gracefulFirst":true},\
     "updates":{"autoCheck":false,"autoInstall":false,"channel":"stable","mirror":"direct"},\
     "alerts":[{"metric":"cpu.usage","op":">","value":90.0,"for":30.0,"action":"notify"},{"metric":"mem.pressure","op":"==","value":"critical","action":"notify"}]}
@@ -810,69 +1117,72 @@ extension Config {
         let path: String
 
         @inline(never)
-        static func fail(_ path: String, _ desc: String) throws -> Never {
-            throw ConfigFile.Problem(message: "\(path) — \(desc)")
+        static func fail(_ path: String, _ desc: UnsafePointer<CChar>) throws -> Never {
+            throw ConfigFile.Problem(message: "\(path) — \(String(cString: desc))")
         }
 
-        private func fullPath(_ key: String) -> String { path.isEmpty ? key : "\(path).\(key)" }
+        private func fullPath(_ key: UnsafePointer<CChar>) -> String {
+            let k = String(cString: key)
+            return path.isEmpty ? k : "\(path).\(k)"
+        }
 
         @inline(never)
-        func value(_ key: String) -> Any? {
-            guard let raw = dict[key], !(raw is NSNull) else { return nil }
+        func value(_ key: UnsafePointer<CChar>) -> Any? {
+            guard let raw = dict[String(cString: key)], !(raw is NSNull) else { return nil }
             return raw
         }
 
         @inline(never)
-        func optBool(_ k: String) throws -> Bool? {
+        func optBool(_ k: UnsafePointer<CChar>) throws -> Bool? {
             guard let v = value(k) else { return nil }
             guard let b = JSONValue.bool(v) else { try Self.fail(fullPath(k), "expected boolean") }
             return b
         }
         @inline(never)
-        func reqBool(_ k: String) throws -> Bool {
+        func reqBool(_ k: UnsafePointer<CChar>) throws -> Bool {
             guard let b = try optBool(k) else { try Self.fail(fullPath(k), "missing boolean") }
             return b
         }
         @inline(never)
-        func optDouble(_ k: String) throws -> Double? {
+        func optDouble(_ k: UnsafePointer<CChar>) throws -> Double? {
             guard let v = value(k) else { return nil }
             guard let d = JSONValue.double(v, finiteOnly: false) else { try Self.fail(fullPath(k), "expected number") }
             return d
         }
         @inline(never)
-        func reqDouble(_ k: String) throws -> Double {
+        func reqDouble(_ k: UnsafePointer<CChar>) throws -> Double {
             guard let n = try optDouble(k) else { try Self.fail(fullPath(k), "missing number") }
             return n
         }
         @inline(never)
-        func optInt(_ k: String) throws -> Int? {
+        func optInt(_ k: UnsafePointer<CChar>) throws -> Int? {
             guard let n = try optDouble(k) else { return nil }
             guard let i = Int(exactly: n) else { try Self.fail(fullPath(k), "expected integer") }
             return i
         }
         @inline(never)
-        func reqInt(_ k: String) throws -> Int {
+        func reqInt(_ k: UnsafePointer<CChar>) throws -> Int {
             guard let i = try optInt(k) else { try Self.fail(fullPath(k), "missing integer") }
             return i
         }
         @inline(never)
-        func optStr(_ k: String) throws -> String? {
+        func optStr(_ k: UnsafePointer<CChar>) throws -> String? {
             guard let v = value(k) else { return nil }
             guard let s = v as? String else { try Self.fail(fullPath(k), "expected string") }
             return s
         }
         @inline(never)
-        func reqStr(_ k: String) throws -> String {
+        func reqStr(_ k: UnsafePointer<CChar>) throws -> String {
             guard let s = try optStr(k) else { try Self.fail(fullPath(k), "missing string") }
             return s
         }
         @inline(never)
-        func optChild(_ k: String) throws -> DocReader? {
+        func optChild(_ k: UnsafePointer<CChar>) throws -> DocReader? {
             guard let raw = value(k) else { return nil }
             return try Self.object(raw, at: fullPath(k))
         }
         @inline(never)
-        func reqChild(_ k: String) throws -> DocReader {
+        func reqChild(_ k: UnsafePointer<CChar>) throws -> DocReader {
             guard let child = try optChild(k) else { try Self.fail(fullPath(k), "expected object") }
             return child
         }
@@ -882,18 +1192,18 @@ extension Config {
             return DocReader(dict: dict, path: path)
         }
         @inline(never)
-        func optArr(_ k: String) throws -> [Any]? {
+        func optArr(_ k: UnsafePointer<CChar>) throws -> [Any]? {
             guard let raw = value(k) else { return nil }
             guard let array = raw as? [Any] else { try Self.fail(fullPath(k), "expected array") }
             return array
         }
         @inline(never)
-        func reqArr(_ k: String) throws -> [Any] {
+        func reqArr(_ k: UnsafePointer<CChar>) throws -> [Any] {
             guard let arr = try optArr(k) else { try Self.fail(fullPath(k), "expected array") }
             return arr
         }
         @inline(never)
-        func strArray(_ k: String) throws -> [String] {
+        func strArray(_ k: UnsafePointer<CChar>) throws -> [String] {
             let full = fullPath(k)
             let arr = try reqArr(k)
             var out: [String] = []
@@ -905,7 +1215,7 @@ extension Config {
             return out
         }
         @inline(never)
-        func intArray(_ k: String) throws -> [Int] {
+        func intArray(_ k: UnsafePointer<CChar>) throws -> [Int] {
             let full = fullPath(k)
             let arr = try reqArr(k)
             var out: [Int] = []
@@ -976,8 +1286,8 @@ extension Config {
     private static func parseGroupOptions(_ parent: DocReader, items: [Menu.Item]) throws -> [String: Menu.GroupOption]? {
         guard let options = try parent.optChild("groupOptions") else { return nil }
         var result = [String: Menu.GroupOption]()
-        for id in options.dict.keys {
-            let r = try options.reqChild(id)
+        for (id, raw) in options.dict {
+            let r = try DocReader.object(raw, at: "\(options.path).\(id)")
             let option = Menu.GroupOption(
                 name: Menu.GroupOption.cleanName(try r.optStr("name")),
                 layout: try r.optStr("layout"), separator: try r.optStr("separator"),
@@ -1048,30 +1358,7 @@ extension Config {
     }
 
     @inline(never)
-    static func fromDocument(_ rootDict: [String: Any]) throws -> Config {
-        let root = DocReader(dict: rootDict, path: "")
-        var cfg = Config()
-        cfg.version = try root.reqInt("version")
-        cfg.hotkey = try root.reqStr("hotkey")
-        cfg.theme = try root.reqStr("theme")
-        cfg.language = try root.reqStr("language")
-
-        let sd = try root.reqChild("sampling")
-        cfg.sampling = Sampling(
-            active: try sd.reqDouble("active"),
-            onBattery: try sd.reqDouble("onBattery"),
-            panelOpen: try sd.reqDouble("panelOpen"),
-            idle: try sd.reqDouble("idle"),
-            processes: try sd.reqDouble("processes"),
-            recordWhileLockedOnAC: try sd.reqBool("recordWhileLockedOnAC"),
-            recordWhileLockedOnBattery: try sd.reqBool("recordWhileLockedOnBattery"),
-            throttleBackgroundMetrics: try sd.reqBool("throttleBackgroundMetrics")
-        )
-
-        let md = try root.reqChild("menubar")
-        let fd = try md.reqChild("font")
-        let rd = try md.reqChild("runner")
-        let td = try md.reqChild("thresholds").dict
+    private static func parseThresholds(_ td: [String: Any]) throws -> [String: Menu.Threshold] {
         var thresholds: [String: Menu.Threshold] = [:]
         thresholds.reserveCapacity(td.count)
         for (metric, rawT) in td {
@@ -1103,58 +1390,73 @@ extension Config {
                 stops: stops
             )
         }
+        return thresholds
+    }
 
-        var presets: [Menu.SavedPreset]?
-        if let arr = try md.optArr("presets") {
-            var list: [Menu.SavedPreset] = []
-            list.reserveCapacity(arr.count)
-            for (idx, elem) in arr.enumerated() {
-                let pp = "menubar.presets[\(idx)]"
-                let pr = try DocReader.object(elem, at: pp)
-                let pFont: Menu.Font
-                if let font = try pr.optChild("font") {
-                    pFont = try parseFont(font)
-                } else {
-                    pFont = Menu.Font()
-                }
-                let pLabelFont: Menu.LabelFont?
-                if let lf = try pr.optChild("labelFont") {
-                    let parsed = try parseLabelFont(lf)
-                    pLabelFont = parsed.isEmpty ? nil : parsed
-                } else {
-                    pLabelFont = nil
-                }
-                let pItems: [Menu.Item]
-                if let pia = try pr.optArr("items") {
-                    pItems = try parseItems(pia, "\(pp).items")
-                } else {
-                    pItems = []
-                }
-                let pRunner: Menu.Runner?
-                if let runner = try pr.optChild("runner") {
-                    pRunner = try parseRunner(runner)
-                } else {
-                    pRunner = nil
-                }
-                list.append(Menu.SavedPreset(
-                    name: try pr.reqStr("name"),
-                    layout: try pr.optStr("layout") ?? "stacked",
-                    labelPosition: try pr.optStr("labelPosition"),
-                    font: pFont,
-                    labelFont: pLabelFont,
-                    separator: try pr.optStr("separator") ?? " | ",
-                    leftPadding: try pr.optInt("leftPadding") ?? 1,
-                    rightPadding: try pr.optInt("rightPadding") ?? 1,
-                    itemSpacing: try pr.optInt("itemSpacing") ?? 1,
-                    hideWhenIdle: try pr.optBool("hideWhenIdle"),
-                    items: pItems,
-                    runner: pRunner,
-                    groupOptions: try parseGroupOptions(pr, items: pItems)
-                ))
+    @inline(never)
+    private static func parsePresets(_ arr: [Any]) throws -> [Menu.SavedPreset] {
+        var list: [Menu.SavedPreset] = []
+        list.reserveCapacity(arr.count)
+        for (idx, elem) in arr.enumerated() {
+            let pp = "menubar.presets[\(idx)]"
+            let pr = try DocReader.object(elem, at: pp)
+            let pFont = try pr.optChild("font").map(parseFont) ?? Menu.Font()
+            let pLabelFont: Menu.LabelFont?
+            if let lf = try pr.optChild("labelFont") {
+                let parsed = try parseLabelFont(lf)
+                pLabelFont = parsed.isEmpty ? nil : parsed
+            } else {
+                pLabelFont = nil
             }
-            presets = list
+            let pItems = try pr.optArr("items").map { try parseItems($0, "\(pp).items") } ?? []
+            let pRunner = try pr.optChild("runner").map(parseRunner)
+            list.append(Menu.SavedPreset(
+                name: try pr.reqStr("name"),
+                layout: try pr.optStr("layout") ?? "stacked",
+                labelPosition: try pr.optStr("labelPosition"),
+                font: pFont,
+                labelFont: pLabelFont,
+                separator: try pr.optStr("separator") ?? " | ",
+                leftPadding: try pr.optInt("leftPadding") ?? 1,
+                rightPadding: try pr.optInt("rightPadding") ?? 1,
+                itemSpacing: try pr.optInt("itemSpacing") ?? 1,
+                hideWhenIdle: try pr.optBool("hideWhenIdle"),
+                items: pItems,
+                runner: pRunner,
+                groupOptions: try parseGroupOptions(pr, items: pItems)
+            ))
         }
+        return list
+    }
 
+    @inline(never)
+    private static func parseAlerts(_ rawAlerts: [Any]) throws -> [Alert] {
+        var alerts: [Alert] = []
+        alerts.reserveCapacity(rawAlerts.count)
+        for (idx, elem) in rawAlerts.enumerated() {
+            let ap = "alerts[\(idx)]"
+            let ar = try DocReader.object(elem, at: ap)
+            guard let rawVal = ar.value("value") else { try DocReader.fail("\(ap).value", "missing value") }
+            alerts.append(Alert(
+                metric: try ar.reqStr("metric"),
+                op: try ar.reqStr("op"),
+                value: try RuleValue.parse(rawVal, path: "\(ap).value"),
+                duration: try ar.optDouble("for"),
+                action: try ar.reqStr("action"),
+                cooldown: try ar.optDouble("cooldown"),
+                notifyRecovery: try ar.optBool("notifyRecovery"),
+                sound: try ar.optBool("sound")
+            ))
+        }
+        return alerts
+    }
+
+    @inline(never)
+    private static func parseMenu(_ md: DocReader) throws -> Menu {
+        let fd = try md.reqChild("font")
+        let rd = try md.reqChild("runner")
+        let thresholds = try parseThresholds(try md.reqChild("thresholds").dict)
+        let presets = try md.optArr("presets").map(parsePresets)
         let parsedLabelFont: Menu.LabelFont?
         if let lfd = try md.optChild("labelFont") {
             let parsed = try parseLabelFont(lfd)
@@ -1162,10 +1464,9 @@ extension Config {
         } else {
             parsedLabelFont = nil
         }
-
         let menuItems = try parseItems(try md.reqArr("items"), "menubar.items")
         let menuRunner = try parseRunner(rd)
-        cfg.menubar = Menu(
+        return Menu(
             layout: try md.reqStr("layout"),
             labelPosition: try md.optStr("labelPosition"),
             font: try parseFont(fd),
@@ -1181,14 +1482,40 @@ extension Config {
             presets: presets,
             groupOptions: try parseGroupOptions(md, items: menuItems)
         )
+    }
+
+    @inline(never)
+    static func fromDocument(_ rootDict: [String: Any]) throws -> Config {
+        let root = DocReader(dict: rootDict, path: "")
+        var cfg = Config()
+        cfg.version = try root.reqInt("version")
+        cfg.hotkey = try root.reqStr("hotkey")
+        cfg.theme = try root.reqStr("theme")
+        cfg.language = try root.reqStr("language")
+
+        let sd = try root.reqChild("sampling")
+        cfg.sampling = Sampling(
+            active: try sd.reqDouble("active"),
+            onBattery: try sd.reqDouble("onBattery"),
+            panelOpen: try sd.reqDouble("panelOpen"),
+            idle: try sd.reqDouble("idle"),
+            processes: try sd.reqDouble("processes"),
+            recordWhileLockedOnAC: try sd.reqBool("recordWhileLockedOnAC"),
+            recordWhileLockedOnBattery: try sd.reqBool("recordWhileLockedOnBattery"),
+            throttleBackgroundMetrics: try sd.reqBool("throttleBackgroundMetrics")
+        )
+
+        cfg.menubar = try parseMenu(try root.reqChild("menubar"))
 
         let pnd = try root.reqChild("panel")
         cfg.panel = Panel(
             width: try pnd.reqDouble("width"),
             height: try pnd.reqDouble("height"),
+            layout: PanelOverviewLayout(configValue: pnd.dict.string("layout")).rawValue,
             cards: try pnd.strArray("cards"),
             hiddenCards: try pnd.strArray("hiddenCards"),
             hiddenMetrics: try pnd.strArray("hiddenMetrics"),
+            tiles: Panel.Tile.parseList(pnd.dict["tiles"]),
             curveWindow: try pnd.intArray("curveWindow"),
             persistHistory: try pnd.reqBool("persistHistory"),
             closeOnClickOutside: try pnd.reqBool("closeOnClickOutside"),
@@ -1219,31 +1546,13 @@ extension Config {
             mirror: try ud.reqStr("mirror")
         )
 
-        let rawAlerts = try root.reqArr("alerts")
-        var alerts: [Alert] = []
-        alerts.reserveCapacity(rawAlerts.count)
-        for (idx, elem) in rawAlerts.enumerated() {
-            let ap = "alerts[\(idx)]"
-            let ar = try DocReader.object(elem, at: ap)
-            guard let rawVal = ar.value("value") else { try DocReader.fail("\(ap).value", "missing value") }
-            alerts.append(Alert(
-                metric: try ar.reqStr("metric"),
-                op: try ar.reqStr("op"),
-                value: try RuleValue.parse(rawVal, path: "\(ap).value"),
-                duration: try ar.optDouble("for"),
-                action: try ar.reqStr("action"),
-                cooldown: try ar.optDouble("cooldown"),
-                notifyRecovery: try ar.optBool("notifyRecovery"),
-                sound: try ar.optBool("sound")
-            ))
-        }
-        cfg.alerts = alerts
+        cfg.alerts = try parseAlerts(try root.reqArr("alerts"))
         return cfg
     }
 }
 
 func tickerInDelimitedSet(_ word: String, _ delimited: StaticString, separator: UInt8 = 32) -> Bool {
-    guard !word.isEmpty else { return false }
+    guard !word.isEmpty, !word.utf8.contains(separator) else { return false }
     let w = word.utf8
     let n = w.count
     return delimited.withUTF8Buffer { buf in

@@ -6,14 +6,14 @@ extension SettingsView {
     // MARK: General Tab
 
     @inline(never)
-    func generalCard(at index: Int) -> SurfaceCard {
+    func generalCard(at index: Int, reduced: Bool = false) -> SurfaceCard {
         switch index {
         case 0:
             return sectionCard(title: L("外观"), icon: "circle.lefthalf.filled") {
                 erasedHStack(spacing: 8) {
-                    themeOption("system", title: L("跟随系统"), icon: "macwindow.on.rectangle")
-                    themeOption("light", title: L("浅色"), icon: "sun.max.fill")
-                    themeOption("dark", title: L("深色"), icon: "moon.stars.fill")
+                    themeOption("system", title: L("跟随系统"), icon: "macwindow.on.rectangle", reduced: reduced)
+                    themeOption("light", title: L("浅色"), icon: "sun.max.fill", reduced: reduced)
+                    themeOption("dark", title: L("深色"), icon: "moon.stars.fill", reduced: reduced)
                 }
             }
         case 1:
@@ -29,40 +29,17 @@ extension SettingsView {
             }
         case 3:
             return sectionCard(title: L("全局快捷键"), icon: "command") {
-                HotkeyRecorderControl(spec: draft.stringBinding("hotkey"), onRecordingChanged: onRecordingHotkey)
+                HotkeyRecorderControl(spec: draft.stringBinding("hotkey"), isActive: { previewSamples.isGeneralTabActive },
+                                      onRecordingChanged: onRecordingHotkey)
             }
         case 4:
             return sectionCard(title: L("配置文件"), icon: "doc.text", subtitle: ConfigFile.url.path) {
-                erasedVStack(alignment: .leading, spacing: 9) {
-                    erasedHStack(spacing: 5) {
-                        ActionButton(title: L("打开 JSON"), icon: "square.and.pencil") {
-                            withConfigFileURL { url in
-                                if !NSWorkspace.shared.open(url) {
-                                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                                }
-                            }
-                        }
-
-                        ActionButton(title: L("在访达中显示"), icon: "folder") {
-                            withConfigFileURL { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
-                        }
-
-                        Spacer(minLength: 4)
-
-                        ActionButton(title: L("导出…"), icon: "square.and.arrow.up", action: exportConfigFile)
-                        ActionButton(title: L("导入…"), icon: "square.and.arrow.down") {
-                            if draft.dirty { confirmImport = true } else { importConfigFile() }
-                        }
-                        .alert(L("放弃未保存的更改并导入配置？"), isPresented: $confirmImport) {
-                            Button(L("取消"), role: .cancel) {}
-                            Button(L("导入…"), role: .destructive, action: importConfigFile)
-                        }
-                    }
-
-                    SettingsDivider()
-
-                    ResetDefaultsRow(draft: draft, onReset: resetDraftToDefaults)
-                }
+                ConfigFileSection(
+                    draft: draft,
+                    onExport: exportConfigFile,
+                    onImport: { importConfigFile(reduced: reduced) },
+                    onReset: { resetDraftToDefaults(reduced: reduced) }
+                )
             }
         default:
             return sectionCard(title: L("关于 Ticker"), icon: "info.circle") {
@@ -73,16 +50,6 @@ extension SettingsView {
                     mirror: draft.stringBinding("updates.mirror", default: "direct")
                 )
             }
-        }
-    }
-
-    private func withConfigFileURL(_ body: (URL) -> Void) {
-        do {
-            let url = try ConfigFile.ensureExists()
-            draft.checkDisk()
-            body(url)
-        } catch {
-            draft.message = error.localizedDescription
         }
     }
 
@@ -104,7 +71,7 @@ extension SettingsView {
         }
     }
 
-    private func importConfigFile() {
+    private func importConfigFile(reduced: Bool) {
         let panel = NSOpenPanel()
         panel.title = L("导入配置")
         panel.allowedContentTypes = [.json]
@@ -128,7 +95,7 @@ extension SettingsView {
         }
     }
 
-    private func resetDraftToDefaults() {
+    private func resetDraftToDefaults(reduced: Bool) {
         let theme = withAnimation(PanelMotion.standard(reduced: reduced)) {
             draft.resetToDefaults()
         }
@@ -136,10 +103,10 @@ extension SettingsView {
     }
 
     @inline(never)
-    private func themeOption(_ tag: String, title: String, icon: String) -> AnyView {
-        let current = draft.value(forKey: "theme") as? String ?? "system"
+    private func themeOption(_ tag: String, title: String, icon: String, reduced: Bool) -> AnyView {
+        let current = draft.string(forKey: "theme") ?? "system"
         let active = current == tag
-        return AnyView(Button {
+        return erasedTactileButton(scale: 0.975) {
             withAnimation(PanelMotion.micro(reduced: reduced)) {
                 draft.setValue(tag, forKey: "theme")
             }
@@ -147,24 +114,71 @@ extension SettingsView {
         } label: {
             CardBox(
                 radius: 8,
-                fill: active ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04),
-                stroke: active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
+                fill: active ? accentInk(0.12) : primaryInk(0.04),
+                stroke: active ? accentInk(0.55) : primaryInk(0.08),
                 lineWidth: active ? 1.25 : 0.75,
                 vPad: 10
             ) {
                 erasedVStack(spacing: 6) {
-                    Image(systemName: icon)
-                        .font(.system(size: 16))
-                        .foregroundStyle(active ? Color.accentColor : .secondary)
-                    Text(title)
-                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? .primary : .secondary)
+                    uiIcon(icon, size: 16, color: active ? .accentColor : .secondary)
+                    uiText(title, size: 11.5, weight: active ? .semibold : .regular, color: active ? .primary : .secondary)
                 }
-                .frame(maxWidth: .infinity)
+                .erasedFlexFrame(maxWidth: .infinity)
             }
-            .animation(PanelMotion.micro(reduced: reduced), value: active)
+            .erasedMotion(.micro, reduced: reduced, value: active)
         }
-        .buttonStyle(TactilePressStyle(scale: 0.975)))
+    }
+}
+
+private struct ConfigFileSection: View {
+    let draft: SettingsDraft
+    let onExport: () -> Void
+    let onImport: () -> Void
+    let onReset: () -> Void
+    @State private var confirmImport = false
+
+    private func withConfigFileURL(_ body: (URL) -> Void) {
+        do {
+            let url = try ConfigFile.ensureExists()
+            draft.checkDisk()
+            body(url)
+        } catch {
+            draft.message = error.localizedDescription
+        }
+    }
+
+    @inline(never)
+    var body: AnyView {
+        erasedVStack(alignment: .leading, spacing: 9) {
+            erasedHStack(spacing: 5) {
+                ActionButton(title: L("打开 JSON"), icon: "square.and.pencil") {
+                    withConfigFileURL { url in
+                        if !NSWorkspace.shared.open(url) {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        }
+                    }
+                }
+
+                ActionButton(title: L("在访达中显示"), icon: "folder") {
+                    withConfigFileURL { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+                }
+
+                Spacer(minLength: 4)
+
+                ActionButton(title: L("导出…"), icon: "square.and.arrow.up", action: onExport)
+                ActionButton(title: L("导入…"), icon: "square.and.arrow.down") {
+                    if draft.dirty { confirmImport = true } else { onImport() }
+                }
+                .alert(L("放弃未保存的更改并导入配置？"), isPresented: $confirmImport) {
+                    Button(L("取消"), role: .cancel) {}
+                    Button(L("导入…"), role: .destructive, action: onImport)
+                }
+            }
+
+            SettingsDivider()
+
+            ResetDefaultsRow(draft: draft, onReset: onReset)
+        }
     }
 }
 
@@ -178,15 +192,11 @@ private struct ResetDefaultsRow: View {
 
     @inline(never)
     var body: AnyView {
-        AnyView(Group {
+        AnyView(erasedGroup {
             if confirming {
                 erasedHStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.orange)
-                    Text(L("确认将全部设置恢复为默认？"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(2)
+                    uiIcon("exclamationmark.triangle.fill", size: 11, color: .orange)
+                    uiText(L("确认将全部设置恢复为默认？"), size: 11.5, weight: .medium, lineLimit: 2)
                     Spacer(minLength: 4)
                     ActionButton(title: L("取消")) {
                         withAnimation(PanelMotion.snappy(reduced: reduced)) { confirming = false }
@@ -201,12 +211,11 @@ private struct ResetDefaultsRow: View {
                 }
                 .padding(horizontal: 8, vertical: 6)
                 .cardSurface(radius: 8, fill: Color.orange.opacity(0.08), stroke: Color.orange.opacity(0.28))
-                .transition(PanelMotion.card(reduced: reduced))
+                .erasedTransition(.card, reduced: reduced)
             } else {
                 erasedHStack(spacing: 8) {
                     erasedVStack(alignment: .leading, spacing: 1.5) {
-                        Text(L("恢复默认配置"))
-                            .font(.system(size: 12, weight: .medium))
+                        uiText(L("恢复默认配置"), size: 12, weight: .medium)
                         Text(feedback ?? L("将全部设置恢复为出厂默认值，点击「保存」后生效"))
                             .font(.caption)
                             .foregroundStyle(feedback != nil ? Color.accentColor : Color.secondary)
@@ -220,10 +229,10 @@ private struct ResetDefaultsRow: View {
                         }
                     }
                 }
-                .transition(.opacity)
+                .erasedTransition()
             }
         }
-        .animation(PanelMotion.snappy(reduced: reduced), value: confirming)
+        .erasedMotion(.snappy, reduced: reduced, value: confirming)
         .onChange(of: draft.dirty) { _, isDirty in
             if !isDirty && feedback == L("已重置为默认配置，点击「保存」生效") {
                 feedback = nil

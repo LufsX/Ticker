@@ -12,7 +12,7 @@ extension RunnerSettingsSection {
     // MARK: - Primary Runner Card (Icon + Playback Speed)
 
     @inline(never)
-    var defaultFallbackCard: CardBox {
+    var defaultFallbackCard: AnyView {
         let iconDesc = iconSummary(style: store.style, path: store.customPath, animation: store.defaultAnimation.isEmpty ? nil : store.defaultAnimation)
         return makeExpandableSettingsCard(
             expanded: ui.defaultExpanded,
@@ -27,7 +27,7 @@ extension RunnerSettingsSection {
     @inline(never)
     private func defaultFallbackHeader(iconDesc: String) -> AnyView {
         @Bindable var ui = ui
-        return AnyView(Button {
+        return erasedPlainButton {
             withAnimation(PanelMotion.snappy(reduced: reduced)) {
                 ui.expandedStateID = nil
                 ui.defaultExpanded.toggle()
@@ -39,30 +39,28 @@ extension RunnerSettingsSection {
                     path: store.customPath,
                     animation: store.defaultAnimation.isEmpty ? nil : store.defaultAnimation,
                     template: store.templateOverride,
-                    playing: (ui.previewAllAnimations && ui.tab == .states) || ui.defaultExpanded
+                    playing: (previewSamples.previewAllAnimations && ui.tab == .states) || ui.defaultExpanded
                 )
 
                 erasedVStack(alignment: .leading, spacing: 2) {
                     erasedHStack(spacing: 5) {
-                        Text(L("主图标"))
-                            .font(.system(size: 12, weight: .semibold))
+                        uiText(L("主图标"), size: 12, weight: .semibold)
                         StatusPill(text: L("平时"), color: .accentColor)
                     }
                     RunnerSpeedContent {
                         let speed = store.isBaseFixedSpeed
                             ? L("固定 %@ fps", cleanNumberString(store.baseFixedFps, decimals: 1))
                             : L("随 %@ 变速", MetricFormat.label(store.metric).caption)
-                        return AnyView(settingsText("\(iconDesc) · \(speed)", font: .system(size: 10.5), style: .secondary, lineLimit: 1))
+                        return uiText("\(iconDesc) · \(speed)", size: 10.5, style: .secondary, lineLimit: 1)
                     }
                 }
                 Spacer(minLength: 4)
                 SettingsChevron(expanded: ui.defaultExpanded, size: 10, width: 18, height: 22)
             }
             .padding(horizontal: 9, vertical: 8)
-            .contentShape(Rectangle())
+            .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .settingsScrollHover(isHovered: $ui.defaultHovered))
+        .settingsScrollHover(isHovered: $ui.defaultHovered)
     }
 
     @inline(never)
@@ -105,10 +103,10 @@ extension RunnerSettingsSection {
 
             if !isCustom {
                 builtinStyleTiles(selected: store.style) { store.setBaseStyle($0) }
-                    .transition(.opacity)
+                    .erasedTransition()
             } else {
                 defaultCustomAssetSection(pack: pack, monochromeFallback: monochromeFallback)
-                    .transition(.opacity)
+                    .erasedTransition()
             }
         }
     }
@@ -127,7 +125,7 @@ extension RunnerSettingsSection {
                     selected: store.defaultAnimation,
                     onSelect: { store.setBaseAnimation($0) }
                 )
-                .transition(.opacity)
+                .erasedTransition()
             }
             if pack == nil || store.templateOverride != nil || monochromeFallback == true,
                let mono = monochromeFallback {
@@ -140,7 +138,7 @@ extension RunnerSettingsSection {
                     ),
                     mini: true
                 )
-                .transition(.opacity)
+                .erasedTransition()
             }
         }
     }
@@ -175,7 +173,7 @@ extension RunnerSettingsSection {
                     set: { store.setBaseFixedSpeed($0) }
                 )
                 fixedFpsSliderRow(binding: fpsBinding, subtitle: L("恒定速度循环播放，不随系统负载变化"))
-                    .transition(.opacity)
+                    .erasedTransition()
             } else {
                 erasedVStack(alignment: .leading, spacing: 8) {
                     metricSpeedFields(
@@ -190,7 +188,7 @@ extension RunnerSettingsSection {
                         mini: true
                     )
                 }
-                .transition(.opacity)
+                .erasedTransition()
             }
         }
     }
@@ -203,29 +201,28 @@ extension RunnerSettingsSection {
         erasedVStack(alignment: .leading, spacing: 4) {
             erasedHStack(spacing: 8) {
                 SmoothSlider(value: binding, range: 0.5...15, step: 0.5)
-                Text("\(cleanNumberString(binding.wrappedValue, decimals: 1)) fps")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .frame(width: 48, alignment: .trailing)
+                uiText("\(cleanNumberString(binding.wrappedValue, decimals: 1)) fps", size: 11, weight: .medium, monospacedDigit: true)
+                    .erasedFrame(width: 48, alignment: .trailing)
             }
             if let subtitle {
-                settingsText(subtitle, font: .caption2, style: .secondary)
+                uiCaption(subtitle, small: true)
             }
         }
     }
 
     @inline(never)
-    func makeEditorGroup(title: String, icon: String, body: AnyView) -> CardBox {
+    func makeEditorGroup(title: String, icon: String, body: AnyView) -> AnyView {
         CardBox(
             erasedRadius: 7.5,
             fill: Color(nsColor: .controlBackgroundColor).opacity(0.64),
-            stroke: Color.primary.opacity(0.08),
+            stroke: primaryInk(0.08),
             hPad: 8,
             vPad: 8,
             expandWidth: true,
             content: erasedVStack(alignment: .leading, spacing: 6) {
                 erasedHStack(spacing: 4) {
-                    settingsSymbol(icon, font: .system(size: 10, weight: .semibold), tint: Color.accentColor)
-                    settingsText(title, font: .system(size: 11, weight: .semibold), style: .secondary)
+                    uiIcon(icon, size: 10, weight: .semibold, color: Color.accentColor)
+                    uiText(title, size: 11, weight: .semibold, style: .secondary)
                 }
                 body
             }
@@ -239,17 +236,17 @@ extension RunnerSettingsSection {
         let selectedIndex = matchedIndex ?? ui.lastBuiltinIndex
         let spacing: CGFloat = 5
 
-        return AnyView(AnyView(ZStack(alignment: .leading) {
+        return AnyView(erasedZStack(alignment: .leading) {
             SlidingTrackHighlight(
                 count: items.count,
                 selectedIndex: selectedIndex,
                 spacing: spacing,
-                surface: AnyView(RoundedCardSurface(
+                surface: RoundedCardSurface(
                     radius: 8,
-                    fill: Color.accentColor.opacity(0.13),
-                    stroke: Color.accentColor.opacity(0.55),
+                    fill: accentInk(0.13),
+                    stroke: accentInk(0.55),
                     lineWidth: 1.25
-                ))
+                )
             )
 
             erasedHStack(spacing: spacing) {
@@ -257,8 +254,8 @@ extension RunnerSettingsSection {
                     builtinStyleTile(item, selected: selected, onSelect: onSelect)
                 }
             }
-        })
-        .fixedSize(horizontal: false, vertical: true)
+        }
+        .erasedFixedSize(horizontal: false, vertical: true)
         .onAppear {
             if let idx = matchedIndex { ui.lastBuiltinIndex = idx }
         }
@@ -273,38 +270,33 @@ extension RunnerSettingsSection {
     private func builtinStyleTile(_ item: RunnerStyle, selected: String, onSelect: @escaping (String) -> Void) -> AnyView {
         let active = selected == item.rawValue
         let isHovered = ui.hoveredBuiltin == item.rawValue && !active
-        return AnyView(Button {
+        return erasedPlainButton {
             withAnimation(PanelMotion.snappy(reduced: reduced)) { onSelect(item.rawValue) }
         } label: {
             CardBox(
                 erasedRadius: 8,
-                fill: active ? .clear : (isHovered ? Color.primary.opacity(0.075) : Color.primary.opacity(0.04)),
-                stroke: active ? .clear : (isHovered ? Color.primary.opacity(0.18) : Color.primary.opacity(0.08)),
+                fill: active ? .clear : (isHovered ? primaryInk(0.075) : primaryInk(0.04)),
+                stroke: active ? .clear : (isHovered ? primaryInk(0.18) : primaryInk(0.08)),
                 lineWidth: 0.75,
                 vPad: 6,
-                content: AnyView(erasedVStack(spacing: 3) {
-                    if ui.previewAllAnimations {
+                content: erasedVStack(spacing: 3) {
+                    if previewSamples.previewAllAnimations {
                         RunnerAssetThumb(builtinStyle: item, frameUpdates: previewSamples.runnerFrame)
-                            .frame(width: 20, height: 15)
+                            .erasedFrame(width: 20, height: 15)
                     } else {
-                        Image(systemName: item.symbol)
-                            .font(.system(size: 13))
-                            .foregroundStyle(active ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+                        uiIcon(item.symbol, size: 13, color: active ? .accentColor : (isHovered ? .primary : .secondary))
                     }
-                    Text(item.title)
-                        .font(.system(size: 10.5, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? .primary : (isHovered ? Color.primary.opacity(0.85) : .secondary))
+                    uiText(item.title, size: 10.5, weight: active ? .semibold : .regular, color: active ? .primary : (isHovered ? primaryInk(0.85) : .secondary))
                 }
-                .frame(maxWidth: .infinity))
+                .erasedFlexFrame(maxWidth: .infinity)
             )
-            .animation(PanelMotion.quick(reduced: reduced), value: active)
-            .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
-            .contentShape(Rectangle())
+            .erasedMotion(.quick, reduced: reduced, value: active)
+            .erasedMotion(.quick, reduced: reduced, value: isHovered)
+            .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .onHover { over in
+        .erasedOnHover { over in
             ui.hoveredBuiltin = over ? item.rawValue : (ui.hoveredBuiltin == item.rawValue ? nil : ui.hoveredBuiltin)
-        })
+        }
     }
 
     @inline(never)
@@ -332,18 +324,18 @@ extension RunnerSettingsSection {
     ) -> AnyView {
         let active = selectedPath == item.storedPath
         let isHovered = ui.hoveredAssetPath == item.storedPath && !active
-        return AnyView(Button {
+        return erasedPlainButton {
             withAnimation(PanelMotion.snappy(reduced: reduced)) { onSelect(item) }
         } label: {
             CardBox(
                 erasedRadius: 7,
-                fill: active ? Color.accentColor.opacity(0.14) : (isHovered ? Color.primary.opacity(0.08) : Color.primary.opacity(0.045)),
-                stroke: active ? Color.accentColor.opacity(0.55) : (isHovered ? Color.primary.opacity(0.20) : Color.primary.opacity(0.08)),
+                fill: active ? accentInk(0.14) : (isHovered ? primaryInk(0.08) : primaryInk(0.045)),
+                stroke: active ? accentInk(0.55) : (isHovered ? primaryInk(0.20) : primaryInk(0.08)),
                 lineWidth: active ? 1.1 : 0.6,
                 hPad: 7,
                 vPad: 5,
                 content: erasedHStack(spacing: 5) {
-                    if ui.previewAllAnimations && ui.tab == .states {
+                    if previewSamples.previewAllAnimations && ui.tab == .states {
                         AsyncRunnerIconBadge(
                             style: RunnerStyle.custom.rawValue,
                             path: item.storedPath,
@@ -359,51 +351,41 @@ extension RunnerSettingsSection {
                         )
                     } else {
                         RunnerAssetThumb(image: item.thumb, template: item.isMonochrome)
-                            .frame(width: 20, height: 18)
+                            .erasedFrame(width: 20, height: 18)
                     }
                     erasedVStack(alignment: .leading, spacing: 0.5) {
-                        Text(item.displayName)
-                            .font(.system(size: 10.5, weight: active ? .semibold : .medium))
-                            .foregroundStyle(active || isHovered ? .primary : .secondary)
-                            .lineLimit(1)
+                        uiText(item.displayName, size: 10.5, weight: active ? .semibold : .medium, color: active || isHovered ? .primary : .secondary, lineLimit: 1)
                         if item.isPetPack {
-                            Text(L("宠物包"))
-                                .font(.system(size: 9))
-                                .foregroundStyle(active ? Color.purple : .secondary)
+                            uiText(L("宠物包"), size: 9, color: active ? .purple : .secondary)
                         }
                     }
                 }
             )
-            .animation(PanelMotion.quick(reduced: reduced), value: active)
-            .animation(PanelMotion.quick(reduced: reduced), value: isHovered)
-            .contentShape(Rectangle())
+            .erasedMotion(.quick, reduced: reduced, value: active)
+            .erasedMotion(.quick, reduced: reduced, value: isHovered)
+            .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .onHover { over in
+        .erasedOnHover { over in
             ui.hoveredAssetPath = over ? item.storedPath : (ui.hoveredAssetPath == item.storedPath ? nil : ui.hoveredAssetPath)
-        })
+        }
     }
 
     @inline(never)
     private func assetImportTile(onImport: @escaping () -> Void) -> AnyView {
-        AnyView(Button(action: onImport) {
+        erasedPlainButton(action: onImport) {
             CardBox(
                 erasedRadius: 7,
-                fill: Color.accentColor.opacity(0.08),
-                stroke: Color.accentColor.opacity(0.32),
+                fill: accentInk(0.08),
+                stroke: accentInk(0.32),
                 lineWidth: 0.8,
                 hPad: 8,
                 vPad: 6,
-                content: AnyView(erasedHStack(spacing: 4) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(L("导入…"))
-                        .font(.system(size: 10.5, weight: .medium))
+                content: erasedHStack(spacing: 4) {
+                    uiIcon("plus", size: 10, weight: .semibold, color: .accentColor)
+                    uiText(L("导入…"), size: 10.5, weight: .medium, color: .accentColor)
                 }
-                .foregroundStyle(Color.accentColor))
             )
         }
-        .buttonStyle(.plain))
     }
 
     @inline(never)
@@ -415,10 +397,10 @@ extension RunnerSettingsSection {
 
         return erasedVStack(alignment: .leading, spacing: 5) {
             erasedHStack(spacing: 4) {
-                settingsText(L("宠物动作"), font: .system(size: 10.5, weight: .medium), style: .secondary)
+                uiText(L("宠物动作"), size: 10.5, weight: .medium, style: .secondary)
                 if !selected.isEmpty {
                     StatusPill(text: selected, color: .purple)
-                        .transition(PanelMotion.badge(reduced: reduced))
+                        .erasedTransition(.badge, reduced: reduced)
                 }
                 Spacer(minLength: 0)
                 if !overflowStates.isEmpty || !extraAnims.isEmpty {
@@ -433,7 +415,7 @@ extension RunnerSettingsSection {
                         }
                     }
                     .equatable()
-                    .frame(maxWidth: 145)
+                    .erasedFlexFrame(maxWidth: 145)
                 }
             }
 
@@ -465,10 +447,28 @@ extension RunnerSettingsSection {
         )
     }
 
-    @inline(never)
     func metricSpeedFields(
         selection: Binding<String>, scale: RunnerMetricScale,
         numberBinding: (String, Double) -> Binding<String>
+    ) -> AnyView {
+        _metricSpeedFields(
+            selection: selection,
+            scale: scale,
+            minVal: numberBinding("minValue", scale.uiScale),
+            maxVal: numberBinding("maxValue", scale.uiScale),
+            minSpeed: numberBinding("minSpeed", 1),
+            maxSpeed: numberBinding("maxSpeed", 1)
+        )
+    }
+
+    @inline(never)
+    private func _metricSpeedFields(
+        selection: Binding<String>,
+        scale: RunnerMetricScale,
+        minVal: Binding<String>,
+        maxVal: Binding<String>,
+        minSpeed: Binding<String>,
+        maxSpeed: Binding<String>
     ) -> AnyView {
         erasedVStack(alignment: .leading, spacing: 7) {
             erasedHStack(spacing: 6) {
@@ -479,16 +479,16 @@ extension RunnerSettingsSection {
             }
             dualNumberRow(
                 title: L("阈值"), lowLabel: L("起步"), highLabel: L("满速"),
-                lowText: numberBinding("minValue", scale.uiScale),
-                highText: numberBinding("maxValue", scale.uiScale),
+                lowText: minVal,
+                highText: maxVal,
                 lowPlaceholder: cleanNumberString(scale.defaultMin / scale.uiScale, decimals: 2),
                 highPlaceholder: cleanNumberString(scale.defaultMax / scale.uiScale, decimals: 2),
                 unit: scale.uiUnit
             )
             dualNumberRow(
                 title: L("速度"), lowLabel: L("最慢"), highLabel: L("最快"),
-                lowText: numberBinding("minSpeed", 1),
-                highText: numberBinding("maxSpeed", 1),
+                lowText: minSpeed,
+                highText: maxSpeed,
                 lowPlaceholder: cleanNumberString(MenuBarRunner.defaultMinSpeed, decimals: 1),
                 highPlaceholder: cleanNumberString(MenuBarRunner.defaultMaxSpeed, decimals: 1),
                 unit: "fps"
@@ -504,13 +504,13 @@ extension RunnerSettingsSection {
     ) -> AnyView {
         erasedHStack(spacing: 5) {
             SettingsFieldLabel(title: title, width: 44)
-            settingsText(lowLabel, font: .system(size: 10.5), style: .tertiary)
+            uiText(lowLabel, size: 10.5, style: .tertiary)
             SettingsNumberField(placeholder: lowPlaceholder, text: lowText, width: 48)
             Text("–").foregroundStyle(.tertiary)
-            settingsText(highLabel, font: .system(size: 10.5), style: .tertiary)
+            uiText(highLabel, size: 10.5, style: .tertiary)
             SettingsNumberField(placeholder: highPlaceholder, text: highText, width: 48)
             if !unit.isEmpty {
-                settingsText(unit, font: .caption2, style: .secondary)
+                uiCaption(unit, small: true)
             }
             Spacer(minLength: 0)
         }

@@ -28,20 +28,24 @@ private final class DetachedPopover: NSObject, NSPopoverDelegate {
         }
     }
 
-    @inline(never)
     func toggle(from view: NSView?, @ErasedViewBuilder content: () -> AnyView) {
         guard let view, view.window != nil else { return }
         if popover?.isShown == true, anchor === view {
             close()
             return
         }
+        show(from: view, body: content())
+    }
+
+    @inline(never)
+    private func show(from view: NSView, body: AnyView) {
         close()
         let next = NSPopover()
         next.behavior = .transient
         next.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         next.delegate = self
         next.appearance = view.effectiveAppearance
-        let controller = NSHostingController(rootView: content())
+        let controller = NSHostingController(rootView: body)
         controller.sizingOptions = [.preferredContentSize]
         next.contentViewController = controller
         popover = next
@@ -180,12 +184,13 @@ struct FontFamilyPicker: View {
         DetachedPopover.shared.close()
     }
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         erasedHStack(spacing: 4) {
             FontOptionPicker(label: L("字体"), kind: .family(allowInherit: allowInherit), selection: $selection)
-                .frame(maxWidth: .infinity)
+                .erasedFlexFrame(maxWidth: .infinity)
 
-            Button {
+            erasedPlainButton {
                 let current = selection
                 let apply = selectionBindingSetter
                 DetachedPopover.shared.toggle(from: anchorBox.view) {
@@ -199,13 +204,12 @@ struct FontFamilyPicker: View {
                     )
                 }
             } label: {
-                settingsSymbol("textformat", font: .system(size: 10.5), style: .secondary)
-                    .frame(width: 22, height: 22)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                uiIcon("textformat", size: 10.5, style: .secondary)
+                    .erasedFrame(width: 22, height: 22)
+                    .erasedRoundedFill(primaryInk(0.06), radius: 5)
             }
-            .buttonStyle(.plain)
             .background(PopoverAnchor(box: anchorBox))
-            .help(L("浏览全部系统字体"))
+            .erasedHelp(L("浏览全部系统字体"))
         }
     }
 
@@ -227,10 +231,11 @@ struct ThresholdColorField: View {
         "#34C759 #30D158 #0A84FF #64D2FF #FF9F0A #FFD60A #FF453A #BF5AF2 #FFFFFF #8E8E93".split(separator: " ").map(String.init)
     }
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let swatchColor = Color(hex: hex) ?? Color(hex: fallbackHex) ?? .accentColor
-        erasedHStack(spacing: 5) {
-            Button {
+        return erasedHStack(spacing: 5) {
+            erasedPlainButton {
                 DetachedPopover.shared.toggle(from: anchorBox.view) {
                     ColorPalettePopover(
                         hex: hex,
@@ -244,14 +249,12 @@ struct ThresholdColorField: View {
                     )
                 }
             } label: {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(swatchColor)
-                    .frame(width: 22, height: 22)
-                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.75))
+                Color.clear
+                    .erasedFrame(width: 22, height: 22)
+                    .cardSurface(radius: 5, fill: swatchColor, stroke: primaryInk(0.22), lineWidth: 0.75)
             }
-            .buttonStyle(.plain)
             .background(PopoverAnchor(box: anchorBox))
-            .help(L("选择颜色"))
+            .erasedHelp(L("选择颜色"))
 
             TextField("#RRGGBB", text: Binding(
                 get: { hex },
@@ -276,7 +279,7 @@ private struct FontBrowserPopover: View {
     @inline(never)
     var body: AnyView {
         let matches = search.isEmpty ? allFamilies : allFamilies.filter { $0.localizedCaseInsensitiveContains(search) }
-        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+        return erasedVStack(alignment: .leading, spacing: 8) {
             TextField(L("搜索系统字体…"), text: $search)
                 .textFieldStyle(.roundedBorder)
             ScrollView {
@@ -284,38 +287,34 @@ private struct FontBrowserPopover: View {
                     ForEach(matches, id: \.self) { family in
                         let isHovered = hovered == family
                         let isSelected = initialSelection == family
-                        Button {
+                        erasedPlainButton {
                             onSelect(family)
                         } label: {
                             erasedHStack {
-                                Text(family).font(.system(size: 12))
+                                uiText(family, size: 12)
                                 Spacer()
                                 if isSelected {
-                                    settingsSymbol("checkmark", font: .system(size: 10, weight: .semibold), tint: Color.accentColor)
+                                    uiIcon("checkmark", size: 10, weight: .semibold, color: .accentColor)
                                 }
                             }
                             .padding(horizontal: 8, vertical: 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(isHovered ? Color.primary.opacity(0.08) : Color.clear)
-                            )
-                            .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
-                            .contentShape(Rectangle())
+                            .erasedRoundedFill(isHovered ? primaryInk(0.08) : Color.clear, radius: 6)
+                            .erasedMotion(.micro, reduced: reduced, value: isHovered)
+                            .erasedContentRect()
                         }
-                        .buttonStyle(.plain)
-                        .onHover { over in
+                        .erasedOnHover { over in
                             if over { hovered = family } else if hovered == family { hovered = nil }
                         }
                     }
                 })
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
                 .stabilizeVerticalScroll()
             }
-            .frame(width: 220, height: 220)
+            .erasedFrame(width: 220, height: 220)
         }
-        .padding(10)
+        .erasedPadding(10)
         .focusEffectDisabled()
-        .onDisappear { hovered = nil })
+        .erasedOnDisappear { hovered = nil }
     }
 }
 
@@ -331,24 +330,23 @@ private struct ColorPalettePopover: View {
 
     @inline(never)
     var body: AnyView {
-        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
-            settingsText(L("常用告警色"), font: .caption, style: .secondary)
+        return erasedVStack(alignment: .leading, spacing: 8) {
+            uiCaption(L("常用告警色"))
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(22), spacing: 6), count: 5), spacing: 6) {
                 ForEach(swatches, id: \.self) { code in
                     let isSelected = hex.uppercased() == code
                     let isHovered = hoveredCode == code
-                    Button {
+                    erasedPlainButton {
                         onPick(code)
                     } label: {
                         Circle()
                             .fill(Color(hex: code) ?? .gray)
-                            .frame(width: 20, height: 20)
+                            .erasedFrame(width: 20, height: 20)
                             .scaleEffect(isHovered && !reduced ? 1.14 : 1.0)
-                            .overlay(Circle().strokeBorder(isSelected ? Color.primary : Color.primary.opacity(0.2), lineWidth: isSelected ? 2 : 0.75))
-                            .animation(PanelMotion.tactile(reduced: reduced), value: isHovered)
+                            .overlay(Circle().strokeBorder(isSelected ? Color.primary : primaryInk(0.2), lineWidth: isSelected ? 2 : 0.75))
+                            .erasedMotion(.tactile, reduced: reduced, value: isHovered)
                     }
-                    .buttonStyle(.plain)
-                    .onHover { over in
+                    .erasedOnHover { over in
                         hoveredCode = over ? code : (hoveredCode == code ? nil : hoveredCode)
                     }
                 }
@@ -364,10 +362,10 @@ private struct ColorPalettePopover: View {
             ), supportsOpacity: false)
             .font(.caption)
         }
-        .padding(10)
-        .frame(width: 164)
+        .erasedPadding(10)
+        .erasedFrame(width: 164)
         .focusEffectDisabled()
-        .onDisappear { hoveredCode = nil })
+        .erasedOnDisappear { hoveredCode = nil }
     }
 }
 
@@ -375,6 +373,7 @@ private struct ColorPalettePopover: View {
 
 struct FlowChipRow: Layout {
     var spacing: CGFloat = 6
+    var constrainWidth = false
 
     struct Cache {
         var sizes: [CGSize] = []
@@ -386,6 +385,17 @@ struct FlowChipRow: Layout {
 
     func updateCache(_ cache: inout Cache, subviews: Subviews) {
         cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+    }
+
+    private func resolvedSizes(maxWidth: CGFloat, subviews: Subviews, cache: inout Cache) -> [CGSize] {
+        if cache.sizes.count != subviews.count { updateCache(&cache, subviews: subviews) }
+        guard constrainWidth, maxWidth.isFinite else { return cache.sizes }
+        return subviews.indices.map { i in
+            let unspec = cache.sizes[i]
+            if unspec.width <= maxWidth { return unspec }
+            let wrapped = subviews[i].sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            return CGSize(width: min(wrapped.width, maxWidth), height: wrapped.height)
+        }
     }
 
     private func layoutRows(
@@ -403,21 +413,22 @@ struct FlowChipRow: Layout {
                 y += rowHeight + spacing
                 rowHeight = 0
             }
-            place?(i, CGPoint(x: x, y: y), size)
-            x += size.width + spacing
+            let width = constrainWidth ? min(size.width, maxWidth) : size.width
+            place?(i, CGPoint(x: x, y: y), CGSize(width: width, height: size.height))
+            x += width + spacing
             rowHeight = max(rowHeight, size.height)
         }
         return CGSize(width: maxWidth.isFinite ? maxWidth : x - origin.x, height: (y - origin.y) + rowHeight)
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
-        if cache.sizes.count != subviews.count { updateCache(&cache, subviews: subviews) }
-        return layoutRows(maxWidth: proposal.width ?? .infinity, sizes: cache.sizes)
+        let maxW = proposal.width ?? .infinity
+        return layoutRows(maxWidth: maxW, sizes: resolvedSizes(maxWidth: maxW, subviews: subviews, cache: &cache))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-        if cache.sizes.count != subviews.count { updateCache(&cache, subviews: subviews) }
-        _ = layoutRows(maxWidth: bounds.width, origin: bounds.origin, sizes: cache.sizes) { i, point, size in
+        let sizes = resolvedSizes(maxWidth: bounds.width, subviews: subviews, cache: &cache)
+        _ = layoutRows(maxWidth: bounds.width, origin: bounds.origin, sizes: sizes) { i, point, size in
             subviews[i].place(at: point, proposal: ProposedViewSize(size))
         }
     }
@@ -459,8 +470,8 @@ final class NativeMetricMenuPresenter: NSObject, NSMenuDelegate {
         var byGroup: [String: Set<String>] = [:]
         var all = Set<String>()
         for row in rows {
-            guard let key = row["metric"] as? String, key != Config.Menu.Item.runnerMetric else { continue }
-            let gid = row["group"] as? String ?? MenuBarGrouping.main
+            guard let key = row.string("metric"), key != Config.Menu.Item.runnerMetric else { continue }
+            let gid = row.string("group") ?? MenuBarGrouping.main
             byGroup[gid, default: []].insert(key)
             all.insert(key)
         }

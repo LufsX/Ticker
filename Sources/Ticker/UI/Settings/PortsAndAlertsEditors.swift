@@ -29,7 +29,7 @@ struct ExcludedPortsEditor: View {
     var body: AnyView {
         erasedVStack(alignment: .leading, spacing: 8) {
             if ports.isEmpty {
-                settingsText(L("暂无排除端口"), font: .caption, style: .secondary)
+                uiCaption(L("暂无排除端口"))
             } else {
                 FlowChipRow {
                     ForEach(ports, id: \.self) { port in
@@ -50,7 +50,7 @@ struct ExcludedPortsEditor: View {
                 .frame(width: 165)
                 .onSubmit(addPort)
             ActionButton(title: L("添加排除"), action: addPort)
-                .disabled(Int(input.trimmingCharacters(in: .whitespaces)).map { !(0...65535).contains($0) } ?? true)
+                .erasedDisabled(Int(input.trimmingCharacters(in: .whitespaces)).map { !(0...65535).contains($0) } ?? true)
         }
     }
 }
@@ -88,8 +88,8 @@ struct AlertsEditor: View {
 
     @inline(never)
     private func summary(for row: Entry) -> String {
-        let metric = row["metric"] as? String ?? "cpu.usage"
-        let op = row["op"] as? String ?? ">"
+        let metric = row.string("metric") ?? "cpu.usage"
+        let op = row.string("op") ?? ">"
         let valStr = DiscreteMetricSpec.formatValue(metric: metric, rawValue: row["value"], longLabels: true)
         let duration = Int((row["for"] as? Double ?? 0).rounded())
         return L10n.alertSummary(metricName: MetricFormat.label(metric).name, op: op, value: valStr, durationSeconds: duration)
@@ -177,14 +177,14 @@ struct AlertsEditor: View {
     }
 
     @inline(never)
-    private func alertRuleCard(_ i: Int, row: Entry) -> CardBox {
-        let metric = row["metric"] as? String ?? "cpu.usage"
+    private func alertRuleCard(_ i: Int, row: Entry) -> AnyView {
+        let metric = row.string("metric") ?? "cpu.usage"
         let unit = ThresholdUnit.forMetric(metric)
 
         return CardBox(
             erasedRadius: 9,
             fill: Color(nsColor: .controlBackgroundColor).opacity(0.55),
-            stroke: Color.primary.opacity(0.08),
+            stroke: primaryInk(0.08),
             hPad: 9,
             vPad: 9,
             content: erasedVStack(alignment: .leading, spacing: 8) {
@@ -199,12 +199,8 @@ struct AlertsEditor: View {
     @inline(never)
     private func alertCardHeader(_ i: Int, row: Entry) -> AnyView {
         erasedHStack(spacing: 6) {
-            Image(systemName: "bell.badge.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(.orange)
-            Text(summary(for: row))
-                .font(.system(size: 11.5, weight: .medium))
-                .lineLimit(2)
+            uiIcon("bell.badge.fill", size: 11, color: .orange)
+            uiText(summary(for: row), size: 11.5, weight: .medium, lineLimit: 2)
             Spacer()
             EditorIconButton(systemName: "trash", help: L("删除规则"), destructive: true) { remove(at: i) }
         }
@@ -220,23 +216,23 @@ struct AlertsEditor: View {
             .frame(maxWidth: 165)
 
             MetricOperatorPicker(selection: Binding(
-                get: { row["op"] as? String ?? ">" },
+                get: { row.string("op") ?? ">" },
                 set: { op in mutate(at: i) { $0["op"] = op } }
             ))
 
-            if let picker = discreteValuePicker(at: i, metric: metric, current: row["value"] as? String) {
+            if let picker = discreteValuePicker(at: i, metric: metric, current: row.string("value")) {
                 picker
             } else {
                 DoubleTextField(
                     placeholder: L("触发值"),
                     value: Binding(
-                        get: { ((row["value"] as? NSNumber)?.doubleValue ?? 85) / unit.scale },
+                        get: { (row.draftNumber("value") ?? 85) / unit.scale },
                         set: { next in mutate(at: i) { $0["value"] = next * unit.scale } }
                     ),
                     width: 72
                 )
                 if !unit.label.isEmpty {
-                    settingsText(unit.label, font: .caption, style: .secondary)
+                    uiCaption(unit.label)
                 }
             }
             Spacer(minLength: 0)
@@ -246,7 +242,7 @@ struct AlertsEditor: View {
     @inline(never)
     private func alertDurationRow(_ i: Int, row: Entry) -> AnyView {
         erasedHStack(spacing: 6) {
-            settingsText(L("持续时间"), font: .system(size: 11), style: .secondary)
+            uiText(L("持续时间"), size: 11, style: .secondary)
             SettingsDurationControls(
                 value: Binding(
                     get: { row["for"] as? Double ?? 0 },
@@ -254,7 +250,7 @@ struct AlertsEditor: View {
                 ),
                 fieldWidth: 58,
                 hint: L("秒（0 表示立即触发）"),
-                hintFont: .caption,
+                smallHint: false,
                 spacing: 6
             )
         }
@@ -264,7 +260,7 @@ struct AlertsEditor: View {
     private func alertOptionsRow(_ i: Int, row: Entry) -> AnyView {
         erasedHStack(spacing: 10) {
             erasedHStack(spacing: 4) {
-                settingsText(L("冷却"), font: .system(size: 11), style: .secondary)
+                uiText(L("冷却"), size: 11, style: .secondary)
                 DoubleTextField(placeholder: "0", value: Binding(
                     get: { row["cooldown"] as? Double ?? 0 },
                     set: { next in
@@ -274,9 +270,9 @@ struct AlertsEditor: View {
                         }
                     }
                 ), width: 50)
-                settingsText(L("秒"), font: .caption, style: .tertiary)
+                uiCaption(L("秒"), style: .tertiary)
             }
-            .help(L("持续满足条件时重复提醒的冷却秒数（0 表示仅提醒一次）"))
+            .erasedHelp(L("持续满足条件时重复提醒的冷却秒数（0 表示仅提醒一次）"))
 
             boolToggle(L("恢复通知"), key: "notifyRecovery", at: i, row: row)
             boolToggle(L("提示音"), key: "sound", at: i, row: row)
@@ -295,19 +291,14 @@ private struct AlertMuteControlBar: View {
         let muted = remaining > 0
         return AnyView(CardBox(
             erasedRadius: 8,
-            fill: muted ? Color.orange.opacity(0.09) : Color.primary.opacity(0.035),
-            stroke: muted ? Color.orange.opacity(0.32) : Color.primary.opacity(0.08),
+            fill: muted ? Color.orange.opacity(0.09) : primaryInk(0.035),
+            stroke: muted ? Color.orange.opacity(0.32) : primaryInk(0.08),
             hPad: 9,
             vPad: 7,
-            content: AnyView(erasedHStack(spacing: 6) {
-                Image(systemName: muted ? "bell.slash.fill" : "bell.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(muted ? Color.orange : Color.secondary)
+            content: erasedHStack(spacing: 6) {
+                uiIcon(muted ? "bell.slash.fill" : "bell.fill", size: 11, weight: .semibold, color: muted ? .orange : .secondary)
 
-                Text(muted ? L("临时静音中 · 剩余 %@", L10n.duration(remaining)) : L("临时静音"))
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(muted ? Color.primary : Color.secondary)
-                    .lineLimit(1)
+                uiText(muted ? L("临时静音中 · 剩余 %@", L10n.duration(remaining)) : L("临时静音"), size: 11, weight: .medium, color: muted ? .primary : .secondary, monospacedDigit: true, lineLimit: 1)
 
                 Spacer(minLength: 4)
 
@@ -320,10 +311,10 @@ private struct AlertMuteControlBar: View {
                     ActionButton(title: L("取消静音"), mini: true) {
                         withAnimation(PanelMotion.quick(reduced: reduced)) { center.unmute() }
                     }
-                    .transition(PanelMotion.badge(reduced: reduced))
+                    .erasedTransition(.badge, reduced: reduced)
                 }
             }
-            .animation(PanelMotion.quick(reduced: reduced), value: muted))
+            .erasedMotion(.quick, reduced: reduced, value: muted)
         )
         .onAppear { center.setMuteControlVisible(true) }
         .onDisappear { center.setMuteControlVisible(false) })
@@ -366,78 +357,72 @@ private struct AlertHistorySection: View {
     @inline(never)
     private func historyHeader(recordsCount: Int) -> AnyView {
         let isEmpty = recordsCount == 0
-        return AnyView(erasedHStack(spacing: 6) {
-            Button(action: toggleExpanded) {
+        return erasedHStack(spacing: 6) {
+            erasedPlainButton(action: toggleExpanded) {
                 erasedHStack(spacing: 5) {
-                    settingsSymbol("clock.arrow.circlepath", font: .system(size: 10.5, weight: .medium), style: .secondary)
-                    settingsText(L("最近告警记录"), font: .system(size: 11.5, weight: .semibold), style: .primary)
+                    uiIcon("clock.arrow.circlepath", size: 10.5, weight: .medium, style: .secondary)
+                    uiText(L("最近告警记录"), size: 11.5, weight: .semibold)
                     StatusPill(text: "\(recordsCount)", color: isEmpty ? .secondary : .orange)
                     Spacer(minLength: 4)
                 }
-                .contentShape(Rectangle())
+                .erasedContentRect()
             }
-            .buttonStyle(.plain)
 
             if !isEmpty {
                 ActionButton(title: L("清空"), icon: "trash", mini: true, destructive: true) {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) { center.clearHistory() }
                 }
-                .transition(PanelMotion.badge(reduced: reduced))
+                .erasedTransition(.badge, reduced: reduced)
             }
 
-            Button(action: toggleExpanded) {
+            erasedPlainButton(action: toggleExpanded) {
                 SettingsChevron(expanded: expanded, size: 9.5, width: 18, height: 18)
-                    .contentShape(Rectangle())
+                    .erasedContentRect()
             }
-            .buttonStyle(.plain)
         }
-        .animation(PanelMotion.micro(reduced: reduced), value: isEmpty))
+        .erasedMotion(.micro, reduced: reduced, value: isEmpty)
     }
 
     @inline(never)
     private func historyListView(_ records: [AlertHistoryEntry]) -> AnyView {
         guard !records.isEmpty else {
-            return AnyView(Text(L("暂无告警记录"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.top, 6))
+            return uiCaption(L("暂无告警记录"))
+                .erasedPadding(.top, 6)
         }
         let rows = erasedVStack(alignment: .leading, spacing: 5) {
             ForEach(records) { historyRow($0) }
         }
         if records.count > 4 {
-            return AnyView(ScrollView { rows.frame(maxWidth: .infinity, alignment: .leading) }
-                .frame(maxHeight: 200)
-                .padding(.top, 7))
+            return ScrollView { rows.erasedFlexFrame(maxWidth: .infinity, alignment: .leading) }
+                .erasedFlexFrame(maxHeight: 200)
+                .erasedPadding(.top, 7)
         }
-        return AnyView(rows.padding(.top, 7))
+        return rows.erasedPadding(.top, 7)
     }
 
     @inline(never)
     private func historyRow(_ entry: AlertHistoryEntry) -> AnyView {
         let ts = (Calendar.current.isDateInToday(entry.timestamp) ? Self.timeFormatter : Self.dateTimeFormatter).string(from: entry.timestamp)
-        return AnyView(CardBox(
+        return CardBox(
             erasedRadius: 7,
             fill: Color(nsColor: .controlBackgroundColor).opacity(0.45),
-            stroke: Color.primary.opacity(0.065),
+            stroke: primaryInk(0.065),
             hPad: 8,
             vPad: 6,
             content: erasedHStack(alignment: .top, spacing: 7) {
-                Image(systemName: entry.isRecovery ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(entry.isRecovery ? Color.green : Color.orange)
-                    .padding(.top, 1.5)
+                uiIcon(entry.isRecovery ? "checkmark.circle.fill" : "exclamationmark.triangle.fill", size: 10.5, color: entry.isRecovery ? .green : .orange)
+                    .erasedPadding(.top, 1.5)
                 erasedVStack(alignment: .leading, spacing: 2) {
                     erasedHStack(spacing: 6) {
-                        settingsText(entry.title, font: .system(size: 11, weight: .semibold), style: .primary, lineLimit: 1)
+                        uiText(entry.title, size: 11, weight: .semibold, lineLimit: 1)
                         Spacer(minLength: 4)
-                        settingsText(ts, font: .system(size: 10, design: .monospaced), style: .tertiary)
+                        uiText(ts, size: 10, design: .monospaced, style: .tertiary)
                     }
                     if !entry.body.isEmpty {
-                        settingsText(entry.body, font: .system(size: 10.5), style: .secondary, lineLimit: 2)
+                        uiText(entry.body, size: 10.5, style: .secondary, lineLimit: 2)
                     }
                 }
             }
-        ))
+        )
     }
 }

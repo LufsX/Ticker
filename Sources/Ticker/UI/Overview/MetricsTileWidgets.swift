@@ -1,0 +1,1282 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+@inline(never)
+func tileMetricLink(_ content: AnyView, metric: String, interactive: Bool, inspect: @escaping (String) -> Void) -> AnyView {
+    guard interactive else { return content }
+    return _erasedPlainButton(label: content.erasedContentRect()) { inspect(metric) }
+}
+
+// MARK: - 1. CPU Apple Silicon Cluster Matrix (S / P / E)
+
+struct CPUClusterRowData: Equatable {
+    let label: String
+    let metricKey: String
+    let tint: Color
+    let percents: [Int]
+    let freqText: String?
+    let usagePct: Int?
+}
+
+struct CPUClusterMatrixView: View, Equatable {
+    let rows: [CPUClusterRowData]
+    let wide: Bool
+    let interactive: Bool
+    let onInspectMetric: (String) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rows == rhs.rows && lhs.wide == rhs.wide && lhs.interactive == rhs.interactive
+    }
+
+    @inline(never)
+    var body: AnyView {
+        erasedVStack(alignment: .leading, spacing: 5) {
+            ForEach(rows, id: \.metricKey) { row in
+                let content = erasedHStack(spacing: 6) {
+                    uiText(row.label, size: 9.5, weight: .bold, design: .rounded, color: row.tint)
+                        .erasedFrame(width: 15, height: 15)
+                        .erasedRoundedFill(row.tint.opacity(0.14), radius: 4)
+
+                    CoreMatrixRowCanvas(percents: row.percents, tint: row.tint)
+                        .equatable()
+                        .erasedFrame(height: 15)
+
+                    if wide, let pct = row.usagePct {
+                        uiText("\(pct)%", size: 10, weight: .semibold, design: .rounded, color: primaryInk(0.85), monospacedDigit: true)
+                            .erasedFrame(width: 28, alignment: .trailing)
+                    }
+                    if let freq = row.freqText {
+                        uiText(freq, size: 9.5, weight: .medium, style: .secondary, monospacedDigit: true, lineLimit: 1)
+                            .erasedFixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                tileMetricLink(content, metric: row.metricKey, interactive: interactive, inspect: onInspectMetric)
+            }
+        }
+    }
+}
+
+private struct CoreMatrixRowCanvas: View, Equatable {
+    let percents: [Int]
+    let tint: Color
+
+    @inline(never)
+    var body: some View {
+        Canvas { context, size in
+            let count = percents.count
+            guard count > 0, size.width > 4, size.height > 4 else { return }
+            let gap = min(count > 10 ? 2 : 3, size.width / CGFloat(count * 3))
+            let cellMax = min(size.height, 14)
+            let cellW = min(cellMax, (size.width - gap * CGFloat(count - 1)) / CGFloat(count))
+            let y = (size.height - cellMax) / 2
+            let radius = min(3.2, cellW * 0.28)
+            for (idx, pct) in percents.enumerated() {
+                let x = CGFloat(idx) * (cellW + gap)
+                let rect = CGRect(x: x, y: y, width: cellW, height: cellMax)
+                let path = Path(roundedRect: rect, cornerRadius: radius)
+                context.fill(path, with: .color(primaryInk(0.065)))
+                if pct > 2 {
+                    let alpha = min(0.95, 0.20 + Double(min(pct, 100)) / 100.0 * 0.75)
+                    let cellColor: Color = pct >= 85 ? .red : (pct >= 65 ? .orange : tint)
+                    context.fill(path, with: .color(cellColor.opacity(alpha)))
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - 2. Memory Pressure Vitals (12-Bucket 60s Pressure Strip)
+
+struct MemoryPressureStripCanvas: View, Equatable {
+    /// 0 = missing, 1 = normal, 2 = warn, 4 = critical
+    let levels: [UInt8]
+
+    @inline(never)
+    var body: some View {
+        Canvas { context, size in
+            let count = levels.count
+            guard count > 0, size.width > 4, size.height > 4 else { return }
+            let gap: CGFloat = 3
+            let w = max(3, (size.width - gap * CGFloat(count - 1)) / CGFloat(count))
+            let h = min(size.height, 12)
+            let y = (size.height - h) / 2
+            let radius = min(3, w * 0.3)
+            for (idx, lvl) in levels.enumerated() {
+                let x = CGFloat(idx) * (w + gap)
+                let rect = CGRect(x: x, y: y, width: w, height: h)
+                let path = Path(roundedRect: rect, cornerRadius: radius)
+                switch lvl {
+                case 4:
+                    context.fill(path, with: .color(Color.red.opacity(0.88)))
+                case 2:
+                    context.fill(path, with: .color(Color.orange.opacity(0.86)))
+                case 1:
+                    context.fill(path, with: .color(Color.green.opacity(0.55)))
+                default:
+                    context.stroke(path, with: .color(primaryInk(0.14)), style: StrokeStyle(lineWidth: 0.9))
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - 3. Power Energy Flow Topology (2-Col Half / 3-Col Wide Sankey)
+
+private struct PowerFlowBranch: Equatable {
+    let sourceY: CGFloat
+    let targetY: CGFloat
+    let ratio: Double
+    let tint: Color
+    let dashed: Bool
+    let arrow: Bool
+}
+
+private struct PowerFlowBranchCanvas: View, Equatable {
+    let branches: [PowerFlowBranch]
+    let trunkDotY: CGFloat?
+    let mergeArrowY: CGFloat?
+    let mergeTint: Color
+
+    @inline(never)
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            guard w > 8, h > 16 else { return }
+
+            let compact = w < 24
+            let endX = w - (compact ? 2.6 : 3.5)
+            let ahX: CGFloat = compact ? 3.2 : 4.2
+            let ahY: CGFloat = compact ? 2.3 : 3.0
+
+            func lineWidth(for ratio: Double) -> CGFloat {
+                let r = min(max(ratio, 0), 1)
+                return compact ? CGFloat(1.15 + r * 1.65) : CGFloat(1.4 + r * 2.2)
+            }
+
+            func drawArrowhead(at tip: CGPoint, color: Color) {
+                var head = Path()
+                head.move(to: CGPoint(x: tip.x - ahX, y: tip.y - ahY))
+                head.addLine(to: tip)
+                head.addLine(to: CGPoint(x: tip.x - ahX, y: tip.y + ahY))
+                context.stroke(head, with: .color(color), style: StrokeStyle(lineWidth: compact ? 1.3 : 1.5, lineCap: .round, lineJoin: .round))
+            }
+
+            for b in branches {
+                let p0 = CGPoint(x: 1, y: h * b.sourceY)
+                let p1 = CGPoint(x: endX, y: h * b.targetY)
+                let dx = p1.x - p0.x
+                var path = Path()
+                path.move(to: p0)
+                path.addCurve(
+                    to: p1,
+                    control1: CGPoint(x: p0.x + dx * 0.52, y: p0.y),
+                    control2: CGPoint(x: p1.x - dx * 0.52, y: p1.y)
+                )
+                let style = b.dashed
+                    ? StrokeStyle(lineWidth: 1.15, lineCap: .round, dash: [3, 3])
+                    : StrokeStyle(lineWidth: lineWidth(for: b.ratio), lineCap: .round)
+                let color = b.dashed ? Color.secondary.opacity(0.32) : b.tint.opacity(0.82)
+                context.stroke(path, with: .color(color), style: style)
+                if b.arrow && !b.dashed {
+                    drawArrowhead(at: CGPoint(x: w - 1.2, y: h * b.targetY), color: b.tint.opacity(0.92))
+                }
+            }
+
+            if let dotY = trunkDotY {
+                let dot = Path(ellipseIn: CGRect(x: 0, y: h * dotY - 2, width: 4, height: 4))
+                context.fill(dot, with: .color(primaryInk(0.28)))
+            }
+            if let arrowY = mergeArrowY {
+                drawArrowhead(at: CGPoint(x: w - 1.2, y: h * arrowY), color: mergeTint.opacity(0.95))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Proportional 3-column + 2-branch layout that preserves exact natural height without GeometryReader.
+private struct PowerFlowColumnsLayout: Layout {
+    let w1: CGFloat
+    let w2: CGFloat
+    let branchWidth: CGFloat
+
+    private func columnWidths(total: CGFloat) -> [CGFloat] {
+        let avail = max(0, total - branchWidth * 2)
+        let c1 = (avail * w1).rounded(.down)
+        let c2 = (avail * w2).rounded(.down)
+        let c3 = max(0, avail - c1 - c2)
+        return [c1, branchWidth, c2, branchWidth, c3]
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 5 else { return .zero }
+        let totalW = proposal.width ?? 360
+        let widths = columnWidths(total: totalW)
+        var maxH: CGFloat = 0
+        for i in [0, 2, 4] {
+            let h = subviews[i].sizeThatFits(ProposedViewSize(width: widths[i], height: nil)).height
+            if h > maxH { maxH = h }
+        }
+        return CGSize(width: totalW, height: max(68, maxH))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 5 else { return }
+        let widths = columnWidths(total: bounds.width)
+        var x = bounds.minX
+        for i in 0..<5 {
+            let w = widths[i]
+            let isBranch = (i == 1 || i == 3)
+            if isBranch {
+                subviews[i].place(
+                    at: CGPoint(x: x, y: bounds.minY),
+                    proposal: ProposedViewSize(width: w, height: bounds.height)
+                )
+            } else {
+                let h = subviews[i].sizeThatFits(ProposedViewSize(width: w, height: nil)).height
+                let y = bounds.minY + (bounds.height - h) / 2
+                subviews[i].place(
+                    at: CGPoint(x: x, y: y),
+                    proposal: ProposedViewSize(width: w, height: h)
+                )
+            }
+            x += w
+        }
+    }
+}
+
+struct PowerFlowDiagram: View {
+    let wide: Bool
+    let adapterWatts: Double?
+    let inputWatts: Double?
+    let inputDetail: String?
+    let systemWatts: Double?
+    let computeWatts: Double
+    let cpuWatts: Double
+    let gpuWatts: Double
+    let aneWatts: Double?
+    let dramWatts: Double?
+    let batteryWatts: Double?
+    let batteryState: Int
+    let interactive: Bool
+    let onInspectMetric: (String) -> Void
+
+    @inline(never)
+    var body: AnyView {
+        let inpW = max(0, inputWatts ?? 0)
+        let hasExternal = inpW > 0.5 || batteryState > 0
+        let batW = batteryWatts ?? 0
+        let isDischarging = batW < -0.4
+        let isCharging = batW > 0.4
+        let deficit = hasExternal && isDischarging
+        let sysLoad = max(0, systemWatts ?? computeWatts)
+        let dramW = dramWatts.map { max(0, $0) }
+        let otherW: Double? = systemWatts.map { max(0, $0 - computeWatts - (dramW ?? 0)) }
+        let nonComputeW = max(0, sysLoad - computeWatts)
+
+        if wide {
+            return wideBody(
+                inpW: inpW,
+                hasExternal: hasExternal,
+                batW: batW,
+                isCharging: isCharging,
+                deficit: deficit,
+                sysLoad: sysLoad,
+                dramW: dramW,
+                otherW: otherW
+            )
+        }
+
+        // Half-width compact 2-column Y-branch
+        let branchWidth: CGFloat = 18
+        let stackSpacing: CGFloat = 3
+
+        if deficit {
+            let drainW = abs(batW)
+            let denom = max(inpW + drainW, 0.1)
+            let left = erasedVStack(alignment: .leading, spacing: stackSpacing) {
+                compactNode(icon: "powerplug.fill", title: L("输入"), value: MetricFormat.compactWatts(inpW), tint: .green, metric: "battery.inputPower")
+                compactNode(icon: "battery.50percent", title: L("电池"), value: "−" + MetricFormat.compactWatts(drainW), tint: .orange, metric: "battery.watt")
+            }
+            let right = compactNode(icon: "macbook", title: L("消耗"), value: MetricFormat.compactWatts(sysLoad), tint: .orange, metric: systemWatts != nil ? "battery.systemLoad" : "power.total", prominent: true)
+            let canvas = PowerFlowBranchCanvas(
+                branches: [
+                    PowerFlowBranch(sourceY: 0.24, targetY: 0.5, ratio: inpW / denom, tint: .green, dashed: false, arrow: false),
+                    PowerFlowBranch(sourceY: 0.76, targetY: 0.5, ratio: drainW / denom, tint: .orange, dashed: false, arrow: false),
+                ],
+                trunkDotY: nil,
+                mergeArrowY: 0.5,
+                mergeTint: .orange
+            )
+            return halfFlowRow(left: left, canvas: canvas, branchWidth: branchWidth, right: right)
+        }
+
+        if hasExternal && (systemWatts != nil || inputWatts != nil || batteryWatts != nil) {
+            let chargeW = max(0, batW)
+            let denom = max(sysLoad + chargeW, inpW, 0.1)
+            let left = compactNode(icon: "powerplug.fill", title: L("输入"), value: inputWatts.map(MetricFormat.compactWatts) ?? "—", tint: .green, metric: "battery.inputPower", prominent: true)
+            let right = erasedVStack(alignment: .leading, spacing: stackSpacing) {
+                compactNode(icon: "macbook", title: L("消耗"), value: MetricFormat.compactWatts(sysLoad), tint: .blue, metric: systemWatts != nil ? "battery.systemLoad" : "power.total")
+                compactNode(icon: isCharging ? "battery.100percent.bolt" : "battery.100percent", title: L("电池"), value: isCharging ? ("+" + MetricFormat.compactWatts(chargeW)) : "0.0W", tint: isCharging ? .green : .secondary, metric: "battery.watt")
+            }
+            let canvas = PowerFlowBranchCanvas(
+                branches: [
+                    PowerFlowBranch(sourceY: 0.5, targetY: 0.24, ratio: sysLoad / denom, tint: .blue, dashed: false, arrow: true),
+                    PowerFlowBranch(sourceY: 0.5, targetY: 0.76, ratio: chargeW / denom, tint: .green, dashed: !isCharging, arrow: true),
+                ],
+                trunkDotY: 0.5,
+                mergeArrowY: nil,
+                mergeTint: .clear
+            )
+            return halfFlowRow(left: left, canvas: canvas, branchWidth: branchWidth, right: right)
+        }
+
+        let denom = max(sysLoad, computeWatts, 0.1)
+        let sourceTitle = batteryWatts != nil ? L("电池") : L("整机")
+        let sourceIcon = batteryWatts != nil ? "battery.75percent" : "bolt.fill"
+        let sourceTint: Color = batteryWatts != nil ? .orange : .yellow
+        let sourceMetric = batteryWatts != nil ? "battery.watt" : (systemWatts != nil ? "battery.systemLoad" : "power.total")
+        let left = compactNode(icon: sourceIcon, title: sourceTitle, value: MetricFormat.compactWatts(sysLoad), tint: sourceTint, metric: sourceMetric, prominent: true)
+        let right = erasedVStack(alignment: .leading, spacing: stackSpacing) {
+            compactNode(icon: "cpu", title: L("计算"), value: MetricFormat.compactWatts(computeWatts), tint: .blue, metric: "power.total")
+            compactNode(icon: "display", title: L("其他"), value: MetricFormat.compactWatts(nonComputeW), tint: .secondary, metric: systemWatts != nil ? "battery.systemLoad" : "power.total")
+        }
+        let canvas = PowerFlowBranchCanvas(
+            branches: [
+                PowerFlowBranch(sourceY: 0.5, targetY: 0.24, ratio: computeWatts / denom, tint: .blue, dashed: false, arrow: true),
+                PowerFlowBranch(sourceY: 0.5, targetY: 0.76, ratio: nonComputeW / denom, tint: .secondary, dashed: nonComputeW < 0.05, arrow: true),
+            ],
+            trunkDotY: 0.5,
+            mergeArrowY: nil,
+            mergeTint: .clear
+        )
+        return halfFlowRow(left: left, canvas: canvas, branchWidth: branchWidth, right: right)
+    }
+
+    // MARK: - Wide 3-Column Energy Flow (Source → Distribution → Compute Breakdown)
+
+    @inline(never)
+    private func wideBody(
+        inpW: Double,
+        hasExternal: Bool,
+        batW: Double,
+        isCharging: Bool,
+        deficit: Bool,
+        sysLoad: Double,
+        dramW: Double?,
+        otherW: Double?
+    ) -> AnyView {
+        // Case 1: Adapter Deficit — [Adapter + Battery] → [System Load] → [Compute(CPU/GPU/ANE) + DRAM + Other]
+        if deficit {
+            let drainW = abs(batW)
+            let denom1 = max(inpW + drainW, 0.1)
+            let col1 = erasedVStack(alignment: .leading, spacing: 5) {
+                wideStackNode(
+                    icon: "powerplug.fill",
+                    title: adapterWatts.map { L("适配器 %dW", Int($0.rounded())) } ?? L("适配器输入"),
+                    value: MetricFormat.compactWatts(inpW),
+                    tint: .green,
+                    metric: "battery.inputPower"
+                )
+                wideStackNode(
+                    icon: "battery.50percent",
+                    title: L("电池补电"),
+                    value: "−" + MetricFormat.compactWatts(drainW),
+                    tint: .orange,
+                    metric: "battery.watt"
+                )
+            }
+            let branch1 = PowerFlowBranchCanvas(
+                branches: [
+                    PowerFlowBranch(sourceY: 0.28, targetY: 0.5, ratio: inpW / denom1, tint: .green, dashed: false, arrow: false),
+                    PowerFlowBranch(sourceY: 0.72, targetY: 0.5, ratio: drainW / denom1, tint: .orange, dashed: false, arrow: false),
+                ],
+                trunkDotY: nil,
+                mergeArrowY: 0.5,
+                mergeTint: .orange
+            )
+            let col2 = wideProminentNode(
+                icon: "macbook",
+                title: L("整机消耗"),
+                value: MetricFormat.compactWatts(sysLoad),
+                detail: L("供电不足"),
+                tint: .orange,
+                metric: systemWatts != nil ? "battery.systemLoad" : "power.total"
+            )
+            let (branch2, col3) = systemBreakdownStage(sourceY: 0.5, sysLoad: sysLoad, dramW: dramW, otherW: otherW)
+            return wideThreeColumnRow(w1: 0.27, w2: 0.27, col1: col1, branch1: branch1, col2: col2, branch2: branch2, col3: col3)
+        }
+
+        // Case 2: External Power — [Adapter] → [System Load + Battery] → [Compute(CPU/GPU/ANE) + DRAM + Other]
+        if hasExternal && (systemWatts != nil || inputWatts != nil || batteryWatts != nil) {
+            let chargeW = max(0, batW)
+            let denom1 = max(sysLoad + chargeW, inpW, 0.1)
+            let hasDram = dramW != nil
+            let sysCenterY: CGFloat = hasDram ? 0.29 : 0.25
+            let batCenterY: CGFloat = hasDram ? 0.71 : 0.75
+
+            let col1 = wideProminentNode(
+                icon: "powerplug.fill",
+                title: adapterWatts.map { L("适配器 %dW", Int($0.rounded())) } ?? L("适配器输入"),
+                value: inputWatts.map(MetricFormat.compactWatts) ?? "—",
+                detail: nil,
+                tint: .green,
+                metric: "battery.inputPower"
+            )
+            let branch1 = PowerFlowBranchCanvas(
+                branches: [
+                    PowerFlowBranch(sourceY: 0.5, targetY: sysCenterY, ratio: sysLoad / denom1, tint: .blue, dashed: false, arrow: true),
+                    PowerFlowBranch(sourceY: 0.5, targetY: batCenterY, ratio: chargeW / denom1, tint: .green, dashed: !isCharging, arrow: true),
+                ],
+                trunkDotY: 0.5,
+                mergeArrowY: nil,
+                mergeTint: .clear
+            )
+            let col2 = erasedVStack(alignment: .leading, spacing: 5) {
+                wideStackNode(
+                    icon: "macbook",
+                    title: L("整机消耗"),
+                    value: MetricFormat.compactWatts(sysLoad),
+                    tint: .blue,
+                    metric: systemWatts != nil ? "battery.systemLoad" : "power.total"
+                )
+                wideStackNode(
+                    icon: isCharging ? "battery.100percent.bolt" : "battery.100percent",
+                    title: isCharging ? L("电池充电") : L("电池待机"),
+                    value: isCharging ? ("+" + MetricFormat.compactWatts(chargeW)) : "0.0W",
+                    tint: isCharging ? .green : .secondary,
+                    metric: "battery.watt"
+                )
+            }
+            let (branch2, col3) = systemBreakdownStage(sourceY: sysCenterY, sysLoad: sysLoad, dramW: dramW, otherW: otherW)
+            return wideThreeColumnRow(w1: 0.27, w2: 0.27, col1: col1, branch1: branch1, col2: col2, branch2: branch2, col3: col3)
+        }
+
+        // Case 3: On Battery (or Desktop) — [Battery / Total] → [Compute + (DRAM) + Other] → [CPU / GPU / ANE]
+        let hasDram = dramW != nil
+        let isDesktopOnly = systemWatts == nil
+        let desktopTotal = isDesktopOnly ? (computeWatts + (dramW ?? 0)) : sysLoad
+        let denom1 = max(desktopTotal, computeWatts, 0.1)
+
+        let sourceTitle = batteryWatts != nil ? L("电池供电") : L("总功耗")
+        let sourceIcon = batteryWatts != nil ? "battery.75percent" : "bolt.fill"
+        let sourceTint: Color = batteryWatts != nil ? .orange : .yellow
+        let sourceMetric = batteryWatts != nil ? "battery.watt" : (systemWatts != nil ? "battery.systemLoad" : "power.total")
+
+        let col1 = wideProminentNode(
+            icon: sourceIcon,
+            title: sourceTitle,
+            value: MetricFormat.compactWatts(desktopTotal),
+            detail: nil,
+            tint: sourceTint,
+            metric: sourceMetric
+        )
+
+        let col2: AnyView
+        let branch1: PowerFlowBranchCanvas
+        let computeCenterY: CGFloat
+
+        if isDesktopOnly && !hasDram {
+            // Desktop without DRAM telemetry: Source -> Compute -> CPU / GPU / ANE
+            computeCenterY = 0.5
+            col2 = wideProminentNode(
+                icon: "cpu",
+                title: L("计算功耗"),
+                value: MetricFormat.compactWatts(computeWatts),
+                detail: nil,
+                tint: .blue,
+                metric: "power.total"
+            )
+            branch1 = PowerFlowBranchCanvas(
+                branches: [
+                    PowerFlowBranch(sourceY: 0.5, targetY: 0.5, ratio: 1, tint: .blue, dashed: false, arrow: true),
+                ],
+                trunkDotY: 0.5,
+                mergeArrowY: nil,
+                mergeTint: .clear
+            )
+        } else if hasDram && !isDesktopOnly, let dW = dramW, let oW = otherW {
+            // On Battery with DRAM: Compute (top) + DRAM (mid) + Other (bottom)
+            computeCenterY = 0.22
+            col2 = erasedVStack(alignment: .leading, spacing: 4) {
+                wideStackNode(icon: "cpu", title: L("计算功耗"), value: MetricFormat.compactWatts(computeWatts), tint: .blue, metric: "power.total")
+                slimRailNode(label: "DRAM", value: MetricFormat.compactWatts(dW), tint: .orange, metric: "dram.power", dimmed: dW < 0.05)
+                slimRailNode(label: L("其他功耗"), value: MetricFormat.compactWatts(oW), tint: .secondary, metric: "battery.systemLoad", dimmed: oW < 0.05)
+            }
+            branch1 = PowerFlowBranchCanvas(
+                branches: [
+                    PowerFlowBranch(sourceY: 0.5, targetY: 0.22, ratio: computeWatts / denom1, tint: .blue, dashed: false, arrow: true),
+                    PowerFlowBranch(sourceY: 0.5, targetY: 0.62, ratio: dW / denom1, tint: .orange, dashed: dW < 0.05, arrow: true),
+                    PowerFlowBranch(sourceY: 0.5, targetY: 0.87, ratio: oW / denom1, tint: .secondary, dashed: oW < 0.05, arrow: true),
+                ],
+                trunkDotY: 0.5,
+                mergeArrowY: nil,
+                mergeTint: .clear
+            )
+        } else {
+            // On Battery without DRAM, or Desktop with DRAM
+            computeCenterY = 0.26
+            let secondLabel = isDesktopOnly ? "DRAM" : L("其他功耗")
+            let secondVal = isDesktopOnly ? (dramW ?? 0) : (otherW ?? 0)
+            let secondIcon = isDesktopOnly ? "memorychip" : "display"
+            let secondTint: Color = isDesktopOnly ? .orange : .secondary
+            let secondMetric = isDesktopOnly ? "dram.power" : "battery.systemLoad"
+            col2 = erasedVStack(alignment: .leading, spacing: 5) {
+                wideStackNode(icon: "cpu", title: L("计算功耗"), value: MetricFormat.compactWatts(computeWatts), tint: .blue, metric: "power.total")
+                wideStackNode(icon: secondIcon, title: secondLabel, value: MetricFormat.compactWatts(secondVal), tint: secondTint, metric: secondMetric)
+            }
+            branch1 = PowerFlowBranchCanvas(
+                branches: [
+                    PowerFlowBranch(sourceY: 0.5, targetY: 0.26, ratio: computeWatts / denom1, tint: .blue, dashed: false, arrow: true),
+                    PowerFlowBranch(sourceY: 0.5, targetY: 0.74, ratio: secondVal / denom1, tint: secondTint, dashed: secondVal < 0.05, arrow: true),
+                ],
+                trunkDotY: 0.5,
+                mergeArrowY: nil,
+                mergeTint: .clear
+            )
+        }
+
+        // Column 3: Direct CPU / GPU / ANE compute rail fan-out
+        let computeDenom = max(computeWatts, cpuWatts + gpuWatts + (aneWatts ?? 0), 0.1)
+        let hasANE = aneWatts != nil
+        let aW = max(0, aneWatts ?? 0)
+        var railBranches: [PowerFlowBranch] = []
+        if hasANE {
+            railBranches = [
+                PowerFlowBranch(sourceY: computeCenterY, targetY: 0.17, ratio: cpuWatts / computeDenom, tint: .blue, dashed: cpuWatts < 0.05, arrow: true),
+                PowerFlowBranch(sourceY: computeCenterY, targetY: 0.50, ratio: gpuWatts / computeDenom, tint: .purple, dashed: gpuWatts < 0.05, arrow: true),
+                PowerFlowBranch(sourceY: computeCenterY, targetY: 0.83, ratio: aW / computeDenom, tint: .mint, dashed: aW < 0.05, arrow: true),
+            ]
+        } else {
+            railBranches = [
+                PowerFlowBranch(sourceY: computeCenterY, targetY: 0.27, ratio: cpuWatts / computeDenom, tint: .blue, dashed: cpuWatts < 0.05, arrow: true),
+                PowerFlowBranch(sourceY: computeCenterY, targetY: 0.73, ratio: gpuWatts / computeDenom, tint: .purple, dashed: gpuWatts < 0.05, arrow: true),
+            ]
+        }
+        let branch2 = PowerFlowBranchCanvas(branches: railBranches, trunkDotY: computeCenterY, mergeArrowY: nil, mergeTint: .clear)
+        let col3 = erasedVStack(alignment: .leading, spacing: 4) {
+            slimRailNode(label: "CPU", value: MetricFormat.compactWatts(cpuWatts), tint: .blue, metric: "cpu.power", dimmed: cpuWatts < 0.05, tall: true)
+            slimRailNode(label: "GPU", value: MetricFormat.compactWatts(gpuWatts), tint: .purple, metric: "gpu.power", dimmed: gpuWatts < 0.05, tall: true)
+            if hasANE {
+                slimRailNode(label: "ANE", value: MetricFormat.compactWatts(aW), tint: .mint, metric: "ane.power", dimmed: aW < 0.05, tall: true)
+            }
+        }
+        return wideThreeColumnRow(w1: 0.30, w2: 0.35, col1: col1, branch1: branch1, col2: col2, branch2: branch2, col3: col3)
+    }
+
+    @inline(never)
+    private func systemBreakdownStage(
+        sourceY: CGFloat,
+        sysLoad: Double,
+        dramW: Double?,
+        otherW: Double?
+    ) -> (PowerFlowBranchCanvas, AnyView) {
+        let denom = max(sysLoad, computeWatts + (dramW ?? 0) + (otherW ?? 0), 0.1)
+        let oW = otherW ?? 0
+        let hasDram = dramW != nil
+        let dW = dramW ?? 0
+
+        let branches: [PowerFlowBranch]
+        if hasDram {
+            branches = [
+                PowerFlowBranch(sourceY: sourceY, targetY: 0.27, ratio: computeWatts / denom, tint: .blue, dashed: computeWatts < 0.05, arrow: true),
+                PowerFlowBranch(sourceY: sourceY, targetY: 0.67, ratio: dW / denom, tint: .orange, dashed: dW < 0.05, arrow: true),
+                PowerFlowBranch(sourceY: sourceY, targetY: 0.90, ratio: oW / denom, tint: .secondary, dashed: oW < 0.05, arrow: true),
+            ]
+        } else {
+            branches = [
+                PowerFlowBranch(sourceY: sourceY, targetY: 0.34, ratio: computeWatts / denom, tint: .blue, dashed: computeWatts < 0.05, arrow: true),
+                PowerFlowBranch(sourceY: sourceY, targetY: 0.86, ratio: oW / denom, tint: .secondary, dashed: oW < 0.05, arrow: true),
+            ]
+        }
+        let canvas = PowerFlowBranchCanvas(branches: branches, trunkDotY: sourceY, mergeArrowY: nil, mergeTint: .clear)
+
+        let col3 = erasedVStack(alignment: .leading, spacing: 4) {
+            computeBreakdownCard()
+            if hasDram {
+                slimRailNode(label: "DRAM", value: MetricFormat.compactWatts(dW), tint: .orange, metric: "dram.power", dimmed: dW < 0.05)
+            }
+            if otherW != nil {
+                slimRailNode(label: L("其他功耗"), value: MetricFormat.compactWatts(oW), tint: .secondary, metric: "battery.systemLoad", dimmed: oW < 0.05)
+            }
+        }
+        return (canvas, col3)
+    }
+
+    @inline(never)
+    private func computeBreakdownCard() -> AnyView {
+        let aW = max(0, aneWatts ?? 0)
+        let sum = max(computeWatts, cpuWatts + gpuWatts + aW, 0.05)
+        var segs: [ProgressBarSegment] = [
+            ProgressBarSegment(fraction: cpuWatts / sum, color: .blue),
+            ProgressBarSegment(fraction: gpuWatts / sum, color: .purple),
+        ]
+        if aneWatts != nil {
+            segs.append(ProgressBarSegment(fraction: aW / sum, color: .mint))
+        }
+
+        let header = erasedHStack(spacing: 4) {
+            uiIcon("cpu", size: 9, weight: .semibold, color: .blue)
+            uiText(L("计算功耗"), size: 9.5, weight: .semibold, style: .secondary, lineLimit: 1, minScale: 0.72)
+            Spacer(minLength: 2)
+            uiText(MetricFormat.compactWatts(computeWatts), size: 11.5, weight: .bold, design: .rounded, color: .blue, monospacedDigit: true, lineLimit: 1)
+                .erasedFixedSize()
+        }
+
+        let rails = erasedHStack(spacing: 4) {
+            computeRailColumn(label: "CPU", watts: cpuWatts, tint: .blue, metric: "cpu.power")
+            computeRailColumn(label: "GPU", watts: gpuWatts, tint: .purple, metric: "gpu.power")
+            if aneWatts != nil {
+                computeRailColumn(label: "ANE", watts: aW, tint: .mint, metric: "ane.power")
+            }
+        }
+
+        return erasedVStack(alignment: .leading, spacing: 4) {
+            tileMetricLink(header, metric: "power.total", interactive: interactive, inspect: onInspectMetric)
+            SegmentedProgressBar(segments: segs, height: 3.5)
+            rails
+        }
+        .padding(horizontal: 7, vertical: 5.5)
+        .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(
+            radius: 7.5,
+            fill: Color.blue.opacity(0.065),
+            stroke: Color.blue.opacity(0.20),
+            lineWidth: 0.65
+        )
+    }
+
+    @inline(never)
+    private func computeRailColumn(label: String, watts: Double, tint: Color, metric: String) -> AnyView {
+        let dimmed = watts < 0.05
+        let col = erasedVStack(alignment: .leading, spacing: 1) {
+            erasedHStack(spacing: 2.5) {
+                uiDot(tint, size: 4.5)
+                uiText(label, size: 8.5, weight: .medium, style: .secondary, lineLimit: 1)
+            }
+            uiText(MetricFormat.compactWatts(watts), size: 10, weight: .semibold, design: .rounded, color: primaryInk(0.9), monospacedDigit: true, lineLimit: 1, minScale: 0.82)
+        }
+        .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+        .erasedOpacity(dimmed ? 0.45 : 1)
+        return tileMetricLink(col, metric: metric, interactive: interactive, inspect: onInspectMetric)
+    }
+
+    @inline(never)
+    private func slimRailNode(
+        label: String,
+        value: String,
+        tint: Color,
+        metric: String,
+        dimmed: Bool = false,
+        tall: Bool = false
+    ) -> AnyView {
+        let dotColor = tint == .secondary ? primaryInk(0.55) : tint
+        let valColor = tint == .secondary ? primaryInk(0.85) : tint
+        let row = erasedHStack(spacing: 4) {
+            uiDot(dotColor, size: 5)
+            uiText(label, size: tall ? 10 : 9.5, weight: .medium, style: .secondary, lineLimit: 1, minScale: 0.72)
+            Spacer(minLength: 2)
+            uiText(value, size: tall ? 11.5 : 10.5, weight: .bold, design: .rounded, color: valColor, monospacedDigit: true, lineLimit: 1)
+                .erasedFixedSize()
+        }
+        .padding(horizontal: 7, vertical: tall ? 5.5 : 3.5)
+        .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(
+            radius: 6.5,
+            fill: tint.opacity(dimmed ? 0.03 : 0.06),
+            stroke: tint.opacity(dimmed ? 0.10 : 0.17),
+            lineWidth: 0.6
+        )
+        .erasedOpacity(dimmed ? 0.62 : 1)
+        return tileMetricLink(row, metric: metric, interactive: interactive, inspect: onInspectMetric)
+    }
+
+    @inline(never)
+    private func wideProminentNode(
+        icon: String,
+        title: String,
+        value: String,
+        detail: String?,
+        tint: Color,
+        metric: String
+    ) -> AnyView {
+        let accent = tint == .secondary ? primaryInk(0.65) : tint
+        let box = erasedVStack(alignment: .leading, spacing: 2) {
+            erasedHStack(spacing: 3.5) {
+                uiIcon(icon, size: 9, weight: .semibold, color: accent)
+                uiText(title, size: 9.5, weight: .medium, style: .secondary, lineLimit: 1, minScale: 0.78)
+            }
+            uiText(value, size: 15, weight: .bold, design: .rounded, monospacedDigit: true, lineLimit: 1, minScale: 0.85)
+                .erasedFixedSize()
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+            if let detail, !detail.isEmpty {
+                uiText(detail, size: 8.5, style: .tertiary, monospacedDigit: true, lineLimit: 1, minScale: 0.78)
+            }
+        }
+        .padding(horizontal: 7.5, vertical: 7)
+        .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(
+            radius: 7.5,
+            fill: tint.opacity(0.095),
+            stroke: tint.opacity(0.28),
+            lineWidth: 0.65
+        )
+        return tileMetricLink(box, metric: metric, interactive: interactive, inspect: onInspectMetric)
+    }
+
+    @inline(never)
+    private func wideStackNode(
+        icon: String,
+        title: String,
+        value: String,
+        tint: Color,
+        metric: String
+    ) -> AnyView {
+        let accent = tint == .secondary ? primaryInk(0.65) : tint
+        let box = erasedVStack(alignment: .leading, spacing: 1.5) {
+            erasedHStack(spacing: 3.5) {
+                uiIcon(icon, size: 9, weight: .semibold, color: accent)
+                uiText(title, size: 9.5, weight: .medium, style: .secondary, lineLimit: 1, minScale: 0.72)
+            }
+            uiText(value, size: 12.5, weight: .bold, design: .rounded, color: tint == .secondary ? primaryInk(0.85) : tint, monospacedDigit: true, lineLimit: 1)
+                .erasedFixedSize()
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(horizontal: 7, vertical: 5)
+        .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(
+            radius: 7.5,
+            fill: tint.opacity(0.06),
+            stroke: tint.opacity(0.16),
+            lineWidth: 0.65
+        )
+        return tileMetricLink(box, metric: metric, interactive: interactive, inspect: onInspectMetric)
+    }
+
+    @inline(never)
+    private func wideThreeColumnRow(
+        w1: CGFloat,
+        w2: CGFloat,
+        col1: AnyView,
+        branch1: PowerFlowBranchCanvas,
+        col2: AnyView,
+        branch2: PowerFlowBranchCanvas,
+        col3: AnyView
+    ) -> AnyView {
+        AnyView(PowerFlowColumnsLayout(w1: w1, w2: w2, branchWidth: 18) {
+            col1
+            branch1.equatable()
+            col2
+            branch2.equatable()
+            col3
+        })
+    }
+
+    @inline(never)
+    private func halfFlowRow(left: AnyView, canvas: PowerFlowBranchCanvas, branchWidth: CGFloat, right: AnyView) -> AnyView {
+        erasedHStack(alignment: .center, spacing: 0) {
+            left.erasedFlexFrame(maxWidth: .infinity)
+            canvas.equatable().erasedFrame(width: branchWidth, height: 54)
+            right.erasedFlexFrame(maxWidth: .infinity)
+        }
+    }
+
+    @inline(never)
+    private func compactNode(
+        icon: String,
+        title: String,
+        value: String,
+        tint: Color,
+        metric: String,
+        prominent: Bool = false
+    ) -> AnyView {
+        let accent = tint == .secondary ? primaryInk(0.65) : tint
+        let box = erasedVStack(alignment: .leading, spacing: prominent ? 2 : 0.5) {
+            erasedHStack(spacing: 3) {
+                uiIcon(icon, size: prominent ? 8.5 : 7.5, weight: .semibold, color: accent)
+                uiText(title, size: prominent ? 9 : 8.5, weight: .medium, style: .secondary, lineLimit: 1, minScale: 0.8)
+            }
+            .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+            uiText(value, size: prominent ? 12.5 : 10.5, weight: .bold, design: .rounded, color: prominent ? .primary : (tint == .secondary ? primaryInk(0.88) : tint), monospacedDigit: true, lineLimit: 1)
+                .erasedFixedSize()
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(horizontal: 5.5, vertical: prominent ? 5.5 : 2.5)
+        .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(
+            radius: 6.5,
+            fill: tint.opacity(prominent ? 0.095 : 0.06),
+            stroke: tint.opacity(prominent ? 0.28 : 0.16),
+            lineWidth: 0.65
+        )
+        return tileMetricLink(box, metric: metric, interactive: interactive, inspect: onInspectMetric)
+    }
+}
+
+// MARK: - 4. Disk Read/Write Pulse Heatmap (Dual-Row 60s Log-Scaled Activity)
+
+struct DiskPulseHeatmapCanvas: View, Equatable {
+    /// 0...255 log-scaled intensity per bucket
+    let readBins: [UInt8]
+    let writeBins: [UInt8]
+
+    static func binRates(_ points: [MetricPoint]?, end: Double, count: Int) -> [UInt8] {
+        var bins = [UInt8](repeating: 0, count: count)
+        guard let points, !points.isEmpty, count > 0 else { return bins }
+        let start = end - 60.0
+        let span = 60.0 / Double(count)
+        for pt in points where pt.timestamp >= start && pt.timestamp <= end {
+            let idx = min(count - 1, max(0, Int((pt.timestamp - start) / span)))
+            // Log10 scale from ~4 KB/s (3.6) to ~1 GB/s (9.0)
+            let v = max(0, pt.value)
+            let norm: Double = v < 1024 ? 0 : min(1, max(0.12, (log10(v) - 3.6) / 5.4))
+            let q = UInt8((norm * 255).rounded())
+            if q > bins[idx] { bins[idx] = q }
+        }
+        return bins
+    }
+
+    @inline(never)
+    var body: some View {
+        Canvas { context, size in
+            let count = min(readBins.count, writeBins.count)
+            guard count > 0, size.width > 6, size.height > 8 else { return }
+            let colGap: CGFloat = count > 16 ? 2 : 2.5
+            let rowGap: CGFloat = 3
+            let cellW = (size.width - colGap * CGFloat(count - 1)) / CGFloat(count)
+            guard cellW > 0 else { return }
+            let rowH = max(4, (size.height - rowGap) / 2)
+            let radius = min(2.4, cellW * 0.3)
+
+            func drawRow(_ bins: [UInt8], y: CGFloat, tint: Color) {
+                for i in 0..<count {
+                    let x = CGFloat(i) * (cellW + colGap)
+                    let rect = CGRect(x: x, y: y, width: cellW, height: rowH)
+                    let p = Path(roundedRect: rect, cornerRadius: radius)
+                    context.fill(p, with: .color(primaryInk(0.06)))
+                    let q = bins[i]
+                    if q > 0 {
+                        let alpha = 0.22 + (Double(q) / 255.0) * 0.74
+                        context.fill(p, with: .color(tint.opacity(alpha)))
+                    }
+                }
+            }
+            drawRow(readBins, y: 0, tint: .cyan)
+            drawRow(writeBins, y: rowH + rowGap, tint: .orange)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - 5. Network Duplex Mirrored Waveform (Smooth Monotone Spline: Top Download / Bottom Upload)
+
+struct DuplexWaveformCanvas: View, Equatable {
+    let down: [MetricPoint]
+    let up: [MetricPoint]
+    let end: Double
+
+    init(down: [MetricPoint]?, up: [MetricPoint]?, end: Double) {
+        self.down = down ?? []
+        self.up = up ?? []
+        self.end = end
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        Int(lhs.end) == Int(rhs.end)
+            && lhs.down.count == rhs.down.count
+            && lhs.down.last?.timestamp == rhs.down.last?.timestamp
+            && lhs.down.last?.value == rhs.down.last?.value
+            && lhs.up.count == rhs.up.count
+            && lhs.up.last?.timestamp == rhs.up.last?.timestamp
+            && lhs.up.last?.value == rhs.up.last?.value
+    }
+
+    @inline(never)
+    var body: some View {
+        Canvas { context, size in
+            guard size.width > 6, size.height > 8 else { return }
+            let pad: CGFloat = 1.5
+            let usableW = max(1, size.width - pad * 2)
+            let midY = size.height / 2
+            let halfH = max(3, midY - pad)
+
+            // Shared vertical peak across both directions over the visible window.
+            var peak = 1024.0
+            for pt in down where pt.value.isFinite && pt.value > peak { peak = pt.value }
+            for pt in up where pt.value.isFinite && pt.value > peak { peak = pt.value }
+
+            // Subtle center axis
+            var axis = Path()
+            axis.move(to: CGPoint(x: 0, y: midY))
+            axis.addLine(to: CGPoint(x: size.width, y: midY))
+            context.stroke(axis, with: .color(primaryInk(0.10)), style: StrokeStyle(lineWidth: 0.6))
+
+            func drawHalf(_ series: [MetricPoint], upward: Bool, tint: Color, fillAlpha: Double) {
+                guard !series.isEmpty else { return }
+                func point(at index: Int) -> CGPoint {
+                    let sample = series[index]
+                    let xFrac = min(max(1 - (end - sample.timestamp) / 60, 0), 1)
+                    let v = sample.value.isFinite ? max(0, sample.value) : 0
+                    let amp = CGFloat(min(v / peak, 1)) * halfH
+                    return CGPoint(x: xFrac * usableW + pad, y: upward ? (midY - amp) : (midY + amp))
+                }
+
+                var stroke = Path()
+                var area = Path()
+                ChartCurve.forEachSegment(in: series) { range in
+                    ChartCurve.append(range, point: point, baseline: midY, stroke: &stroke, area: &area)
+                }
+
+                let gradient = Gradient(colors: [tint.opacity(fillAlpha), tint.opacity(0.015)])
+                let gradStart = CGPoint(x: 0, y: upward ? pad : (size.height - pad))
+                context.fill(area, with: .linearGradient(gradient, startPoint: gradStart, endPoint: CGPoint(x: 0, y: midY)))
+                context.stroke(stroke, with: .color(tint), style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+                context.drawHaloDot(
+                    at: point(at: series.count - 1),
+                    outer: upward ? 2.6 : 0,
+                    inner: upward ? 1.5 : 1.25,
+                    color: tint
+                )
+            }
+
+            drawHalf(down, upward: true, tint: .cyan, fillAlpha: 0.25)
+            drawHalf(up, upward: false, tint: .blue, fillAlpha: 0.22)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - 6. Thermal Multi-Zone Matrix (CPU / GPU / SoC / ANE / Battery)
+
+struct ThermalZoneEntry: Equatable {
+    let label: String
+    let metricKey: String
+    let temp: Double
+}
+
+@inline(never)
+private func matrixCapsuleBar(fraction: Double, tint: Color, fillOpacity: Double, hideEmpty: Bool = false) -> AnyView {
+    AnyView(GeometryReader { geo in
+        ZStack(alignment: .leading) {
+            Capsule().fill(primaryInk(0.07))
+            if !hideEmpty || fraction > 0.005 {
+                Capsule()
+                    .fill(tint.opacity(fillOpacity))
+                    .frame(width: max(4, geo.size.width * fraction))
+            }
+        }
+    }
+    .frame(height: 5))
+}
+
+struct ThermalZoneMatrixView: View, Equatable {
+    let zones: [ThermalZoneEntry]
+    let hottestKey: String?
+    let interactive: Bool
+    let onInspectMetric: (String) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.zones == rhs.zones && lhs.hottestKey == rhs.hottestKey && lhs.interactive == rhs.interactive
+    }
+
+    @inline(never)
+    var body: AnyView {
+        erasedVStack(alignment: .leading, spacing: 4) {
+            ForEach(zones, id: \.metricKey) { zone in
+                let frac = min(max((zone.temp - 25) / 75, 0.06), 1.0)
+                let tint = TickerMeta.temperatureColor(zone.temp)
+                let hottest = zone.metricKey == hottestKey && zones.count > 1
+                let row = erasedHStack(spacing: 5) {
+                    uiText(zone.label, size: 9.5, weight: hottest ? .semibold : .medium, color: hottest ? .primary : .secondary, lineLimit: 1)
+                        .erasedFrame(width: 28, alignment: .leading)
+                    matrixCapsuleBar(fraction: frac, tint: tint, fillOpacity: hottest ? 0.92 : 0.72)
+                    uiText("\(Int(zone.temp.rounded()))°", size: 10, weight: hottest ? .bold : .medium, design: .rounded, color: hottest ? tint : primaryInk(0.85), monospacedDigit: true)
+                        .erasedFrame(width: 24, alignment: .trailing)
+                }
+                tileMetricLink(row, metric: zone.metricKey, interactive: interactive, inspect: onInspectMetric)
+            }
+        }
+    }
+}
+
+// MARK: - 6b. GPU Pipeline Matrix (Renderer / Tiler / VRAM / ANE)
+
+struct GPUPipelineRowData: Equatable {
+    let label: String
+    let metricKey: String
+    let fraction: Double
+    let valueText: String
+    let tint: Color
+}
+
+struct GPUPipelineMatrixView: View, Equatable {
+    let rows: [GPUPipelineRowData]
+    let wide: Bool
+    let interactive: Bool
+    let onInspectMetric: (String) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rows == rhs.rows && lhs.wide == rhs.wide && lhs.interactive == rhs.interactive
+    }
+
+    @inline(never)
+    var body: AnyView {
+        erasedVStack(alignment: .leading, spacing: 4.5) {
+            ForEach(rows, id: \.metricKey) { item in
+                let frac = min(max(item.fraction, 0), 1)
+                let row = erasedHStack(spacing: 5) {
+                    uiText(item.label, size: 9.5, weight: .medium, style: .secondary, lineLimit: 1, minScale: 0.78)
+                        .erasedFrame(width: wide ? 46 : 42, alignment: .leading)
+                    matrixCapsuleBar(fraction: frac, tint: item.tint, fillOpacity: 0.84, hideEmpty: true)
+                    uiText(item.valueText, size: 10, weight: .semibold, design: .rounded, color: primaryInk(frac > 0.005 ? 0.88 : 0.42), monospacedDigit: true, lineLimit: 1, minScale: 0.78)
+                        .erasedFrame(width: wide ? 80 : 40, alignment: .trailing)
+                        .erasedFixedSize(horizontal: false, vertical: true)
+                }
+                tileMetricLink(row, metric: item.metricKey, interactive: interactive, inspect: onInspectMetric)
+            }
+        }
+    }
+}
+
+// MARK: - 6c. Network Copyable IP Pill (Zero-Timer Auto-Reset via Sample Timestamp)
+
+struct NetworkCopyBadge: View {
+    let label: String
+    let ip: String
+    let tint: Color
+    let timestamp: Double
+    let interactive: Bool
+
+    @State private var copiedAt: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var copied: Bool {
+        guard let copiedAt else { return false }
+        return timestamp - copiedAt < 2.2
+    }
+
+    @inline(never)
+    var body: AnyView {
+        let pill = StatusPill(
+            text: copied ? "✓ \(L("已复制"))" : label,
+            color: copied ? .green : tint,
+            compact: true
+        )
+        guard interactive, !ip.isEmpty else { return AnyView(pill) }
+        return AnyView(_erasedPlainButton(label: AnyView(pill)) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(ip, forType: .string)
+            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                copiedAt = timestamp
+            }
+        }
+        .erasedHelp(copied ? L("已复制") : L("点击复制本机 IP：%@", ip))
+        .onChange(of: timestamp) { _, now in
+            if let at = copiedAt, now - at >= 2.2 {
+                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                    copiedAt = nil
+                }
+            }
+        })
+    }
+}
+
+// MARK: - 7. Local Dev Ports Tile (Independent Tile, Reuses PortScanner)
+
+struct PortsTile: View, Equatable {
+    let model: OverviewPorts
+    private let language = L10n.resolved
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model && lhs.wide == rhs.wide && lhs.interactive == rhs.interactive && lhs.language == rhs.language
+    }
+
+    let wide: Bool
+    let interactive: Bool
+    let onInspectPort: (PortRow?, Bool) -> Void
+
+    @State private var devOnly = true
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: AnyView {
+        let rows = devOnly ? model.dev : model.all
+        let displayCount = wide ? 5 : 4
+        let headerTitle = erasedHStack(spacing: 4.5) {
+            uiIcon("point.3.connected.trianglepath.dotted", size: 11, weight: .semibold, color: .green)
+            uiText(L("本地服务"), size: 11.5, weight: .semibold, style: .secondary, lineLimit: 1, minScale: 0.88)
+            if !rows.isEmpty {
+                StatusPill(text: rows.count == 6 ? "6+" : "\(rows.count)", color: .green, compact: !wide)
+            }
+        }
+
+        return AnyView(SurfaceCard(padding: 10, cornerRadius: 11) {
+            erasedVStack(alignment: .leading, spacing: 6) {
+                erasedHStack(spacing: 5) {
+                    if interactive {
+                        _erasedPlainButton(label: headerTitle.erasedContentRect()) {
+                            onInspectPort(nil, devOnly)
+                        }
+                        .erasedHelp(L("打开完整端口列表"))
+                    } else {
+                        headerTitle
+                    }
+                    Spacer(minLength: 4)
+                    if wide {
+                        scopeButton(title: L("开发"), active: devOnly) {
+                            withAnimation(PanelMotion.quick(reduced: reduced)) { devOnly = true }
+                        }
+                        scopeButton(title: L("全部"), active: !devOnly) {
+                            withAnimation(PanelMotion.quick(reduced: reduced)) { devOnly = false }
+                        }
+                    } else {
+                        let scopePill = uiText(devOnly ? L("开发") : L("全部"), size: 9.5, weight: .semibold, color: .accentColor)
+                            .padding(horizontal: 5, vertical: 1.5)
+                            .erasedCapsuleSurface(fill: accentInk(0.11))
+                        if interactive {
+                            _erasedPlainButton(label: scopePill) {
+                                withAnimation(PanelMotion.quick(reduced: reduced)) { devOnly.toggle() }
+                            }
+                        } else {
+                            scopePill
+                        }
+                    }
+                    if interactive {
+                        erasedPlainButton { onInspectPort(nil, devOnly) } label: {
+                            uiIcon("chevron.right", size: 9.5, weight: .semibold, style: .tertiary)
+                                .erasedFrame(width: 14, height: 14)
+                        }
+                        .erasedHelp(L("打开完整端口列表"))
+                    }
+                }
+
+                if !model.loaded {
+                    erasedVStack(alignment: .leading, spacing: 0) {
+                        Spacer(minLength: 4)
+                        uiText(L("正在扫描端口…"), size: 11, style: .tertiary)
+                        Spacer(minLength: 4)
+                    }
+                } else if rows.isEmpty {
+                    erasedVStack(alignment: .leading, spacing: 0) {
+                        Spacer(minLength: 4)
+                        uiText(devOnly ? L("暂无运行中的开发服务") : L("暂无监听端口"), size: 11, style: .tertiary)
+                        Spacer(minLength: 4)
+                    }
+                } else if wide {
+                    erasedVStack(alignment: .leading, spacing: 2) {
+                        ForEach(rows.prefix(displayCount)) { row in
+                            widePortRow(row)
+                        }
+                    }
+                } else {
+                    erasedVStack(alignment: .leading, spacing: 0) {
+                        Spacer(minLength: 0)
+                        halfPortGrid(rows.prefix(displayCount))
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+            .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        })
+    }
+
+    @inline(never)
+    private func scopeButton(title: String, active: Bool, action: @escaping () -> Void) -> AnyView {
+        erasedPlainButton(action: action) {
+            uiText(title, size: 10.5, weight: active ? .semibold : .regular, color: active ? .accentColor : .secondary)
+                .padding(horizontal: 4, vertical: 1)
+                .erasedContentRect()
+        }
+        .erasedDisabled(!interactive)
+    }
+
+    @inline(never)
+    private func attachPortContextMenu(_ content: AnyView, row: PortRow, webURL: URL?) -> AnyView {
+        guard interactive else { return content }
+        return AnyView(content.contextMenu {
+            if let webURL {
+                Button {
+                    NSWorkspace.shared.open(webURL)
+                } label: {
+                    Label(L("在浏览器中打开"), systemImage: "safari")
+                }
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(webURL.absoluteString, forType: .string)
+                } label: {
+                    Label(L("复制地址"), systemImage: "doc.on.doc")
+                }
+                Divider()
+            }
+            Button {
+                onInspectPort(row, devOnly)
+            } label: {
+                Label(L("查看进程详情"), systemImage: "info.circle")
+            }
+        })
+    }
+
+    @inline(never)
+    private func widePortRow(_ row: PortRow) -> AnyView {
+        let scope = PortScanner.bindScope(for: row.localAddress)
+        let webURL = PortsModel.browserURL(for: row)
+        let line = erasedHStack(spacing: 6) {
+            uiDot(Color.green.opacity(0.88), size: 5.5)
+            uiText(":\(row.localPort)", size: 11, weight: .semibold, design: .monospaced)
+                .erasedFrame(width: 46, alignment: .leading)
+            uiText(row.name, size: 11.5, weight: .medium, lineLimit: 1)
+            Spacer(minLength: 4)
+            uiText(scope == "*" ? L("所有接口") : scope, size: 10, style: .tertiary, lineLimit: 1)
+            if interactive, let webURL {
+                erasedPlainButton {
+                    NSWorkspace.shared.open(webURL)
+                } label: {
+                    uiIcon("arrow.up.right.square", size: 10.5, color: accentInk(0.85))
+                        .erasedFrame(width: 18, height: 18)
+                        .erasedContentRect()
+                }
+                .erasedHelp(L("在浏览器中打开 %@", webURL.absoluteString))
+            }
+        }
+        guard interactive else {
+            return line.padding(horizontal: 5, vertical: 3)
+        }
+        let btn = AnyView(ScrollHoverRowButton(hoverID: "tile-port:\(row.localPort):\(row.pid)", hPad: 5, vPad: 3, radius: 6) {
+            onInspectPort(row, devOnly)
+        } label: { _ in line })
+        return attachPortContextMenu(btn, row: row, webURL: webURL)
+    }
+
+    @inline(never)
+    private func halfPortGrid(_ rows: ArraySlice<PortRow>) -> AnyView {
+        let cols = [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)]
+        return AnyView(LazyVGrid(columns: cols, alignment: .leading, spacing: 4) {
+            ForEach(rows) { row in
+                let webURL = PortsModel.browserURL(for: row)
+                let chip = erasedHStack(spacing: 3) {
+                    uiDot(Color.green.opacity(0.85), size: 4.5)
+                    uiText(":\(row.localPort)", size: 10, weight: .semibold, design: .monospaced, lineLimit: 1)
+                        .erasedFixedSize(horizontal: true, vertical: false)
+                    uiText(row.name, size: 9.5, style: .secondary, lineLimit: 1)
+                    Spacer(minLength: 0)
+                }
+                .padding(horizontal: 5, vertical: 4)
+                .erasedRoundedFill(primaryInk(0.045), radius: 6)
+
+                if interactive {
+                    attachPortContextMenu(
+                        _erasedPlainButton(label: chip.erasedContentRect()) { onInspectPort(row, devOnly) },
+                        row: row,
+                        webURL: webURL
+                    )
+                } else {
+                    chip
+                }
+            }
+        })
+    }
+}
