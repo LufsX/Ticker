@@ -250,7 +250,7 @@ struct HistoryView: View {
     private var popoverBody: AnyView {
         let barLayout = model.windowBarLayouts().popover
         let exportable = exportableSnapshot
-        return AnyView(erasedVStack(alignment: .leading, spacing: 10) {
+        return erasedVStack(alignment: .leading, spacing: 10) {
             erasedVStack(alignment: .leading, spacing: 8) {
                 erasedHStack(spacing: 6) {
                     if let onReturnToMetrics {
@@ -265,20 +265,19 @@ struct HistoryView: View {
                         )
                         .equatable()
                         .labelsHidden()
-                        .frame(maxWidth: barLayout == .inline ? (onReturnToMetrics != nil ? 142 : 172) : 210)
+                        .erasedFlexFrame(maxWidth: barLayout == .inline ? (onReturnToMetrics != nil ? 142 : 172) : 210)
                     }
                     Spacer(minLength: 4)
                     HistoryPauseButton(isPaused: $model.isPaused, reduced: reduced)
                     Button {
                         if let exportable { exportCSV(exportable) }
                     } label: {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 11, weight: .medium))
+                        uiIcon("square.and.arrow.up", size: 11, weight: .medium)
                     }
                     .buttonStyle(TickerButtonStyle())
-                    .disabled(exportable == nil)
-                    .fixedSize()
-                    .help(L("导出当前历史数据为 CSV"))
+                    .erasedDisabled(exportable == nil)
+                    .erasedFixedSize()
+                    .erasedHelp(L("导出当前历史数据为 CSV"))
                     if barLayout == .inline {
                         windowBar(layout: .inline)
                     }
@@ -293,19 +292,19 @@ struct HistoryView: View {
 
             plotStage
         }
-        .animation(PanelMotion.quick(reduced: reduced), value: exportError != nil)
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
+        .erasedMotion(.quick, reduced: reduced, value: exportError != nil)
+        .erasedPadding(12)
+        .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     @inline(never)
     private var windowBody: AnyView {
-        AnyView(erasedHStack(spacing: 0) {
+        erasedHStack(spacing: 0) {
             erasedVStack(spacing: 0) {
                 searchFieldBar(placeholder: L("筛选指标…"), text: $sidebarQuery, reduced: reduced)
-                    .padding(.horizontal, 10)
-                    .frame(height: 48)
-                Divider().opacity(0.32)
+                    .erasedPadding(.horizontal, 10)
+                    .erasedFrame(height: 48)
+                uiDivider(0.32)
                 HistoryMetricSidebar(
                     allowedKeys: model.allowedKeySet,
                     selectedMetric: model.metric,
@@ -320,24 +319,24 @@ struct HistoryView: View {
                 }
                 .equatable()
             }
-            .frame(width: 214)
-            .frame(maxHeight: .infinity)
+            .erasedFrame(width: 214)
+            .erasedFlexFrame(maxHeight: .infinity)
 
-            Divider().opacity(0.38)
+            uiDivider(0.38)
 
             erasedVStack(alignment: .leading, spacing: 0) {
                 windowTopBar
-                    .padding(.horizontal, 18)
-                    .frame(height: 48)
-                Divider().opacity(0.32)
+                    .erasedPadding(.horizontal, 18)
+                    .erasedFrame(height: 48)
+                uiDivider(0.32)
                 exportErrorBanner(hPad: 18, topPad: 10)
                 plotStage
                     .padding(horizontal: 18, vertical: 12)
             }
-            .animation(PanelMotion.quick(reduced: reduced), value: exportError != nil)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .erasedMotion(.quick, reduced: reduced, value: exportError != nil)
+            .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
+        .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     @inline(never)
@@ -352,31 +351,23 @@ struct HistoryView: View {
             }
 
             erasedHStack(spacing: 7) {
-                Circle()
-                    .fill(tint)
-                    .frame(width: 7.5, height: 7.5)
-                    .animation(PanelMotion.standard(reduced: reduced), value: displayedMetric)
+                uiDot(tint, size: 7.5)
+                    .erasedMotion(.standard, reduced: reduced, value: displayedMetric)
                 erasedHStack(spacing: 7) {
-                    Text(info.name)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    uiText(info.name, size: 14, weight: .semibold, style: .primary, lineLimit: 1)
                     if info.caption != info.name {
-                        Text(info.caption)
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                        uiText(info.caption, size: 10, weight: .medium, design: .monospaced, style: .secondary, lineLimit: 1)
                             .padding(horizontal: 5.5, vertical: 1.5)
-                            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                            .lineLimit(1)
+                            .erasedRoundedFill(primaryInk(0.055), radius: 4.5)
                     }
                 }
                 .id(displayedMetric)
-                .transition(reduced ? .opacity : .asymmetric(
+                .erasedTransition(reduced ? .opacity : .asymmetric(
                     insertion: .opacity.combined(with: .offset(y: 3)),
                     removal: .opacity
                 ))
             }
-            .animation(PanelMotion.quick(reduced: reduced), value: displayedMetric)
+            .erasedMotion(.quick, reduced: reduced, value: displayedMetric)
             .layoutPriority(1)
 
             Spacer(minLength: 6)
@@ -387,14 +378,14 @@ struct HistoryView: View {
             HistoryPauseButton(isPaused: $model.isPaused, reduced: reduced)
 
             windowBar(layout: barLayout)
-                .frame(maxWidth: barLayout == .scrollable ? 260 : nil)
+                .erasedFlexFrame(maxWidth: barLayout == .scrollable ? 260 : nil)
 
             ActionButton(title: "CSV", icon: "square.and.arrow.up") {
                 if let exportable { exportCSV(exportable) }
             }
-            .disabled(exportable == nil)
-            .fixedSize()
-            .help(L("导出当前历史数据为 CSV"))
+            .erasedDisabled(exportable == nil)
+            .erasedFixedSize()
+            .erasedHelp(L("导出当前历史数据为 CSV"))
         }
     }
 
@@ -404,7 +395,7 @@ struct HistoryView: View {
             if let exportError {
                 IssueBanner(message: exportError, actionTitle: L("关闭"), action: dismissExportError)
                     .padding(horizontal: hPad, top: topPad)
-                    .transition(PanelMotion.badge(reduced: reduced))
+                    .erasedTransition(.badge, reduced: reduced)
             }
         }
     }
@@ -521,75 +512,63 @@ struct HistoryView: View {
             : Color(nsColor: .controlBackgroundColor).opacity(overlayHovered ? 0.96 : 0.82)
         let stroke: Color = isActive
             ? color.opacity(overlayHovered ? 0.44 : 0.32)
-            : Color.primary.opacity(overlayHovered ? 0.20 : 0.12)
-        return AnyView(erasedHStack(spacing: 0) {
+            : primaryInk(overlayHovered ? 0.20 : 0.12)
+        return erasedHStack(spacing: 0) {
             Menu {
                 overlayMenuContents
             } label: {
                 erasedHStack(spacing: 4.5) {
                     if let activeKey {
-                        Circle()
-                            .fill(color)
-                            .frame(width: 5.5, height: 5.5)
-                        Text(MetricFormat.label(activeKey).name)
-                            .font(.system(size: 11, weight: .medium))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: 102, alignment: .leading)
+                        uiDot(color, size: 5.5)
+                        uiText(MetricFormat.label(activeKey).name, size: 11, weight: .medium, lineLimit: 1, truncation: .tail)
+                            .erasedFlexFrame(maxWidth: 102, alignment: .leading)
                     } else {
-                        Image(systemName: "square.2.layers.3d")
-                            .font(.system(size: 10.5, weight: .medium))
-                        Text(L("对比"))
-                            .font(.system(size: 11, weight: .medium))
+                        uiIcon("square.2.layers.3d", size: 10.5, weight: .medium)
+                        uiText(L("对比"), size: 11, weight: .medium)
                     }
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .opacity(0.62)
+                    uiIcon("chevron.down", size: 8, weight: .semibold)
+                        .erasedOpacity(0.62)
                 }
-                .foregroundStyle(.primary)
-                .padding(EdgeInsets(top: 0, leading: isActive ? 7.5 : 8.5, bottom: 0, trailing: isActive ? 5.5 : 8.5))
-                .frame(height: 22)
-                .background(Color.clear)
-                .contentShape(Rectangle())
+                .erasedPadding(leading: isActive ? 7.5 : 8.5, trailing: isActive ? 5.5 : 8.5)
+                .erasedFrame(height: 22)
+                .erasedBackground(Color.clear)
+                .erasedContentRect()
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
-            .fixedSize()
-            .help(L("叠加对比其他指标"))
+            .erasedFixedSize()
+            .erasedHelp(L("叠加对比其他指标"))
 
             if isActive {
                 erasedHStack(spacing: 0) {
                     Rectangle()
                         .fill(color.opacity(0.28))
-                        .frame(width: 0.75, height: 11)
+                        .erasedFrame(width: 0.75, height: 11)
 
-                    Button {
+                    erasedPlainButton {
                         withAnimation(motion) { model.overlayMetric = nil }
                     } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(color)
-                            .frame(width: 20, height: 22)
-                            .contentShape(Rectangle())
+                        uiIcon("xmark", size: 8.5, weight: .bold, color: color)
+                            .erasedFrame(width: 20, height: 22)
+                            .erasedContentRect()
                     }
-                    .buttonStyle(.plain)
-                    .help(L("关闭叠加"))
+                    .erasedHelp(L("关闭叠加"))
                 }
-                .transition(PanelMotion.badge(reduced: reduced))
+                .erasedTransition(.badge, reduced: reduced)
             }
         }
         .cardSurface(radius: 5.5, fill: fill, stroke: stroke)
-        .fixedSize()
-        .onHover { overlayHovered = $0 }
-        .animation(PanelMotion.micro(reduced: reduced), value: overlayHovered)
-        .animation(motion, value: activeKey))
+        .erasedFixedSize()
+        .erasedOnHover { overlayHovered = $0 }
+        .erasedMotion(.micro, reduced: reduced, value: overlayHovered)
+        .erasedAnimation(motion, value: activeKey)
     }
 
     @inline(never)
     private var plotStage: AnyView {
         let snapshot = model.snapshot
-        return AnyView(erasedZStack {
+        return erasedZStack {
             if let snapshot {
                 let activeOverlay = windowMode ? model.overlayMetric : nil
                 let activeOverlaySnap = windowMode ? model.overlaySnapshot : nil
@@ -603,37 +582,33 @@ struct HistoryView: View {
                     overlaySnapshot: activeOverlaySnap,
                     switchKind: model.lastTransition
                 )
-                .transition(.opacity)
+                .erasedTransition()
             } else {
                 EmptyStateView(
                     icon: "chart.xyaxis.line",
                     title: L("正在加载历史采样…"),
                     detail: L("正在收集数据点，请稍候")
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.opacity)
+                .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
+                .erasedTransition()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(PanelMotion.standard(reduced: reduced), value: snapshot == nil))
+        .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
+        .erasedMotion(.standard, reduced: reduced, value: snapshot == nil)
     }
 
     @inline(never)
     private func returnToOverviewButton(action: @escaping () -> Void) -> AnyView {
-        AnyView(Button(action: action) {
+        AnyView(erasedPlainButton(action: action) {
             erasedHStack(spacing: 3) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 10, weight: .semibold))
-                Text(L("概览"))
-                    .font(.system(size: 11.5, weight: .medium))
+                uiIcon("chevron.left", size: 10, weight: .semibold, color: .accentColor)
+                uiText(L("概览"), size: 11.5, weight: .medium, color: .accentColor)
             }
-            .foregroundStyle(Color.accentColor)
             .padding(horizontal: 7, vertical: 4)
-            .background(Color.accentColor.opacity(0.12), in: Capsule(style: .continuous))
+            .erasedCapsuleSurface(fill: accentInk(0.12))
         }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help(L("返回概览 (⌘[)"))
+        .erasedFixedSize()
+        .erasedHelp(L("返回概览 (⌘[)"))
         .keyboardShortcut("[", modifiers: .command))
     }
 
@@ -707,8 +682,9 @@ private struct HistoryPauseButton: View {
     let reduced: Bool
     @State private var hovered = false
 
-    var body: some View {
-        Button {
+    @inline(never)
+    var body: AnyView {
+        erasedTactileButton(scale: 0.97) {
             withAnimation(PanelMotion.tactile(reduced: reduced)) {
                 isPaused.toggle()
             }
@@ -717,7 +693,7 @@ private struct HistoryPauseButton: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(isPaused ? Color.orange : (hovered ? .primary : .secondary))
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 28, height: 22)
+                .erasedFrame(width: 28, height: 22)
                 .cardSurface(
                     radius: 5.5,
                     fill: isPaused
@@ -725,16 +701,15 @@ private struct HistoryPauseButton: View {
                         : Color(nsColor: .controlBackgroundColor).opacity(hovered ? 0.96 : 0.82),
                     stroke: isPaused
                         ? Color.orange.opacity(hovered ? 0.48 : 0.34)
-                        : Color.primary.opacity(hovered ? 0.20 : 0.12)
+                        : primaryInk(hovered ? 0.20 : 0.12)
                 )
-                .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-                .animation(PanelMotion.quick(reduced: reduced), value: isPaused)
-                .contentShape(Rectangle())
+                .erasedMotion(.micro, reduced: reduced, value: hovered)
+                .erasedMotion(.quick, reduced: reduced, value: isPaused)
+                .erasedContentRect()
         }
-        .buttonStyle(TactilePressStyle(scale: 0.97))
-        .fixedSize()
-        .onHover { hovered = $0 }
-        .help(isPaused ? L("恢复自动刷新") : L("暂停自动刷新"))
+        .erasedFixedSize()
+        .erasedOnHover { hovered = $0 }
+        .erasedHelp(isPaused ? L("恢复自动刷新") : L("暂停自动刷新"))
     }
 }
 
@@ -834,16 +809,12 @@ private struct HistoryMetricSidebar: View, Equatable {
     private func sidebarItemView(_ item: SidebarItem, coresOpen: Bool, hasActiveCoreCollapsed: Bool) -> AnyView {
         switch item {
         case .header(_, let title, let icon, let first):
-            return AnyView(erasedHStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 15, alignment: .center)
-                Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Color.primary.opacity(0.84))
+            return erasedHStack(spacing: 6) {
+                uiIcon(icon, size: 11.5, weight: .semibold, style: .secondary)
+                    .erasedFrame(width: 15, alignment: .center)
+                uiText(title, size: 12.5, weight: .semibold, color: primaryInk(0.84))
             }
-            .padding(EdgeInsets(top: first ? 0 : 12, leading: 6, bottom: 3, trailing: 8)))
+            .erasedPadding(top: first ? 0 : 12, leading: 6, bottom: 3, trailing: 8)
 
         case .metric(let key, let title, let tint, let indented):
             return AnyView(HistorySidebarRow(
@@ -864,32 +835,27 @@ private struct HistoryMetricSidebar: View, Equatable {
             .id(key))
 
         case .coresToggle(_, let count):
-            return AnyView(Button {
+            return erasedPlainButton {
                 withAnimation(PanelMotion.snappy(reduced: reduced)) {
                     showCores.toggle()
                 }
             } label: {
                 erasedHStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(hasActiveCoreCollapsed ? Color.accentColor : Color.secondary.opacity(0.65))
+                    uiIcon("chevron.right", size: 8.5, weight: .semibold, color: hasActiveCoreCollapsed ? Color.accentColor : Color.secondary.opacity(0.65))
                         .rotationEffect(.degrees(coresOpen ? 90 : 0))
-                        .frame(width: 12, alignment: .center)
-                    Text(L("单核占用 (%d)", count))
-                        .font(.system(size: 11.5, weight: hasActiveCoreCollapsed ? .semibold : .medium))
-                        .foregroundStyle(hasActiveCoreCollapsed ? Color.primary : Color.secondary)
+                        .erasedFrame(width: 12, alignment: .center)
+                    uiText(L("单核占用 (%d)", count), size: 11.5, weight: hasActiveCoreCollapsed ? .semibold : .medium, color: hasActiveCoreCollapsed ? .primary : .secondary)
                     Spacer(minLength: 0)
                 }
-                .padding(EdgeInsets(top: 5, leading: 14, bottom: 5, trailing: 8))
+                .erasedPadding(top: 5, leading: 14, bottom: 5, trailing: 8)
                 .background {
                     if hasActiveCoreCollapsed {
-                        RoundedCardSurface(radius: 6.5, fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.28), lineWidth: 0.6)
+                        RoundedCardSurface(radius: 6.5, fill: accentInk(0.14), stroke: accentInk(0.28), lineWidth: 0.6)
                             .matchedGeometryEffect(id: "history-sidebar-pill", in: sidebarNamespace)
                     }
                 }
-                .contentShape(Rectangle())
+                .erasedContentRect()
             }
-            .buttonStyle(.plain))
         }
     }
 
@@ -900,18 +866,14 @@ private struct HistoryMetricSidebar: View, Equatable {
         let items = buildItems(trimmedQuery: trimmed, coresOpen: coresOpen)
         let hasActiveCoreCollapsed = !coresOpen && selectedMetric.hasPrefix("cpu.core.")
 
-        return AnyView(erasedZStack {
+        return erasedZStack {
             if items.isEmpty {
                 erasedVStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 18, weight: .light))
-                        .foregroundStyle(.tertiary)
-                    Text(L("未找到匹配指标"))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                    uiIcon("magnifyingglass", size: 18, weight: .light, style: .tertiary)
+                    uiText(L("未找到匹配指标"), size: 11.5, style: .secondary)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.opacity)
+                .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
+                .erasedTransition()
             } else {
                 ScrollViewReader { proxy in
                     AnyView(ScrollView {
@@ -920,10 +882,10 @@ private struct HistoryMetricSidebar: View, Equatable {
                                 sidebarItemView(item, coresOpen: coresOpen, hasActiveCoreCollapsed: hasActiveCoreCollapsed)
                             }
                         }
-                        .animation(PanelMotion.reorder(reduced: reduced), value: trimmed)
-                        .animation(PanelMotion.snappy(reduced: reduced), value: coresOpen)
+                        .erasedMotion(.reorder, reduced: reduced, value: trimmed)
+                        .erasedMotion(.snappy, reduced: reduced, value: coresOpen)
                         .padding(horizontal: 10, vertical: 12)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
                         .trackScrollActivity(hoverTracker)
                     })
                     .onAppear {
@@ -944,11 +906,11 @@ private struct HistoryMetricSidebar: View, Equatable {
                         if next.hasPrefix("cpu.core.") { showCores = true }
                     }
                 }
-                .transition(.opacity)
+                .erasedTransition()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(PanelMotion.quick(reduced: reduced), value: items.isEmpty))
+        .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
+        .erasedMotion(.quick, reduced: reduced, value: items.isEmpty)
     }
 }
 
@@ -969,39 +931,33 @@ private struct HistorySidebarRow: View, Equatable {
 
     @State private var hovered = false
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let isHovered = hovered && !active
-        let titleColor: Color = active ? .primary : (isHovered ? .primary.opacity(0.9) : .secondary)
-        Button {
+        let titleColor: Color = active ? .primary : (isHovered ? primaryInk(0.9) : .secondary)
+        return AnyView(erasedPlainButton {
             onSelect(key)
         } label: {
             erasedHStack(spacing: 6) {
-                Circle()
-                    .fill(tint.opacity(active ? 1.0 : 0.72))
-                    .frame(width: 5, height: 5)
-                    .frame(width: 12, alignment: .center)
-                Text(title)
-                    .font(.system(size: indented ? 11 : 11.5, weight: active ? .semibold : .regular))
-                    .foregroundStyle(titleColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                uiDot(tint.opacity(active ? 1.0 : 0.72), size: 5)
+                    .erasedFrame(width: 12, alignment: .center)
+                uiText(title, size: indented ? 11 : 11.5, weight: active ? .semibold : .regular, color: titleColor, lineLimit: 1, truncation: .tail)
                 Spacer(minLength: 0)
             }
-            .padding(EdgeInsets(top: 5, leading: indented ? 26 : 14, bottom: 5, trailing: 8))
+            .erasedPadding(top: 5, leading: indented ? 26 : 14, bottom: 5, trailing: 8)
             .background {
                 if active {
-                    RoundedCardSurface(radius: 6.5, fill: Color.accentColor.opacity(0.14), stroke: Color.accentColor.opacity(0.28), lineWidth: 0.6)
+                    RoundedCardSurface(radius: 6.5, fill: accentInk(0.14), stroke: accentInk(0.28), lineWidth: 0.6)
                         .matchedGeometryEffect(id: "history-sidebar-pill", in: sidebarNamespace)
                 } else if isHovered {
                     RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                        .fill(Color.primary.opacity(0.045))
+                        .fill(primaryInk(0.045))
                 }
             }
-            .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
-            .contentShape(Rectangle())
+            .erasedMotion(.micro, reduced: reduced, value: isHovered)
+            .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .onEnvironmentScrollHover(id: key, isHovered: $hovered)
+        .onEnvironmentScrollHover(id: key, isHovered: $hovered))
     }
 }
 
@@ -1024,15 +980,15 @@ private struct HistoryWindowBar: View, Equatable {
     var body: AnyView {
         switch layout {
         case .inline:
-            return AnyView(windowButtonsStrip(expand: false)
-                .padding(2)
+            return windowButtonsStrip(expand: false)
+                .erasedPadding(2)
                 .background(SegmentSurface(radius: 8))
-                .fixedSize(horizontal: true, vertical: false))
+                .erasedFixedSize(horizontal: true, vertical: false)
 
         case .fullWidth:
             return AnyView(windowButtonsStrip(expand: true)
-                .padding(2)
-                .frame(maxWidth: .infinity)
+                .erasedPadding(2)
+                .erasedFlexFrame(maxWidth: .infinity)
                 .background(SegmentSurface(radius: 8)))
 
         case .scrollable:
@@ -1044,10 +1000,10 @@ private struct HistoryWindowBar: View, Equatable {
                 .mask(
                     erasedHStack(spacing: 0) {
                         LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: 10)
+                            .erasedFrame(width: 10)
                         Color.black
                         LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: 14)
+                            .erasedFrame(width: 14)
                     }
                 )
                 .onChange(of: selected) { _, next in
@@ -1065,36 +1021,38 @@ private struct HistoryWindowBar: View, Equatable {
 
     @inline(never)
     private func windowButtonsStrip(expand: Bool) -> AnyView {
-        AnyView(erasedHStack(spacing: 2) {
+        erasedHStack(spacing: 2) {
             ForEach(windows, id: \.self) { seconds in
                 let active = selected == seconds
-                Button {
+                erasedPlainButton {
                     withAnimation(PanelMotion.tactile(reduced: reduced)) {
                         select(seconds)
                     }
                 } label: {
-                    Text(L10n.duration(seconds))
-                        .font(.system(size: 10.5, weight: active ? .semibold : .medium))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(expand ? 0.85 : 1)
-                        .foregroundStyle(active ? .primary : .secondary)
-                        .padding(horizontal: expand ? 4 : 7, vertical: 2.5)
-                        .frame(maxWidth: expand ? .infinity : nil)
-                        .fixedSize(horizontal: !expand, vertical: true)
-                        .background {
-                            if active {
-                                SegmentSurface(radius: 6, selected: true)
-                                    .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
-                                    .matchedGeometryEffect(id: "history-window-pill", in: windowNamespace)
-                            }
+                    uiText(
+                        L10n.duration(seconds),
+                        size: 10.5,
+                        weight: active ? .semibold : .medium,
+                        color: active ? .primary : .secondary,
+                        monospacedDigit: true,
+                        lineLimit: 1,
+                        minScale: expand ? 0.85 : 1
+                    )
+                    .padding(horizontal: expand ? 4 : 7, vertical: 2.5)
+                    .erasedFlexFrame(maxWidth: expand ? .infinity : nil)
+                    .erasedFixedSize(horizontal: !expand, vertical: true)
+                    .background {
+                        if active {
+                            SegmentSurface(radius: 6, selected: true)
+                                .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
+                                .matchedGeometryEffect(id: "history-window-pill", in: windowNamespace)
                         }
-                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .buttonStyle(.plain)
                 .id(seconds)
             }
         }
-        .animation(PanelMotion.tactile(reduced: reduced), value: selected))
+        .erasedMotion(.tactile, reduced: reduced, value: selected)
     }
 }

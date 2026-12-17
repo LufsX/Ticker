@@ -17,11 +17,13 @@ let package = Package(
                 .unsafeFlags([
                     "-wmo", "-Osize",
                     // Reduce repeated SwiftUI code in the signed executable.
-                    "-Xfrontend", "-sil-inline-caller-benefit-reduction-factor", "-Xfrontend", "4",
+                    "-Xfrontend", "-sil-inline-caller-benefit-reduction-factor", "-Xfrontend", "6",
                     "-Xfrontend", "-disable-reflection-names",
                     "-Xfrontend", "-disable-preallocated-instantiation-caches",
                     // Let IRGen share Swift support code before link-time optimization.
-                    "-Xfrontend", "-enable-single-module-llvm-emission"
+                    "-Xfrontend", "-enable-single-module-llvm-emission",
+                    "-Xllvm", "-ir-outliner",
+                    "-Xllvm", "-enable-linkonceodr-ir-outlining"
                 ], .when(configuration: .release))
             ],
             linkerSettings: [

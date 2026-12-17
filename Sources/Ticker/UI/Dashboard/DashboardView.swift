@@ -65,16 +65,16 @@ struct DashboardView: View {
     private func fullWindowView(scheme: ColorScheme) -> AnyView {
         erasedVStack(spacing: 0) {
             topNavigationBar(scheme: scheme)
-            Divider().opacity(0.38)
+            uiDivider(0.38)
 
             issueBannerDisclosure(issue: model.issue, hidden: model.page == .settings, hPad: 22, topPad: 10) {
                 onSelectPage(.settings, false)
             }
 
             stageContent
-                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .clipped()
-                .background(DashboardPalette.canvasTint(scheme))
+                .erasedFlexFrame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .erasedClipped()
+                .erasedBackground(DashboardPalette.canvasTint(scheme))
         }
     }
 
@@ -82,73 +82,68 @@ struct DashboardView: View {
 
     @inline(never)
     private func topBarLeading() -> AnyView {
-        AnyView(erasedZStack(alignment: .leading) {
+        erasedZStack(alignment: .leading) {
             WindowDragArea()
-            Text("Ticker")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
-                .padding(.leading, 80)
-                .allowsHitTesting(false)
+            uiText("Ticker", size: 13, weight: .semibold, style: .primary)
+                .erasedPadding(.leading, 80)
+                .erasedAllowsHitTesting(false)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity))
+        .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @inline(never)
     private func topBarTabs(isDark: Bool) -> AnyView {
-        AnyView(erasedHStack(spacing: 4) {
+        erasedHStack(spacing: 4) {
             ForEach(DashboardPage.allCases) { item in
                 topTabButton(item, isDark: isDark)
             }
         }
-        .fixedSize())
+        .erasedFixedSize()
     }
 
     @inline(never)
     private func topBarUnpinButton() -> AnyView {
-        AnyView(Button {
+        erasedTactileButton(scale: 0.94) {
             withAnimation(PanelMotion.tactile(reduced: reduced)) { model.isPinned = false }
         } label: {
-            Image(systemName: "pin.fill")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 24, height: 24)
-                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .contentShape(Rectangle())
+            uiIcon("pin.fill", size: 10.5, weight: .medium, color: .accentColor)
+                .erasedFrame(width: 24, height: 24)
+                .erasedRoundedFill(accentInk(0.12), radius: 6)
+                .erasedContentRect()
         }
-        .buttonStyle(TactilePressStyle(scale: 0.94))
-        .help(L("取消窗口置顶")))
+        .erasedHelp(L("取消窗口置顶"))
     }
 
     @inline(never)
     private func topBarTrailing() -> AnyView {
-        AnyView(erasedHStack(spacing: 6) {
+        erasedHStack(spacing: 6) {
             WindowDragArea()
             if model.page != .dashboard {
                 if model.isPinned {
                     topBarUnpinButton()
-                        .transition(PanelMotion.badge(reduced: reduced))
+                        .erasedTransition(.badge, reduced: reduced)
                 }
                 DashboardControlButton(icon: "pip.enter", help: L("迷你悬浮窗")) {
                     model.isCompactHUD = true
                 }
-                .transition(PanelMotion.badge(reduced: reduced))
-                .padding(.trailing, 14)
+                .erasedTransition(.badge, reduced: reduced)
+                .erasedPadding(.trailing, 14)
             }
         }
-        .animation(PanelMotion.tactile(reduced: reduced), value: model.page != .dashboard && model.isPinned)
-        .frame(maxWidth: .infinity, maxHeight: .infinity))
+        .erasedMotion(.tactile, reduced: reduced, value: model.page != .dashboard && model.isPinned)
+        .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @inline(never)
     private func topNavigationBar(scheme: ColorScheme) -> AnyView {
         let isDark = scheme == .dark
-        return AnyView(erasedHStack(spacing: 0) {
+        return erasedHStack(spacing: 0) {
             topBarLeading()
             topBarTabs(isDark: isDark)
             topBarTrailing()
         }
-        .frame(height: DashboardWindow.topBarHeight)
-        .background(DashboardPalette.chromeTint(scheme)))
+        .erasedFrame(height: DashboardWindow.topBarHeight)
+        .erasedBackground(DashboardPalette.chromeTint(scheme))
     }
 
     @inline(never)
@@ -156,42 +151,37 @@ struct DashboardView: View {
         let selected = model.page == item
         let hovered = hoveredTab == item && !selected
         let dirty = item == .settings && controller.hasDirtySettings
-        let titleColor: Color = selected ? .primary : (hovered ? .primary.opacity(0.85) : .secondary)
+        let titleColor: Color = selected ? .primary : (hovered ? primaryInk(0.85) : .secondary)
 
-        return AnyView(Button {
+        return AnyView(erasedPlainButton {
             onSelectPage(item, false)
         } label: {
             erasedHStack(spacing: 5) {
-                Text(item.title)
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(titleColor)
+                uiText(item.title, size: 12.5, weight: selected ? .semibold : .medium, color: titleColor)
                 if dirty {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 5, height: 5)
-                        .transition(PanelMotion.badge(reduced: reduced))
+                    uiDot(.orange, size: 5)
+                        .erasedTransition(.badge, reduced: reduced)
                 }
             }
-            .animation(PanelMotion.micro(reduced: reduced), value: dirty)
+            .erasedMotion(.micro, reduced: reduced, value: dirty)
             .padding(horizontal: 12, vertical: 4)
             .background {
                 if selected {
                     RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                        .fill(Color.primary.opacity(isDark ? 0.14 : 0.085))
+                        .fill(primaryInk(isDark ? 0.14 : 0.085))
                         .matchedGeometryEffect(id: "dash-top-tab", in: tabNamespace)
                 } else if hovered {
                     RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                        .fill(Color.primary.opacity(0.045))
+                        .fill(primaryInk(0.045))
                 }
             }
-            .animation(PanelMotion.tactile(reduced: reduced), value: model.page)
-            .animation(PanelMotion.micro(reduced: reduced), value: hovered)
-            .contentShape(Rectangle())
+            .erasedMotion(.tactile, reduced: reduced, value: model.page)
+            .erasedMotion(.micro, reduced: reduced, value: hovered)
+            .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .keyboardShortcut(item.shortcut, modifiers: .command)
-        .onHover { over in hoveredTab = over ? item : (hoveredTab == item ? nil : hoveredTab) }
-        .help("\(item.title) (⌘\(item.shortcut.character))"))
+        .erasedOnHover { over in hoveredTab = over ? item : (hoveredTab == item ? nil : hoveredTab) }
+        .erasedHelp("\(item.title) (⌘\(item.shortcut.character))")
+        .keyboardShortcut(item.shortcut, modifiers: .command))
     }
 
     // MARK: - Page Stage
@@ -199,13 +189,13 @@ struct DashboardView: View {
     @inline(never)
     private var stageContent: AnyView {
         let transition = PanelMotion.slide(direction: model.direction, distance: 12, reduced: reduced)
-        return AnyView(erasedZStack(alignment: .topLeading) {
+        return erasedZStack(alignment: .topLeading) {
             pageBody(for: model.page)
                 .id(model.page)
-                .transition(transition)
+                .erasedTransition(transition)
         }
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .animation(PanelMotion.stage(reduced: reduced, keyboard: model.keyboardTriggered), value: model.page))
+        .erasedFlexFrame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .erasedAnimation(PanelMotion.stage(reduced: reduced, keyboard: model.keyboardTriggered), value: model.page)
     }
 
     @inline(never)
@@ -306,6 +296,7 @@ private struct DashboardOverviewPage: View {
             hoverState: hoverState,
             curveWindow: model.curveWindow,
             processorMode: model.processorMode,
+            reduced: reduced,
             onSelectProcessorMode: { mode in
                 withAnimation(PanelMotion.tactile(reduced: reduced)) {
                     model.processorMode = mode
@@ -326,14 +317,14 @@ private struct DashboardOverviewPage: View {
 
             StagedDisclosure(isExpanded: model.showProcesses) {
                 erasedVStack(alignment: .leading, spacing: 10) {
-                    Divider().opacity(0.35)
+                    uiDivider(0.35)
                     DashboardOptionalProcessesStrip(
                         processes: controller.ensureProcesses(),
                         onViewAll: onViewProcesses,
                         onSelectProcess: onSelectProcess
                     )
                 }
-                .padding(.top, 11)
+                .erasedPadding(.top, 11)
             }
         }
     }
@@ -343,13 +334,13 @@ private struct DashboardOverviewPage: View {
         AnyView(ScrollView {
             erasedVStack(alignment: .leading, spacing: 11) {
                 deviceStripView()
-                Divider().opacity(0.38)
+                uiDivider(0.38)
                 mainColumnsView()
-                Divider().opacity(0.38)
+                uiDivider(0.38)
                 bottomSectionView()
             }
             .padding(horizontal: 22, top: 10, bottom: model.showProcesses ? 20 : 12)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
             .trackScrollActivity(scrollTracker)
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -398,16 +389,14 @@ private struct DashboardMiniSegmented: View {
     private func segmentButton(idx: Int) -> AnyView {
         let active = selectedIndex == idx
         let isHovered = hovered == idx && !active
-        let textColor: Color = active ? .primary : (isHovered ? .primary.opacity(0.85) : .secondary)
+        let textColor: Color = active ? .primary : (isHovered ? primaryInk(0.85) : .secondary)
         let activeFill: Color = scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.85)
         let shadowColor: Color = Color.black.opacity(scheme == .dark ? 0.18 : 0.06)
 
-        return AnyView(Button {
+        return erasedPlainButton {
             onSelect(idx)
         } label: {
-            Text(titles[idx])
-                .font(.system(size: fontSize, weight: active ? .semibold : .medium).monospacedDigit())
-                .foregroundStyle(textColor)
+            uiText(titles[idx], size: fontSize, weight: active ? .semibold : .medium, color: textColor, monospacedDigit: true)
                 .padding(horizontal: padH, vertical: padV)
                 .background {
                     if active {
@@ -417,31 +406,27 @@ private struct DashboardMiniSegmented: View {
                             .matchedGeometryEffect(id: "seg-thumb", in: thumbNamespace)
                     } else if isHovered {
                         RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
-                            .fill(Color.primary.opacity(0.045))
+                            .fill(primaryInk(0.045))
                     }
                 }
-                .animation(PanelMotion.tactile(reduced: reduced), value: selectedIndex)
-                .animation(PanelMotion.micro(reduced: reduced), value: isHovered)
-                .contentShape(Rectangle())
+                .erasedMotion(.tactile, reduced: reduced, value: selectedIndex)
+                .erasedMotion(.micro, reduced: reduced, value: isHovered)
+                .erasedContentRect()
         }
-        .buttonStyle(.plain)
-        .onHover { over in
+        .erasedOnHover { over in
             hovered = over ? idx : (hovered == idx ? nil : hovered)
-        })
+        }
     }
 
     @inline(never)
     var body: AnyView {
-        AnyView(erasedHStack(spacing: 1) {
+        erasedHStack(spacing: 1) {
             ForEach(titles.indices, id: \.self) { idx in
                 segmentButton(idx: idx)
             }
         }
-        .padding(outerPadding)
-        .background(
-            RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
-                .fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.055))
-        ))
+        .erasedPadding(outerPadding)
+        .erasedRoundedFill(primaryInk(scheme == .dark ? 0.08 : 0.055), radius: outerRadius)
     }
 }
 
@@ -461,24 +446,10 @@ private struct DashboardDeviceStrip: View {
     @inline(never)
     private var chipHeader: AnyView {
         AnyView(erasedHStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(chip.brand)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-
-            Text(chip.specLine)
-                .font(.system(size: 12).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            Text("·")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.tertiary)
-
-            Text(status.text)
-                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            uiText(chip.brand, size: 15, weight: .semibold, style: .primary, lineLimit: 1)
+            uiText(chip.specLine, size: 12, style: .secondary, monospacedDigit: true, lineLimit: 1)
+            uiText("·", size: 11.5, style: .tertiary)
+            uiText(status.text, size: 11.5, weight: .medium, style: .secondary, monospacedDigit: true, lineLimit: 1)
         }
         .layoutPriority(1))
     }
@@ -493,9 +464,9 @@ private struct DashboardDeviceStrip: View {
             )
 
             Rectangle()
-                .fill(Color.primary.opacity(0.11))
-                .frame(width: 1, height: 13)
-                .padding(.horizontal, 1)
+                .fill(primaryInk(0.11))
+                .erasedFrame(width: 1, height: 13)
+                .erasedPadding(.horizontal, 1)
 
             DashboardControlButton(
                 icon: isPaused ? "play.fill" : "pause.fill",
@@ -551,42 +522,36 @@ private struct DashboardControlButton: View {
     @inline(never)
     var body: AnyView {
         let iconOnly = label == nil
-        return AnyView(Button(action: action) {
-            Group {
+        let fg: Color = active ? tint : (hovered ? .primary : .secondary)
+        return erasedTactileButton(scale: iconOnly ? 0.92 : 0.95, action: action) {
+            erasedGroup {
                 if let label {
                     erasedHStack(spacing: 4.5) {
-                        Image(systemName: icon)
-                            .font(.system(size: 9.5, weight: .semibold))
+                        uiIcon(icon, size: 9.5, weight: .semibold, color: fg)
                             .contentTransition(.symbolEffect(.replace))
-                        Text(label)
-                            .font(.system(size: 11, weight: active ? .semibold : .medium))
+                        uiText(label, size: 11, weight: active ? .semibold : .medium, color: fg)
                             .contentTransition(.numericText())
                     }
                     .padding(horizontal: 8, vertical: 4)
                 } else {
-                    Image(systemName: icon)
-                        .font(.system(size: 10.5, weight: .semibold))
+                    uiIcon(icon, size: 10.5, weight: .semibold, color: fg)
                         .rotationEffect(.degrees(iconRotation))
                         .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 24, height: 22)
+                        .erasedFrame(width: 24, height: 22)
                 }
             }
-            .foregroundStyle(active ? tint : (hovered ? .primary : .secondary))
-            .background(
-                RoundedCardSurface(
-                    radius: 6.5,
-                    fill: active ? tint.opacity(hovered ? 0.19 : 0.14) : Color.primary.opacity(hovered ? 0.085 : 0.045),
-                    stroke: active ? tint.opacity(0.32) : Color.primary.opacity(hovered ? 0.10 : 0.05),
-                    lineWidth: 0.5
-                )
+            .cardSurface(
+                radius: 6.5,
+                fill: active ? tint.opacity(hovered ? 0.19 : 0.14) : primaryInk(hovered ? 0.085 : 0.045),
+                stroke: active ? tint.opacity(0.32) : primaryInk(hovered ? 0.10 : 0.05),
+                lineWidth: 0.5
             )
-            .animation(PanelMotion.tactile(reduced: reduced), value: iconRotation)
-            .animation(PanelMotion.micro(reduced: reduced), value: (active ? 2 : 0) | (hovered ? 1 : 0))
-            .contentShape(Rectangle())
+            .erasedMotion(.tactile, reduced: reduced, value: iconRotation)
+            .erasedMotion(.micro, reduced: reduced, value: (active ? 2 : 0) | (hovered ? 1 : 0))
+            .erasedContentRect()
         }
-        .buttonStyle(TactilePressStyle(scale: iconOnly ? 0.92 : 0.95))
-        .onHover { hovered = $0 }
-        .help(help))
+        .erasedOnHover { hovered = $0 }
+        .erasedHelp(help)
     }
 }
 
@@ -597,6 +562,7 @@ private struct DashboardMainColumns: View {
     let hoverState: DashboardHoverState
     let curveWindow: Int
     let processorMode: ProcessorDisplayMode
+    let reduced: Bool
     let onSelectProcessorMode: (ProcessorDisplayMode) -> Void
     let onInspectMetric: (String) -> Void
 
@@ -604,7 +570,7 @@ private struct DashboardMainColumns: View {
 
     @inline(never)
     private var processorModeToggle: AnyView {
-        AnyView(DashboardMiniSegmented(
+        DashboardMiniSegmented(
             titles: ["%", "MHz"],
             selectedIndex: processorMode == .usage ? 0 : 1,
             fontSize: 10,
@@ -615,7 +581,7 @@ private struct DashboardMainColumns: View {
             thumbRadius: 4.5,
             onSelect: { onSelectProcessorMode($0 == 0 ? .usage : .frequency) }
         )
-        .help(L("切换占用率与频率视图")))
+        .erasedHelp(L("切换占用率与频率视图"))
     }
 
     private struct ClusterRowSpec: Identifiable {
@@ -634,17 +600,13 @@ private struct DashboardMainColumns: View {
 
     @inline(never)
     private func processorHeader(cpuTotal: Double) -> AnyView {
-        AnyView(erasedHStack(alignment: .center, spacing: 8) {
-            Text(L("处理器"))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
+        erasedHStack(alignment: .center, spacing: 8) {
+            uiText(L("处理器"), size: 13, weight: .semibold, style: .primary)
             processorModeToggle
             Spacer(minLength: 6)
-            Text("CPU \(Int(cpuTotal.rounded()))%")
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
-                .foregroundStyle(.secondary)
+            uiText("CPU \(Int(cpuTotal.rounded()))%", size: 12, weight: .medium, style: .secondary, monospacedDigit: true)
         }
-        .padding(.bottom, 6))
+        .erasedPadding(.bottom, 6)
     }
 
     @inline(never)
@@ -655,7 +617,7 @@ private struct DashboardMainColumns: View {
         showFreq: Bool
     ) -> AnyView {
         let metricKey = showFreq ? spec.freqKey : spec.usageKey
-        return AnyView(ProcessorClusterRow(
+        return processorClusterRow(
             title: spec.title,
             percent: spec.percent,
             freqMHz: vals[spec.freqKey],
@@ -666,9 +628,10 @@ private struct DashboardMainColumns: View {
             points: recent[metricKey] ?? [],
             accent: spec.accent,
             windowSeconds: Double(curveWindow),
+            reduced: reduced,
             onHoverChange: { hoverState.set(spec.hoverTarget, hovering: $0) },
             onTap: { onInspectMetric(metricKey) }
-        ))
+        )
     }
 
     @inline(never)
@@ -732,14 +695,12 @@ private struct DashboardMainColumns: View {
 
     @inline(never)
     private func timeAxisRow(start: String, leading: CGFloat, trailing: CGFloat, bottom: CGFloat) -> AnyView {
-        AnyView(erasedHStack {
-            Text(start)
+        erasedHStack {
+            uiText(start, size: 9.5, style: .tertiary, monospacedDigit: true)
             Spacer()
-            Text(L("现在"))
+            uiText(L("现在"), size: 9.5, style: .tertiary, monospacedDigit: true)
         }
-        .font(.system(size: 9.5).monospacedDigit())
-        .foregroundStyle(.tertiary)
-        .padding(EdgeInsets(top: 2, leading: leading, bottom: bottom, trailing: trailing)))
+        .erasedPadding(top: 2, leading: leading, bottom: bottom, trailing: trailing)
     }
 
     @inline(never)
@@ -763,36 +724,33 @@ private struct DashboardMainColumns: View {
             hoverTarget: .gpu,
             showDivider: false
         )
-        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+        return erasedVStack(alignment: .leading, spacing: 0) {
             processorHeader(cpuTotal: cpuTotal)
             ForEach(specs) { spec in
-                if spec.showDivider { Divider().opacity(0.32) }
+                if spec.showDivider { uiDivider(0.32) }
                 clusterRow(spec: spec, vals: vals, recent: recent, showFreq: showFreq)
             }
-            Divider().opacity(0.32)
+            uiDivider(0.32)
             clusterRow(spec: gpuSpec, vals: vals, recent: recent, showFreq: showFreq)
             timeAxisRow(start: axisStart, leading: 114, trailing: 42, bottom: 12)
-            DashboardMemorySection(
+            dashboardMemorySection(
                 snapshot: snap,
+                scheme: scheme,
                 onHoverChange: { hoverState.set(.memory, hovering: $0) },
                 onInspect: onInspectMetric
             )
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading))
+        .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     @inline(never)
     private func powerHeader() -> AnyView {
-        AnyView(erasedHStack(alignment: .firstTextBaseline) {
-            Text(L("功耗"))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
+        erasedHStack(alignment: .firstTextBaseline) {
+            uiText(L("功耗"), size: 13, weight: .semibold, style: .primary)
             Spacer(minLength: 6)
-            Text(L("均值 / 峰值"))
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+            uiText(L("均值 / 峰值"), size: 11.5, style: .secondary)
         }
-        .padding(.bottom, 6))
+        .erasedPadding(.bottom, 6)
     }
 
     @inline(never)
@@ -802,25 +760,25 @@ private struct DashboardMainColumns: View {
         axisStart: String
     ) -> AnyView {
         let win = Double(curveWindow)
-        return AnyView(erasedVStack(spacing: 5) {
-            InlinePowerRow(
+        return erasedVStack(spacing: 5) {
+            inlinePowerRow(
                 label: "CPU", watts: (vals["cpu.power"] ?? 0) / 1000, points: recent["cpu.power"] ?? [],
                 tint: DashboardPalette.perfBlue(scheme), minCeiling: 10, windowSeconds: win,
                 onHoverChange: { hoverState.set(.cpuPower, hovering: $0) }, onTap: { onInspectMetric("cpu.power") }
             )
-            InlinePowerRow(
+            inlinePowerRow(
                 label: "GPU", watts: (vals["gpu.power"] ?? 0) / 1000, points: recent["gpu.power"] ?? [],
                 tint: DashboardPalette.gpuLavender(scheme), minCeiling: 2, windowSeconds: win,
                 onHoverChange: { hoverState.set(.gpuPower, hovering: $0) }, onTap: { onInspectMetric("gpu.power") }
             )
-            InlinePowerRow(
+            inlinePowerRow(
                 label: "ANE", watts: (vals["ane.power"] ?? 0) / 1000, points: recent["ane.power"] ?? [],
                 tint: DashboardPalette.effMint(scheme), minCeiling: 1, windowSeconds: win,
                 onHoverChange: { hoverState.set(.anePower, hovering: $0) }, onTap: { onInspectMetric("ane.power") }
             )
             timeAxisRow(start: axisStart, leading: 132, trailing: 40, bottom: 0)
         }
-        .padding(.top, 8))
+        .erasedPadding(.top, 8)
     }
 
     @inline(never)
@@ -832,25 +790,25 @@ private struct DashboardMainColumns: View {
         let sysPower = vals["battery.systemLoad"]
         let computePower = vals["power.total"]
         let win = Double(curveWindow)
-        return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
+        return erasedVStack(alignment: .leading, spacing: 0) {
             powerHeader()
             if sysPower != nil {
-                PowerChartRow(
+                powerChartRow(
                     title: L("整机功耗"), currentWatts: sysPower, points: recent["battery.systemLoad"] ?? [],
                     valueColor: .primary, stroke: DashboardPalette.systemLine(scheme), minCeiling: 15, windowSeconds: win,
                     onHoverChange: { hoverState.set(.systemPower, hovering: $0) }, onTap: { onInspectMetric("battery.systemLoad") }
                 )
-                Divider().opacity(0.32)
+                uiDivider(0.32)
             }
-            PowerChartRow(
+            powerChartRow(
                 title: L("计算功耗"), currentWatts: computePower, points: recent["power.total"] ?? [],
                 valueColor: DashboardPalette.perfBlue(scheme), stroke: DashboardPalette.perfBlue(scheme), minCeiling: 10, windowSeconds: win,
                 onHoverChange: { hoverState.set(.computePower, hovering: $0) }, onTap: { onInspectMetric("power.total") }
             )
-            Divider().opacity(0.32)
+            uiDivider(0.32)
             inlinePowerSection(vals: vals, recent: recent, axisStart: axisStart)
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading))
+        .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     @inline(never)
@@ -861,12 +819,12 @@ private struct DashboardMainColumns: View {
         let showFreq = processorMode == .frequency
         let axisStart = curveWindow <= 60 ? "-60s" : "-5m"
 
-        return AnyView(erasedHStack(alignment: .top, spacing: 22) {
+        return erasedHStack(alignment: .top, spacing: 22) {
             leftColumn(snap: snap, vals: vals, recent: recent, showFreq: showFreq, axisStart: axisStart)
-            Divider().opacity(0.4)
+            uiDivider(0.4)
             rightColumn(vals: vals, recent: recent, axisStart: axisStart)
         }
-        .fixedSize(horizontal: false, vertical: true))
+        .erasedFixedSize(horizontal: false, vertical: true)
     }
 }
 

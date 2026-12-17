@@ -410,6 +410,22 @@ func L(_ key: UnsafePointer<CChar>) -> String {
     L10n.cString(key)
 }
 
+// Build common format argument arrays here, once per signature.
+@inline(never)
+func L(_ key: UnsafePointer<CChar>, _ value: String) -> String {
+    L10n.formatCString(key, [value])
+}
+
+@inline(never)
+func L(_ key: UnsafePointer<CChar>, _ value: Int) -> String {
+    L10n.formatCString(key, [value])
+}
+
+@inline(never)
+func L<First: CVarArg, Second: CVarArg>(_ key: UnsafePointer<CChar>, _ first: First, _ second: Second) -> String {
+    L10n.formatCString(key, [first, second])
+}
+
 @inline(never)
 func L(_ key: UnsafePointer<CChar>, _ args: CVarArg...) -> String {
     L10n.formatCString(key, args)

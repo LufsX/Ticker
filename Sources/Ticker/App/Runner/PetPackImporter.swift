@@ -193,7 +193,7 @@ extension PetPack {
                 }
                 let col = frame.i % anim.cols
                 let row = frame.i / anim.cols
-                if (col + 1) * anim.frameW > dims.w || (row + 1) * anim.frameH > dims.h {
+                if col >= dims.w / anim.frameW || row >= dims.h / anim.frameH {
                     try fail(L("动画 %@ 第 %d 格超出图集 %@ 边界。", animName, frame.i, anim.sheet))
                 }
             }
@@ -227,7 +227,7 @@ extension PetPack {
             version = 1
         }
         try require(version == 1 || version == 2, "仅支持 spriteVersionNumber 1 或 2 的 Codex 宠物包。")
-        let rawSheet = (codex["spritesheetPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawSheet = codex.string("spritesheetPath")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let sourceSheetName = rawSheet.isEmpty ? "spritesheet.webp" : rawSheet
         if !isValidFlatFilename(sourceSheetName, allowedExtensions: "png webp") {
             try fail(L("Codex 宠物图集文件名无效（%@）。", sourceSheetName))
@@ -242,8 +242,8 @@ extension PetPack {
         let gridW: Int, gridH: Int, cols: Int, rows: Int
         if let rawFrame = codex["frame"], !(rawFrame is NSNull) {
             guard let f = rawFrame as? [String: Any],
-                  let fw = JSONValue.int(f["width"]), let fh = JSONValue.int(f["height"]),
-                  let fc = JSONValue.int(f["columns"]), let fr = JSONValue.int(f["rows"]) else {
+                  let fw = f.integer("width"), let fh = f.integer("height"),
+                  let fc = f.integer("columns"), let fr = f.integer("rows") else {
                 try fail(L("Codex 宠物网格尺寸与图集不匹配。"))
             }
             try require(version == 1 || (fw == 192 && fh == 208 && fc == 8 && fr == 11), "Codex v2 宠物包不支持自定义网格尺寸。")
@@ -254,7 +254,7 @@ extension PetPack {
         } else {
             gridW = 192; gridH = 208; cols = 8; rows = version == 1 ? 9 : 11
         }
-        let rawOverrides = codex["animations"] as? [String: Any]
+        let rawOverrides = codex.object("animations")
         if version == 2, let rawOverrides, !rawOverrides.isEmpty {
             try fail(L("Codex v2 宠物包不支持自定义动画覆盖。"))
         }
@@ -268,12 +268,22 @@ extension PetPack {
             try fail(L("Codex 图集尺寸应为 1536×%d。", expectedH))
         }
 
-        var tracks: [String: (frames: [PetPackManifest.FrameRef], loop: Bool)] = [
-            "idle": ([1680, 660, 660, 840, 840, 1920].enumerated().map { .init(i: $0.offset, ms: $0.element) }, true)
-        ]
+        let targetSheetName = sourceSheetName.lowercased().hasSuffix(".webp")
+            ? String(sourceSheetName.dropLast(5)) + ".png"
+            : sourceSheetName
+        let box = PetPackManifest.Box(x: 0, y: 0, w: Double(gridW), h: Double(gridH))
+        func animation(_ frames: [PetPackManifest.FrameRef], loop: Bool = true) -> PetPackManifest.Animation {
+            PetPackManifest.Animation(sheet: targetSheetName, frameW: gridW, frameH: gridH,
+                                      cols: cols, box: box, loop: loop, frames: frames)
+        }
+
+        let idleFrames = [1680, 660, 660, 840, 840, 1920].enumerated().map {
+            PetPackManifest.FrameRef(i: $0.offset, ms: $0.element)
+        }
+        var anims = ["idle": animation(idleFrames)]
         for p in splitColonItems("running-right:1:8:120:220 running-left:2:8:120:220 waving:3:4:140:280 jumping:4:5:140:280 failed:5:8:140:240 waiting:6:6:150:260 running:7:6:120:220 review:8:6:150:280") {
             let r = Int(p[1])!, cnt = Int(p[2])!, ms = Int(p[3])!, lastMs = Int(p[4])!
-            tracks[p[0]] = ((0..<cnt).map { .init(i: r * 8 + $0, ms: $0 == cnt - 1 ? lastMs : ms) }, true)
+            anims[p[0]] = animation((0..<cnt).map { .init(i: r * 8 + $0, ms: $0 == cnt - 1 ? lastMs : ms) })
         }
         if let rawOverrides {
             for (key, val) in rawOverrides {
@@ -287,32 +297,18 @@ extension PetPack {
                       let ms = Int(exactly: (1000 / fps).rounded()) else {
                     try fail(L("Codex 动画 %@ 配置无效。", key))
                 }
-                tracks[key] = (indices.map { .init(i: $0, ms: ms) }, (ov["loop"] as? Bool) ?? true)
+                anims[key] = animation(indices.map { .init(i: $0, ms: ms) }, loop: (ov["loop"] as? Bool) ?? true)
             }
         }
         let maxIndex = cols * rows
-        for (name, track) in tracks where track.frames.contains(where: { $0.i < 0 || $0.i >= maxIndex }) {
+        for (name, track) in anims where track.frames.contains(where: { $0.i < 0 || $0.i >= maxIndex }) {
             try fail(L("Codex 动画 %@ 帧索引越界。", name))
         }
 
-        let targetSheetName = sourceSheetName.lowercased().hasSuffix(".webp")
-            ? String(sourceSheetName.dropLast(5)) + ".png"
-            : sourceSheetName
-        let box = PetPackManifest.Box(x: 0, y: 0, w: Double(gridW), h: Double(gridH))
-        var anims: [String: PetPackManifest.Animation] = [:]
-        for (name, track) in tracks {
-            anims[name] = PetPackManifest.Animation(
-                sheet: targetSheetName, frameW: gridW, frameH: gridH, cols: cols,
-                box: box, loop: track.loop, frames: track.frames
-            )
-        }
         var sleepName = "dsh-sleep"
         while anims[sleepName] != nil { sleepName += "-" }
-        let idleFirst = tracks["idle"]?.frames.first?.i ?? 0
-        anims[sleepName] = PetPackManifest.Animation(
-            sheet: targetSheetName, frameW: gridW, frameH: gridH, cols: cols,
-            box: box, loop: true, frames: [.init(i: idleFirst, ms: 1000)]
-        )
+        let idleFirst = anims["idle"]?.frames.first?.i ?? 0
+        anims[sleepName] = animation([.init(i: idleFirst, ms: 1000)])
 
         var stateMap: [String: [String]] = ["sleeping": [sleepName]]
         for kv in splitColonItems("idle:idle thinking:waiting working:running juggling:running notification:waiting attention:review error:failed sweeping:running carrying:running waking:jumping") {
@@ -323,16 +319,16 @@ extension PetPack {
             reactMap[kv[0]] = kv[1]
         }
 
-        let idText = (codex["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let idText = codex.string("id")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let resolvedID = idText.isEmpty ? "codex-pet" : idText
-        let displayText = (codex["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayText = codex.string("displayName")?.trimmingCharacters(in: .whitespacesAndNewlines)
         let manifest = PetPackManifest(
             schema: 1,
             id: resolvedID,
             name: (displayText?.isEmpty == false) ? displayText : resolvedID,
-            author: codex["author"] as? String,
-            license: codex["license"] as? String,
-            source: codex["source"] as? String,
+            author: codex.string("author"),
+            license: codex.string("license"),
+            source: codex.string("source"),
             pixelArt: false,
             scale: 1,
             canvas: .init(w: Double(gridW), h: Double(gridH)),
@@ -427,17 +423,17 @@ extension PetPack {
         }
         for tierKey in ["workingTiers", "jugglingTiers"] {
             for tier in (theme[tierKey] as? [[String: Any]]) ?? [] {
-                if let f = tier["file"] as? String { _ = registerFile(f) }
+                if let f = tier.string("file") { _ = registerFile(f) }
             }
         }
         var reactions: [String: String] = [:]
         for (reactName, entry) in (theme["reactions"] as? [String: [String: Any]]) ?? [:] {
-            if let f = entry["file"] as? String, let key = registerFile(f) { reactions[reactName] = key }
+            if let f = entry.string("file"), let key = registerFile(f) { reactions[reactName] = key }
             for f in (entry["files"] as? [String]) ?? [] {
                 if let key = registerFile(f), reactions[reactName] == nil { reactions[reactName] = key }
             }
         }
-        if let miniStates = (theme["miniMode"] as? [String: Any])?["states"] as? [String: [String]] {
+        if let miniStates = theme.object("miniMode")?["states"] as? [String: [String]] {
             for (miniState, files) in miniStates where states[miniState] == nil {
                 registerState(miniState, files: files)
             }
@@ -445,33 +441,33 @@ extension PetPack {
 
         guard !animations.isEmpty else { return nil }
         if states["idle"]?.isEmpty != false {
-            if let firstAnim = animations.keys.sorted().first { states["idle"] = [firstAnim] }
+            if let firstAnim = animations.keys.min() { states["idle"] = [firstAnim] }
         }
         let fallbackID = directory.lastPathComponent
-        let viewBox = theme["viewBox"] as? [String: Any]
-        let cw = JSONValue.double(viewBox?["width"]).flatMap { $0 > 0 ? $0 : nil } ?? 32
-        let ch = JSONValue.double(viewBox?["height"]).flatMap { $0 > 0 ? $0 : nil } ?? 32
-        let layout = theme["layout"] as? [String: Any]
+        let viewBox = theme.object("viewBox")
+        let cw = viewBox?.finiteNumber("width").flatMap { $0 > 0 ? $0 : nil } ?? 32
+        let ch = viewBox?.finiteNumber("height").flatMap { $0 > 0 ? $0 : nil } ?? 32
+        let layout = theme.object("layout")
         let cb = layout?["contentBox"] as? [String: Any]
         let box: PetPackManifest.Box
         if let cb,
            let bw = JSONValue.double(cb["width"] ?? cb["w"]),
            let bh = JSONValue.double(cb["height"] ?? cb["h"]),
            bw > 0, bh > 0 {
-            box = PetPackManifest.Box(x: JSONValue.double(cb["x"]) ?? 0, y: JSONValue.double(cb["y"]) ?? 0, w: bw, h: bh)
+            box = PetPackManifest.Box(x: cb.finiteNumber("x") ?? 0, y: cb.finiteNumber("y") ?? 0, w: bw, h: bh)
         } else {
             box = PetPackManifest.Box(x: 0, y: 0, w: cw, h: ch)
         }
         let anchor: PetPackManifest.Anchor? = layout.map {
-            PetPackManifest.Anchor(x: JSONValue.double($0["centerX"]), baseline: JSONValue.double($0["baselineY"]))
+            PetPackManifest.Anchor(x: $0.finiteNumber("centerX"), baseline: $0.finiteNumber("baselineY"))
         }
         return PetPackManifest(
             schema: 1,
             id: fallbackID,
-            name: theme["name"] as? String,
-            author: theme["author"] as? String,
-            license: theme["license"] as? String,
-            source: theme["repo"] as? String,
+            name: theme.string("name"),
+            author: theme.string("author"),
+            license: theme.string("license"),
+            source: theme.string("repo"),
             pixelArt: false,
             scale: 1,
             canvas: .init(w: cw, h: ch),

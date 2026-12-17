@@ -64,9 +64,9 @@ struct HistoryPlot: View {
         func plotWidth(for totalWidth: CGFloat) -> CGFloat { max(1, totalWidth - plotLeft - rightReserve) }
         func plotHeight(for totalHeight: CGFloat) -> CGFloat { max(1, totalHeight - padTop - padBottom) }
 
-        func x(_ timestamp: Double, width: CGFloat, end: Double, span: Double) -> CGFloat {
+        func x(_ timestamp: Double, width: CGFloat, end: Double, span: Double, clamped: Bool = true) -> CGFloat {
             let fraction = span > 0 ? 1 - (end - timestamp) / span : 1
-            return plotLeft + min(max(fraction, 0), 1) * plotWidth(for: width)
+            return plotLeft + (clamped ? min(max(fraction, 0), 1) : fraction) * plotWidth(for: width)
         }
 
         func y(_ value: Double, height: CGFloat, axis: AxisScale) -> CGFloat {
@@ -91,22 +91,22 @@ struct HistoryPlot: View {
     var body: AnyView {
         let samples = snapshot.points
         let isEmpty = samples.isEmpty
-        return AnyView(ZStack {
+        return erasedZStack {
             if let first = samples.first, let last = samples.last {
                 makeInteractivePlot(samples: samples, first: first, last: last)
-                    .transition(.opacity)
+                    .erasedTransition()
             } else {
                 EmptyStateView(
                     icon: "clock.arrow.circlepath",
                     title: L("当前窗口暂无采样数据"),
                     detail: L("可切换更短窗口或等待新数据写入")
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.opacity)
+                .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
+                .erasedTransition()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(PanelMotion.standard(reduced: reduced), value: isEmpty))
+        .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
+        .erasedMotion(.standard, reduced: reduced, value: isEmpty)
     }
 
     @inline(never)
@@ -279,9 +279,9 @@ struct HistoryPlot: View {
                 grid.move(to: CGPoint(x: plotLeft, y: y))
                 grid.addLine(to: CGPoint(x: plotRight, y: y))
                 if isBaseline {
-                    context.stroke(grid, with: .color(.primary.opacity(0.15)), lineWidth: 0.75)
+                    context.stroke(grid, with: .color(primaryInk(0.15)), lineWidth: 0.75)
                 } else {
-                    context.stroke(grid, with: .color(.primary.opacity(0.08)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                    context.stroke(grid, with: .color(primaryInk(0.08)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
                 }
 
                 let text = Text(tick.label)
@@ -342,21 +342,27 @@ struct HistoryPlot: View {
         }
 
         @inline(never)
-        private static func traceSegmented(
+        private func traceSegmented(
             _ points: ArraySlice<MetricPoint>,
             discrete: Bool,
             baseline: CGFloat?,
-            project: (MetricPoint) -> CGPoint
+            axis: AxisScale,
+            clampX: Bool
         ) -> (stroke: Path, area: Path, dots: Path) {
             var stroke = Path(), area = Path(), dots = Path()
-            func pointAt(_ index: Int) -> CGPoint { project(points[index]) }
+            func pointAt(_ index: Int) -> CGPoint {
+                let point = points[index]
+                // An overlay may start outside the visible window. Clip it after tracing.
+                let x = geom.x(point.timestamp, width: size.width, end: snapshot.timestamp, span: effectiveSpan, clamped: clampX)
+                return CGPoint(x: x, y: geom.y(point.value, height: size.height, axis: axis))
+            }
             ChartCurve.forEachSegment(in: points) { range in
                 if range.count == 1 {
                     let pt = pointAt(range.lowerBound)
                     dots.addEllipse(in: CGRect(x: pt.x - 2, y: pt.y - 2, width: 4, height: 4))
                 } else if discrete {
                     var optArea: Path? = baseline != nil ? area : nil
-                    appendStepped(range, point: pointAt, to: &stroke, area: &optArea, baseline: baseline ?? 0)
+                    Self.appendStepped(range, point: pointAt, to: &stroke, area: &optArea, baseline: baseline ?? 0)
                     if let updated = optArea { area = updated }
                 } else if let baseline {
                     ChartCurve.append(range, point: pointAt, baseline: baseline, stroke: &stroke, area: &area)
@@ -398,9 +404,9 @@ struct HistoryPlot: View {
                 vGrid.move(to: CGPoint(x: x, y: geom.padTop))
                 vGrid.addLine(to: CGPoint(x: x, y: plotBottom))
                 if tick.emphasized {
-                    context.stroke(vGrid, with: .color(.primary.opacity(0.11)), style: StrokeStyle(lineWidth: 0.75, dash: [2, 2.5]))
+                    context.stroke(vGrid, with: .color(primaryInk(0.11)), style: StrokeStyle(lineWidth: 0.75, dash: [2, 2.5]))
                 } else {
-                    context.stroke(vGrid, with: .color(.primary.opacity(0.055)), style: StrokeStyle(lineWidth: 0.75, dash: [2, 3]))
+                    context.stroke(vGrid, with: .color(primaryInk(0.055)), style: StrokeStyle(lineWidth: 0.75, dash: [2, 3]))
                 }
 
                 let w = HistoryTextMetrics.axisLabelWidth(tick.label)
@@ -420,7 +426,7 @@ struct HistoryPlot: View {
                 if leftEdge >= lastLabelRight + 8 {
                     let label = Text(tick.label)
                         .font(.system(size: 9.5, weight: tick.emphasized ? .medium : .regular).monospacedDigit())
-                        .foregroundStyle(tick.emphasized ? Color.primary.opacity(0.68) : Color.secondary.opacity(0.82))
+                        .foregroundStyle(tick.emphasized ? primaryInk(0.68) : Color.secondary.opacity(0.82))
                     context.draw(label, at: CGPoint(x: labelX, y: plotBottom + 11), anchor: anchor)
                     lastLabelRight = leftEdge + w
                 }
@@ -531,9 +537,8 @@ struct HistoryPlot: View {
 
             // 5b. Combined secondary series (e.g. cpu.system overlaid on cpu.usage)
             if hasSecondary {
-                let sec = Self.traceSegmented(renderSecondary[...], discrete: false, baseline: areaBaselineY) {
-                    geom.position($0, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan)
-                }
+                let sec = traceSegmented(renderSecondary[...], discrete: false, baseline: areaBaselineY,
+                                         axis: axis, clampX: true)
                 let secColor = Color.red
                 let secGrad = Gradient(colors: [secColor.opacity(0.20), secColor.opacity(0.02)])
                 context.fill(sec.area, with: .linearGradient(secGrad, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
@@ -549,10 +554,8 @@ struct HistoryPlot: View {
                 let ovAxis = overlayAxis ?? axis
                 let windowStart = snapshot.timestamp - effectiveSpan
                 let visibleOv = renderOverlay.drop { $0.timestamp < windowStart - ovSnap.bucketSeconds }
-                let ov = Self.traceSegmented(visibleOv, discrete: AxisScale.isDiscreteMetric(ovSnap.metric), baseline: nil) { rp in
-                    let rawFraction = effectiveSpan > 0 ? 1 - (snapshot.timestamp - rp.timestamp) / effectiveSpan : 1
-                    return CGPoint(x: plotLeft + CGFloat(rawFraction) * plotWidth, y: geom.y(rp.value, height: size.height, axis: ovAxis))
-                }
+                let ov = traceSegmented(visibleOv, discrete: AxisScale.isDiscreteMetric(ovSnap.metric),
+                                        baseline: nil, axis: ovAxis, clampX: false)
                 var clipped = context
                 clipped.clip(to: Path(CGRect(x: plotLeft - 2, y: geom.padTop - 4, width: plotWidth + 4, height: plotHeight + 8)))
                 clipped.stroke(ov.stroke, with: .color(overlayColor), style: StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round, dash: [5, 3]))

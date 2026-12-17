@@ -174,12 +174,12 @@ extension AppUpdater {
 
     private nonisolated static func parseManifest(_ data: Data, channel: UpdateChannel, source: UpdateMirror) -> ReleaseInfo? {
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let version = (obj["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let version = obj.string("version")?.trimmingCharacters(in: .whitespacesAndNewlines),
               !version.isEmpty,
-              let assetName = obj["asset"] as? String,
+              let assetName = obj.string("asset"),
               assetName == "Ticker-\(version)-macos-arm64.zip",
               isSafePathToken(assetName, maxBytes: 255),
-              let sha256 = (obj["sha256"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              let sha256 = obj.string("sha256")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               isHexSHA256(sha256) else { return nil }
 
         var tag: String?

@@ -94,7 +94,7 @@ enum MenuBarGrouping {
 
     static func normalizedRows(_ rows: [Entry], enabled: Bool, standalone: Bool, trailing: Bool) -> [Entry] {
         let steps = normalizePlan(
-            rows.map { ($0["metric"] as? String == Item.runnerMetric, $0["group"] as? String) },
+            rows.map { ($0.string("metric") == Item.runnerMetric, $0.string("group")) },
             enabled: enabled, standalone: standalone, trailing: trailing
         )
         return steps.map { step in

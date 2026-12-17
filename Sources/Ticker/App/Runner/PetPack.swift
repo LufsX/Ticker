@@ -86,8 +86,8 @@ final class PetPackManifest {
     @inline(never)
     private static func parseBox(_ v: Any?) -> Box? {
         guard let d = v as? [String: Any],
-              let x = JSONValue.double(d["x"]), let y = JSONValue.double(d["y"]),
-              let w = JSONValue.double(d["w"]), let h = JSONValue.double(d["h"]) else { return nil }
+              let x = d.finiteNumber("x"), let y = d.finiteNumber("y"),
+              let w = d.finiteNumber("w"), let h = d.finiteNumber("h") else { return nil }
         return Box(x: x, y: y, w: w, h: h)
     }
 
@@ -97,13 +97,13 @@ final class PetPackManifest {
             throw CocoaError(.coderReadCorrupt)
         }
 
-        guard let schema = JSONValue.int(root["schema"]),
-              let id = root["id"] as? String,
-              let canvasObj = root["canvas"] as? [String: Any],
-              let cw = JSONValue.double(canvasObj["w"]), let ch = JSONValue.double(canvasObj["h"]),
+        guard let schema = root.integer("schema"),
+              let id = root.string("id"),
+              let canvasObj = root.object("canvas"),
+              let cw = canvasObj.finiteNumber("w"), let ch = canvasObj.finiteNumber("h"),
               let contentBox = parseBox(root["contentBox"]),
-              let rawAnims = root["animations"] as? [String: Any],
-              let rawStates = root["states"] as? [String: Any] else {
+              let rawAnims = root.object("animations"),
+              let rawStates = root.object("states") else {
             throw CocoaError(.coderValueNotFound)
         }
 
@@ -111,10 +111,10 @@ final class PetPackManifest {
         anims.reserveCapacity(rawAnims.count)
         for (k, v) in rawAnims {
             guard let d = v as? [String: Any],
-                  let sheet = d["sheet"] as? String,
-                  let fw = JSONValue.int(d["frameW"]),
-                  let fh = JSONValue.int(d["frameH"]),
-                  let cols = JSONValue.int(d["cols"]),
+                  let sheet = d.string("sheet"),
+                  let fw = d.integer("frameW"),
+                  let fh = d.integer("frameH"),
+                  let cols = d.integer("cols"),
                   let rawFrames = d["frames"] as? [Any] else {
                 throw CocoaError(.coderReadCorrupt)
             }
@@ -129,8 +129,8 @@ final class PetPackManifest {
             frames.reserveCapacity(rawFrames.count)
             for item in rawFrames {
                 guard let fd = item as? [String: Any],
-                      let fi = JSONValue.int(fd["i"]),
-                      let fms = JSONValue.int(fd["ms"]) else {
+                      let fi = fd.integer("i"),
+                      let fms = fd.integer("ms") else {
                     throw CocoaError(.coderReadCorrupt)
                 }
                 frames.append(FrameRef(i: fi, ms: fms))
@@ -145,23 +145,14 @@ final class PetPackManifest {
             anims[k] = Animation(sheet: sheet, frameW: fw, frameH: fh, cols: cols, box: box, loop: loopVal, frames: frames)
         }
 
-        var states: [String: [String]] = [:]
-        states.reserveCapacity(rawStates.count)
-        for (k, v) in rawStates {
-            guard let arr = v as? [Any] else { throw CocoaError(.coderReadCorrupt) }
-            var names: [String] = []
-            names.reserveCapacity(arr.count)
-            for elem in arr {
-                guard let s = elem as? String else { throw CocoaError(.coderReadCorrupt) }
-                names.append(s)
-            }
-            states[k] = names
+        guard let states = rawStates as? [String: [String]] else {
+            throw CocoaError(.coderReadCorrupt)
         }
 
         var anchor: Anchor?
         if let av = root["anchor"], !(av is NSNull) {
             guard let ad = av as? [String: Any] else { throw CocoaError(.coderReadCorrupt) }
-            anchor = Anchor(x: JSONValue.double(ad["x"]), baseline: JSONValue.double(ad["baseline"]))
+            anchor = Anchor(x: ad.finiteNumber("x"), baseline: ad.finiteNumber("baseline"))
         }
 
         var tiers: [String: [Tier]]?
@@ -172,10 +163,10 @@ final class PetPackManifest {
                 guard let arr = listVal as? [Any] else { throw CocoaError(.coderReadCorrupt) }
                 var tList: [Tier] = []
                 for item in arr {
-                    guard let obj = item as? [String: Any], let anim = obj["anim"] as? String else {
+                    guard let obj = item as? [String: Any], let anim = obj.string("anim") else {
                         throw CocoaError(.coderReadCorrupt)
                     }
-                    tList.append(Tier(min: JSONValue.int(obj["min"]), anim: anim))
+                    tList.append(Tier(min: obj.integer("min"), anim: anim))
                 }
                 map[tk] = tList
             }
@@ -190,21 +181,21 @@ final class PetPackManifest {
 
         var roam: Roam?
         if let rmv = root["roam"], !(rmv is NSNull) {
-            guard let rmd = rmv as? [String: Any], let rAnim = rmd["anim"] as? String else {
+            guard let rmd = rmv as? [String: Any], let rAnim = rmd.string("anim") else {
                 throw CocoaError(.coderReadCorrupt)
             }
-            roam = Roam(anim: rAnim, faces: rmd["faces"] as? String)
+            roam = Roam(anim: rAnim, faces: rmd.string("faces"))
         }
 
         return PetPackManifest(
             schema: schema,
             id: id,
-            name: root["name"] as? String,
-            author: root["author"] as? String,
-            license: root["license"] as? String,
-            source: root["source"] as? String,
+            name: root.string("name"),
+            author: root.string("author"),
+            license: root.string("license"),
+            source: root.string("source"),
             pixelArt: JSONValue.bool(root["pixelArt"]),
-            scale: JSONValue.double(root["scale"]),
+            scale: root.finiteNumber("scale"),
             canvas: Size(w: cw, h: ch),
             anchor: anchor,
             contentBox: contentBox,
