@@ -1,4 +1,42 @@
 import Foundation
+import os
+
+/// Caches hardware capabilities detected on the first sample tick (no extra IOKit handles).
+enum HardwareCapabilities {
+    private struct State {
+        var probedFan = false
+        var hasFan = true
+        var probedBattery = false
+        var hasBattery = true
+    }
+
+    private static let lock = OSAllocatedUnfairLock(initialState: State())
+
+    static func recordFan(_ present: Bool) {
+        lock.withLock {
+            $0.probedFan = true
+            $0.hasFan = present
+        }
+    }
+
+    static func recordBattery(_ present: Bool) {
+        lock.withLock {
+            $0.probedBattery = true
+            $0.hasBattery = present
+        }
+    }
+
+    static var hasFan: Bool { lock.withLock { $0.probedFan ? $0.hasFan : true } }
+    static var hasBattery: Bool { lock.withLock { $0.probedBattery ? $0.hasBattery : true } }
+
+    static func supports(_ id: String) -> Bool {
+        switch id {
+        case "fan": return hasFan
+        case "battery": return hasBattery
+        default: return true
+        }
+    }
+}
 
 /// Owns one IOReport subscription. All methods run on the sampling queue.
 final class HardwareProvider {
@@ -137,10 +175,12 @@ final class HardwareProvider {
                 sensors.4 = t.4; sensors.5 = t.5; sensors.6 = t.6; sensors.7 = t.7
             }
             hasFans = fanCount > 0
+            HardwareCapabilities.recordFan(hasFans)
         }
         let storageInterval = (fastStorage ? 5.0 : 10.0) * max(1, cadence)
         let storageDue = now - lastStorage >= storageInterval - 0.1 || (queryPurgeable && !storage.hasQueriedPurgeable)
         let hasBattery = storage.ensureServices(at: now)
+        HardwareCapabilities.recordBattery(hasBattery)
         // AppleSmartBattery's IORegistry telemetry updates only ~every 30s; overlay live
         // AppleSMC readings with a minimal key mask (3 keys on battery, +3 on AC, temp on demand/slow cadence).
         // Run SMC before storage.sample so tick #1 populates smcMask before AppleSmartBattery fallback.

@@ -84,7 +84,7 @@ struct BluetoothDeviceBattery: Identifiable, Equatable {
     let icon: String
     let parts: [BluetoothBatteryPart]
 
-    var minPercent: Int { parts.map(\.percent).min() ?? 100 }
+    var minPercent: Int { parts.reduce(100) { min($0, $1.percent) } }
 }
 
 /// On-demand hardware queries used exclusively while the Overview panel is open.
@@ -165,14 +165,45 @@ enum OverviewExtras {
         return result
     }
 
-    private static let bluetoothHandle: UnsafeMutableRawPointer? = {
-        dlopen("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth", RTLD_LAZY)
-    }()
+    enum BluetoothAuthState: Int {
+        case notDetermined = 0
+        case restricted = 1
+        case denied = 2
+        case allowed = 3
+    }
+
     private static let hasBluetoothUsageDescription: Bool = {
         Bundle.main.object(forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription") != nil
     }()
+    private static let coreBluetoothHandle: UnsafeMutableRawPointer? = {
+        dlopen("/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth", RTLD_LAZY)
+    }()
+    private static let selAuthorization = NSSelectorFromString("authorization")
+
+    /// Queries CoreBluetooth TCC authorization without instantiating a manager or triggering a system prompt.
+    static var bluetoothAuthState: BluetoothAuthState {
+        guard hasBluetoothUsageDescription,
+              coreBluetoothHandle != nil,
+              let cls = NSClassFromString("CBManager") as? NSObject.Type,
+              cls.responds(to: selAuthorization),
+              let imp = cls.method(for: selAuthorization) else {
+            return .restricted
+        }
+        typealias AuthFn = @convention(c) (AnyObject, Selector) -> Int
+        let fn = unsafeBitCast(imp, to: AuthFn.self)
+        return BluetoothAuthState(rawValue: fn(cls, selAuthorization)) ?? .restricted
+    }
+
+    static var canRequestBluetoothAudioPermission: Bool {
+        hasBluetoothUsageDescription && bluetoothAuthState == .notDetermined
+    }
+
+    // Lazily load IOBluetooth only once authorized or explicitly requested by the user.
     private static let bluetoothDeviceClass: NSObject.Type? = {
-        guard hasBluetoothUsageDescription, bluetoothHandle != nil else { return nil }
+        guard hasBluetoothUsageDescription,
+              dlopen("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth", RTLD_LAZY) != nil else {
+            return nil
+        }
         return NSClassFromString("IOBluetoothDevice") as? NSObject.Type
     }()
     private static let selPairedDevices = NSSelectorFromString("pairedDevices")
@@ -183,9 +214,10 @@ enum OverviewExtras {
     private static let selBatterySingle = NSSelectorFromString("batteryPercentSingle")
     private static let selBatteryCombined = NSSelectorFromString("batteryPercentCombined")
 
-    /// Reads connected wireless / Bluetooth accessory batteries from IOKit HID,
-    /// IOKit Power Sources, and (via runtime dlopen) IOBluetoothDevice when authorized.
-    static func scanBluetoothBatteries() -> [BluetoothDeviceBattery] {
+    /// Reads connected wireless / Bluetooth accessory batteries from IOKit HID and IOKit Power Sources
+    /// (zero permission prompt), plus runtime-loaded IOBluetoothDevice ONLY when already authorized
+    /// or explicitly requested by the user.
+    static func scanBluetoothBatteries(requestPermission: Bool = false) -> [BluetoothDeviceBattery] {
         var byKey: [String: BluetoothDeviceBattery] = [:]
         var keyByLowerName: [String: String] = [:]
 
@@ -282,8 +314,9 @@ enum OverviewExtras {
         }
 
         // 3. Runtime-loaded IOBluetooth (AirPods Left/Right/Case & Bluetooth audio headsets).
-        // Only queries when the bundle declares NSBluetoothAlwaysUsageDescription.
-        if let deviceClass = bluetoothDeviceClass,
+        // Never triggers a TCC prompt automatically: runs only when already authorized or explicitly requested.
+        if (requestPermission || bluetoothAuthState == .allowed),
+           let deviceClass = bluetoothDeviceClass,
            deviceClass.responds(to: selPairedDevices),
            let paired = deviceClass.perform(selPairedDevices)?.takeUnretainedValue() as? [NSObject] {
             for device in paired {

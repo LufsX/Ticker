@@ -4,6 +4,12 @@
 
 ## Dev
 
+### 2026-12-17
+
+#### Experience & Performance
+
+- Stopped prompting for Bluetooth permission automatically; headset batteries are now read only after permission is granted or explicitly enabled.
+
 ### 2026-12-16
 
 #### Experience & Performance
