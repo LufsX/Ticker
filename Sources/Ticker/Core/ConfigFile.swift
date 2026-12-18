@@ -39,7 +39,6 @@ final class ConfigFile {
         case theme(String)
         case builtinPreset(MenuBarPreset)
         case savedPreset(Config.Menu.SavedPreset)
-        case panelLayout(PanelOverviewLayout)
         case panelTiles([Config.Panel.Tile])
     }
 
@@ -150,12 +149,6 @@ final class ConfigFile {
         case .savedPreset(let saved):
             applySavedMenuPreset(saved, in: &document)
             outcome = saved.name
-        case .panelLayout(let layout):
-            panelField = "layout"
-            var panel = document.object("panel") ?? [:]
-            panel["layout"] = layout.rawValue
-            document["panel"] = panel
-            outcome = layout.rawValue
         case .panelTiles(let tiles):
             panelField = "tiles"
             var panel = document.object("panel") ?? [:]

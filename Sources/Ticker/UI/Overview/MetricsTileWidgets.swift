@@ -1100,6 +1100,7 @@ struct PortsTile: View, Equatable {
     let onInspectPort: (PortRow?, Bool) -> Void
 
     @State private var devOnly = true
+    @State private var cardHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -1181,6 +1182,16 @@ struct PortsTile: View, Equatable {
                 }
             }
             .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(accentInk(interactive && cardHovered ? 0.35 : 0), lineWidth: 1)
+                .allowsHitTesting(false)
+        )
+        .animation(PanelMotion.micro(reduced: reduced), value: cardHovered)
+        .onHover { hovering in
+            guard interactive else { return }
+            cardHovered = hovering
         })
     }
 
@@ -1257,24 +1268,33 @@ struct PortsTile: View, Equatable {
         return AnyView(LazyVGrid(columns: cols, alignment: .leading, spacing: 4) {
             ForEach(rows) { row in
                 let webURL = PortsModel.browserURL(for: row)
-                let chip = erasedHStack(spacing: 3) {
+                let content = erasedHStack(spacing: 3) {
                     uiDot(Color.green.opacity(0.85), size: 4.5)
                     uiText(":\(row.localPort)", size: 10, weight: .semibold, design: .monospaced, lineLimit: 1)
                         .erasedFixedSize(horizontal: true, vertical: false)
                     uiText(row.name, size: 9.5, style: .secondary, lineLimit: 1)
                     Spacer(minLength: 0)
                 }
-                .padding(horizontal: 5, vertical: 4)
-                .erasedRoundedFill(primaryInk(0.045), radius: 6)
 
                 if interactive {
-                    attachPortContextMenu(
-                        _erasedPlainButton(label: chip.erasedContentRect()) { onInspectPort(row, devOnly) },
-                        row: row,
-                        webURL: webURL
-                    )
+                    let btn = AnyView(ScrollHoverRowButton(
+                        hoverID: "tile-port-chip:\(row.localPort):\(row.pid)",
+                        hPad: 0,
+                        vPad: 0,
+                        radius: 6,
+                        hoverFill: .clear
+                    ) {
+                        onInspectPort(row, devOnly)
+                    } label: { hovered in
+                        content
+                            .padding(horizontal: 5, vertical: 4)
+                            .erasedRoundedFill(primaryInk(hovered ? 0.095 : 0.045), radius: 6)
+                    })
+                    attachPortContextMenu(btn, row: row, webURL: webURL)
                 } else {
-                    chip
+                    content
+                        .padding(horizontal: 5, vertical: 4)
+                        .erasedRoundedFill(primaryInk(0.045), radius: 6)
                 }
             }
         })

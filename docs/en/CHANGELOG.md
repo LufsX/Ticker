@@ -4,6 +4,15 @@
 
 ## Dev
 
+### 2026-12-18
+
+#### Experience & Performance
+
+- Improved tile context menus: live updates pause while the menu is open and resume with a single smooth refresh instead of bursting repeatedly on cancel.
+- Refined Overview and Activity tab transitions and removed the duplicate List/Tiles switcher from the Overview header (configure layout in Settings → Panel).
+- Fixed repeated animations when clicking Revert in the Panel Tiles settings editor.
+- Added hover highlights to the Top Processes and Local Services tiles (including half-width port chips) in Overview.
+
 ### 2026-12-17
 
 #### New Features

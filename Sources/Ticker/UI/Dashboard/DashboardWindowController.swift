@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Darwin
 import IOKit
 import SwiftUI
@@ -124,6 +125,15 @@ final class DashboardTelemetry: ObservableObject {
     private(set) var perfCoreKeys: [String] = []
     private(set) var superCoreKeys: [String] = []
     private var scrollBuffer = ScrollSnapshotBuffer()
+    private var menuTrackingCancellable: AnyCancellable?
+
+    init() {
+        menuTrackingCancellable = MenuTrackingMonitor.shared.isTrackingSubject
+            .sink { [weak self] tracking in
+                guard let self, let pending = self.scrollBuffer.setMenuTracking(tracking) else { return }
+                self.snapshot = pending
+            }
+    }
 
     func setScrolling(_ scrolling: Bool) {
         if let pending = scrollBuffer.setScrolling(scrolling) { snapshot = pending }
@@ -811,7 +821,9 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         let keepsPausedProcesses = processesModel?.isPaused == true || (needsProcesses && active == .dashboard && model.isPaused)
         if !keepsPausedProcesses && (!needsProcesses || miniaturized) {
             processesModel?.close()
-            if !needsProcesses { processesModel = nil }
+            if !needsProcesses && (releaseWarmSlots || !model.showProcesses) {
+                processesModel = nil
+            }
             ProcessIconCache.shared.clear()
         }
         if active == .settings && miniaturized {

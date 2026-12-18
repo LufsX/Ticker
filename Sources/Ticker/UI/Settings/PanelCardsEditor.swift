@@ -508,6 +508,11 @@ struct PanelTilesEditor: View {
             if expandedRows && (!hidden.isEmpty || dropTargetID != nil) {
                 hiddenTilesTray(hidden)
             }
+        }
+        .onChange(of: draft.reloadRevision) { _, _ in
+            flippedID = nil
+            dropTargetID = nil
+            if !undoStack.isEmpty { undoStack.removeAll() }
         })
     }
 

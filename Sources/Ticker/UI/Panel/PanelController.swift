@@ -191,6 +191,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     func checkIdleAutoClose() {
         guard afterClose == nil, let activePopover = popover, activePopover.isShown, autoCloseIdleSeconds > 0 else { return }
         if isRecordingHotkey || hasActiveModalOrFilePanel || settings.dirty
+            || MenuTrackingMonitor.shared.isTracking
             || ports.processAction.isBusy || processes.processAction.isBusy
             || !(host?.view.window?.childWindows?.isEmpty ?? true) {
             lastInteractionAt = ProcessInfo.processInfo.systemUptime
@@ -488,11 +489,6 @@ final class PanelController: NSObject, NSPopoverDelegate {
             onReturnFromHistory: { [weak self] in
                 guard let self else { return }
                 self.navigate(.metrics, viaKeyboard: false)
-            },
-            onChangeOverviewLayout: { [weak self] next in
-                guard let self, self.shell.layout != next, self.onQuickAction?(.panelLayout(next)) == true else { return }
-                self.shell.layout = next
-                self.syncOverviewDemands()
             },
             onChangeOverviewTiles: { [weak self] next in
                 guard let self, self.shell.tiles != next, self.onQuickAction?(.panelTiles(next)) == true else { return }

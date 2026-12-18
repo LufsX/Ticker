@@ -619,11 +619,12 @@ final class LayerSlotDeckView: NSView {
 
         override var isFlipped: Bool { true }
 
-        init(hostingView: NSView, applyRoot: @escaping (Any) -> Void) {
+        init(frame: NSRect, hostingView: NSView, applyRoot: @escaping (Any) -> Void) {
             self.hostingView = hostingView
             self.applyRoot = applyRoot
+            hostingView.frame = NSRect(origin: .zero, size: frame.size)
             hostingView.autoresizingMask = [.width, .height]
-            super.init(frame: .zero)
+            super.init(frame: frame)
             wantsLayer = true
             layer?.masksToBounds = false
             addSubview(hostingView)
@@ -699,11 +700,10 @@ final class LayerSlotDeckView: NSView {
         } else {
             let host = NSHostingView(rootView: makeContent())
             host.sizingOptions = []
-            let created = SlotView(hostingView: host) { [weak host] value in
+            let created = SlotView(frame: bounds, hostingView: host) { [weak host] value in
                 if let typed = value as? Content { host?.rootView = typed }
             }
             created.lastKey = key
-            created.frame = bounds
             created.layer?.opacity = 0
             addSubview(created)
             slots[id] = created

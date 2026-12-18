@@ -40,14 +40,30 @@ final class OverviewProcesses {
     private(set) var column: ProcessSortColumn = .memory
     @ObservationIgnored private(set) var sample: [ProcessRow] = []
     @ObservationIgnored private var scrolling = false
+    @ObservationIgnored private var menuTracking = false
+    @ObservationIgnored private var resumeCooldownUntil: TimeInterval = 0
     @ObservationIgnored private var pending: [ProcessRow]?
+
+    private var isSuspended: Bool { scrolling || menuTracking }
 
     func setScrolling(_ value: Bool) {
         scrolling = value
-        if !value, let pending {
-            self.pending = nil
-            update(pending)
+        flushIfReady()
+    }
+
+    func setMenuTracking(_ value: Bool) {
+        menuTracking = value
+        if !value, pending != nil {
+            resumeCooldownUntil = ProcessInfo.processInfo.systemUptime + ScrollSnapshotBuffer.menuResumeCooldown
         }
+        flushIfReady()
+    }
+
+    private func flushIfReady() {
+        guard !isSuspended, let pending else { return }
+        self.pending = nil
+        self.sample = pending
+        rank()
     }
 
     func select(_ next: ProcessSortColumn) {
@@ -57,8 +73,11 @@ final class OverviewProcesses {
     }
 
     func update(_ sample: [ProcessRow]) {
-        if scrolling {
+        if isSuspended {
             pending = sample
+            return
+        }
+        if ProcessInfo.processInfo.systemUptime < resumeCooldownUntil {
             return
         }
         self.sample = sample
@@ -91,17 +110,35 @@ final class OverviewPorts {
     private(set) var loaded = false
 
     @ObservationIgnored private var scrolling = false
+    @ObservationIgnored private var menuTracking = false
+    @ObservationIgnored private var resumeCooldownUntil: TimeInterval = 0
     @ObservationIgnored private var pending: (dev: [PortRow], all: [PortRow])?
+
+    private var isSuspended: Bool { scrolling || menuTracking }
 
     func setScrolling(_ value: Bool) {
         scrolling = value
-        if !value, let pending {
-            publish(pending.dev, pending.all)
-            self.pending = nil
+        flushIfReady()
+    }
+
+    func setMenuTracking(_ value: Bool) {
+        menuTracking = value
+        if !value, pending != nil {
+            resumeCooldownUntil = ProcessInfo.processInfo.systemUptime + ScrollSnapshotBuffer.menuResumeCooldown
         }
+        flushIfReady()
+    }
+
+    private func flushIfReady() {
+        guard !isSuspended, let pending else { return }
+        publish(pending.dev, pending.all)
+        self.pending = nil
     }
 
     func update(_ rows: [PortRow]) {
+        if !isSuspended && ProcessInfo.processInfo.systemUptime < resumeCooldownUntil {
+            return
+        }
         var listeners: [PortRow] = []
         listeners.reserveCapacity(min(rows.count, 32))
         var seenPort = Set<Int>()
@@ -118,7 +155,7 @@ final class OverviewPorts {
             if topDev.count == 6 { break }
         }
         let topAll = Array(listeners.prefix(6))
-        if scrolling {
+        if isSuspended {
             pending = (topDev, topAll)
         } else {
             publish(topDev, topAll)
@@ -139,6 +176,7 @@ final class OverviewPorts {
     }
 }
 
+@MainActor
 final class PanelModel: ObservableObject {
     private static let collapsedKey = "ticker.panel.collapsedCards"
     var onCollapsedChange: (() -> Void)?
@@ -160,6 +198,7 @@ final class PanelModel: ObservableObject {
     private var scrollBuffer = ScrollSnapshotBuffer()
     private var requiredTrendKeys: [String] = []
     private var trendKeysGeneration = 0
+    private var menuTrackingCancellable: AnyCancellable?
     let pageVisibleSubject = CurrentValueSubject<Bool, Never>(true)
 
     func setPageVisible(_ visible: Bool) {
@@ -255,6 +294,18 @@ final class PanelModel: ObservableObject {
     init() {
         let saved = UserDefaults.standard.stringArray(forKey: Self.collapsedKey) ?? []
         self.collapsedCards = Set(saved)
+        self.menuTrackingCancellable = MenuTrackingMonitor.shared.isTrackingSubject
+            .sink { [weak self] tracking in
+                self?.setMenuTracking(tracking)
+            }
+    }
+
+    private func setMenuTracking(_ tracking: Bool) {
+        topProcesses.setMenuTracking(tracking)
+        topPorts.setMenuTracking(tracking)
+        if let pending = scrollBuffer.setMenuTracking(tracking) {
+            snapshot = mergeMissingTrends(into: pending, from: snapshot)
+        }
     }
 
     func toggleCollapsed(_ card: String, reduced: Bool = false) {
@@ -324,20 +375,21 @@ final class PanelModel: ObservableObject {
 
 struct MetricsPanel: View {
     @ObservedObject var model: PanelModel
-    let cards: [String]
-    let hiddenMetrics: Set<String>
-    let layout: PanelOverviewLayout
-    let tiles: [Config.Panel.Tile]
-    let matchedMetric: String?
+    let overview: PanelOverviewState
     let metricNamespace: Namespace.ID
     let onInspectMetric: (String) -> Void
     let onInspectProcesses: (ProcessSortColumn, ProcessRow?) -> Void
     let onInspectPort: (PortRow?, Bool) -> Void
-    let onChangeLayout: (PanelOverviewLayout) -> Void
     let onMutateTiles: ([Config.Panel.Tile]) -> Void
     let onOpenTilesSettings: () -> Void
     let onOpenUpdates: () -> Void
     let onOpenSettings: () -> Void
+
+    private var cards: [String] { overview.cards }
+    private var hiddenMetrics: Set<String> { overview.hiddenMetrics }
+    private var layout: PanelOverviewLayout { overview.layout }
+    private var tiles: [Config.Panel.Tile] { overview.tiles }
+    private var matchedMetric: String? { overview.matchedMetric }
 
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var extrasGeneration: OSAllocatedUnfairLock<Bool>?
@@ -440,6 +492,7 @@ struct MetricsPanel: View {
     }
 
     private func refreshExtra<T: Equatable>(
+        key: String,
         _ fetch: @escaping () -> T,
         isUnchanged: @escaping (T) -> Bool,
         apply: @escaping (T) -> Void
@@ -450,8 +503,10 @@ struct MetricsPanel: View {
             guard generation.withLock({ $0 }) else { return }
             let next = fetch()
             DispatchQueue.main.async {
-                guard generation.withLock({ $0 }), !isUnchanged(next) else { return }
-                withAnimation(animation) { apply(next) }
+                MenuTrackingMonitor.shared.performAfterTracking(key: key) {
+                    guard generation.withLock({ $0 }), !isUnchanged(next) else { return }
+                    withAnimation(animation) { apply(next) }
+                }
             }
         }
     }
@@ -459,6 +514,7 @@ struct MetricsPanel: View {
     private func refreshActiveNetworkIfNeeded(_ demand: ExtrasDemand) {
         guard demand.network else { return }
         refreshExtra(
+            key: "overview.network",
             NetworkProvider.activeInterfaceInfo,
             isUnchanged: { [weak model] in model == nil || model?.activeNetwork == $0 },
             apply: { [weak model] in model?.activeNetwork = $0 }
@@ -468,6 +524,7 @@ struct MetricsPanel: View {
     private func refreshVolumesIfNeeded(_ demand: ExtrasDemand) {
         guard demand.volumes else { return }
         refreshExtra(
+            key: "overview.volumes",
             OverviewExtras.mountedSecondaryVolumes,
             isUnchanged: { [weak model] in model == nil || model?.mountedVolumes == $0 },
             apply: { [weak model] in model?.mountedVolumes = $0 }
@@ -483,6 +540,7 @@ struct MetricsPanel: View {
         }
         let sortByCharge = demand.sortByCharge
         refreshExtra(
+            key: "overview.bluetooth",
             {
                 var devices = OverviewExtras.scanBluetoothBatteries()
                 if sortByCharge { tickerInsertionSort(&devices) { $0.minPercent < $1.minPercent } }
@@ -495,54 +553,42 @@ struct MetricsPanel: View {
 
     private func contentView(rows: [TileRow]) -> AnyView {
         return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
-            OverviewModeBar(
-                layout: layout,
-                onSelectLayout: onChangeLayout,
-                copySummaryText: snapshot.map { snap in
-                    { SystemBrief.format(values: snap.values, devPorts: model.topPorts.dev) }
-                },
-                onOpenTilesSettings: onOpenTilesSettings
-            )
             if snapshot?.values.isEmpty != false {
                 EmptyStateView(
                     icon: "waveform.path.ecg",
                     title: L("正在采集硬件数据…"),
                     detail: L("首次数据通常在 1 秒内就绪")
                 )
+            } else if layout == .tiles, let snap = snapshot {
+                MetricsTilesView(
+                    snapshot: snap,
+                    coreKeys: model.coreKeys,
+                    activeNetwork: model.activeNetwork,
+                    mountedVolumes: model.mountedVolumes,
+                    bluetoothDevices: bluetoothDevices,
+                    topProcesses: model.topProcesses,
+                    topPorts: model.topPorts,
+                    tiles: tiles,
+                    rows: rows,
+                    onInspectMetric: onInspectMetric,
+                    onInspectProcesses: onInspectProcesses,
+                    onInspectPort: onInspectPort,
+                    onMutateTiles: onMutateTiles,
+                    onOpenUpdates: onOpenUpdates,
+                    onOpenTilesSettings: onOpenTilesSettings
+                )
+            } else if cards.isEmpty {
+                EmptyStateView(
+                    icon: "square.grid.2x2",
+                    title: L("尚未选择概览卡片"),
+                    detail: L("前往「设置 → 面板」勾选需要监控的卡片"),
+                    actionTitle: L("前往设置"),
+                    action: onOpenSettings
+                )
             } else {
-                overviewLayoutStage(layout, reduced: reduced) {
-                    if layout == .tiles, let snap = snapshot {
-                        MetricsTilesView(
-                            snapshot: snap,
-                            coreKeys: model.coreKeys,
-                            activeNetwork: model.activeNetwork,
-                            mountedVolumes: model.mountedVolumes,
-                            bluetoothDevices: bluetoothDevices,
-                            topProcesses: model.topProcesses,
-                            topPorts: model.topPorts,
-                            tiles: tiles,
-                            rows: rows,
-                            onInspectMetric: onInspectMetric,
-                            onInspectProcesses: onInspectProcesses,
-                            onInspectPort: onInspectPort,
-                            onMutateTiles: onMutateTiles,
-                            onOpenUpdates: onOpenUpdates,
-                            onOpenTilesSettings: onOpenTilesSettings
-                        )
-                    } else if cards.isEmpty {
-                        EmptyStateView(
-                            icon: "square.grid.2x2",
-                            title: L("尚未选择概览卡片"),
-                            detail: L("前往「设置 → 面板」勾选需要监控的卡片"),
-                            actionTitle: L("前往设置"),
-                            action: onOpenSettings
-                        )
-                    } else {
-                        erasedVStack(alignment: .leading, spacing: 8) {
-                            ForEach(cards, id: \.self) { card in
-                                if let view = cardView(card) { view }
-                            }
-                        }
+                erasedVStack(alignment: .leading, spacing: 8) {
+                    ForEach(cards, id: \.self) { card in
+                        if let view = cardView(card) { view }
                     }
                 }
             }

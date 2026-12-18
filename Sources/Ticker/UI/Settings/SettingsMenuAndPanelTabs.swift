@@ -101,7 +101,6 @@ extension SettingsView {
                     overviewLayoutStage(layout, reduced: reduced) {
                         if isTiles {
                             PanelTilesEditor(draft: draft, previewSamples: previewSamples, expandedRows: expanded)
-                                .id(draft.reloadRevision)
                         } else {
                             PanelCardsEditor(
                                 cardsValue: draft.anyBinding("panel.cards", fallback: Config.Panel().cards),

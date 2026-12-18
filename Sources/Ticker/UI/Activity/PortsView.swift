@@ -478,28 +478,37 @@ final class PortsModel: ActivityActionModel {
 struct PortsView: View {
     let model: PortsModel
     let processes: ProcessesModel
-    let subPage: ActivitySubPage
+    let activityState: PanelActivityState
     let onSelectSubPage: (ActivitySubPage) -> Void
     let onReleaseSubPage: (ActivitySubPage) -> Void
     @State private var hoveredSubPage: ActivitySubPage?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
+    private func sideSlide(trailing: Bool) -> AnyTransition {
+        guard !reduced else { return .opacity }
+        let distance: CGFloat = trailing ? 14 : -14
+        return .asymmetric(
+            insertion: .opacity.combined(with: .offset(x: distance)),
+            removal: .opacity.combined(with: .offset(x: distance * 0.45))
+        )
+    }
+
     @inline(never)
     var body: AnyView {
-        let slide = PanelMotion.slide(direction: subPage == .processes ? 1 : -1, distance: 14, reduced: reduced)
+        let subPage = activityState.subPage
         return erasedVStack(alignment: .leading, spacing: 8) {
-            subPageSwitcher
+            subPageSwitcher(subPage: subPage)
                 .erasedPadding(.horizontal, 10)
             erasedZStack(alignment: .topLeading) {
                 if subPage == .processes {
                     ProcessesSubView(model: processes)
                         .id(ActivitySubPage.processes)
-                        .erasedTransition(slide)
+                        .erasedTransition(sideSlide(trailing: true))
                         .erasedOnDisappear { onReleaseSubPage(.processes) }
                 } else {
                     PortSubView(model: model)
                         .id(ActivitySubPage.ports)
-                        .erasedTransition(slide)
+                        .erasedTransition(sideSlide(trailing: false))
                         .erasedOnDisappear { onReleaseSubPage(.ports) }
                 }
             }
@@ -511,11 +520,13 @@ struct PortsView: View {
     }
 
     @inline(never)
-    private func subPageButton(_ item: ActivitySubPage) -> AnyView {
+    private func subPageButton(_ item: ActivitySubPage, subPage: ActivitySubPage) -> AnyView {
         let active = subPage == item
         let isHovered = hoveredSubPage == item && !active
         return erasedPlainButton {
-            onSelectSubPage(item)
+            withAnimation(PanelMotion.stage(reduced: reduced)) {
+                onSelectSubPage(item)
+            }
         } label: {
             erasedHStack(spacing: 5) {
                 uiIcon(item == .ports ? "network" : "cpu", size: 10.5, weight: active ? .semibold : .regular, color: active ? .accentColor : (isHovered ? .primary : .secondary))
@@ -533,23 +544,21 @@ struct PortsView: View {
     }
 
     @inline(never)
-    private var subPageSwitcher: AnyView {
+    private func subPageSwitcher(subPage: ActivitySubPage) -> AnyView {
         let items = ActivitySubPage.allCases
         let selectedIndex = items.firstIndex(of: subPage) ?? 0
         let spacing: CGFloat = 2
         return AnyView(erasedZStack(alignment: .leading) {
-            GeometryReader { geo in
-                let slotWidth = max(1, (geo.size.width - spacing * CGFloat(items.count - 1)) / CGFloat(items.count))
-                SegmentSurface(radius: 6.5, selected: true)
-                    .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
-                    .erasedFrame(width: slotWidth, height: geo.size.height)
-                    .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
-                    .erasedMotion(.tactile, reduced: reduced, value: selectedIndex)
-            }
+            SlidingTrackHighlight(
+                count: items.count,
+                selectedIndex: selectedIndex,
+                spacing: spacing,
+                surface: AnyView(SegmentSurface(radius: 6.5, selected: true).shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5))
+            )
 
             erasedHStack(spacing: spacing) {
                 ForEach(items) { item in
-                    subPageButton(item)
+                    subPageButton(item, subPage: subPage)
                 }
             }
         }

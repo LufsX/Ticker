@@ -1,5 +1,108 @@
 import AppKit
+import Combine
 import SwiftUI
+
+/// Tracks active AppKit NSMenu sessions (context menus, popups, submenus) so live
+/// telemetry ticks buffer instead of re-evaluating SwiftUI trees mid-menu and
+/// dismissing an open menu.
+@MainActor
+final class MenuTrackingMonitor {
+    static let shared = MenuTrackingMonitor()
+
+    private static let endSettleDelay: TimeInterval = 0.14
+
+    let isTrackingSubject = CurrentValueSubject<Bool, Never>(false)
+    var isTracking: Bool { isTrackingSubject.value }
+
+    private var activeMenus = Set<ObjectIdentifier>()
+    private var endSettleWork: DispatchWorkItem?
+    private var deferredWork: [@MainActor () -> Void] = []
+    private var keyedDeferredWork: [String: @MainActor () -> Void] = [:]
+
+    private init() {
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { [weak self] note in
+            let id = (note.object as? AnyObject).map(ObjectIdentifier.init)
+            let handle: @MainActor () -> Void = {
+                guard let self else { return }
+                self.endSettleWork?.cancel()
+                self.endSettleWork = nil
+                if let id { self.activeMenus.insert(id) }
+                self.setTracking(true)
+            }
+            if Thread.isMainThread { MainActor.assumeIsolated(handle) }
+            else { DispatchQueue.main.async { MainActor.assumeIsolated(handle) } }
+        }
+        center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { [weak self] note in
+            let menu = note.object as? NSMenu
+            let id = menu.map(ObjectIdentifier.init)
+            let isRoot = menu?.supermenu == nil
+            let handle: @MainActor () -> Void = {
+                guard let self else { return }
+                if let id {
+                    self.activeMenus.remove(id)
+                }
+                if isRoot {
+                    self.activeMenus.removeAll()
+                }
+                if self.activeMenus.isEmpty {
+                    self.scheduleTrackingEnd()
+                }
+            }
+            if Thread.isMainThread { MainActor.assumeIsolated(handle) }
+            else { DispatchQueue.main.async { MainActor.assumeIsolated(handle) } }
+        }
+        center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: nil) { [weak self] _ in
+            let handle: @MainActor () -> Void = {
+                guard let self, !self.activeMenus.isEmpty || self.isTracking else { return }
+                self.activeMenus.removeAll()
+                self.scheduleTrackingEnd()
+            }
+            if Thread.isMainThread { MainActor.assumeIsolated(handle) }
+            else { DispatchQueue.main.async { MainActor.assumeIsolated(handle) } }
+        }
+    }
+
+    func performAfterTracking(key: String? = nil, _ work: @escaping @MainActor () -> Void) {
+        if !isTracking {
+            work()
+        } else if let key {
+            keyedDeferredWork[key] = work
+        } else {
+            deferredWork.append(work)
+        }
+    }
+
+    private func scheduleTrackingEnd() {
+        endSettleWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.activeMenus.isEmpty else { return }
+                self.endSettleWork = nil
+                self.setTracking(false)
+            }
+        }
+        endSettleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.endSettleDelay, execute: work)
+    }
+
+    private func setTracking(_ next: Bool) {
+        guard next != isTrackingSubject.value else { return }
+        isTrackingSubject.send(next)
+        if !next {
+            if !keyedDeferredWork.isEmpty {
+                let keyed = keyedDeferredWork
+                keyedDeferredWork.removeAll()
+                for work in keyed.values { work() }
+            }
+            if !deferredWork.isEmpty {
+                let pending = deferredWork
+                deferredWork.removeAll()
+                for work in pending { work() }
+            }
+        }
+    }
+}
 
 @MainActor
 final class ScrollRowHoverTracker {
@@ -541,19 +644,36 @@ enum CoreKeyExtractor {
 }
 
 struct ScrollSnapshotBuffer {
+    static let menuResumeCooldown: TimeInterval = 0.55
+
     private var isScrolling = false
+    private var isMenuTracking = false
     private var isFrozen = false
     private var freezeDeadline: TimeInterval = 0
+    private var resumeCooldownUntil: TimeInterval = 0
     private var freezeFlushWork: DispatchWorkItem?
     private var deferred: PanelSnapshot?
 
-    var isLocked: Bool { isScrolling || (isFrozen && ProcessInfo.processInfo.systemUptime < freezeDeadline) }
+    var isLocked: Bool {
+        isScrolling || isMenuTracking || (isFrozen && ProcessInfo.processInfo.systemUptime < freezeDeadline)
+    }
     var pending: PanelSnapshot? { deferred }
 
     mutating func setScrolling(_ scrolling: Bool) -> PanelSnapshot? {
         guard isScrolling != scrolling else { return nil }
         isScrolling = scrolling
         return flushIfUnlocked()
+    }
+
+    mutating func setMenuTracking(_ tracking: Bool) -> PanelSnapshot? {
+        guard isMenuTracking != tracking else { return nil }
+        isMenuTracking = tracking
+        guard !tracking else { return nil }
+        if let flushed = flushIfUnlocked() {
+            resumeCooldownUntil = ProcessInfo.processInfo.systemUptime + Self.menuResumeCooldown
+            return flushed
+        }
+        return nil
     }
 
     mutating func freeze(for duration: TimeInterval, onExpire: @escaping @MainActor () -> Void) {
@@ -601,18 +721,25 @@ struct ScrollSnapshotBuffer {
             freezeFlushWork = nil
             deferred = nil
         }
-        if isScrolling || isFrozen {
+        if isScrolling || isMenuTracking || isFrozen {
             deferred = next
+            return nil
+        }
+        if ProcessInfo.processInfo.systemUptime < resumeCooldownUntil {
+            deferred = nil
             return nil
         }
         deferred = nil
         return next
     }
 
+    @MainActor
     mutating func reset() {
         isScrolling = false
+        isMenuTracking = MenuTrackingMonitor.shared.isTracking
         isFrozen = false
         freezeDeadline = 0
+        resumeCooldownUntil = 0
         freezeFlushWork?.cancel()
         freezeFlushWork = nil
         deferred = nil

@@ -94,10 +94,30 @@ final class PreviewSampleModel {
     var isMenuTabActive: Bool { menuTabActiveSubject.value }
     @ObservationIgnored private(set) var isTilesPreviewActive = false
     @ObservationIgnored private var pauseUpdatesUntil: TimeInterval = 0
+    @ObservationIgnored private var menuResumeCooldownUntil: TimeInterval = 0
     @ObservationIgnored private var pauseFlushWork: DispatchWorkItem?
     @ObservationIgnored private var pendingFrame: (values: [String: Double], trends: [String: [MetricPoint]])?
+    @ObservationIgnored private var menuTrackingCancellable: AnyCancellable?
     @ObservationIgnored var setRunnerPreview: ((RunnerPreviewPlayback?, ObjectIdentifier, Bool, @escaping (Int) -> Void) -> Void)?
     @ObservationIgnored var onTilesPreviewActive: ((Bool) -> Void)?
+
+    init() {
+        menuTrackingCancellable = MenuTrackingMonitor.shared.isTrackingSubject
+            .sink { [weak self] tracking in
+                self?.setMenuTracking(tracking)
+            }
+    }
+
+    private func setMenuTracking(_ tracking: Bool) {
+        tileProcesses.setMenuTracking(tracking)
+        tilePorts.setMenuTracking(tracking)
+        if !tracking {
+            if pendingFrame != nil {
+                menuResumeCooldownUntil = ProcessInfo.processInfo.systemUptime + ScrollSnapshotBuffer.menuResumeCooldown
+            }
+            flushPendingFrame()
+        }
+    }
 
     var remainingPauseDuration: TimeInterval {
         max(0, pauseUpdatesUntil - ProcessInfo.processInfo.systemUptime)
@@ -139,8 +159,9 @@ final class PreviewSampleModel {
     }
 
     private func flushPendingFrame() {
-        pauseFlushWork = nil
         guard ProcessInfo.processInfo.systemUptime >= pauseUpdatesUntil else { return }
+        pauseFlushWork = nil
+        guard !MenuTrackingMonitor.shared.isTracking else { return }
         guard let next = pendingFrame else { return }
         pendingFrame = nil
         guard isSettingsVisible else { return }
@@ -157,8 +178,13 @@ final class PreviewSampleModel {
     }
 
     func deliverLiveFrame(values: [String: Double], trends: [String: [MetricPoint]], force: Bool) {
-        if !force && ProcessInfo.processInfo.systemUptime < pauseUpdatesUntil {
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force && (MenuTrackingMonitor.shared.isTracking || now < pauseUpdatesUntil) {
             pendingFrame = (values, trends)
+            return
+        }
+        if !force && now < menuResumeCooldownUntil {
+            pendingFrame = nil
             return
         }
         pendingFrame = nil
@@ -177,6 +203,7 @@ final class PreviewSampleModel {
         setTilesPreviewActive(false)
         if !slotWidths.isEmpty { slotWidths = [:] }
         pauseUpdatesUntil = 0
+        menuResumeCooldownUntil = 0
         tileExtrasFetchedAt = -.infinity
         if !frame.values.isEmpty || !frame.trends.isEmpty { frame = ([:], [:]) }
         if !tileFrame.values.isEmpty || !tileFrame.trends.isEmpty { tileFrame = ([:], [:]) }
@@ -188,19 +215,56 @@ final class PreviewSampleModel {
     }
 }
 
+@MainActor @Observable
+final class PanelOverviewState {
+    var cards: [String] = Config.Panel().cards
+    var hiddenMetrics: Set<String> = []
+    var layout: PanelOverviewLayout = .list
+    var tiles: [Config.Panel.Tile] = Config.Panel.Tile.defaults
+    var matchedMetric: String?
+}
+
+@MainActor @Observable
+final class PanelActivityState {
+    var subPage: ActivitySubPage = .ports
+}
+
 @MainActor
 final class PanelShellModel: ObservableObject {
     @Published var page: PanelPage = .metrics
-    @Published var activitySubPage: ActivitySubPage = .ports
+    let activityState = PanelActivityState()
+    let overviewState = PanelOverviewState()
+    var activitySubPage: ActivitySubPage {
+        get { activityState.subPage }
+        set { if activityState.subPage != newValue { activityState.subPage = newValue } }
+    }
     @Published var direction: Int = 1
     @Published var keyboardTriggered = false
-    @Published var historyOriginMetric: String?
+    @Published var historyOriginMetric: String? {
+        didSet {
+            if overviewState.matchedMetric != historyOriginMetric {
+                overviewState.matchedMetric = historyOriginMetric
+            }
+        }
+    }
     @Published var width: CGFloat = Config.Panel().width
     @Published var height: CGFloat = Config.Panel().height
-    @Published var cards: [String] = Config.Panel().cards
-    @Published var hiddenMetrics: Set<String> = []
-    @Published var layout: PanelOverviewLayout = .list
-    @Published var tiles: [Config.Panel.Tile] = Config.Panel.Tile.defaults
+    var cards: [String] {
+        get { overviewState.cards }
+        set { if overviewState.cards != newValue { overviewState.cards = newValue } }
+    }
+    var hiddenMetrics: Set<String> {
+        get { overviewState.hiddenMetrics }
+        set { if overviewState.hiddenMetrics != newValue { overviewState.hiddenMetrics = newValue } }
+    }
+    var layout: PanelOverviewLayout {
+        get { overviewState.layout }
+        set { if overviewState.layout != newValue { overviewState.layout = newValue } }
+    }
+    var tiles: [Config.Panel.Tile] {
+        get { overviewState.tiles }
+        set { if overviewState.tiles != newValue { overviewState.tiles = newValue } }
+    }
     @Published var screenSize: CGSize = CGSize(width: 1280, height: 800)
 
     var wantsOverviewProcesses: Bool {
@@ -239,7 +303,6 @@ struct PanelShellView: View {
     let onOpenPort: (PortRow?, Bool) -> Void
     let onOpenHistoryMetric: (String) -> Void
     let onReturnFromHistory: () -> Void
-    let onChangeOverviewLayout: (PanelOverviewLayout) -> Void
     let onChangeOverviewTiles: ([Config.Panel.Tile]) -> Void
     let onOpenSettingsTab: (SettingsCategory, Int?) -> Void
     let onReleasePage: (PanelPage) -> Void
@@ -254,35 +317,12 @@ struct PanelShellView: View {
 
     var body: some View {
         let isLight = shell.colorScheme == .light
-        let pageKey: PanelPageKey = {
-            switch shell.page {
-            case .metrics:
-                return PanelPageKey(
-                    page: .metrics, colorScheme: shell.colorScheme, languageRevision: l10n.revision,
-                    cards: shell.cards, hiddenMetrics: shell.hiddenMetrics,
-                    layout: shell.layout, tiles: shell.tiles,
-                    activitySubPage: .ports, historyOriginMetric: shell.historyOriginMetric
-                )
-            case .ports:
-                return PanelPageKey(
-                    page: .ports, colorScheme: shell.colorScheme, languageRevision: l10n.revision,
-                    cards: [], hiddenMetrics: [], layout: .list, tiles: [],
-                    activitySubPage: shell.activitySubPage, historyOriginMetric: nil
-                )
-            case .history:
-                return PanelPageKey(
-                    page: .history, colorScheme: shell.colorScheme, languageRevision: l10n.revision,
-                    cards: [], hiddenMetrics: [], layout: .list, tiles: [],
-                    activitySubPage: .ports, historyOriginMetric: shell.historyOriginMetric
-                )
-            case .settings:
-                return PanelPageKey(
-                    page: .settings, colorScheme: shell.colorScheme, languageRevision: l10n.revision,
-                    cards: [], hiddenMetrics: [], layout: .list, tiles: [],
-                    activitySubPage: .ports, historyOriginMetric: nil
-                )
-            }
-        }()
+        let pageKey = PanelPageKey(
+            page: shell.page,
+            colorScheme: shell.colorScheme,
+            languageRevision: l10n.revision,
+            historyOriginMetric: shell.page == .history ? shell.historyOriginMetric : nil
+        )
         erasedVStack(spacing: 0) {
             PanelHeaderBar(
                 page: shell.page,
@@ -300,6 +340,8 @@ struct PanelShellView: View {
                     direction: shell.direction,
                     keyboardTriggered: shell.keyboardTriggered,
                     reduced: reduced,
+                    overviewState: shell.overviewState,
+                    activityState: shell.activityState,
                     metrics: metrics,
                     ports: ports,
                     processes: processes,
@@ -314,7 +356,6 @@ struct PanelShellView: View {
                     onOpenPort: onOpenPort,
                     onOpenHistoryMetric: onOpenHistoryMetric,
                     onReturnFromHistory: onReturnFromHistory,
-                    onChangeOverviewLayout: onChangeOverviewLayout,
                     onChangeOverviewTiles: onChangeOverviewTiles,
                     onOpenSettingsTab: onOpenSettingsTab,
                     onReleasePage: onReleasePage,
@@ -345,11 +386,6 @@ private struct PanelPageKey: Equatable {
     let page: PanelPage
     let colorScheme: ColorScheme
     let languageRevision: Int
-    let cards: [String]
-    let hiddenMetrics: Set<String>
-    let layout: PanelOverviewLayout
-    let tiles: [Config.Panel.Tile]
-    let activitySubPage: ActivitySubPage
     let historyOriginMetric: String?
 }
 
@@ -358,6 +394,8 @@ private struct PanelPageDeck: NSViewRepresentable {
     let direction: Int
     let keyboardTriggered: Bool
     let reduced: Bool
+    let overviewState: PanelOverviewState
+    let activityState: PanelActivityState
     let metrics: PanelModel
     let ports: PortsModel
     let processes: ProcessesModel
@@ -372,7 +410,6 @@ private struct PanelPageDeck: NSViewRepresentable {
     let onOpenPort: (PortRow?, Bool) -> Void
     let onOpenHistoryMetric: (String) -> Void
     let onReturnFromHistory: () -> Void
-    let onChangeOverviewLayout: (PanelOverviewLayout) -> Void
     let onChangeOverviewTiles: ([Config.Panel.Tile]) -> Void
     let onOpenSettingsTab: (SettingsCategory, Int?) -> Void
     let onReleasePage: (PanelPage) -> Void
@@ -387,16 +424,11 @@ private struct PanelPageDeck: NSViewRepresentable {
         case .metrics:
             content = AnyView(MetricsPanel(
                 model: metrics,
-                cards: key.cards,
-                hiddenMetrics: key.hiddenMetrics,
-                layout: key.layout,
-                tiles: key.tiles,
-                matchedMetric: key.historyOriginMetric,
+                overview: overviewState,
                 metricNamespace: tabNamespace,
                 onInspectMetric: onOpenHistoryMetric,
                 onInspectProcesses: onOpenProcesses,
                 onInspectPort: onOpenPort,
-                onChangeLayout: onChangeOverviewLayout,
                 onMutateTiles: onChangeOverviewTiles,
                 onOpenTilesSettings: { onOpenSettingsTab(.panel, 2) },
                 onOpenUpdates: { onOpenSettingsTab(.general, SettingsCategory.aboutCardIndex) },
@@ -406,7 +438,7 @@ private struct PanelPageDeck: NSViewRepresentable {
             content = AnyView(PortsView(
                 model: ports,
                 processes: processes,
-                subPage: key.activitySubPage,
+                activityState: activityState,
                 onSelectSubPage: onSelectActivitySubPage,
                 onReleaseSubPage: onReleaseActivitySubPage
             ))

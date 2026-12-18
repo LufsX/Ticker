@@ -88,41 +88,6 @@ func overviewLayoutStage(
     .erasedMotion(.stage, reduced: reduced, value: layout)
 }
 
-struct OverviewModeBar: View {
-    let layout: PanelOverviewLayout
-    let onSelectLayout: (PanelOverviewLayout) -> Void
-    var copySummaryText: (() -> String)? = nil
-    let onOpenTilesSettings: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    @inline(never)
-    var body: AnyView {
-        let showTileActions = layout == .tiles
-        return AnyView(erasedHStack(spacing: 6) {
-            OverviewLayoutSegmentedPicker(layout: layout, onSelectLayout: onSelectLayout)
-
-            Spacer(minLength: 4)
-
-            if showTileActions, let copySummaryText {
-                CopyActionButton(title: L("摘要"), mini: true, text: copySummaryText)
-                    .erasedHelp(L("复制当前系统状态摘要"))
-                    .erasedTransition(.badge, reduced: reduced)
-            }
-
-            if showTileActions {
-                EditorIconButton(
-                    systemName: "slider.horizontal.3",
-                    help: L("前往「设置 → 面板」自定义磁贴布局"),
-                    action: onOpenTilesSettings
-                )
-                .accessibilityLabel(L("自定义磁贴布局"))
-                .erasedTransition(.badge, reduced: reduced)
-            }
-        }
-        .erasedMotion(.micro, reduced: reduced, value: showTileActions))
-    }
-}
-
 // MARK: - Tiles Grid Overview
 
 enum TileRow: Identifiable {
@@ -302,7 +267,7 @@ struct MetricsTilesView: View {
         case "power": view = powerTile(wide: wide, style: style)
         case "battery": view = batteryTile(wide: wide, style: style)
         case "processes":
-            view = AnyView(ProcessesTile(model: topProcesses, onInspectProcesses: onInspectProcesses).equatable())
+            view = AnyView(ProcessesTile(model: topProcesses, interactive: interactive, onInspectProcesses: onInspectProcesses).equatable())
         case "ports":
             view = AnyView(PortsTile(model: topPorts, wide: wide, interactive: interactive, onInspectPort: onInspectPort).equatable())
         case "fan": view = fanTile(wide: wide, style: style)
@@ -514,12 +479,13 @@ struct MetricsTilesView: View {
             }
             .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        let decorated = alertTint.map { tint in
-            AnyView(card.overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(tint.opacity(0.45), lineWidth: 1.0)
-            ))
-        } ?? AnyView(card)
+        let decorated = AnyView(card.overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(
+                    (alertTint ?? .clear).opacity(alertTint == nil ? 0 : 0.45),
+                    lineWidth: alertTint == nil ? 0 : 1.0
+                )
+        ))
         guard interactive, let metric else { return decorated }
         return AnyView(TileTapWrapper(hoverID: "tile:\(id)", action: { [onInspectMetric] in
             onInspectMetric(metric)
@@ -2115,13 +2081,15 @@ struct MetricsTilesView: View {
 
 private struct ProcessesTile: View, Equatable {
     let model: OverviewProcesses
+    let interactive: Bool
     private let language = L10n.resolved
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.model === rhs.model && lhs.language == rhs.language
+        lhs.model === rhs.model && lhs.interactive == rhs.interactive && lhs.language == rhs.language
     }
 
     let onInspectProcesses: (ProcessSortColumn, ProcessRow?) -> Void
+    @State private var cardHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -2162,6 +2130,16 @@ private struct ProcessesTile: View, Equatable {
                     }
                 }
             }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(accentInk(interactive && cardHovered ? 0.35 : 0), lineWidth: 1)
+                .allowsHitTesting(false)
+        )
+        .animation(PanelMotion.micro(reduced: reduced), value: cardHovered)
+        .onHover { hovering in
+            guard interactive else { return }
+            cardHovered = hovering
         })
     }
 

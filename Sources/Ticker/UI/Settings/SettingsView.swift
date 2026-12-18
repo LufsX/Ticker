@@ -389,7 +389,7 @@ private struct SettingsFooterBar: View {
                 if draft.dirty {
                     confirmReload = true
                 } else {
-                    withAnimation(PanelMotion.standard(reduced: reduced)) { draft.load() }
+                    draft.load()
                 }
             }
             .erasedDisabled(!isSettingsVisible || !draft.loaded)
@@ -613,11 +613,13 @@ private struct SettingsPreviewCoordinator: View {
             var bt = OverviewExtras.scanBluetoothBatteries()
             bt.sort { ($0.minPercent, $0.name) < ($1.minPercent, $1.name) }
             DispatchQueue.main.async {
-                guard let previewSamples, previewSamples.settingsOwner == owner, previewSamples.isTilesPreviewActive else { return }
-                previewSamples.tileExtrasFetchedAt = ProcessInfo.processInfo.systemUptime
-                if previewSamples.tileNetwork != net { previewSamples.tileNetwork = net }
-                if previewSamples.tileVolumes != vols { previewSamples.tileVolumes = vols }
-                if previewSamples.tileBluetooth != bt { previewSamples.tileBluetooth = bt }
+                MenuTrackingMonitor.shared.performAfterTracking(key: "settings.tiles") {
+                    guard let previewSamples, previewSamples.settingsOwner == owner, previewSamples.isTilesPreviewActive else { return }
+                    previewSamples.tileExtrasFetchedAt = ProcessInfo.processInfo.systemUptime
+                    if previewSamples.tileNetwork != net { previewSamples.tileNetwork = net }
+                    if previewSamples.tileVolumes != vols { previewSamples.tileVolumes = vols }
+                    if previewSamples.tileBluetooth != bt { previewSamples.tileBluetooth = bt }
+                }
             }
         }
         extrasWork = work
