@@ -17,7 +17,7 @@ extension SettingsView {
                 }
             }
         case 1:
-            return sectionCard(title: L("语言"), icon: "globe", subtitle: L("界面显示语言，保存后立即生效")) {
+            return sectionCard(title: L("语言"), icon: "globe", subtitle: L("保存后立即生效")) {
                 ChoiceChipStrip(
                     choices: AppLanguage.allCases.map { ($0.rawValue, $0.nativeTitle) },
                     selection: draft.stringBinding("language", default: "system")
@@ -196,7 +196,7 @@ private struct ResetDefaultsRow: View {
             if confirming {
                 erasedHStack(spacing: 6) {
                     uiIcon("exclamationmark.triangle.fill", size: 11, color: .orange)
-                    uiText(L("确认将全部设置恢复为默认？"), size: 11.5, weight: .medium, lineLimit: 2)
+                    uiText(L("确认恢复全部默认设置？"), size: 11.5, weight: .medium, lineLimit: 2)
                     Spacer(minLength: 4)
                     ActionButton(title: L("取消")) {
                         withAnimation(PanelMotion.snappy(reduced: reduced)) { confirming = false }
@@ -205,7 +205,7 @@ private struct ResetDefaultsRow: View {
                         withAnimation(PanelMotion.standard(reduced: reduced)) {
                             confirming = false
                             onReset()
-                            feedback = draft.dirty ? L("已重置为默认配置，点击「保存」生效") : L("当前已是默认配置")
+                            feedback = draft.dirty ? L("已重置，点击「保存」生效") : L("当前已是默认设置")
                         }
                     }
                 }
@@ -215,14 +215,14 @@ private struct ResetDefaultsRow: View {
             } else {
                 erasedHStack(spacing: 8) {
                     erasedVStack(alignment: .leading, spacing: 1.5) {
-                        uiText(L("恢复默认配置"), size: 12, weight: .medium)
-                        Text(feedback ?? L("将全部设置恢复为出厂默认值，点击「保存」后生效"))
+                        uiText(L("重置全部设置"), size: 12, weight: .medium)
+                        Text(feedback ?? L("点击「保存」后生效"))
                             .font(.caption)
                             .foregroundStyle(feedback != nil ? Color.accentColor : Color.secondary)
                             .lineLimit(2)
                     }
                     Spacer(minLength: 6)
-                    ActionButton(title: L("恢复默认配置"), icon: "arrow.counterclockwise", destructive: true) {
+                    ActionButton(title: L("恢复默认"), icon: "arrow.counterclockwise", destructive: true) {
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
                             feedback = nil
                             confirming = true
@@ -234,7 +234,7 @@ private struct ResetDefaultsRow: View {
         }
         .erasedMotion(.snappy, reduced: reduced, value: confirming)
         .onChange(of: draft.dirty) { _, isDirty in
-            if !isDirty && feedback == L("已重置为默认配置，点击「保存」生效") {
+            if !isDirty && feedback == L("已重置，点击「保存」生效") {
                 feedback = nil
             }
         })

@@ -149,9 +149,9 @@ extension RunnerSettingsSection {
     @inline(never)
     private func stateDrawer(index i: Int, row: RunnerDraftStore.Entry, total: Int) -> AnyView {
         erasedVStack(alignment: .leading, spacing: 10) {
-            makeEditorGroup(title: L("1. 什么时候切换"), icon: "bolt.circle", body: stateConditionBlock(index: i, row: row))
-            makeEditorGroup(title: L("2. 换成什么图标"), icon: "face.smiling", body: stateIconBlock(index: i, row: row))
-            makeEditorGroup(title: L("3. 动画速度"), icon: "speedometer", body: stateSpeedBlock(index: i, row: row))
+            makeEditorGroup(title: L("切换条件"), icon: "bolt.circle", body: stateConditionBlock(index: i, row: row))
+            makeEditorGroup(title: L("图标"), icon: "face.smiling", body: stateIconBlock(index: i, row: row))
+            makeEditorGroup(title: L("播放速度"), icon: "speedometer", body: stateSpeedBlock(index: i, row: row))
             stateActionBar(index: i, total: total)
         }
     }
@@ -233,8 +233,8 @@ extension RunnerSettingsSection {
         let metric = row.string("metric") ?? "cpu.usage"
 
         return erasedVStack(alignment: .leading, spacing: 7) {
-            stateFieldRow(L("状态名")) {
-                TextField(L("任意状态名称，如 高负载 / 摸鱼"), text: Binding(
+            stateFieldRow(L("名称")) {
+                TextField(L("如 高负载 / 专注"), text: Binding(
                     get: { row.string("name") ?? "" },
                     set: { store.renameState(at: i, to: $0) }
                 ))
@@ -256,9 +256,9 @@ extension RunnerSettingsSection {
                 metricConditionBlock(index: i, metric: metric, row: row)
                     .erasedTransition()
             } else {
-                uiCaption(trigger == "idle" ? L("60 秒无键鼠操作时自动进入此状态")
-                     : trigger == "alert" ? L("任意告警规则触发期间自动进入此状态")
-                     : L("在状态栏右键「图标状态」或命令行切换启用"), small: true)
+                uiCaption(trigger == "idle" ? L("60 秒无操作时触发")
+                     : trigger == "alert" ? L("告警触发期间生效")
+                     : L("在菜单栏右键「图标状态」或命令行切换"), small: true)
                     .erasedTransition()
             }
         }
@@ -297,7 +297,7 @@ extension RunnerSettingsSection {
                         set: { v in store.setStateField(at: i, "for", to: v > 0 ? v : nil) }
                     ),
                     fieldWidth: 48,
-                    hint: L("秒（0 表示立即切换）"),
+                    hint: L("秒（0 = 立即）"),
                     smallHint: true,
                     spacing: 5
                 )
@@ -394,7 +394,7 @@ extension RunnerSettingsSection {
 
         return erasedVStack(alignment: .leading, spacing: 8) {
             ChoiceChipStrip(
-                choices: [("inherit", L("同主图标")), ("builtin", L("内置图标")), ("asset", L("其他素材/宠物包"))],
+                choices: [("inherit", L("跟随默认")), ("builtin", L("内置图标")), ("asset", L("其他素材"))],
                 selection: Binding(get: { sourceMode }, set: { setStateSourceMode(at: i, to: $0) }),
                 compact: true,
                 animate: true
@@ -456,7 +456,7 @@ extension RunnerSettingsSection {
             }
             if effStyle != RunnerStyle.custom.rawValue || row.draftFlag("template") != false {
                 ChoiceChipStrip(
-                    choices: [("inherit", L("默认色")), ("system", L("系统")), ("custom", L("自选"))],
+                    choices: [("inherit", L("默认")), ("system", L("跟随系统")), ("custom", L("自定义"))],
                     selection: Binding(get: { colorMode }, set: { setStateColorMode(at: i, currentMode: colorMode, to: $0) }),
                     compact: true,
                     animate: true
@@ -510,7 +510,7 @@ extension RunnerSettingsSection {
 
         return erasedVStack(alignment: .leading, spacing: 7) {
             ChoiceChipStrip(
-                choices: [("inherit", L("跟随主速度")), ("metric", L("随指标变速")), ("fixed", L("固定速度"))],
+                choices: [("inherit", L("跟随默认")), ("metric", L("随指标变速")), ("fixed", L("固定速度"))],
                 selection: Binding(get: { speedMode }, set: { setStateSpeedMode(at: i, to: $0) }),
                 compact: true,
                 animate: true

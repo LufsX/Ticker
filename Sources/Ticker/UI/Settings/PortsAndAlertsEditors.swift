@@ -45,11 +45,11 @@ struct ExcludedPortsEditor: View {
     @inline(never)
     private var addPortBar: AnyView {
         erasedHStack(spacing: 6) {
-            TextField(L("输入端口号 (0–65535)"), text: $input)
+            TextField(L("端口号 (0–65535)"), text: $input)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 165)
                 .onSubmit(addPort)
-            ActionButton(title: L("添加排除"), action: addPort)
+            ActionButton(title: L("添加"), action: addPort)
                 .erasedDisabled(Int(input.trimmingCharacters(in: .whitespaces)).map { !(0...65535).contains($0) } ?? true)
         }
     }
@@ -129,8 +129,8 @@ struct AlertsEditor: View {
             if list.isEmpty {
                 EmptyStateView(
                     icon: "bell.slash",
-                    title: L("尚未设置告警规则"),
-                    detail: L("当 CPU、温度或内存压力超过阈值时自动发出系统通知")
+                    title: L("暂无告警规则"),
+                    detail: L("指标超出设定值时发送系统通知")
                 )
             } else {
                 ForEach(list.indices, id: \.self) { i in
@@ -139,7 +139,7 @@ struct AlertsEditor: View {
                 }
             }
 
-            ActionButton(title: L("添加告警规则"), icon: "plus.circle.fill", prominent: true) {
+            ActionButton(title: L("添加规则"), icon: "plus.circle.fill", prominent: true) {
                 addRule(to: list)
             }
 
@@ -249,7 +249,7 @@ struct AlertsEditor: View {
                     set: { next in mutate(at: i) { $0["for"] = max(0, next) } }
                 ),
                 fieldWidth: 58,
-                hint: L("秒（0 表示立即触发）"),
+                hint: L("秒（0 = 立即）"),
                 smallHint: false,
                 spacing: 6
             )
@@ -272,7 +272,7 @@ struct AlertsEditor: View {
                 ), width: 50)
                 uiCaption(L("秒"), style: .tertiary)
             }
-            .erasedHelp(L("持续满足条件时重复提醒的冷却秒数（0 表示仅提醒一次）"))
+            .erasedHelp(L("重复提醒间隔秒数（0 = 仅提醒一次）"))
 
             boolToggle(L("恢复通知"), key: "notifyRecovery", at: i, row: row)
             boolToggle(L("提示音"), key: "sound", at: i, row: row)
@@ -298,7 +298,7 @@ private struct AlertMuteControlBar: View {
             content: erasedHStack(spacing: 6) {
                 uiIcon(muted ? "bell.slash.fill" : "bell.fill", size: 11, weight: .semibold, color: muted ? .orange : .secondary)
 
-                uiText(muted ? L("临时静音中 · 剩余 %@", L10n.duration(remaining)) : L("临时静音"), size: 11, weight: .medium, color: muted ? .primary : .secondary, monospacedDigit: true, lineLimit: 1)
+                uiText(muted ? L("已静音 · 剩余 %@", L10n.duration(remaining)) : L("临时静音"), size: 11, weight: .medium, color: muted ? .primary : .secondary, monospacedDigit: true, lineLimit: 1)
 
                 Spacer(minLength: 4)
 
@@ -361,7 +361,7 @@ private struct AlertHistorySection: View {
             erasedPlainButton(action: toggleExpanded) {
                 erasedHStack(spacing: 5) {
                     uiIcon("clock.arrow.circlepath", size: 10.5, weight: .medium, style: .secondary)
-                    uiText(L("最近告警记录"), size: 11.5, weight: .semibold)
+                    uiText(L("最近记录"), size: 11.5, weight: .semibold)
                     StatusPill(text: "\(recordsCount)", color: isEmpty ? .secondary : .orange)
                     Spacer(minLength: 4)
                 }

@@ -1330,7 +1330,7 @@ func activityInspectorMetricRow(
 func activityInspectorEmptyView(
     icon: String,
     title: String,
-    detail: String,
+    detail: String? = nil,
     stats: [(title: String, value: String)]
 ) -> AnyView {
     erasedVStack(alignment: .leading, spacing: 14) {
@@ -1345,9 +1345,11 @@ func activityInspectorEmptyView(
         erasedVStack(spacing: 8) {
             uiIcon(icon, size: 24, weight: .light, style: .tertiary)
             uiText(title, size: 12.5, weight: .semibold, style: .secondary)
-            uiText(detail, size: 11, style: .tertiary)
-                .multilineTextAlignment(.center)
-                .erasedFixedSize(horizontal: false, vertical: true)
+            if let detail, !detail.isEmpty {
+                uiText(detail, size: 11, style: .tertiary)
+                    .multilineTextAlignment(.center)
+                    .erasedFixedSize(horizontal: false, vertical: true)
+            }
         }
         .erasedFlexFrame(maxWidth: .infinity)
         .erasedPadding(.horizontal, 12)
@@ -1544,7 +1546,7 @@ struct ProcessActionBannersView: View {
             ? (cur.force
                 ? L("强制结束进程树（含 %d 个子进程）", cur.treeChildCount)
                 : L("结束进程树（含 %d 个子进程）", cur.treeChildCount))
-            : "\(cur.force ? L("强制结束 (SIGKILL)") : L("请求退出 (SIGTERM)")) \(row.name)"
+            : (cur.force ? L("强制结束 %@", row.name) : L("结束 %@", row.name))
         let subtitleText = isTree
             ? "PID \(row.pid) · \(row.name) · \(L("该进程及其所有子进程将被终止。"))"
             : "PID \(row.pid) · " + detail

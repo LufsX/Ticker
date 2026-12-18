@@ -9,12 +9,12 @@ extension SettingsView {
         let labelWidth: CGFloat = L10n.resolved == .en ? 72 : 64
         switch index {
         case 0:
-            return sectionCard(title: L("预设"), icon: "sparkles", subtitle: L("套用常用布局，或把当前菜单栏与动态图标存为预设")) {
+            return sectionCard(title: L("预设"), icon: "sparkles", subtitle: L("快速切换常用方案，或保存当前配置")) {
                 erasedVStack(alignment: .leading, spacing: 9) {
                     erasedVStack(alignment: .leading, spacing: 5) {
                         erasedHStack(spacing: 5) {
                             uiText(L("内置布局"), size: 11, weight: .semibold, style: .secondary)
-                            uiCaption(L("仅调整排版与指标"), small: true)
+                            uiCaption(L("仅排版与指标"), small: true)
                         }
                         BuiltinMenuPresetsGrid(draft: draft)
                     }
@@ -25,7 +25,7 @@ extension SettingsView {
                 }
             }
         case 1:
-            return sectionCard(title: L("动态图标"), icon: "figure.run", subtitle: L("按系统状态自动切换图标、动作与速度，支持 GIF 与动画宠物包")) {
+            return sectionCard(title: L("动态图标"), icon: "figure.run", subtitle: L("按系统状态切换图标与播放速度")) {
                 RunnerSettingsSection(draft: draft, labelWidth: labelWidth, previewSamples: previewSamples, expanded: expanded)
                     .id(draft.reloadRevision)
             }
@@ -34,11 +34,11 @@ extension SettingsView {
                 MenuTypographySection(draft: draft, labelWidth: labelWidth)
             }
         case 3:
-            return sectionCard(title: L("显示项目"), icon: "list.bullet.rectangle", subtitle: L("拖拽调整顺序或分组，点击预览可定位")) {
+            return sectionCard(title: L("显示项目"), icon: "list.bullet.rectangle", subtitle: L("拖拽排序或分组，点击上方预览可定位")) {
                 MenuBarItemsHost(draft: draft, samples: previewSamples)
             }
         default:
-            return sectionCard(title: L("阈值配色"), icon: "paintpalette", subtitle: L("支持多档色阶、分段切换与平滑渐变")) {
+            return sectionCard(title: L("阈值配色"), icon: "paintpalette", subtitle: L("按指标数值自动变化文字颜色")) {
                 ThresholdsEditor(value: draft.anyBinding("menubar.thresholds", fallback: [:]))
             }
         }
@@ -84,8 +84,8 @@ extension SettingsView {
                 title: isTiles ? L("磁贴布局") : L("概览卡片"),
                 icon: isTiles ? "square.grid.2x2" : "rectangle.grid.1x2",
                 subtitle: isTiles
-                    ? L("拖拽调整磁贴顺序，点击磁贴翻转配置样式与尺寸")
-                    : L("拖拽排序，点击卡片可展开单独控制每个参数显隐")
+                    ? L("拖拽排序，点击磁贴翻转设置，点击空位补齐")
+                    : L("拖拽排序，点击展开控制显示参数")
             ) {
                 erasedVStack(alignment: .leading, spacing: 10) {
                     erasedHStack(spacing: 8) {
@@ -116,7 +116,7 @@ extension SettingsView {
                 erasedVStack(alignment: .leading, spacing: 10) {
                     CurveWindowsEditor(value: draft.anyBinding("panel.curveWindow", fallback: [60, 300, 3600]))
                     SettingsDivider()
-                    SwitchRow(title: L("重启后保留历史"), detail: L("本地定期缓存，最长 %d 天", HistoryWindows.maximum / 86400), isOn: draft.boolBinding("panel.persistHistory"))
+                    SwitchRow(title: L("重启后保留历史"), detail: L("最长保留 %d 天", HistoryWindows.maximum / 86400), isOn: draft.boolBinding("panel.persistHistory"))
                     HistoryCacheRow(clear: onClearHistoryCache)
                 }
             }
@@ -128,10 +128,10 @@ extension SettingsView {
         let idleSec = draft.doubleBinding("panel.autoCloseIdleSeconds", default: 60)
         let idleEnabled = idleSec.wrappedValue > 0
         return erasedVStack(alignment: .leading, spacing: 10) {
-            toggleRow(L("点击外部关闭"), detail: L("关闭后弹窗不会因点击外部收起"), key: "panel.closeOnClickOutside")
+            toggleRow(L("点击外部关闭"), detail: L("关闭后点击面板外不会自动收起"), key: "panel.closeOnClickOutside")
             SettingsDivider()
             erasedVStack(alignment: .leading, spacing: 0) {
-                SwitchRow(title: L("闲置自动关闭"), detail: L("无操作超时自动收起"), isOn: Binding(
+                SwitchRow(title: L("闲置自动关闭"), detail: L("无操作超过设定时间后自动收起"), isOn: Binding(
                     get: { idleEnabled },
                     set: { enabled in
                         withAnimation(PanelMotion.snappy(reduced: reduced)) {
@@ -270,7 +270,7 @@ private struct MenuTypographySection: View {
         return erasedVStack(alignment: .leading, spacing: 9) {
             FormRow(L("排列方式"), width: labelWidth, primary: true) {
                 ChoiceChipStrip(
-                    choices: [("stacked", L("双行标签")), ("single", L("单行紧凑"))],
+                    choices: [("stacked", L("双行")), ("single", L("单行"))],
                     selection: draft.stringBinding("menubar.layout", default: "stacked")
                 )
                 Spacer()
@@ -387,7 +387,7 @@ func menuSpacingSlider(_ title: String, _ val: Binding<Int>) -> AnyView {
         erasedHStack(spacing: 3) {
             uiText(title, size: 11, style: .secondary)
             Spacer(minLength: 0)
-            uiText(L("%d pt", val.wrappedValue), size: 11, weight: .medium, monospacedDigit: true)
+            uiText("\(val.wrappedValue) pt", size: 11, weight: .medium, monospacedDigit: true)
         }
         SmoothSlider(value: Binding(
             get: { Double(val.wrappedValue) },

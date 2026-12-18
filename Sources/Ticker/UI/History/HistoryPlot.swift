@@ -98,8 +98,8 @@ struct HistoryPlot: View {
             } else {
                 EmptyStateView(
                     icon: "clock.arrow.circlepath",
-                    title: L("当前窗口暂无采样数据"),
-                    detail: L("可切换更短窗口或等待新数据写入")
+                    title: L("暂无历史数据"),
+                    detail: L("可切换较短时间范围或稍候")
                 )
                 .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
                 .erasedTransition()

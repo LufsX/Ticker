@@ -414,7 +414,7 @@ final class ConfigFile {
             try check(item.labelPosition.map { tickerInDelimitedSet($0.lowercased(), "bottom top") } ?? true, "标签位置须为 bottom 或 top。")
             try check(item.labelFontSize.map { (5...11).contains($0) } ?? true, "标签字号须为 5 至 11 点。")
             try check(item.labelFontWeight.map { MenuBarFontWeight(rawValue: $0.lowercased()) != nil } ?? true, "字重须为 light、regular、medium、semibold、bold 或 heavy。")
-            try check(item.graph.map { MenuBarGraph(rawValue: $0.lowercased()) != nil } ?? true, "微图表类型须为 none、sparkline、histogram、bar 或 ring。")
+            try check(item.graph.map { MenuBarGraph(rawValue: $0.lowercased()) != nil } ?? true, "图表类型须为 none、sparkline、histogram、bar 或 ring。")
             try check(item.graphHeight.map { (6...20).contains($0) } ?? true, "图表高度须为 6 至 20 点。")
             try check(item.graphSpacing.map { (0...16).contains($0) } ?? true, "图表间距须为 0 至 16 点。")
             try check(item.graphScale.map { MenuBarGraphScale(rawValue: $0.lowercased()) != nil } ?? true, "图表量程须为 fixed 或 dynamic。")
@@ -449,7 +449,7 @@ final class ConfigFile {
             if let stops = threshold.stops {
                 guard (1...8).contains(stops.count),
                       stops.allSatisfy({ $0.value.isFinite && ($0.color.map(isValidHexColor) ?? true) }) else {
-                    throw Problem(message: L("阈值 %@ 须包含 1 至 8 个有效色档（颜色为 null 或 #RRGGBB）。", metric))
+                    throw Problem(message: L("阈值 %@ 须包含 1 至 8 个有效色阶（颜色为 null 或 #RRGGBB）。", metric))
                 }
             } else {
                 let warn = threshold.warn ?? 0

@@ -209,7 +209,7 @@ enum AlertNotifications {
     @MainActor static func sendTestNotification() async -> (ok: Bool, message: String) {
         let event = AlertEvent(
             title: L("Ticker 测试通知"),
-            body: L("系统告警通知已就绪，触发条件满足时将在此提醒。"),
+            body: L("系统通知已就绪，触发告警时将在此提醒。"),
             sound: true,
             action: "notification"
         )

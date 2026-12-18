@@ -90,7 +90,7 @@ struct LoginItemSetting: View {
                 SectionIconBadge(icon: "power", tint: .accentColor)
                 erasedVStack(alignment: .leading, spacing: 1) {
                     uiText(L("登录时启动"), size: 12.5, weight: .semibold)
-                    uiCaption(L("开机自动运行，切换即生效"))
+                    uiCaption(L("无需保存，切换即生效"))
                 }
                 Spacer(minLength: 8)
                 SettingsSwitch(
@@ -196,12 +196,12 @@ struct SavedMenuPresetsSection: View {
         return erasedVStack(alignment: .leading, spacing: 7) {
             erasedVStack(alignment: .leading, spacing: 1.5) {
                 uiText(L("我的预设"), size: 11, weight: .semibold, style: .secondary)
-                uiCaption(L("同时保存菜单栏与动态图标，保存设置后可在状态栏右键快速切换"), small: true)
+                uiCaption(L("含动态图标，保存后可在菜单栏右键切换"), small: true)
             }
 
             if showSaveField {
                 erasedHStack(spacing: 6) {
-                    TextField(L("给当前方案起个名字，如 工作 / 专注"), text: $presetName)
+                    TextField(L("预设名称（如 工作 / 专注）"), text: $presetName)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5))
                         .onSubmit {
@@ -772,7 +772,9 @@ struct HotkeyRecorderControl: View {
                             }
                         }
                         Spacer(minLength: 4)
-                        uiCaption(recording ? L("录制中") : L("更改"))
+                        if !recording && !tokens.isEmpty {
+                            uiCaption(L("更改"))
+                        }
                     }
                     .padding(horizontal: 10, vertical: 7)
                     .cardSurface(

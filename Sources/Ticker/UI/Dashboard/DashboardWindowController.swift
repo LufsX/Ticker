@@ -172,7 +172,7 @@ final class DashboardTelemetry: ObservableObject {
             }
             return prefix
         }
-        return L("运行 %@", L10n.duration(OverviewExtras.systemUptimeSeconds()))
+        return L("已运行 %@", L10n.duration(OverviewExtras.systemUptimeSeconds()))
     }
 }
 

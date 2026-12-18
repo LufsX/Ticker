@@ -102,7 +102,7 @@ struct FontOptionPicker: NSViewRepresentable {
             switch self {
             case .family:
                 switch value {
-                case "": return L("跟随默认字体")
+                case "": return L("跟随默认")
                 case "System-Regular": return L("系统字体")
                 case "System-Bold": return L("系统字体（粗体）")
                 default: return value
@@ -111,7 +111,7 @@ struct FontOptionPicker: NSViewRepresentable {
                 return value.isEmpty ? L("跟随默认") : MenuBarFontWeight(rawValue: value)?.title ?? value
             case .size:
                 guard let size = Double(value) else { return L("跟随默认") }
-                return L("%@ pt", cleanNumberString(size))
+                return "\(cleanNumberString(size)) pt"
             }
         }
 
@@ -510,7 +510,7 @@ final class NativeMetricMenuPresenter: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
             menu.addItem(.sectionHeader(title: L("添加到其他分组")))
             for target in others {
-                let title = target.isNew ? L("+ %@", target.title) : target.title
+                let title = target.isNew ? "+ \(target.title)" : target.title
                 let icon = target.isNew ? "rectangle.stack.badge.plus" : "square.stack.3d.up"
                 addSubmenu(.categories, to: menu, targetID: target.id, title: title, icon: icon)
             }

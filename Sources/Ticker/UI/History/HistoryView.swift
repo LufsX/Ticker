@@ -586,8 +586,8 @@ struct HistoryView: View {
             } else {
                 EmptyStateView(
                     icon: "chart.xyaxis.line",
-                    title: L("正在加载历史采样…"),
-                    detail: L("正在收集数据点，请稍候")
+                    title: L("正在加载历史数据…"),
+                    detail: L("正在读取本地记录")
                 )
                 .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
                 .erasedTransition()

@@ -275,7 +275,7 @@ struct PanelCardsEditor: View {
                 StatusPill(text: "\(shownCount)/\(params.count)", color: hiddenCount > 0 ? .orange : .secondary)
                 Spacer(minLength: 4)
                 if hiddenCount > 0 {
-                    ActionButton(title: L("全部显示"), mini: true) {
+                    ActionButton(title: L("显示全部"), mini: true) {
                         showAllMetrics(in: cardID)
                     }
                 }
@@ -456,7 +456,7 @@ struct PanelTilesEditor: View {
             erasedVStack(alignment: .leading, spacing: 6) {
                 erasedHStack(spacing: 6) {
                     uiIcon("square.grid.2x2", size: 11, weight: .semibold, color: .accentColor)
-                    uiText(L("实时布局预览"), size: 11.5, weight: .semibold, lineLimit: 1)
+                    uiText(L("预设"), size: 11.5, weight: .semibold, lineLimit: 1)
                     StatusPill(text: "\(visible.count)/\(supported.count)", color: .secondary)
                     Spacer(minLength: 4)
                     if !undoStack.isEmpty {
@@ -472,7 +472,6 @@ struct PanelTilesEditor: View {
                     }
                 }
                 .erasedFrame(height: 19)
-                uiCaption(L("拖拽排序 · 点击磁贴翻转设置 · 点击空槽可快速补齐"), small: true, style: .tertiary, lineLimit: 1)
                 FlowChipRow(spacing: 5) {
                     ForEach(TileLayoutPreset.allCases) { preset in
                         let active = supported == preset.tiles.filter { HardwareCapabilities.supports($0.id) }
@@ -488,7 +487,7 @@ struct PanelTilesEditor: View {
 
             erasedVStack(alignment: .center, spacing: 0) {
                 if visible.isEmpty {
-                    uiCaption(L("已隐藏全部磁贴，点击下方磁贴即可恢复"))
+                    uiCaption(L("已隐藏全部磁贴"))
                         .erasedFlexFrame(maxWidth: .infinity)
                         .erasedPadding(.vertical, 28)
                         .erasedFlexFrame(maxWidth: previewMaxWidth)
@@ -612,7 +611,7 @@ struct PanelTilesEditor: View {
                 dropTargetID = nil
             }
         }
-        .help(L("拖入磁贴，或点击快速补齐空位")))
+        .help(L("拖入磁贴或点击补齐")))
     }
 
     @inline(never)
@@ -666,10 +665,10 @@ struct PanelTilesEditor: View {
                 Image(systemName: "eye.slash")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(targeted ? Color.accentColor : .secondary)
-                uiText(targeted ? L("松开隐藏此磁贴") : L("已隐藏的磁贴"), size: 11, weight: .semibold, style: targeted ? .primary : .secondary)
+                uiText(targeted ? L("松开隐藏此磁贴") : L("已隐藏"), size: 11, weight: .semibold, style: targeted ? .primary : .secondary)
                 StatusPill(text: "\(hidden.count)", color: targeted ? .accentColor : .secondary)
                 Spacer(minLength: 4)
-                uiCaption(L("点击或拖拽添加到布局"), small: true, style: .tertiary)
+                uiCaption(L("点击或拖拽添加"), small: true, style: .tertiary)
             }
             if !hidden.isEmpty {
                 FlowChipRow(spacing: 6) {
@@ -677,7 +676,7 @@ struct PanelTilesEditor: View {
                         let meta = TickerMeta.card(tile.id)
                         erasedHStack(spacing: 4) {
                             uiIcon(meta.icon, size: 10, weight: .semibold, color: .secondary)
-                            uiText(L("+ %@", meta.title), size: 10.5, weight: .medium, style: .secondary, lineLimit: 1)
+                            uiText("+ \(meta.title)", size: 10.5, weight: .medium, style: .secondary, lineLimit: 1)
                         }
                         .padding(horizontal: 7, vertical: 3.5)
                         .erasedCapsuleSurface(fill: primaryInk(0.055), stroke: primaryInk(0.10))
@@ -940,7 +939,7 @@ private struct FlippablePreviewTileCard: View {
                         action: requestBluetoothAuthorization
                     )
                 } else if !fixed {
-                    uiText(L("此磁贴使用专用布局"), size: 10.5, style: .secondary)
+                    uiText(L("固定布局"), size: 10.5, style: .secondary)
                 }
 
                 if !fixed {

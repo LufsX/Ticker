@@ -84,7 +84,7 @@ struct ThresholdsEditor: View {
             CategorizedMetricPicker(label: L("指标"), selection: $newMetric, includeCores: false)
                 .labelsHidden()
                 .frame(maxWidth: 190)
-            ActionButton(title: L("添加阈值规则"), icon: "plus.circle.fill", prominent: true) {
+            ActionButton(title: L("添加规则"), icon: "plus.circle.fill", prominent: true) {
                 withAnimation(PanelMotion.snappy(reduced: reduced)) {
                     let added = newMetric
                     var edited = current
@@ -156,7 +156,7 @@ struct ThresholdsEditor: View {
                 isHovered: isHovered
             )
 
-            EditorIconButton(systemName: "trash", help: L("移除此阈值规则"), destructive: true) {
+            EditorIconButton(systemName: "trash", help: L("删除规则"), destructive: true) {
                 withAnimation(PanelMotion.snappy(reduced: reduced)) {
                     var edited = rules
                     edited.removeValue(forKey: metric)
@@ -228,8 +228,8 @@ struct ThresholdsEditor: View {
             FormRow(L("变色条件"), width: labelWidth) {
                 ChoiceChipStrip(
                     choices: [
-                        ("above", L("超过阈值 (≥)")),
-                        ("below", L("低于阈值 (≤)")),
+                        ("above", L("高于 (≥)")),
+                        ("below", L("低于 (≤)")),
                     ],
                     selection: Binding(
                         get: { parsed.direction.rawValue },
@@ -351,7 +351,7 @@ struct ThresholdsEditor: View {
     ) -> AnyView {
         erasedVStack(alignment: .leading, spacing: 6) {
             erasedHStack {
-                uiText(L("阈值色档 (%d/8)", parsed.stops.count), size: 11, weight: .medium, style: .secondary)
+                uiText(L("色阶 (%d/8)", parsed.stops.count), size: 11, weight: .medium, style: .secondary)
                 Spacer()
                 if outOfOrder {
                     ActionButton(title: L("按数值排序"), icon: "arrow.up.arrow.down", mini: true) {
@@ -376,7 +376,7 @@ struct ThresholdsEditor: View {
             }
 
             if parsed.stops.count < 8 {
-                ActionButton(title: L("添加色档"), icon: "plus", mini: true) {
+                ActionButton(title: L("添加色阶"), icon: "plus", mini: true) {
                     appendStop(for: metric, unit: unit)
                 }
             }
@@ -442,7 +442,7 @@ struct ThresholdsEditor: View {
 
             EditorIconButton(
                 systemName: "minus.circle",
-                help: L("移除此色档"),
+                help: L("移除色阶"),
                 disabled: !canRemove,
                 destructive: true
             ) {

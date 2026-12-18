@@ -514,7 +514,7 @@ struct MenuBarPreviewCard: View, Equatable {
     private func notchWarningIcon(totalWidth: CGFloat, available: CGFloat) -> AnyView {
         uiIcon("exclamationmark.triangle.fill", size: 10.5, weight: .semibold, color: .orange)
             .erasedHelp(L(
-                "当前宽度约 %d pt，在刘海屏右侧可用空间（约 %d pt）中可能被刘海遮挡，建议精简项目或改用双行布局",
+                "宽度约 %d pt，可能超出刘海屏右侧空间（约 %d pt），建议精简项目或改用双行",
                 Int(totalWidth.rounded()),
                 Int(available.rounded())
             ))

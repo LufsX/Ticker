@@ -907,9 +907,9 @@ func dashboardMemorySection(
     let usedGB = used / bytesPerGiB
     let totalGB = Int((total / bytesPerGiB).rounded())
     let pressureDisplay: (text: String, color: Color) = {
-        guard let pressure else { return (L("内存压力：%@", L("未知")), .secondary) }
+        guard let pressure else { return (L("压力：%@", L("未知")), .secondary) }
         let info = TickerMeta.pressureInfo(pressure)
-        return (L("内存压力：%@", info.label), info.color)
+        return (L("压力：%@", info.label), info.color)
     }()
     let swapHigh = swapUsed >= 1_000_000_000
 
@@ -1136,7 +1136,7 @@ struct DashboardBottomModules: View {
                 value: L10n.duration(OverviewExtras.systemUptimeSeconds()),
                 valueSize: 14,
                 valueWeight: .semibold,
-                detail: L("已运行"),
+                detail: L("自开机"),
                 detailSize: 11,
                 detailMonospaced: false,
                 hoverTarget: .cpu,
@@ -1161,7 +1161,7 @@ struct DashboardBottomModules: View {
             ),
             CompactModuleSpec(
                 id: "disk",
-                title: L("磁盘"),
+                title: L("磁盘读写"),
                 value: "\(L("读")) \(MetricFormat.display("disk.read", read))",
                 valueSize: 12.5,
                 valueWeight: .medium,
@@ -1174,11 +1174,11 @@ struct DashboardBottomModules: View {
             ),
             CompactModuleSpec(
                 id: "storage",
-                title: L("存储"),
+                title: L("存储空间"),
                 value: free.map { MetricFormat.display("disk.free", $0) } ?? "—",
                 valueSize: 15,
                 valueWeight: .semibold,
-                detail: L("可用空间"),
+                detail: L("可用"),
                 detailSize: 11,
                 detailMonospaced: false,
                 hoverTarget: .storage,
@@ -1257,7 +1257,9 @@ private func dashboardCompactModule(
             uiText(title, size: 12, weight: .semibold, style: .primary)
             erasedVStack(alignment: .leading, spacing: 3) {
                 uiText(value, size: valueSize, weight: valueWeight, style: .primary, monospacedDigit: true, lineLimit: 1)
-                uiText(detail, size: detailSize, style: .secondary, monospacedDigit: detailMonospaced, lineLimit: 1)
+                if !detail.isEmpty {
+                    uiText(detail, size: detailSize, style: .secondary, monospacedDigit: detailMonospaced, lineLimit: 1)
+                }
             }
         }
         .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
@@ -1440,10 +1442,10 @@ private struct ActiveInspectorPillBody: View {
             }
 
         case .network:
-            appendMetrics(&parts, vals, [("↓", "net.down"), ("↑", "net.up"), (L("累计下行"), "net.sessionDown"), (L("累计上行"), "net.sessionUp")])
+            appendMetrics(&parts, vals, [("↓", "net.down"), ("↑", "net.up"), (L("本次下载"), "net.sessionDown"), (L("本次上传"), "net.sessionUp")])
 
         case .disk:
-            appendMetrics(&parts, vals, [(L("读"), "disk.read"), (L("写"), "disk.write"), (L("总吞吐"), "disk.io")])
+            appendMetrics(&parts, vals, [(L("读"), "disk.read"), (L("写"), "disk.write"), (L("合计"), "disk.io")])
 
         case .storage:
             appendMetrics(&parts, vals, [(L("可用空间"), "disk.free"), (L("直接剩余"), "disk.physicalFree")])
@@ -1459,7 +1461,7 @@ private struct ActiveInspectorPillBody: View {
                 let prefix = Int(vals["battery.state"] ?? 0) == 1 ? L("预计充满") : L("预计可用")
                 parts.append(prefix + " " + L10n.duration(Int(mins.rounded()) * 60))
             }
-            if let cyc = vals["battery.cycles"] { parts.append("\(L("循环")) \(Int(cyc.rounded())) \(L("次"))") }
+            if let cyc = vals["battery.cycles"] { parts.append(L("循环 %d 次", Int(cyc.rounded()))) }
             appendTemps(&parts, vals, [("", "battery.temp")])
         }
         return parts.joined(separator: "  ·  ")
@@ -1476,7 +1478,7 @@ struct DashboardOptionalProcessesStrip: View {
     @inline(never)
     private func headerRow() -> AnyView {
         erasedHStack {
-            uiText(L("Top 进程"), size: 12, weight: .semibold, style: .primary)
+            uiText(L("高占用进程"), size: 12, weight: .semibold, style: .primary)
             Spacer(minLength: 4)
             erasedPlainButton(action: onViewAll) {
                 erasedHStack(spacing: 2) {
@@ -1693,7 +1695,7 @@ struct DashboardCompactHUDView: View {
             HUDIconButton(
                 icon: isPaused ? "play.fill" : "pause.fill",
                 tint: isPaused ? .orange : nil,
-                help: L("暂停或恢复实时数据刷新"),
+                help: L("暂停或恢复刷新"),
                 action: onTogglePause
             )
             HUDIconButton(

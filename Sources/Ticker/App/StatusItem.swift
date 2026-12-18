@@ -395,7 +395,7 @@ final class StatusItem: NSObject {
                 }
                 if !autoRules.isEmpty {
                     stateSub.addItem(.separator())
-                    stateSub.addItem(.sectionHeader(title: L("固定为已有状态")))
+                    stateSub.addItem(.sectionHeader(title: L("自动状态")))
                     for rule in autoRules {
                         addChoice(to: stateSub, title: rule.name, action: #selector(selectRunnerState(_:)), value: rule.name, checked: pinned == rule.name)
                     }

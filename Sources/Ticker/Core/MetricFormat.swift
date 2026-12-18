@@ -42,10 +42,10 @@ enum MetricFormat {
     mem.pressurePct\tPRESS\t内存压力值\t18
     swap.used\tSWAP\t已用交换空间\t420e6
     swap.total\tSWAP MAX\t交换空间总量\t2e9
-    net.up\tUP\t↑ 上行网速\t148000
-    net.down\tDOWN\t↓ 下行网速\t2450000
-    net.sessionDown\tΣ↓\t本次累计下行\t1.42e9
-    net.sessionUp\tΣ↑\t本次累计上行\t268e6
+    net.up\tUP\t↑ 上传速率\t148000
+    net.down\tDOWN\t↓ 下载速率\t2450000
+    net.sessionDown\tΣ↓\t本次下载\t1.42e9
+    net.sessionUp\tΣ↑\t本次上传\t268e6
     fan.rpm\tFAN\t风扇转速\t1850
     fan.min\tFAN MIN\t最低风扇转速\t1200
     fan.max\tFAN MAX\t最高风扇转速\t5800

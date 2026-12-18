@@ -140,8 +140,8 @@ enum MenuBarGraphScale: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .fixed: return L("固定上下限")
-        case .dynamic: return L("动态上下限")
+        case .fixed: return L("固定")
+        case .dynamic: return L("动态")
         }
     }
 }
@@ -156,7 +156,7 @@ enum MenuBarGraphColor: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .mono: return L("单色")
-        case .level: return L("按量染色")
+        case .level: return L("按量")
         case .gradient: return L("渐变")
         }
     }
@@ -170,8 +170,8 @@ enum MenuBarLabelPosition: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .bottom: return L("标签在下")
-        case .top: return L("标签在上")
+        case .bottom: return L("下方")
+        case .top: return L("上方")
         }
     }
 }

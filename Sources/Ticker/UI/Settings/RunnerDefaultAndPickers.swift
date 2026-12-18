@@ -43,10 +43,7 @@ extension RunnerSettingsSection {
                 )
 
                 erasedVStack(alignment: .leading, spacing: 2) {
-                    erasedHStack(spacing: 5) {
-                        uiText(L("主图标"), size: 12, weight: .semibold)
-                        StatusPill(text: L("平时"), color: .accentColor)
-                    }
+                    uiText(L("默认图标"), size: 12, weight: .semibold)
                     RunnerSpeedContent {
                         let speed = store.isBaseFixedSpeed
                             ? L("固定 %@ fps", cleanNumberString(store.baseFixedFps, decimals: 1))
@@ -66,7 +63,7 @@ extension RunnerSettingsSection {
     @inline(never)
     private var defaultDrawer: AnyView {
         erasedVStack(alignment: .leading, spacing: 10) {
-            makeEditorGroup(title: L("图标与素材"), icon: "face.smiling", body: defaultIconGroup)
+            makeEditorGroup(title: L("图标"), icon: "face.smiling", body: defaultIconGroup)
             makeEditorGroup(title: L("播放速度"), icon: "speedometer", body: AnyView(RunnerSpeedContent { defaultSpeedGroup }))
         }
     }
@@ -81,7 +78,7 @@ extension RunnerSettingsSection {
 
         return erasedVStack(alignment: .leading, spacing: 8) {
             ChoiceChipStrip(
-                choices: [("builtin", L("内置图标")), ("asset", L("素材 / 宠物包"))],
+                choices: [("builtin", L("内置图标")), ("asset", L("自定义素材"))],
                 selection: Binding(
                     get: { isCustom ? "asset" : "builtin" },
                     set: { picked in
@@ -130,8 +127,8 @@ extension RunnerSettingsSection {
             if pack == nil || store.templateOverride != nil || monochromeFallback == true,
                let mono = monochromeFallback {
                 SwitchRow(
-                    title: L("自适应单色模板"),
-                    detail: L("单色剪影随深浅色与告警色自动着色"),
+                    title: L("单色模板"),
+                    detail: L("随深浅色和告警色自动着色"),
                     isOn: Binding(
                         get: { store.templateOverride ?? mono },
                         set: { store.setBaseTemplate($0) }
@@ -172,7 +169,7 @@ extension RunnerSettingsSection {
                     get: { store.baseFixedFps },
                     set: { store.setBaseFixedSpeed($0) }
                 )
-                fixedFpsSliderRow(binding: fpsBinding, subtitle: L("恒定速度循环播放，不随系统负载变化"))
+                fixedFpsSliderRow(binding: fpsBinding)
                     .erasedTransition()
             } else {
                 erasedVStack(alignment: .leading, spacing: 8) {
@@ -183,7 +180,7 @@ extension RunnerSettingsSection {
                     }
                     SwitchRow(
                         title: L("低于起步时暂停"),
-                        detail: L("低于起步阈值时静止待命，减少空闲唤醒"),
+                        detail: L("减少空闲唤醒"),
                         isOn: Binding(get: { store.pauseBelowMin }, set: { store.setBasePauseBelowMin($0) }),
                         mini: true
                     )
@@ -473,12 +470,12 @@ extension RunnerSettingsSection {
         erasedVStack(alignment: .leading, spacing: 7) {
             erasedHStack(spacing: 6) {
                 SettingsFieldLabel(title: L("指标"), width: 44)
-                CategorizedMetricPicker(label: L("绑定指标"), selection: selection, includeCores: true)
+                CategorizedMetricPicker(label: L("指标"), selection: selection, includeCores: true)
                     .labelsHidden()
                 Spacer(minLength: 0)
             }
             dualNumberRow(
-                title: L("阈值"), lowLabel: L("起步"), highLabel: L("满速"),
+                title: L("范围"), lowLabel: L("起步"), highLabel: L("满速"),
                 lowText: minVal,
                 highText: maxVal,
                 lowPlaceholder: cleanNumberString(scale.defaultMin / scale.uiScale, decimals: 2),

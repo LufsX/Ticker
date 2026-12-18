@@ -446,7 +446,7 @@ struct PowerFlowDiagram: View {
                 )
                 wideStackNode(
                     icon: isCharging ? "battery.100percent.bolt" : "battery.100percent",
-                    title: isCharging ? L("电池充电") : L("电池待机"),
+                    title: isCharging ? L("充电中") : L("待机"),
                     value: isCharging ? ("+" + MetricFormat.compactWatts(chargeW)) : "0.0W",
                     tint: isCharging ? .green : .secondary,
                     metric: "battery.watt"
@@ -1213,7 +1213,7 @@ struct PortsTile: View, Equatable {
                 Button {
                     NSWorkspace.shared.open(webURL)
                 } label: {
-                    Label(L("在浏览器中打开"), systemImage: "safari")
+                    Label(L("打开网页"), systemImage: "safari")
                 }
                 Button {
                     NSPasteboard.general.clearContents()

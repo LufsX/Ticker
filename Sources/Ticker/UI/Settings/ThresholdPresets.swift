@@ -100,7 +100,7 @@ struct DiscreteMetricSpec {
             )
         case "thermal.state":
             return DiscreteMetricSpec(
-                pickerLabel: L("温控"), defaultOp: ">=", alertDefault: "serious", runnerDefault: "serious", segmented: false,
+                pickerLabel: L("热节流"), defaultOp: ">=", alertDefault: "serious", runnerDefault: "serious", segmented: false,
                 choices: [("nominal", L("正常"), L("正常")), ("fair", L("轻度"), L("轻度")), ("serious", L("严重"), L("严重")), ("critical", L("临界"), L("临界"))]
             )
         default:
@@ -197,9 +197,9 @@ enum ThresholdScheme: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .classic: return L("经典告警")
-        case .trafficSmooth: return L("四档渐变")
-        case .thermalSmooth: return L("冷暖温控")
-        case .neonSmooth: return L("极客青紫")
+        case .trafficSmooth: return L("四色渐变")
+        case .thermalSmooth: return L("冷暖渐变")
+        case .neonSmooth: return L("青紫渐变")
         }
     }
 

@@ -195,12 +195,12 @@ struct MenuBarItemsEditor: View {
             if slots.count > 1 {
                 erasedHStack(spacing: 5) {
                     uiIcon("command", size: 10, weight: .medium, style: .secondary)
-                    uiText(L("列表内可跨组拖拽，菜单栏中按住 ⌘ 拖动分组可调整位置"), size: 11, style: .secondary, lineLimit: 1)
+                    uiText(L("在菜单栏按住 ⌘ 可拖动分组位置"), size: 11, style: .secondary, lineLimit: 1)
                         .minimumScaleFactor(0.88)
                 }
             }
             if !hasRows {
-                EmptyStateView(icon: "menubar.rectangle", title: L("暂无显示项目"), detail: L("点击下方「添加项目」浏览并选择指标"))
+                EmptyStateView(icon: "menubar.rectangle", title: L("暂无显示项目"), detail: L("点击下方「添加项目」选择监控指标"))
             }
             ForEach(slots.filter { !$0.indices.isEmpty }, id: \.slotID) { group in
                 groupCard(group, entries: currentRows, ids: ids)
@@ -293,7 +293,7 @@ struct MenuBarItemsEditor: View {
                 }
             }
             erasedHStack(spacing: 8) {
-                uiText(L("拖入现有项目，或直接选择指标加入此分组"), size: 11, style: .secondary)
+                uiText(L("拖入项目或选择指标"), size: 11, style: .secondary)
                 Spacer(minLength: 4)
                 NativeMetricMenuButton(openMenu: { view in
                     showMetricMenu(from: view, primary: MetricMenuTarget(id: id, title: L("新分组"), isNew: true))
@@ -516,7 +516,7 @@ struct MenuBarItemsEditor: View {
             } label: {
                 erasedHStack(spacing: 4) {
                     uiIcon(paired ? "link" : "arrow.left.and.right", size: 9.5, weight: .semibold, color: paired ? .accentColor : .secondary)
-                    uiText(paired ? L("上下行已合并，点击拆分") : L("上下行已拆分，点击合并"), size: 10, weight: .medium, color: paired ? .accentColor : .secondary, lineLimit: 1)
+                    uiText(paired ? L("已合并 · 拆分") : L("已拆分 · 合并"), size: 10, weight: .medium, color: paired ? .accentColor : .secondary, lineLimit: 1)
                 }
                 .padding(horizontal: 8, vertical: 2.5)
                 .erasedCapsuleSurface(
@@ -527,7 +527,7 @@ struct MenuBarItemsEditor: View {
             }
             .erasedFixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
-            .erasedHelp(paired ? L("将上传与下载拆分为独立两列显示") : L("将相邻的上传与下载合并为上下两行"))
+            .erasedHelp(paired ? L("拆分为独立两列") : L("合并为上下两行"))
             line
         }
         .padding(horizontal: 12, vertical: -1)
@@ -575,7 +575,7 @@ struct MenuBarItemsEditor: View {
             pills.append(("lay", customLayout == "stacked" ? L("双行") : L("单行"), .orange))
         }
         if let customLabelPos {
-            pills.append(("lpos", customLabelPos.title, .teal))
+            pills.append(("lpos", customLabelPos == .top ? L("标签在上") : L("标签在下"), .teal))
         }
         if let customUnit { pills.append(("unit", customUnit, .blue)) }
         if let customWeight { pills.append(("w", customWeight.title, .indigo)) }
@@ -659,7 +659,7 @@ struct MenuBarItemsEditor: View {
                 EditorIconButton(systemName: "trash", help: L("移除项目"), destructive: true) { removeItem(at: i) }
                 SettingsInspectorButton(
                     expanded: expanded,
-                    help: expanded ? L("收起样式设置") : L("展开样式与格式")
+                    help: expanded ? L("收起设置") : L("展开设置")
                 ) {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) {
                         expandedID = expanded ? nil : rowID

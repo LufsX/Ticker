@@ -103,9 +103,9 @@ enum SamplingPreset: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .balanced: return L("均衡默认")
-        case .powerSaver: return L("极致省电")
-        case .responsive: return L("高频监控")
+        case .balanced: return L("均衡")
+        case .powerSaver: return L("省电")
+        case .responsive: return L("高频")
         }
     }
 

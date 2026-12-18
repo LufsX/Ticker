@@ -33,14 +33,6 @@
 GPU 与神经引擎	GPU 與神經引擎	GPU & ANE
 内存与交换	記憶體與交換	Memory & Swap
 其他		Other
-占用率、簇频率、功耗与核心负载	使用率、叢集頻率、功耗與核心負載	Usage, cluster frequency, power & cores
-图形占用、功耗与神经引擎	圖形使用率、功耗與神經引擎	GPU usage, power & Neural Engine
-已用、固定、压缩内存与压力状态	已用、固定、壓縮記憶體與壓力狀態	Used, wired, compressed & pressure
-虚拟内存交换占用	虛擬記憶體交換空間使用量	Virtual memory swap usage
-实时下行与上行速率	即時下載與上傳速率	Live download & upload throughput
-芯片各传感器温度与总计算功耗	晶片各感測器溫度與總運算功耗	Die sensors & total compute power
-转速与目标值（无风扇机型自动隐藏）	轉速與目標值（無風扇機型自動隱藏）	RPM & target (hidden on fanless Macs)
-可用容量（含可释放）与读写速率	可用容量（含可釋放）與讀寫速率	Available (incl. purgeable) & I/O
 CPU 使用率		CPU Usage
 CPU 频率	CPU 頻率	CPU Frequency
 能效核频率	節能核心頻率	E-Core Freq
@@ -63,8 +55,6 @@ SoC 温度	SoC 溫度	SoC Temp
 内存压力	記憶體壓力	Memory Pressure
 已用交换空间	已用交換空間	Swap Used
 交换空间总量	交換空間總量	Swap Total
-↑ 上行网速	↑ 上傳速率	↑ Upload
-↓ 下行网速	↓ 下載速率	↓ Download
 风扇转速	風扇轉速	Fan Speed
 最低风扇转速	最低風扇轉速	Min Fan Speed
 最高风扇转速	最高風扇轉速	Max Fan Speed
@@ -78,20 +68,9 @@ SoC 温度	SoC 溫度	SoC Temp
 磁盘写入速率	磁碟寫入速率	Disk Write
 电池电量	電池電量	Battery
 电池功率	電池功率	Battery Power
-尚未选择概览卡片	尚未選擇概覽卡片	No Overview Cards Selected
 前往设置	前往設定	Open Settings
 正在采集硬件数据…	正在擷取硬體資料…	Collecting Hardware Metrics…
 总占用率	總使用率	Total Usage
-图形占用	圖形使用率	GPU Load
-已用交换	已用交換	Swap Used
-交换总量	交換總量	Swap Total
-下行速率	下載速率	Download
-上行速率	上傳速率	Upload
-CPU 芯片	CPU 晶片	CPU Die
-GPU 传感器	GPU 感測器	GPU Sensor
-SoC 封装	SoC 封裝	SoC Package
-神经引擎	神經引擎	Neural Engine
-总计算功耗	總運算功耗	Total Power
 当前转速	目前轉速	Current RPM
 目标转速	目標轉速	Target RPM
 最低转速	最低轉速	Min RPM
@@ -116,18 +95,13 @@ SoC 封装	SoC 封裝	SoC Package
 连接	連線	Estab
 开发	開發	Dev
 刷新	重新整理	Refresh
-可切换筛选或检查排除端口	可切換篩選條件或檢查排除連接埠	Try adjusting filters or excluded ports
 显示全部	顯示全部	Show All
-强制结束 (SIGKILL)	強制結束 (SIGKILL)	Force Kill (SIGKILL)
-请求退出 (SIGTERM)	要求結束 (SIGTERM)	Terminate (SIGTERM)
 取消		Cancel
 强制结束	強制結束	Force Kill
 确认结束	確認結束	Terminate
 正在等待 %@（PID %d）退出…	正在等待 %@（PID %d）結束…	Waiting for %@ (PID %d) to exit…
 立即强制	立即強制	Force Now
 仅显示当前用户 %@ 的端口	僅顯示目前使用者 %@ 的連接埠	Showing ports owned by %@
-本地端点	本機端點	Local
-远程端点	遠端端點	Remote
 工作目录	工作目錄	Working Dir
 可执行文件	執行檔	Executable
 无法读取	無法讀取	Unavailable
@@ -138,11 +112,8 @@ SoC 封装	SoC 封裝	SoC Package
 复制%@	拷貝%@	Copy %@
 返回概览 (⌘[)	返回概覽 (⌘[)	Back to Overview (⌘[)
 指标	指標	Metric
-正在加载历史采样…	正在載入歷史取樣…	Loading History…
-当前窗口暂无采样数据	目前時間區間尚無取樣資料	No Data in This Window
 现在	現在	Now
 均值		Avg
-末点	末點	Last
 当前	目前	Current
 最新		Latest
 平均		Average
@@ -151,13 +122,7 @@ SoC 封装	SoC 封裝	SoC Package
 1 小时均值	1 小時均值	1h avg
 5 分钟均值	5 分鐘均值	5m avg
 10 秒均值		10s avg
-完整窗口	完整區間	Full Span
-适配已有	貼合已有	Fit Data
-切回完整 %@ 时间轴	切回完整 %@ 時間軸	Return to full %@ timeline
-缩放时间轴以铺满已记录的 %@	縮放時間軸以填滿已記錄的 %@	Zoom timeline to fit recorded %@
 已记录 %@	已記錄 %@	Recorded %@
-阴影为时段峰谷	陰影為時段峰谷	Shaded band = min–max
-悬停图表查看各时段均值与峰谷	懸停圖表檢視各時段均值與峰谷	Hover chart to inspect values & ranges
 高于均值	高於均值	Above avg
 低于均值	低於均值	Below avg
 范围 %@ – %@	範圍 %@ – %@	Range %@ – %@
@@ -166,9 +131,7 @@ SoC 封装	SoC 封裝	SoC Package
 浅色	淺色	Light
 深色		Dark
 语言	語言	Language
-界面显示语言，保存后立即生效	介面顯示語言，儲存後立即生效	Display language, applied immediately on save
 登录时启动	登入時啟動	Launch at Login
-开机自动运行，切换即生效	開機自動執行，切換即生效	Start automatically on login, applies immediately
 需在系统设置中允许	需在系統設定中允許	Approval required in System Settings
 打开登录项	開啟登入項目	Open Login Items
 无法更改登录项。%@	無法變更登入項目。%@	Could not update login item. %@
@@ -177,7 +140,6 @@ SoC 封装	SoC 封裝	SoC Package
 打开 JSON	開啟 JSON	Open JSON
 按下组合键（Esc 取消）	按下組合鍵（Esc 取消）	Press shortcut (Esc to cancel)
 点击录制快捷键	點擊錄製快速鍵	Click to record shortcut
-录制中	錄製中	Recording
 更改	變更	Change
 停用全局快捷键	停用全域快速鍵	Disable global hotkey
 当前快捷键「%@」格式不受支持，请重新录制。	目前快速鍵「%@」格式不受支援，請重新錄製。	Shortcut “%@” is not supported. Please record again.
@@ -198,15 +160,12 @@ SoC 封装	SoC 封裝	SoC Package
 开发全览	開發全覽	Developer
 迷你曲线	迷你曲線	Sparkline
 动态图标	動態圖示	Animated Runner
-空闲或锁屏时自动降频暂停	閒置或鎖定螢幕時自動降頻暫停	Automatically slows when idle and pauses on lock/sleep
 小猫	小貓	Cat
 小狗		Dog
 飞鸟	飛鳥	Bird
 涡轮	渦輪	Turbine
 排版		Layout
 排列方式		Style
-双行标签	雙行標籤	Stacked
-单行紧凑	單行緊湊	Single Line
 分隔符		Separator
 竖线 │	直線 │	Bar │
 圆点 ·	圓點 ·	Dot ·
@@ -224,7 +183,6 @@ SoC 封装	SoC 封裝	SoC Package
 60 秒无操作后收起为圆点	60 秒無操作後收合為圓點	Collapse to a dot after 60s of inactivity
 显示项目	顯示項目	Items
 阈值配色	閾值配色	Thresholds
-支持多档色阶、分段切换与平滑渐变	支援多檔色階、分段切換與平滑漸層	Multi-stop colors with stepped or smooth transitions
 细体	細體	Light
 常规	常規	Regular
 中等		Medium
@@ -239,9 +197,6 @@ SoC 封装	SoC 封裝	SoC Package
 下移		Move Down
 复制项目	複製項目	Duplicate
 移除项目	移除項目	Remove
-收起样式设置	收合樣式設定	Collapse style options
-展开样式与格式	展開樣式與格式	Expand style & format
-监控指标	監控指標	Metric
 单位	單位	Unit
 显示格式	顯示格式	Format
 例如 {v}{u}		e.g. {v}{u}
@@ -250,22 +205,15 @@ SoC 封装	SoC 封裝	SoC Package
 值		Val
 低		Min
 高		Max
-底部标签	底部標籤	Caption
 留空隐藏	留空隱藏	Blank to hide
 默认：合并网速	預設：合併網速	Default: Paired Net
 默认：%@	預設：%@	Default: %@
-字体覆写	字體覆寫	Font
-字重字号	字重字號	Style
 字重		Weight
 字号	字號	Size
 跟随默认	跟隨預設	Inherit
-双行布局中，带底部标签最高 12 pt，合并网速最高 10 pt	雙行排版中，帶底部標籤最高 12 pt，合併網速最高 10 pt	In stacked mode: max 12 pt with caption, 10 pt for paired network
 暂无阈值规则	尚無閾值規則	No threshold rules
-添加阈值规则	新增閾值規則	Add Threshold
-移除此阈值规则	移除此閾值規則	Remove threshold rule
 自定义颜色	自訂顏色	Custom
 字体	字體	Font
-跟随默认字体	跟隨預設字體	Inherit Default
 系统字体	系統字體	System Font
 系统字体（粗体）	系統字體（粗體）	System Font (Bold)
 浏览全部系统字体	瀏覽全部系統字體	Browse all system fonts
@@ -277,7 +225,6 @@ SoC 封装	SoC 封裝	SoC Package
 点击外部关闭	點擊外部關閉	Close on Click Outside
 闲置自动关闭	閒置自動關閉	Auto-Close When Idle
 闲置自动关闭时间	閒置自動關閉時間	Idle Auto-Close Timeout
-无操作超时自动收起	無操作逾時自動收合	Dismiss automatically after inactivity
 自定义	自訂	Custom
 秒		s
 面板宽度	面板寬度	Panel Width
@@ -287,19 +234,13 @@ SoC 封装	SoC 封裝	SoC Package
 概览卡片	概覽卡片	Overview Cards
 历史记录	歷史記錄	History
 重启后保留历史	重新啟動後保留歷史	Persist History on Disk
-本地定期缓存，最长 %d 天	本機定期快取，最長 %d 天	Periodic local cache, up to %d days
 本地缓存 %@	本機快取 %@	Local cache %@
 清除缓存	清除快取	Clear Cache
 清除缓存失败：%@	清除快取失敗：%@	Failed to clear cache: %@
 快速添加	快速新增	Quick Add
-自定义（如 12h、14d、30d）	自訂（如 12h、14d、30d）	Custom (e.g. 12h, 14d, 30d)
 添加	新增	Add
-均衡默认	均衡預設	Balanced
-极致省电	極致省電	Eco
-高频监控	高頻監控	Fast
 0.25–60 秒，间隔越长越省电	0.25–60 秒，間隔越長越省電	0.25–60s; longer intervals save battery
 电池供电	電池供電	On Battery
-弹窗可见时	彈出視窗可見時	While popover is visible
 60 秒无操作后	60 秒無操作後	After 60s of inactivity
 监听与绑定	監聽與繫結	Listening & Bound
 已建立连接	已建立連線	Established
@@ -309,23 +250,14 @@ SoC 封装	SoC 封裝	SoC Package
 仅 TCP	僅 TCP	TCP Only
 仅 UDP	僅 UDP	UDP Only
 结束前确认	結束前確認	Confirm Before Kill
-优先优雅退出	優先優雅結束	Graceful First
-先发 SIGTERM 等待 3 秒	先發送 SIGTERM 等待 3 秒	Send SIGTERM and wait 3s before force-kill
 排除端口	排除連接埠	Excluded Ports
-始终隐藏的本地端口号	始終隱藏的本機連接埠號	Local port numbers always hidden
 暂无排除端口	尚無排除連接埠	No excluded ports
-输入端口号 (0–65535)	輸入連接埠號 (0–65535)	Port number (0–65535)
-添加排除	新增排除	Exclude
 告警规则	警示規則	Alert Rules
-尚未设置告警规则	尚未設定警示規則	No Alert Rules
-当 CPU、温度或内存压力超过阈值时自动发出系统通知	當 CPU、溫度或記憶體壓力超過閾值時自動發出系統通知	Send system notifications when CPU, temp, or pressure spikes
 删除规则	刪除規則	Delete rule
 条件	條件	Op
 等级	等級	Level
 触发值	觸發值	Value
 持续时间	持續時間	Duration
-秒（0 表示立即触发）	秒（0 表示立即觸發）	s (0 = immediate)
-添加告警规则	新增警示規則	Add Alert Rule
 配置文件格式异常	設定檔格式異常	Invalid Configuration File
 配置文件无法解析。可一键恢复默认设置，原文件会自动保留为 .bak 备份。	設定檔無法解析。可一鍵恢復預設設定，原檔案會自動保留為 .bak 備份。	Config file could not be parsed. Reset to restore defaults (backup saved as .bak).
 还原	還原	Revert
@@ -364,10 +296,8 @@ SoC 封装	SoC 封裝	SoC Package
 无法安装快捷键处理程序（%d）。	無法安裝快速鍵處理常式（%d）。	Failed to install hotkey handler (%d).
 无法注册快捷键 %@（%d）。	無法註冊快速鍵 %@（%d）。	Failed to register hotkey %@ (%d).
 低于起步时暂停	低於起步時暫停	Pause Below Start
-低于起步阈值时静止待命，减少空闲唤醒	低於起步閾值時靜止待命，減少閒置喚醒	Rest on frame 0 below start threshold to save wakeups
 动态图标样式须为 cat、dog、bird、turbine 或 custom。	動態圖示樣式須為 cat、dog、bird、turbine 或 custom。	Runner style must be cat, dog, bird, turbine, or custom.
 动态图标的起步与满速阈值须为不相等的有效数字。	動態圖示的起步與滿速閾值須為不相等的有效數字。	Runner start and max thresholds must be distinct numbers.
-单色剪影随深浅色与告警色自动着色	單色剪影隨深淺色與警示色自動著色	Tint silhouette for Light/Dark mode & alert colors
 导入…	匯入…	Import…
 导入自定义动画	匯入自訂動畫	Import Custom Runner
 所选文件不存在或无法读取。	所選檔案不存在或無法讀取。	Selected file does not exist or cannot be read.
@@ -377,8 +307,6 @@ SoC 封装	SoC 封裝	SoC Package
 未选择可导入的动画或图片文件。	未選擇可匯入的動畫或圖片檔案。	No animation or image file selected.
 满速	滿速	Max
 满速阈值	滿速閾值	Max Speed Threshold
-绑定指标	綁定指標	Metric
-自适应单色模板	自適應單色範本	Adaptive Monochrome Template
 起步		Min
 起步阈值	起步閾值	Start Threshold
 默认	預設	Default
@@ -409,15 +337,11 @@ Ticker 测试通知	Ticker 測試通知	Ticker Test Notification
 循环次数	循環次數	Cycle Count
 恢复通知		Notify Recovery
 打开网页	開啟網頁	Open in Browser
-持续满足条件时重复提醒的冷却秒数（0 表示仅提醒一次）	持續滿足條件時重複提醒的冷卻秒數（0 表示僅提醒一次）	Seconds before repeating while condition stays active (0 = once)
 提示音		Sound
-本次累计上行	本次累計上行	Session Sent
-本次累计下行	本次累計下行	Session Received
 次		cycles
 电池健康度	電池健康度	Battery Health
 电池温度	電池溫度	Battery Temp
 电源供电	電源供電	AC Power
-系统告警通知已就绪，触发条件满足时将在此提醒。	系統警示通知已就緒，觸發條件滿足時將在此提醒。	Alert notifications are ready and will appear here when triggered.
 菜单栏预设	選單列預設	Menu Bar Presets
 通知权限未开启，请在系统设置 → 通知中允许 Ticker。	通知權限未開啟，請在系統設定 → 通知中允許 Ticker。	Notifications are disabled. Enable Ticker in System Settings → Notifications.
 通知测试	通知測試	Notification Test
@@ -425,8 +349,6 @@ Ticker 测试通知	Ticker 測試通知	Ticker Test Notification
 预计 %@ 后充满	預計 %@ 後充滿	%@ to full
 预计可用 %@	預計可用 %@	%@ remaining
 预计时间	預計時間	Est. Time
-支持进程名、路径、PID 或 port:3000 / port:10000-20000	支援行程名、路徑、PID 或 port:3000 / port:10000-20000	Search by name, path, PID, port:3000, or port:10000-20000
-验证系统通知权限与横幅展示	驗證系統通知權限與橫幅顯示	Verify notification permissions and banner delivery
 请先保存新的动态图标，再删除当前素材。	請先儲存新的動態圖示，再刪除目前素材。	Save the new runner before deleting the current asset.
 分钟	分鐘	min
 放弃未保存的更改并导入配置？	放棄未儲存的變更並匯入設定？	Discard unsaved changes and import a config?
@@ -437,8 +359,6 @@ PID %d · %d 线程	PID %d · %d 執行緒	PID %d · %d threads
 名称	名稱	Name
 另有 %d 个较低占用实例	另有 %d 個較低佔用執行個體	+%d lower-usage instances
 合并同名	合併同名	Group
-尝试更换进程名或 PID 关键词	嘗試更換行程名或 PID 關鍵字	Try another process name or PID
-正在扫描进程…	正在掃描行程…	Scanning processes…
 没有符合筛选条件的进程	沒有符合篩選條件的行程	No matching processes
 该进程及其占用资源将被终止。	此行程與其佔用資源將會被終止。	This process will be terminated.
 该进程的全部网络连接将被关闭。	此行程的所有網路連線將會被關閉。	All network connections of this process will be closed.
@@ -448,51 +368,23 @@ PID %d · %d 线程	PID %d · %d 執行緒	PID %d · %d threads
 暂停自动刷新	暫停自動重新整理	Pause Auto-Refresh
 恢复自动刷新	恢復自動重新整理	Resume Auto-Refresh
 已暂停	已暫停	Paused
-活动默认项	活動預設項	Activity Defaults
 默认子页	預設子頁	Default Sub-Page
 进程排序	行程排序	Process Sort
-默认合并同名进程	預設合併同名行程	Group Same-Name Processes
 进程显示数量	行程顯示數量	Process Limit
 端口默认筛选	連接埠預設篩選	Port Filter Defaults
 采样预设	取樣預設	Sampling Presets
 1s · 进程 3s	1s · 行程 3s	1s · Proc 3s
 2s · 进程 5s	2s · 行程 5s	2s · Proc 5s
 0.5s · 进程 1s	0.5s · 行程 1s	0.5s · Proc 1s
-硬件与状态栏	硬體與狀態列	Hardware & Menu Bar
-接电活跃	接電活躍	On Power
-接通电源且正在使用	接通電源且正在使用	Plugged in and active
-未接电源时自动降频	未接電源時自動降頻	Slower cadence on battery
-面板展开	面板展開	Panel Open
-空闲降频	閒置降頻	Idle
-活动页按需刷新	活動頁按需重新整理	Activity On-Demand Refresh
 进程列表	行程列表	Process List
-频繁刷新可能更消耗 CPU	頻繁重新整理可能更消耗 CPU	Frequent refreshes may use more CPU
 端口列表	連接埠列表	Port List
-监听与连接扫描频率	監聽與連線掃描頻率	Listener and connection scan interval
-结束进程安全	結束行程安全	Termination Safety
 活动默认子页须为 ports 或 processes。	活動預設子頁須為 ports 或 processes。	Default Activity sub-page must be ports or processes.
 进程默认排序须为 cpu、memory 或 name。	行程預設排序須為 cpu、memory 或 name。	Default process sort must be cpu, memory, or name.
-前往「设置 → 面板」勾选需要监控的卡片	前往「設定 → 面板」勾選需要監控的卡片	Choose hardware cards in Settings → Panel
-首次数据通常在 1 秒内就绪	首次資料通常在 1 秒內就緒	Initial readings arrive within a second
-正在收集数据点，请稍候	正在收集資料點，請稍候	Collecting data points…
-可切换更短窗口或等待新数据写入	可切換較短視窗或等待新資料寫入	Try a shorter window or wait for new samples
 当前用户暂无可见端口	目前使用者暫無可見連接埠	No visible ports for current user
 未发现开发服务	未發現開發服務	No dev services running
-自动识别开发服务与自定义监听，过滤系统及临时回环端口	自動識別開發服務與自訂監聽，過濾系統與暫時回環連接埠	Matches dev services & custom listeners; hides system and ephemeral loopback RPC
-正在建立基线，稍后显示 CPU 与内存占用	正在建立基準，稍後顯示 CPU 與記憶體佔用	Building baseline; CPU & memory usage will appear shortly
 进程列表刷新间隔须在 0.25 至 60 秒之间。	行程列表重新整理間隔須介於 0.25 至 60 秒之間。	Process list refresh interval must be between 0.25 and 60 seconds.
 端口列表刷新间隔须至少为 0.25 秒。	連接埠列表重新整理間隔須至少為 0.25 秒。	Port list refresh interval must be at least 0.25 seconds.
 磁盘配置已在外部修改，当前编辑已保留，请重新载入。	磁碟設定已在外部修改，目前編輯已保留，請重新載入。	Config changed on disk. Your edits were kept; please reload.
-启用动态图标	啟用動態圖示	Enable Animated Runner
-关闭后弹窗不会因点击外部收起	關閉後彈窗不會因點擊外部收合	Keep popover open until dismissed manually
-一键套用采集与刷新频率	一鍵套用擷取與重新整理頻率	Apply sampling and refresh intervals together
-仅当前子页可见时扫描，收起即停	僅目前子頁可見時掃描，收合即停	Scans only while visible; stops when closed
-打开活动页时的默认视图，页内仍可随时切换	開啟活動頁時的預設檢視，頁內仍可隨時切換	Default view when opening Activity; switchable inline
-同名多实例合并为一行	同名多執行個體合併為一行	Merge multi-instance processes with the same name
-打开端口页时的默认筛选，页内仍可随时切换	開啟連接埠頁時的預設篩選，頁內仍可隨時切換	Default filters when opening Ports; adjustable inline
-保留开发服务与自定义端口，过滤系统及临时回环端口	保留開發服務與自訂連接埠，過濾系統與暫時回環連接埠	Keeps dev services & custom ports; hides system and ephemeral loopback RPC
-端口与进程页共用；刷新频率在「采样」中设置	連接埠與行程頁共用；重新整理頻率請在「取樣」中設定	Shared by Ports and Processes; configure refresh in Sampling
-越过阈值并持续达标时发送通知，支持冷却与恢复提醒	越過閾值並持續達標時傳送通知，支援冷卻與恢復提醒	Send notifications when thresholds persist, with cooldown & recovery
 CPU 用户态	CPU 使用者態	CPU User
 CPU 系统态	CPU 系統態	CPU System
 1 分钟负载	1 分鐘負載	1m Load Average
@@ -503,10 +395,7 @@ CPU 系统态	CPU 系統態	CPU System
 折线	折線	Line
 柱条	柱條	Bar
 圆环	圓環	Ring
-微图表	微圖表	Mini Graph
-曲线宽度	曲線寬度	Spark Width
 蓝牙外设	藍牙周邊	Bluetooth Devices
-已连接蓝牙设备的电量（无设备时自动隐藏）	已連線藍牙裝置的電量（無裝置時自動隱藏）	Battery levels of connected Bluetooth accessories (auto-hidden when empty)
 左		L
 右		R
 盒		C
@@ -522,7 +411,6 @@ CPU 系统态	CPU 系統態	CPU System
 全部传感器	全部感測器	All Sensors
 正在读取传感器…	正在讀取感測器…	Reading sensors…
 暂无额外传感器	暫無額外感測器	No additional sensors
-峰谷		Range
 查看 CPU 占用排行	檢視 CPU 佔用排行	Top CPU Processes
 查看内存占用排行	檢視記憶體佔用排行	Top Memory Processes
 总内存	總記憶體	Total Memory
@@ -530,20 +418,12 @@ CPU 系统态	CPU 系統態	CPU System
 设计容量	設計容量	Design Capacity
 可用 %@		%@ free
 GPU 频率	GPU 頻率	GPU Frequency
-跟随全局	跟隨全域	Inherit Global
 单行	單行	Single
 双行	雙行	Stacked
-布局样式	版面樣式	Layout
 项目布局须为 single 或 stacked。	項目版面須為 single 或 stacked。	Item layout must be single or stacked.
 不限制		Unlimited
 进程显示数量须为 0（不限制）或 10 至 200 之间。	行程顯示數量須為 0（不限制）或 10 至 200 之間。	Process display limit must be 0 (unlimited) or between 10 and 200.
-列表中最多显示的进程数，选不限制可查看全部	列表中最多顯示的行程數，選不限制可檢視全部	Maximum processes shown; choose Unlimited to view all
 锁屏与息屏记录	鎖定與關閉螢幕記錄	Screen Lock & Display Off
-锁屏或息屏时按空闲频率继续记录历史与告警（系统休眠时始终暂停）	鎖定或關閉螢幕時按閒置頻率繼續記錄歷史與警示（系統休眠時始終暫停）	Keep recording history & alerts at idle cadence while locked or display is off (always pauses during system sleep)
-接电时继续记录	接電時繼續記錄	Record on Power Adapter
-接通电源时锁屏或息屏仍采集数据，适合长时间任务监控	接通電源時鎖定或關閉螢幕仍擷取資料，適合長時間任務監控	Keep sampling while plugged in — ideal for long background jobs
-电池供电时继续记录	電池供電時繼續記錄	Record on Battery
-未接电源时锁屏或息屏仍采集数据，可能略微增加待机耗电	未接電源時鎖定或關閉螢幕仍擷取資料，可能略微增加待機耗電	Keep sampling on battery — may slightly increase standby drain
 初始速度		Initial Speed
 最终速度	最終速度	Max Speed
 待机	待機	Idle
@@ -613,14 +493,11 @@ theme.json 无效或未找到可用的动画资源。	theme.json 無效或未找
 添加状态	新增狀態	Add State
 未命名状态	未命名狀態	Untitled State
 在菜单栏预览中查看该状态	在選單列預覽中檢視該狀態	Preview this state in the menu bar preview
-状态名	狀態名	Name
-任意状态名称，如 高负载 / 摸鱼	任意狀態名稱，如 高負載 / 摸魚	Any state name, e.g. Heavy / Focus
 触发	觸發	Trigger
 空闲	閒置	Idle
 手动	手動	Manual
 充电	充電	Charging
 持续	持續	For
-秒（0 表示立即切换）	秒（0 表示立即切換）	sec (0 = immediate)
 宠物包	寵物包	Pet Pack
 宠物动作	寵物動作	Action
 单色	單色	Mono
@@ -629,10 +506,8 @@ theme.json 无效或未找到可用的动画资源。	theme.json 無效或未找
 暂停	暫停	Pause
 导入状态图标	匯入狀態圖示	Import State Icon
 素材库	素材庫	Library
-已加载宠物包「%@」	已載入寵物包「%@」	Pet pack “%@” loaded
 一键生成	一鍵產生	Auto-Fill
 + 高温	+ 高溫	+ Hot
-+ GPU		+ GPU
 + 空闲休眠	+ 閒置休眠	+ Idle Sleep
 + 手动状态	+ 手動狀態	+ Manual
 GPU 负载	GPU 負載	GPU Load
@@ -643,48 +518,25 @@ GPU 负载	GPU 負載	GPU Load
 复制	拷貝	Copy
 复制状态	複製狀態	Duplicate
 删除	刪除	Delete
-60 秒无键鼠操作时自动进入此状态	60 秒無鍵鼠操作時自動進入此狀態	Activates automatically after 60s of inactivity
-任意告警规则触发期间自动进入此状态	任意警示規則觸發期間自動進入此狀態	Activates whenever any alert rule is firing
 内置图标	內建圖示	Built-in
 自动着色	自動著色	Auto Tint
-默认色	預設色	Default
-自选	自選	Custom
-阈值	閾值	Range
 速度		Speed
 继续播放	繼續播放	Keep Running
-素材 / 宠物包	素材 / 寵物包	Asset / Pet Pack
-导入文件 / 文件夹…	匯入檔案 / 資料夾…	Import File / Folder…
-素材库为空	素材庫為空	Library is Empty
-%d 个状态引用	%d 個狀態引用	Used by %d state(s)
 未使用		Unused
 设为默认	設為預設	Set Default
-当前正在使用，无法删除	目前正在使用，無法刪除	Currently in use; cannot delete
 默认颜色	預設顏色	Default Color
-仅对内置图标和开启「单色模板」的剪影生效，全彩宠物包保留原色	僅對內建圖示與開啟「單色範本」的剪影生效，全彩寵物包保留原色	Applies to built-in icons and monochrome templates; full-color pets keep original colors
 复制命令	拷貝指令	Copy
 自定义预设需要非空名称。	自訂預設需要非空名稱。	Saved preset requires a non-empty name.
 %d 项	%d 項	%d items
 动态图标（%d 个状态）	動態圖示（%d 個狀態）	Runner (%d states)
 删除预设	刪除預設	Delete Preset
-按系统状态自动切换图标、动作与速度，支持 GIF 与动画宠物包	依系統狀態自動切換圖示、動作與速度，支援 GIF 與動畫寵物包	Switch icons, actions, and speed by system state — supports GIFs and pet packs
-套用常用布局，或把当前菜单栏与动态图标存为预设	套用常用版面，或將目前選單列與動態圖示存為預設	Apply a built-in layout or save your current menu bar and animated icon as a preset
 内置布局	內建版面	Built-in Layouts
-仅调整排版与指标	僅調整排版與指標	Layout & metrics only
 我的预设	我的預設	My Presets
-同时保存菜单栏与动态图标，保存设置后可在状态栏右键快速切换	同時儲存選單列與動態圖示，儲存設定後可在選單列右鍵快速切換	Saves both menu bar and animated icon; switch anytime from the menu bar right-click menu
-给当前方案起个名字，如 工作 / 专注	為目前方案取個名字，如 工作 / 專注	Name this preset, e.g. Work / Focus
 存为预设	存為預設	Save Preset
 使用		Use
 覆盖	覆蓋	Overwrite
 用当前菜单栏和动态图标更新此预设	以目前選單列與動態圖示更新此預設	Overwrite this preset with the current menu bar and animated icon
-1. 什么时候切换	1. 什麼時候切換	1. When to Switch
-2. 换成什么图标	2. 換成什麼圖示	2. Icon to Show
-3. 动画速度	3. 動畫速度	3. Animation Speed
 固定速度		Fixed Speed
-拖入动图或宠物包，或点击导入	拖入動圖或寵物包，或點擊匯入	Drop animations or pet packs here, or click to import
-支持 GIF / APNG / WebP、图片文件夹及 ZIP 动画/宠物包	支援 GIF / APNG / WebP、圖片資料夾及 ZIP 動畫/寵物包	Supports GIF / APNG / WebP, image folders, and ZIP animation/pet packs
-导入动图或宠物包后，可为不同状态分别指定图标与动作	匯入動圖或寵物包後，可為不同狀態分別指定圖示與動作	Import animations or pet packs to assign icons and actions per state
-平时显示使用中	平時顯示使用中	Active as Primary Icon
 命令行切换状态	命令列切換狀態	Switch via Command Line
 仅支持 GIF、PNG/APNG、WebP、图片文件夹或 ZIP 动画/宠物包。	僅支援 GIF、PNG/APNG、WebP、圖片資料夾或 ZIP 動畫/寵物包。	Supports GIF, PNG/APNG, WebP, image folders, or ZIP animation/pet packs.
 不支持该版本的宠物包清单（仅支持 schema 1）。	不支援此版本的寵物包清單（僅支援 schema 1）。	Unsupported pet pack manifest version (schema 1 required).
@@ -693,7 +545,6 @@ GPU 负载	GPU 負載	GPU Load
 输入电压	輸入電壓	Input Voltage
 输入电流	輸入電流	Input Current
 整机功耗	整機功耗	System Power
-电量、输入功率、整机功耗与健康度	電量、輸入功率、整機功耗與健康度	Charge, input power, system draw, and health
 面板尺寸		Panel Size
 面板高度		Panel Height
 面板高度须在 320 至 1000 点之间。	面板高度須在 320 至 1000 點之間。	Panel height must be between 320 and 1000 pt.
@@ -703,9 +554,7 @@ GPU 负载	GPU 負載	GPU Load
 标准 540	標準 540	Standard 540
 加高 660		Tall 660
 超高 760		Extra Tall 760
-拖拽排序，点击卡片可展开单独控制每个参数显隐	拖曳排序，點擊卡片可展開單獨控制每個參數顯示與隱藏	Drag to reorder; click a card to customize individual metrics
 显示参数	顯示參數	Visible Metrics
-全部显示	全部顯示	Show All
 已隐藏 %d 项	已隱藏 %d 項	%d hidden
 展开自定义显示参数	展開自訂顯示參數	Expand to customize metrics
 收起参数设置	收合參數設定	Collapse metric settings
@@ -767,38 +616,19 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 专注中	專注中	Focused
 自动切换	自動切換	Auto
 宠物包动作	寵物包動作	Pet Pack Actions
-固定为已有状态	固定為已有狀態	Pin to State
-当前已临时锁定为「%@」	目前已暫時鎖定為「%@」	Temporarily pinned to “%@”
-自动规则已暂停，随时可恢复或在状态栏右键切换	自動規則已暫停，隨時可恢復或在選單列右鍵切換	Auto-switching paused — restore here or switch from the menu bar right-click menu
 恢复自动	恢復自動	Resume Auto
-在状态栏右键「图标状态」或命令行切换启用	在選單列右鍵「圖示狀態」或命令列切換啟用	Switch from the menu bar right-click “Icon State” menu or CLI
 图标与状态	圖示與狀態	Icon & States
-主图标	主圖示	Primary Icon
-平时	平時	Base
 固定 %@ fps		Fixed %@ fps
 随 %@ 变速	隨 %@ 變速	Speed by %@
-图标与素材	圖示與素材	Icon & Asset
 播放速度		Playback Speed
 随指标变速	隨指標變速	Scale with Metric
-恒定速度循环播放，不随系统负载变化	恆定速度循環播放，不隨系統負載變化	Plays at a constant rate regardless of system load
-按条件自动切换	按條件自動切換	Conditional Rules
 %d 条规则	%d 條規則	%d rules
-可选	可選	Optional
-自上而下匹配，未命中则用主图标	由上而下配對，未命中則用主圖示	Matched top to bottom; falls back to Primary Icon
-同主图标	同主圖示	Same as Primary
-其他素材/宠物包	其他素材/寵物包	Other Asset / Pack
-跟随主速度	跟隨主速度	Follow Primary Speed
 最慢		Min
 最快		Max
-图表着色	圖表著色	Graph Color
 渐变	漸層	Gradient
 网速排布	網速排布	Network Layout
 合并两行	合併兩行	Merged
 拆成两列	拆成兩欄	Split
-上下行已合并，点击拆分	上下行已合併，點擊拆分	Up/Down merged, click to split
-上下行已拆分，点击合并	上下行已拆分，點擊合併	Up/Down split, click to merge
-将上传与下载拆分为独立两列显示	將上傳與下載拆分為獨立兩欄顯示	Split upload and download into two separate columns
-将相邻的上传与下载合并为上下两行	將相鄰的上傳與下載合併為上下兩行	Merge adjacent upload and download into one stacked pair
 字重须为 light、regular、medium、semibold、bold 或 heavy。	字重須為 light、regular、medium、semibold、bold 或 heavy。	Font weight must be light, regular, medium, semibold, bold, or heavy.
 动态图标速度须在 0.2 至 20 fps 之间。	動態圖示速度須在 0.2 至 20 fps 之間。	Runner speed must be between 0.2 and 20 fps.
 宠物包包含多个 %@，请仅保留一个。	寵物包包含多個 %@，請僅保留一個。	Pet pack contains multiple %@ files; keep only one.
@@ -806,18 +636,14 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 %@ 解析失败：%@	%@ 解析失敗：%@	Failed to parse %1$@: %2$@
 手动状态	手動狀態	Manual States
 关于 Ticker	關於 Ticker	About Ticker
-原生轻量 macOS 菜单栏系统监视器	原生輕量 macOS 選單列系統監視器	Native lightweight macOS menu bar monitor
 复制版本号	拷貝版本號	Copy Version
 预览全部	預覽全部	Preview All
 停止预览	停止預覽	Stop Preview
-同时播放状态规则与素材库中的全部动画	同時播放狀態規則與素材庫中的全部動畫	Animate all states and library assets together
 复制 ID	拷貝 ID	Copy ID
 复制图标 ID（%@），可用于命令行 --icon 参数	拷貝圖示 ID（%@），可用於命令列 --icon 參數	Copy icon ID (%@) for CLI --icon flag
 稳定版	穩定版	Stable
 每夜版		Nightly
 自动	自動	Auto
-自动选择可用线路	自動選擇可用線路	Automatically choose an available mirror
-优先使用所选镜像下载，失败时自动回退 GitHub	優先使用所選鏡像下載，失敗時自動回退 GitHub	Download via selected mirror first, falling back to GitHub
 发现 Ticker 新版本	發現 Ticker 新版本	Ticker Update Available
 新版本 %@ 已发布，可在「设置 → 通用」一键更新。	新版本 %@ 已發布，可在「設定 → 一般」一鍵更新。	Version %@ is available. Update in Settings → General.
 当前通道暂无已发布版本	目前通道尚無已發布版本	No releases published on this channel yet
@@ -832,7 +658,6 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 更新通道须为 stable 或 nightly。	更新通道須為 stable 或 nightly。	Update channel must be stable or nightly.
 下载线路设置无效。	下載線路設定無效。	Invalid download mirror setting.
 自动检查更新	自動檢查更新	Check for Updates Automatically
-每天最多检查一次，发现新版时提醒	每天最多檢查一次，發現新版時提醒	Check at most once a day and notify when available
 更新通道		Release Channel
 下载线路	下載線路	Download Mirror
 检查更新	檢查更新	Check for Updates
@@ -847,40 +672,27 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 正在通过 %@ 下载 %@…	正在透過 %@ 下載 %@…	Downloading %2$@ via %1$@…
 正在校验并安装 %@…	正在驗證並安裝 %@…	Verifying & installing %@…
 自动安装更新	自動安裝更新	Install Updates Automatically
-后台静默下载校验，空闲或关闭面板后自动重启生效	背景靜默下載驗證，閒置或關閉面板後自動重啟生效	Download & verify silently; relaunch when idle or panel closes
-当前运行位置不可写入，请移至「应用程序」目录后启用	目前執行位置無法寫入，請移至「應用程式」目錄後啟用	Current app location isn't writable; move to Applications to enable
 已就绪	已就緒	Ready
 立即重启	立即重啟	Relaunch Now
 关闭面板后将自动重启生效	關閉面板後將自動重啟生效	Will relaunch automatically when panel closes
 Ticker 已自动更新	Ticker 已自動更新	Ticker Updated
 已更新至 %@ 并重新启动。	已更新至 %@ 並重新啟動。	Updated to %@ and relaunched.
 经典告警	經典告警	Classic Alert
-四档渐变	四檔漸層	4-Step Smooth
-冷暖温控	冷暖溫控	Thermal Ramp
-极客青紫	極客青紫	Cyber Cyan
 变色条件	變色條件	Trigger
-超过阈值 (≥)	超過閾值 (≥)	Above threshold (≥)
-低于阈值 (≤)	低於閾值 (≤)	Below threshold (≤)
 过渡效果	過渡效果	Transition
 分段切换	分段切換	Stepped
 平滑渐变	平滑漸層	Smooth
 快捷配色		Quick Presets
 默认底色	預設底色	Base Color
-阈值色档 (%d/8)	閾值色檔 (%d/8)	Color Stops (%d/8)
 按数值排序	依數值排序	Sort by Value
-添加色档	新增色檔	Add Stop
 恢复跟随系统	恢復跟隨系統	Reset to System
-移除此色档	移除此色檔	Remove Stop
 阈值方向须为 above 或 below。	閾值方向須為 above 或 below。	Threshold direction must be above or below.
 阈值过渡模式须为 step 或 smooth。	閾值過渡模式須為 step 或 smooth。	Threshold blend mode must be step or smooth.
 阈值 %@ 的颜色须为 #RRGGBB 格式。	閾值 %@ 的顏色須為 #RRGGBB 格式。	Threshold %@ color must use #RRGGBB format.
-阈值 %@ 须包含 1 至 8 个有效色档（颜色为 null 或 #RRGGBB）。	閾值 %@ 須包含 1 至 8 個有效色檔（顏色為 null 或 #RRGGBB）。	Threshold %@ requires 1 to 8 valid stops (color null or #RRGGBB).
 Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker --set-state <state|auto>
 打开监控面板…	開啟監控面板…	Open Monitor Window…
-暂停或恢复实时数据刷新	暫停或恢復即時資料重新整理	Pause or resume live updates
 取消窗口置顶	取消視窗置頂	Unpin window
 窗口置顶	視窗置頂	Pin window on top
-在概览显示 Top 进程	在概覽顯示 Top 行程	Show top processes in Overview
 健康度		Health
 正在采集进程数据…	正在擷取行程資料…	Collecting processes…
 放弃未保存的设置更改？	放棄未儲存的設定變更？	Discard unsaved settings changes?
@@ -896,33 +708,23 @@ Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker -
 性能核占用	效能核心佔用	Performance Cores
 能效核占用	節能核心佔用	Efficiency Cores
 统一内存	統一記憶體	Unified memory
-内存压力：%@	記憶體壓力：%@	Pressure %@
 物理已用	實體已用	Physical
 功耗		Power
-均值 / 峰值		Avg / Max
 平均 %.2f W   峰值 %.2f W		Avg %.2f W   Max %.2f W
 输入	輸入	In
 温度	溫度	Thermal
 目标	目標	Target
-累计下行	累計下行	Total Down
-累计上行	累計上行	Total Up
 读	讀	R
 写	寫	W
-总吞吐	總吞吐	Total I/O
-存储	儲存空間	Storage
 可释放	可釋放	Purgeable
 总容量	總容量	Total
 预计充满	預計充滿	To full
 预计可用	預計可用	Remaining
-循环	循環	Cycles
 运行时间	執行時間	Uptime
-已运行	已執行	Elapsed
-Top 进程	Top 行程	Top processes
 查看全部	檢視全部	View all
 PID / 线程	PID / 執行緒	PID / Threads
 %d 线程	%d 執行緒	%d threads
 选择进程查看详情	選擇行程檢視詳情	Select a process to inspect
-点击左侧任意进程可查看启动命令、工作目录、路径或结束进程	點擊左側任意行程可檢視啟動指令、工作目錄、路徑或結束行程	Click any process on the left to view its command, working directory, path, or terminate it
 显示进程	顯示行程	Visible
 线程合计	執行緒總計	Threads
 列表 CPU		Listed CPU
@@ -933,26 +735,20 @@ PID / 线程	PID / 執行緒	PID / Threads
 状态 / 地址	狀態 / 位址	State / Scope
 协议	通訊協定	Proto
 选择端口查看详情	選擇連接埠檢視詳情	Select a port to inspect
-点击左侧任意端口可查看端点信息、启动命令、打开网页或结束进程	點擊左側任意連接埠可檢視端點資訊、啟動指令、開啟網頁或結束行程	Click any port on the left to view endpoints, command line, open in browser, or terminate it
 可见端口	可見連接埠	Visible Ports
 筛选指标…	篩選指標…	Filter metrics…
 未找到匹配指标	找不到符合的指標	No matching metrics
 单核占用 (%d)	單核佔用 (%d)	Per-Core Usage (%d)
-历史趋势	歷史趨勢	Trend History
 点击切换正序或逆序	點擊切換升冪或降冪	Click to toggle ascending or descending
 按%@排序	依%@排序	Sort by %@
 后台指标降频	背景指標降頻	Throttle Background Metrics
-面板收起时降低未显示指标的采样频率以省电，关闭可保留更细历史	面板收合時降低未顯示指標的取樣頻率以省電，關閉可保留更細歷史	Slow down undisplayed metrics when panel is closed to save power; disable for finer history
 GPU 显存	GPU 顯存	GPU Memory
 GPU 分配显存	GPU 分配顯存	GPU Allocated Memory
 GPU 渲染占用	GPU 渲染佔用	GPU Renderer
 GPU 分块占用	GPU 分塊佔用	GPU Tiler
 内存功耗	記憶體功耗	DRAM Power
-DRAM 功耗		DRAM Power
 热节流状态	熱節流狀態	Thermal State
-热状态	熱狀態	Thermal
 热节流 · %@	熱節流 · %@	Thermal · %@
-温控	溫控	Thermal
 轻度	輕度	Fair
 临界	臨界	Critical
 渲染		Renderer
@@ -970,17 +766,9 @@ DRAM 功耗		DRAM Power
 暂无数据	暫無資料	No Data
 关闭	關閉	Dismiss
 导出 CSV 失败：%@	匯出 CSV 失敗：%@	Failed to export CSV: %@
-当前宽度约 %d pt，在刘海屏右侧可用空间（约 %d pt）中可能被刘海遮挡，建议精简项目或改用双行布局	目前寬度約 %d pt，在瀏海螢幕右側可用空間（約 %d pt）中可能被瀏海遮擋，建議精簡項目或改用雙行版面	Current width is ~%d pt, which may be obscured by the notch in the available right menu bar space (~%d pt). Consider removing items or using stacked layout.
-确认将全部设置恢复为默认？	確認將全部設定恢復為預設？	Reset all settings to defaults?
 确认重置	確認重設	Confirm Reset
-已重置为默认配置，点击「保存」生效	已重設為預設設定，點擊「儲存」生效	Defaults loaded into draft. Click Save to apply.
-当前已是默认配置	目前已是預設設定	Already using default settings
-恢复默认配置	恢復預設設定	Reset to Defaults
-将全部设置恢复为出厂默认值，点击「保存」后生效	將全部設定恢復為出廠預設值，點擊「儲存」後生效	Reset all settings to factory defaults (click Save to apply)
 临时静音	暫時靜音	Temporary Mute
-临时静音中 · 剩余 %@	暫時靜音中 · 剩餘 %@	Muted · %@ left
 取消静音	取消靜音	Unmute
-最近告警记录	最近警示記錄	Recent Alerts
 清空		Clear
 暂无告警记录	暫無警示記錄	No recent alerts
 拷贝系统简报	拷貝系統簡報	Copy System Brief
@@ -1008,17 +796,10 @@ DRAM 功耗		DRAM Power
 该进程及其所有子进程将被终止。	該行程及其所有子行程將被終止。	This process and all of its child processes will be terminated.
 正在等待进程树 %@（PID %d）退出…	正在等待行程樹 %@（PID %d）結束…	Waiting for process tree %@ (PID %d) to exit…
 柱状图	柱狀圖	Bars
-固定上下限		Fixed
-动态上下限	動態上下限	Dynamic
-按量染色		By Level
 按量		Level
 动态	動態	Dynamic
-图表宽度	圖表寬度	Graph Width
-图表高度	圖表高度	Graph Height
 图表高度须为 6 至 20 点。	圖表高度須為 6 至 20 點。	Graph height must be between 6 and 20 pt.
-图表间距	圖表間距	Graph Spacing
 图表间距须为 0 至 16 点。	圖表間距須為 0 至 16 點。	Graph spacing must be between 0 and 16 pt.
-量程模式		Scale
 上下限		Bounds
 上下互换	上下互換	Swap Rows
 标签位置	標籤位置	Caption Pos
@@ -1030,15 +811,12 @@ DRAM 功耗		DRAM Power
 标签样式	標籤樣式	Caption Style
 标签文案	標籤文案	Caption
 自定义标签文案	自訂標籤文案	Custom caption
-内存压力值	記憶體壓力值	Memory Pressure (%)
-微图表类型须为 none、sparkline、histogram、bar 或 ring。	微圖表類型須為 none、sparkline、histogram、bar 或 ring。	Mini graph must be none, sparkline, histogram, bar, or ring.
 图表量程须为 fixed 或 dynamic。	圖表量程須為 fixed 或 dynamic。	Graph scale must be fixed or dynamic.
 图表着色须为 mono、level 或 gradient。	圖表著色須為 mono、level 或 gradient。	Graph color must be mono, level, or gradient.
 图表上下限须为有效数字。	圖表上下限須為有效數字。	Graph bounds must be valid numbers.
 图表下限须小于上限。	圖表下限須小於上限。	Graph lower bound must be less than upper bound.
 标签位置须为 bottom 或 top。	標籤位置須為 bottom 或 top。	Caption position must be bottom or top.
 标签字号须为 5 至 11 点。	標籤字號須為 5 至 11 點。	Caption font size must be between 5 and 11 pt.
-Ticker		Ticker
 Ticker（%@）		Ticker (%@)
 %@、%@		%@, %@
 主分组	主分組	Main Group
@@ -1053,21 +831,14 @@ Ticker（%@）		Ticker (%@)
 自定义样式	自訂樣式	Custom Style
 分组点击行为无效。	分組點擊動作無效。	Invalid group click action.
 %@（约 %d pt）	%@（約 %d pt）	%@ (~%d pt)
-%d pt		%d pt
-%@ pt		%@ pt
 约 %d pt	約 %d pt	~%d pt
 最宽分组约 %d pt，含系统间距共约 %d pt	最寬分組約 %d pt，含系統間距共約 %d pt	Widest group ~%d pt, total with spacing ~%d pt
 动态图标：%@	動態圖示：%@	Runner: %@
 %@（%@）		%@ (%@)
-拖拽调整顺序或分组，点击预览可定位	拖曳調整順序或分組，點擊預覽可定位	Drag to reorder or group; click preview to locate
 新建分组	新增分組	New Group
 新分组	新分組	New Group
 移至新分组	移至新分組	Move to New Group
-列表内可跨组拖拽，菜单栏中按住 ⌘ 拖动分组可调整位置	列表內可跨組拖曳，選單列中按住 ⌘ 拖動分組可調整位置	Drag across groups here; ⌘-drag groups in the menu bar to arrange
-+ %@		+ %@
 点击打开%@	點擊開啟%@	Opens %@
-│		│
-·		·
 间距	間距	Spacing
 收起为圆点	收合為圓點	Dot
 始终显示	始終顯示	Always Show
@@ -1075,15 +846,10 @@ Ticker（%@）		Ticker (%@)
 关闭动态图标	關閉動態圖示	Turn Off Animated Runner
 移至独立分组	移至獨立分組	Move to Separate Group
 启用后可调整分组与顺序	啟用後可調整分組與順序	Enable to change the group and order
-在下方「显示项目」中拖拽动态图标可调整分组与顺序	在下方「顯示項目」中拖曳動態圖示可調整分組與順序	Drag the runner in Items below to change its group and order
 单核占用	單核佔用	Per-Core Usage
-已按可用动画匹配 %d 条推荐规则：%@	已依可用動畫比對 %d 條推薦規則：%@	Matched %d presets from available animations: %@
-当前宠物包没有可用于推荐规则的其他动画	目前的寵物包沒有可用於推薦規則的其他動畫	This pet pack has no other animations that match a preset.
-拖入现有项目，或直接选择指标加入此分组	拖入現有項目，或直接選擇指標加入此分組	Drop items here, or pick metrics for this group
 添加到「%@」	新增至「%@」	Add to “%@”
 添加到其他分组	新增至其他分組	Add to Other Group
 添加指标到此分组	新增指標到此分組	Add metrics to this group
-点击下方「添加项目」浏览并选择指标	點擊下方「新增項目」瀏覽並選擇指標	Click “Add Item” below to browse and pick metrics
 补充 %d 条推荐状态规则	補充 %d 條推薦狀態規則	Add %d recommended state rules
 选择指标	選擇指標	Pick Metrics
 %@ · 约 %@ 充满	%@ · 約 %@ 充滿	%@ · %@ to full
@@ -1092,18 +858,13 @@ Ticker（%@）		Ticker (%@)
 健康 %d%%		Health %d%%
 其他功耗		Other Power
 列表		List
-前 5 个内存或 CPU 占用最高的进程	前 5 個記憶體或 CPU 佔用最高的程序	Top 5 processes by memory or CPU
-前往「设置 → 面板」开启并排列磁贴	前往「設定 → 面板」開啟並排列磁貼	Open “Settings → Panel” to enable and arrange tiles
-前往「设置 → 面板」自定义磁贴布局	前往「設定 → 面板」自訂磁貼佈局	Customize Tiles layout in “Settings → Panel”
 半宽	半寬	Half
 可释放 %@	可釋放 %@	Purgeable %@
 已充满	已充滿	Fully Charged
 已运行 %@	已執行 %@	Uptime %@
 循环 %d 次	循環 %d 次	%d cycles
 打开完整进程列表	開啟完整行程列表	Open full process list
-拖拽调整磁贴顺序，点击磁贴翻转配置样式与尺寸	拖曳調整磁貼順序，點擊磁貼翻轉設定樣式與尺寸	Drag to reorder tiles, or click a tile to flip and configure
 暂无已连接外设	暫無已連接周邊	No connected devices
-暂无显示的磁贴	暫無顯示的磁貼	No visible tiles
 更新 %@		Update %@
 本机电池 %d%%	本機電池 %d%%	Mac Battery %d%%
 概览视图	概覽檢視	Overview View
@@ -1113,8 +874,6 @@ Ticker（%@）		Ticker (%@)
 磁贴	磁貼	Tiles
 磁贴布局	磁貼佈局	Tiles Layout
 系统摘要	系統摘要	System Summary
-自定义磁贴布局	自訂磁貼佈局	Customize Tiles Layout
-芯片型号、内存容量、系统版本与运行时间	晶片型號、記憶體容量、系統版本與執行時間	Chip, memory, macOS version, and uptime
 范围 %d–%d RPM	範圍 %d–%d RPM	Range %d–%d RPM
 虚拟内存交换	虛擬記憶體交換	Virtual memory swap
 计算 %@ · 其他 %@	計算 %@ · 其他 %@	Compute %@ · Other %@
@@ -1122,28 +881,20 @@ Ticker（%@）		Ticker (%@)
 输入 %@	輸入 %@	In %@
 适配器 %dW	電源轉換器 %dW	%dW Adapter
 适配器输入	電源輸入	Adapter In
-适配器输入、整机功耗、计算功耗与其他功耗	電源輸入、整機功耗、計算功耗與其他功耗	Adapter input, system load, compute, and other power
 通栏	全寬	Full
 高占用进程	高佔用行程	Top Processes
 核柱		Cores
 进度条	進度條	Bar
 仪表盘	儀表板	Gauge
-实时布局预览	即時佈局預覽	Live Layout Preview
-已隐藏全部磁贴，点击下方磁贴即可恢复	已隱藏全部磁貼，點擊下方磁貼即可恢復	All tiles hidden — click below to restore
-已隐藏的磁贴	已隱藏的磁貼	Hidden Tiles
 翻转设置	翻轉設定	Flip to edit
 拖拽排序，点击翻转设置	拖曳排序，點擊翻轉設定	Drag to reorder, click to flip and edit
 固定布局	固定佈局	Fixed Layout
-此磁贴使用专用布局	此磁貼使用專用佈局	This tile uses a dedicated layout
 翻转回预览	翻轉回預覽	Flip back to preview
 前移		Move earlier
 后移	後移	Move later
 隐藏此磁贴	隱藏此磁貼	Hide this tile
 负载 %.2f	負載 %.2f	Load %.2f
 %d%% · 最高 %d RPM		%d%% · %d RPM max
-CPU		CPU
-GPU		GPU
-% CPU		% CPU
 矩阵	矩陣	Matrix
 压力	壓力	Pressure
 流向		Flow
@@ -1154,13 +905,9 @@ GPU		GPU
 续航	續航	Battery
 创作	創作	Creative
 本地服务	本機服務	Local Services
-开发监听端口速览与浏览器快捷打开	開發監聽連接埠速覽與瀏覽器快速開啟	Dev listening ports with quick browser launch
-摘要		Summary
-复制当前系统状态摘要	複製目前系統狀態摘要	Copy current system summary
 切换图表样式	切換圖表樣式	Chart Style
 切换为半宽	切換為半寬	Switch to Half Width
 切换为通栏	切換為全寬	Switch to Full Width
-自定义磁贴布局…	自訂磁貼佈局…	Customize Tiles Layout…
 查看 CPU 温度历史	檢視 CPU 溫度歷史	View CPU temperature history
 渲染 %d%% · 分块 %d%%	算繪 %d%% · 分塊 %d%%	Renderer %d%% · Tiler %d%%
 压缩 %@	壓縮 %@	Comp %@
@@ -1174,19 +921,14 @@ GPU		GPU
 左耳		Left
 右耳		Right
 充电盒	充電盒	Case
-计算 %@	計算 %@	Compute %@
-电池充电	電池充電	Charging
-电池待机	電池待機	Idle
 打开完整端口列表	開啟完整連接埠列表	Open full ports list
 暂无运行中的开发服务	暫無執行中的開發服務	No running dev services
 暂无监听端口	暫無監聽連接埠	No listening ports
 所有接口	所有介面	All Interfaces
 在浏览器中打开 %@	在瀏覽器中開啟 %@	Open %@ in browser
-拖拽排序 · 点击磁贴翻转设置 · 点击空槽可快速补齐	拖曳排序 · 點擊磁貼翻轉設定 · 點擊空槽可快速補齊	Drag to reorder · Click tile to flip · Click empty slot to fill
 将「%@」改为通栏	將「%@」改為全寬	Expand “%@” to Full Width
 补入「%@」	補入「%@」	Add “%@” Here
 填补空位	填補空位	Fill Slot
-拖入磁贴，或点击快速补齐空位	拖入磁貼，或點擊快速補齊空位	Drop a tile here or click to fill the slot
 电池补电	電池補電	Battery Boost
 整机消耗	整機消耗	System Load
 消耗		Load
@@ -1194,15 +936,198 @@ GPU		GPU
 总功耗	總功耗	Total Power
 显存	顯存	VRAM
 复制地址	拷貝位址	Copy URL
-在浏览器中打开	在瀏覽器中打開	Open in Browser
-查看进程详情	檢視程序詳情	Inspect Process
+查看进程详情	檢視行程詳情	Inspect Process
 热节流	熱節流	Thermal Throttling
-点击或拖拽添加到布局	點擊或拖曳加入版面	Click or drag to add
 松开隐藏此磁贴	放開以隱藏此磁貼	Drop to hide tile
-需要授权	需要授權	Permission Needed
-授权蓝牙	授權藍牙	Allow Bluetooth
+%d 个状态使用	%d 個狀態使用	Used by %d states
+60 秒无操作时触发	60 秒無操作時觸發	Triggers after 60s of inactivity
+↑ 上传速率	↑ 上傳速率	↑ Upload
+↓ 下载速率	↓ 下載速率	↓ Download
+上传与下载速率	上傳與下載速率	Upload and download speed
+上传速率	上傳速率	Upload
+上方		Top
+下方		Bottom
+下载速率	下載速率	Download
+仅对内置图标与单色模板生效	僅對內建圖示與單色範本生效	Applies to built-in icons and monochrome templates
+仅打开时扫描，收起即停	僅開啟時掃描，收合即停	Scans only while open
+仅排版与指标	僅排版與指標	Layout & metrics only
+仅显示开发服务与自定义端口	僅顯示開發服務與自訂連接埠	Showing dev services and custom ports
+优先正常退出	優先正常結束	Quit Gracefully First
+传感器温度与计算功耗	感測器溫度與計算功耗	Sensor temperatures and compute power
+低于 (≤)	低於 (≤)	Below (≤)
+使用中，无法删除	使用中，無法刪除	In use, cannot delete
+使用电池时	使用電池時	On Battery
+先请求退出，3 秒后再强制结束	先要求結束，3 秒後再強制結束	Request quit first, then force quit after 3s
+全部时间	全部時間	Full Range
+其他素材		Other Assets
+冷暖渐变	冷暖漸層	Cool to Warm
+减少空闲唤醒	減少閒置喚醒	Reduces idle wakeups
+分块占用	分塊佔用	Tiler
+分配显存	分配顯存	Allocated VRAM
+切换条件	切換條件	Trigger
+单色模板	單色範本	Template
+占用最高的前 5 个进程	佔用最高的前 5 個行程	Top 5 processes by usage
+占用率、显存、功耗与神经引擎	佔用率、顯存、功耗與神經引擎	Usage, VRAM, power, and Neural Engine
+占用率、频率、功耗与单核负载	佔用率、頻率、功耗與單核負載	Usage, frequency, power, and per-core load
+压力：%@	壓力：%@	Pressure: %@
+双行布局中，带标签最高 12 pt，合并网速最高 10 pt	雙行佈局中，帶標籤最高 12 pt，合併網速最高 10 pt	In stacked layout, max 12 pt with captions and 10 pt for paired network
+可切换较短时间范围或稍候	可切換較短時間範圍或稍候	Try a shorter time range or check back shortly
+可在下方「显示项目」拖拽调整位置	可在下方「顯示項目」拖曳調整位置	Drag in Items below to adjust position
+可搜索进程名、PID 或 port:3000-4000	可搜尋行程名、PID 或 port:3000-4000	Search by name, PID, or port:3000-4000
+可生成 %d 条规则：%@	可產生 %d 條規則：%@	%d rules available: %@
+可用空间与读写速率	可用空間與讀寫速率	Free space and read/write speed
+可能略微增加待机耗电	可能略微增加待機耗電	May slightly increase idle battery use
+可调整筛选条件或排除端口	可調整篩選條件或排除連接埠	Adjust filters or excluded ports
+合并为上下两行	合併為上下兩行	Combine into two stacked rows
+合并同名进程	合併同名行程	Group Same-Name Processes
+同时播放列表中的全部动画	同時播放清單中的全部動畫	Play all animations simultaneously
+含动态图标，保存后可在菜单栏右键切换	含動態圖示，儲存後可在選單列右鍵切換	Includes runner; switch via menu bar right-click after saving
+告警触发期间生效	警示觸發期間生效	Active while an alert is firing
+四色渐变	四色漸層	Four-Color
+图标	圖示	Icon
+在「设置 → 面板」中开启	在「設定 → 面板」中開啟	Enable in Settings → Panel
+在菜单栏右键「图标状态」或命令行切换	在選單列右鍵「圖示狀態」或命令列切換	Switch from menu bar right-click or CLI
+在菜单栏按住 ⌘ 可拖动分组位置	在選單列按住 ⌘ 可拖動分組位置	Hold ⌘ in the menu bar to drag groups
+如 12h、14d、30d		e.g. 12h, 14d, 30d
+如 高负载 / 专注	如 高負載 / 專注	e.g. High Load / Focus
+始终隐藏以下本地端口	始終隱藏以下本機連接埠	Always hide these local ports
+存储空间	儲存空間	Storage
+宠物包「%@」	寵物包「%@」	Pet Pack “%@”
+宽度约 %d pt，可能超出刘海屏右侧空间（约 %d pt），建议精简项目或改用双行	寬度約 %d pt，可能超出瀏海右側空間（約 %d pt），建議精簡項目或改用雙行	About %d pt wide — may exceed notch space (~%d pt). Trim items or use stacked layout
+导入后可分配给不同状态	匯入後可分配給不同狀態	Import assets to assign to states
+尝试其他关键词	嘗試其他關鍵字	Try a different keyword
+已合并 · 拆分	已合併 · 拆分	Paired · Split
+已拆分 · 合并	已拆分 · 合併	Split · Pair
+已用		Used
+已用、固定、压缩内存与压力	已用、固定、壓縮記憶體與壓力	Used, wired, compressed memory, and pressure
+已用显存	已用顯存	Used VRAM
+已连接设备电量（无设备时隐藏）	已連線裝置電量（無裝置時隱藏）	Connected device battery (hidden when none)
+已重置，点击「保存」生效	已重設，點擊「儲存」生效	Reset — click Save to apply
+已锁定为「%@」	已鎖定為「%@」	Pinned to “%@”
+已隐藏	已隱藏	Hidden
+已隐藏全部磁贴	已隱藏全部磁貼	All tiles hidden
+已静音 · 剩余 %@	已靜音 · 剩餘 %@	Muted · %@ left
+开发监听端口	開發監聽連接埠	Dev listening ports
+强制结束 %@	強制結束 %@	Force Quit %@
+当前已是默认设置	目前已是預設設定	Already at default settings
+总量	總量	Total
+悬停图表查看详情	懸停圖表檢視詳情	Hover chart for details
+打开面板时	開啟面板時	Panel Open
+拆分为独立两列	拆分為獨立兩欄	Split into two separate items
+拖入动图或宠物包	拖入動圖或寵物包	Drop animation or pet pack
+拖入磁贴或点击补齐	拖入磁貼或點擊補齊	Drop a tile or click to fill
+拖入项目或选择指标	拖入項目或選擇指標	Drop items or pick a metric
+拖拽排序或分组，点击上方预览可定位	拖曳排序或分組，點擊上方預覽可定位	Drag to reorder or group; click preview to locate
+拖拽排序，点击展开控制显示参数	拖曳排序，點擊展開控制顯示參數	Drag to reorder; click to choose visible rows
+拖拽排序，点击磁贴翻转设置，点击空位补齐	拖曳排序，點擊磁貼翻轉設定，點擊空位補齊	Drag to reorder, click a tile to configure, click empty slots to fill
+指标超出设定值时发送系统通知	指標超出設定值時傳送系統通知	Send notifications when metrics cross thresholds
+按顺序匹配，未命中则用默认图标	依順序比對，未命中則用預設圖示	Matched in order; falls back to default icon
+接通电源时	接通電源時	On Power
+支持 GIF、APNG、WebP、图片文件夹及 ZIP	支援 GIF、APNG、WebP、圖片資料夾及 ZIP	Supports GIF, APNG, WebP, image folders, and ZIP
+显示动态图标	顯示動態圖示	Show Animated Runner
+显示完整 %@	顯示完整 %@	Show full %@
+显示高占用进程	顯示高佔用行程	Show top processes
+暂停或恢复刷新	暫停或恢復重新整理	Pause or resume refresh
+暂无历史数据	暫無歷史資料	No History Yet
+暂无告警规则	暫無警示規則	No Alert Rules
+暂无显示卡片	暫無顯示卡片	No Visible Cards
+暂无显示磁贴	暫無顯示磁貼	No Visible Tiles
+暂无素材	暫無素材	No Assets Yet
+最近记录	最近記錄	Recent
+最长保留 %d 天	最長保留 %d 天	Kept for up to %d days
+本地地址	本機位址	Local
+本次上传	本次上傳	Session Up
+本次下载	本次下載	Session Down
+条件切换	條件切換	Conditional
+样式	樣式	Style
+正在加载历史数据…	正在載入歷史資料…	Loading History…
+没有可匹配的其他动作	沒有可比對的其他動作	No other matching animations
+波动范围	波動範圍	Range
+活动页刷新	活動頁重新整理	Activity Refresh
+添加色阶	新增色階	Add Stop
+添加规则	新增規則	Add Rule
+渲染占用	渲染佔用	Renderer
+点击「保存」后生效	點擊「儲存」後生效	Takes effect after clicking Save
+点击或拖拽添加	點擊或拖曳加入	Click or drag to add
+电量、功率与健康度	電量、功率與健康度	Charge, power, and health
+省电	省電	Eco
+着色	著色	Color
+硬件与菜单栏	硬體與選單列	Hardware & Menu Bar
+确认恢复全部默认设置？	確認恢復全部預設設定？	Reset all settings to defaults?
+磁盘读写	磁碟讀寫	Disk I/O
+秒（0 = 立即）		s (0 = immediate)
+移除色阶	移除色階	Remove Stop
+稍后显示 CPU 与内存占用	稍後顯示 CPU 與記憶體佔用	CPU and memory usage will appear shortly
+空闲或锁屏时自动暂停	閒置或鎖定螢幕時自動暫停	Pauses automatically when idle or locked
+空闲时	閒置時	Idle
+端口号 (0–65535)	連接埠號 (0–65535)	Port (0–65535)
+系统通知已就绪，触发告警时将在此提醒。	系統通知已就緒，觸發警示時將在此提醒。	Notifications are ready and will appear here when alerts fire.
+结束 %@	結束 %@	Quit %@
+结束进程	結束行程	End Process
+缩放至已有	縮放至已有	Fit Data
+缩放至已记录的 %@	縮放至已記錄的 %@	Zoom to recorded %@
+自动切换已暂停，可在菜单栏右键更改	自動切換已暫停，可在選單列右鍵變更	Auto-switching paused; change via menu bar right-click
+自动状态	自動狀態	Automatic States
+自定义布局…	自訂佈局…	Customize Layout…
+自定义素材	自訂素材	Custom Assets
+色阶 (%d/8)	色階 (%d/8)	Stops (%d/8)
+芯片、内存、系统版本与运行时间	晶片、記憶體、系統版本與執行時間	Chip, memory, macOS version, and uptime
+范围	範圍	Range
+转速（无风扇机型隐藏）	轉速（無風扇機型隱藏）	Fan speed (hidden on fanless Macs)
+远程地址	遠端位址	Remote
+适合长时间后台任务	適合長時間背景工作	Ideal for long background tasks
+适配器输入、整机与计算功耗	電源輸入、整機與計算功耗	Adapter input, system, and compute power
+重复提醒间隔秒数（0 = 仅提醒一次）	重複提醒間隔秒數（0 = 僅提醒一次）	Seconds between repeat alerts (0 = notify once)
+重置全部设置	重設全部設定	Reset All Settings
+量程		Scale
+锁屏或息屏时按空闲频率继续记录（休眠时始终暂停）	鎖定或關閉螢幕時以閒置頻率繼續記錄（休眠時始終暫停）	Keep recording at idle rate while locked or display off (pauses on sleep)
+阈值 %@ 须包含 1 至 8 个有效色阶（颜色为 null 或 #RRGGBB）。	閾值 %@ 須包含 1 至 8 個有效色階（顏色為 null 或 #RRGGBB）。	Threshold %@ requires 1–8 valid stops (color null or #RRGGBB).
+阴影为波动范围	陰影為波動範圍	Shaded band shows min–max range
+随深浅色和告警色自动着色	隨深淺色與警示色自動著色	Adapts to Light/Dark mode and alert colors
+隐藏系统与临时端口，保留开发服务	隱藏系統與暫時連接埠，保留開發服務	Hide system and temporary ports, keep dev services
+青紫渐变	青紫漸層	Teal to Purple
+预设名称（如 工作 / 专注）	預設名稱（如 工作 / 專注）	Preset name (e.g. Work / Focus)
+频率	頻率	Frequency
+频繁刷新更耗 CPU	頻繁重新整理更耗 CPU	Faster refresh uses more CPU
+高于 (≥)	高於 (≥)	Above (≥)
+高频	高頻	Fast
+默认图标	預設圖示	Default Icon
+默认视图	預設檢視	Default View
+合计	合計	Total
+图表	圖表	Graph
+图表类型须为 none、sparkline、histogram、bar 或 ring。	圖表類型須為 none、sparkline、histogram、bar 或 ring。	Graph must be none, sparkline, histogram, bar, or ring.
+展开设置	展開設定	Show Settings
+收起设置	收合設定	Hide Settings
+仅作为初始状态，页内可随时调整	僅作為初始狀態，頁內可隨時調整	Initial filters only; adjustable anytime in Ports
+保存后立即生效	儲存後立即生效	Applies immediately on save
+关闭后点击面板外不会自动收起	關閉後點擊面板外不會自動收合	Keep the popover open when clicking outside
+同时作用于端口与进程页	同時套用於連接埠與行程頁	Applies to both Ports and Processes
+将同名多实例折叠为一行	將同名多實例折疊為一行	Collapse multiple instances with the same name
+快速切换常用方案，或保存当前配置	快速切換常用方案，或儲存目前設定	Apply a layout preset or save your current setup
+指标持续越过阈值时发送系统通知	指標持續超過閾值時傳送系統通知	Notify when a metric stays past its threshold
+按指标数值自动变化文字颜色	依指標數值自動變化文字顏色	Change text color automatically by metric value
+按系统状态切换图标与播放速度	依系統狀態切換圖示與播放速度	Switch icons and playback speed by system state
+无操作超过设定时间后自动收起	無操作超過設定時間後自動收合	Auto-close after a period of inactivity
+无需保存，切换即生效	無需儲存，切換即生效	Applies immediately without saving
+查看启动命令、工作目录与路径	檢視啟動指令、工作目錄與路徑	View command line, working directory, and path
+查看地址、命令、打开网页或结束进程	檢視位址、指令、開啟網頁或結束行程	View address, command, open in browser, or end process
+检查系统通知权限与横幅效果	檢查系統通知權限與橫幅效果	Verify notification permissions and banner display
+正在读取本地记录	正在讀取本機記錄	Reading local history
+点击下方「添加项目」选择监控指标	點擊下方「新增項目」選擇監控指標	Click “Add Item” below to pick metrics
+稍后显示实时指标	稍後顯示即時指標	Live metrics will appear shortly
+自开机	自開機	Since boot
+面板收起时降低未显示指标采样频率以省电	面板收合時降低未顯示指標取樣頻率以省電	Slow down hidden metrics while closed to save power
+优先使用所选镜像下载，失败时自动回退 GitHub	優先使用所選鏡像下載，失敗時自動回退 GitHub	Uses the selected mirror first and falls back to GitHub on failure
+内存压力值	記憶體壓力值	Memory Pressure (%)
 前往系统设置	前往系統設定	Open System Settings
-需要蓝牙权限	需要藍牙權限	Bluetooth permission needed
-蓝牙权限未开启	藍牙權限未開啟	Bluetooth access off
-需要蓝牙权限以读取设备电量	需要藍牙權限以讀取裝置電量	Bluetooth permission is needed to read device battery
+原生轻量 macOS 菜单栏系统监视器	原生輕量 macOS 選單列系統監視器	Native lightweight macOS menu bar monitor
+后台静默下载校验，空闲或关闭面板后自动重启生效	背景靜默下載校驗，閒置或關閉面板後自動重啟生效	Downloads and verifies in the background, then restarts when idle or after closing the panel
+当前运行位置不可写入，请移至「应用程序」目录后启用	目前執行位置無法寫入，請移至「應用程式」目錄後啟用	Current app location isn't writable; move to Applications to enable
+授权蓝牙	授權藍牙	Allow Bluetooth
 未开启蓝牙权限，无法读取耳机电量	未開啟藍牙權限，無法讀取耳機電量	Bluetooth access is off; enable it to read headset battery
+每天最多检查一次，发现新版时提醒	每天最多檢查一次，發現新版時提醒	Checks at most once a day and notifies when an update is available
+自动选择可用线路	自動選擇可用線路	Automatically chooses an available route
+蓝牙权限未开启	藍牙權限未開啟	Bluetooth access off
+需要授权	需要授權	Permission Needed
+需要蓝牙权限	需要藍牙權限	Bluetooth permission needed
+需要蓝牙权限以读取设备电量	需要藍牙權限以讀取裝置電量	Bluetooth permission is needed to read device battery

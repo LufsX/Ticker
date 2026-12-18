@@ -113,8 +113,8 @@ struct RunnerSettingsSection: View {
     private func headerRow(enabled: Bool) -> AnyView {
         erasedHStack(alignment: .center, spacing: 8) {
             erasedVStack(alignment: .leading, spacing: 1.5) {
-                uiText(L("启用动态图标"), size: 12, weight: .medium)
-                uiCaption(L("空闲或锁屏时自动降频暂停"))
+                uiText(L("显示动态图标"), size: 12, weight: .medium)
+                uiCaption(L("空闲或锁屏时自动暂停"))
             }
             Spacer(minLength: 6)
             if enabled {
@@ -128,7 +128,7 @@ struct RunnerSettingsSection: View {
                         previewSamples.previewAllAnimations.toggle()
                     }
                 }
-                .erasedHelp(L("同时播放状态规则与素材库中的全部动画"))
+                .erasedHelp(L("同时播放列表中的全部动画"))
                 .erasedTransition()
             }
             SettingsSwitch(isOn: Binding(
@@ -266,8 +266,8 @@ struct RunnerSettingsSection: View {
             if ui.library.isEmpty {
                 EmptyStateView(
                     icon: "photo.stack",
-                    title: L("素材库为空"),
-                    detail: L("导入动图或宠物包后，可为不同状态分别指定图标与动作")
+                    title: L("暂无素材"),
+                    detail: L("导入后可分配给不同状态")
                 )
             } else {
                 LazyVStack(alignment: .leading, spacing: 6) {
@@ -285,11 +285,11 @@ struct RunnerSettingsSection: View {
         @Bindable var ui = ui
         return AnyView(erasedVStack(spacing: 7) {
             uiIcon(ui.dropTargeted ? "arrow.down.doc.fill" : "square.and.arrow.down.on.square", size: 18, color: ui.dropTargeted ? .accentColor : .secondary)
-            uiText(L("拖入动图或宠物包，或点击导入"), size: 12, weight: .semibold)
-            uiCaption(L("支持 GIF / APNG / WebP、图片文件夹及 ZIP 动画/宠物包"), small: true)
+            uiText(L("拖入动图或宠物包"), size: 12, weight: .semibold)
+            uiCaption(L("支持 GIF、APNG、WebP、图片文件夹及 ZIP"), small: true)
                 .multilineTextAlignment(.center)
             erasedHStack(spacing: 8) {
-                ActionButton(title: L("导入文件 / 文件夹…"), icon: "plus", prominent: true) {
+                ActionButton(title: L("导入…"), icon: "plus", prominent: true) {
                     openImportPanel(forStateIndex: nil)
                 }
                 ActionButton(title: "RunnerGallery", icon: "arrow.up.right.square") {
@@ -358,10 +358,10 @@ struct RunnerSettingsSection: View {
             }
             erasedHStack(spacing: 5) {
                 if isDefault {
-                    uiText(L("平时显示使用中"), size: 10, color: .accentColor)
+                    uiText(L("默认图标"), size: 10, color: .accentColor)
                 }
                 if stateCount > 0 {
-                    uiCaption(L("%d 个状态引用", stateCount), small: true)
+                    uiCaption(L("%d 个状态使用", stateCount), small: true)
                 }
                 if !inUse {
                     uiCaption(L("未使用"), small: true, style: .tertiary)
@@ -390,7 +390,7 @@ struct RunnerSettingsSection: View {
 
             EditorIconButton(
                 systemName: "trash",
-                help: inUse ? L("当前正在使用，无法删除") : L("从素材库删除"),
+                help: inUse ? L("使用中，无法删除") : L("从素材库删除"),
                 disabled: inUse,
                 destructive: true
             ) {
@@ -420,7 +420,7 @@ struct RunnerSettingsSection: View {
     private var appearanceTab: AnyView {
         erasedVStack(alignment: .leading, spacing: 10) {
             RunnerPositionRow(draft: draft, previewSamples: previewSamples, labelWidth: labelWidth, enabled: true)
-            uiCaption(L("在下方「显示项目」中拖拽动态图标可调整分组与顺序"), small: true)
+            uiCaption(L("可在下方「显示项目」拖拽调整位置"), small: true)
             SettingsDivider(opacity: 0.4)
             appearanceColorSection
             SettingsDivider(opacity: 0.4)
@@ -458,7 +458,7 @@ struct RunnerSettingsSection: View {
                 }
                 .erasedTransition()
             }
-            uiCaption(L("仅对内置图标和开启「单色模板」的剪影生效，全彩宠物包保留原色"), small: true)
+            uiCaption(L("仅对内置图标与单色模板生效"), small: true)
         }
     }
 
@@ -548,7 +548,7 @@ struct RunnerSettingsSection: View {
     func openImportPanel(forStateIndex stateIndex: Int?) {
         let panel = NSOpenPanel()
         panel.title = stateIndex == nil ? L("导入自定义动画") : L("导入状态图标")
-        panel.message = L("支持 GIF / APNG / WebP、图片文件夹及 ZIP 动画/宠物包")
+        panel.message = L("支持 GIF、APNG、WebP、图片文件夹及 ZIP")
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true

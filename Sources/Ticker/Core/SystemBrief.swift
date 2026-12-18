@@ -70,7 +70,7 @@ enum SystemBrief {
         line(&lines, L("内存"), [memMain, pair(values, "swap.used", "swap.total", "Swap", min1: 0), disp(values, "mem.pressure", L("内存压力"), min: 0)])
         line(&lines, L("温度"), [
             disp(values, "temp.cpu", "CPU"), disp(values, "temp.gpu", "GPU"), disp(values, "temp.soc", "SoC"),
-            disp(values, "thermal.state", L("热状态")), disp(values, "fan.rpm", L("风扇")),
+            disp(values, "thermal.state", L("热节流")), disp(values, "fan.rpm", L("风扇")),
         ])
 
         let pwr: (String, String, Double) -> String? = { k, l, m in val(values, k, min: m).map { l + " " + fmtUnit(.powerMW, $0, "W", "mW") } }
@@ -93,7 +93,7 @@ enum SystemBrief {
         line(&lines, L("磁盘"), [pair(values, "disk.free", "disk.total", L("可用")), disp(values, "disk.io", "I/O", min: 0)])
 
         if !topProcesses.isEmpty {
-            line(&lines, L("Top 进程"), topProcesses.prefix(3).map { item in
+            line(&lines, L("高占用进程"), topProcesses.prefix(3).map { item in
                 let label = item.memberCount > 1 ? "\(item.name) ×\(item.memberCount)" : item.name
                 let t = Int((item.cpuPercent * 10).rounded())
                 let cpu = t >= 1000 ? "\(t / 10)%" : "\(t / 10).\(abs(t % 10))%"

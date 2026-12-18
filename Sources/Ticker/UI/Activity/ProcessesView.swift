@@ -158,9 +158,9 @@ struct ProcessesSubView: View {
 private func emptyProcessState(model: ProcessesModel, reduced: Bool) -> AnyView {
     EmptyStateView(
         icon: model.query.isEmpty ? "cpu" : "magnifyingglass",
-        title: model.totalProcessCount == nil ? L("正在扫描进程…") : L("没有符合筛选条件的进程"),
-        detail: model.totalProcessCount == nil ? L("正在建立基线，稍后显示 CPU 与内存占用")
-            : model.query.isEmpty ? nil : L("尝试更换进程名或 PID 关键词"),
+        title: model.totalProcessCount == nil ? L("正在采集进程数据…") : L("没有符合筛选条件的进程"),
+        detail: model.totalProcessCount == nil ? L("稍后显示 CPU 与内存占用")
+            : model.query.isEmpty ? nil : L("尝试其他关键词"),
         actionTitle: model.query.isEmpty ? nil : L("清空搜索"),
         action: model.query.isEmpty ? nil : {
             withAnimation(PanelMotion.quick(reduced: reduced)) { model.query = "" }
@@ -752,7 +752,7 @@ private struct WindowProcessInspector: View {
                 activityInspectorEmptyView(
                     icon: "cpu",
                     title: L("选择进程查看详情"),
-                    detail: L("点击左侧任意进程可查看启动命令、工作目录、路径或结束进程"),
+                    detail: L("查看启动命令、工作目录与路径"),
                     stats: emptyStats()
                 )
                 .erasedTransition()

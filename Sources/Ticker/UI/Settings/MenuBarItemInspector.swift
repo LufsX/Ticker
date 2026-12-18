@@ -49,7 +49,7 @@ extension MenuBarItemsEditor {
             SettingsDivider()
             if group.hasMetrics {
                 groupChoice(id, "layout", L("排列方式"), width, [inherit, ("stacked", L("双行")), ("single", L("单行"))])
-                groupChoice(id, "separator", L("分隔符"), width, [inherit, (" | ", L("│")), (" · ", L("·")), (" ", L("空格")), ("", L("无"))])
+                groupChoice(id, "separator", L("分隔符"), width, [inherit, (" | ", "│"), (" · ", "·"), (" ", L("空格")), ("", L("无"))])
                 groupSpacing(group, width: width)
             }
             groupChoice(id, "hideWhenIdle", L("空闲时隐藏"), width, [inherit, ("true", L("收起为圆点")), ("false", L("始终显示"))])
@@ -174,8 +174,8 @@ extension MenuBarItemsEditor {
         let units = MetricFormat.unitChoices(for: key)
 
         return erasedVStack(alignment: .leading, spacing: 9) {
-            FormRow(L("监控指标"), width: labelWidth) {
-                CategorizedMetricPicker(label: L("监控指标"), selection: metricBinding(at: i))
+            FormRow(L("指标"), width: labelWidth) {
+                CategorizedMetricPicker(label: L("指标"), selection: metricBinding(at: i))
                     .labelsHidden()
                 Spacer()
                 if let native = units.first {
@@ -258,8 +258,8 @@ extension MenuBarItemsEditor {
 
         return erasedVStack(alignment: .leading, spacing: 0) {
             choiceFormRow(
-                L("布局样式"), width: labelWidth,
-                choices: [("", L("跟随全局")), ("single", L("单行")), ("stacked", L("双行"))],
+                L("排列方式"), width: labelWidth,
+                choices: [("", L("跟随默认")), ("single", L("单行")), ("stacked", L("双行"))],
                 selection: textBinding(at: i, key: "layout",
                                        value: customLayout == "single" || customLayout == "stacked" ? customLayout : "")
             )
@@ -298,7 +298,7 @@ extension MenuBarItemsEditor {
             StagedDisclosure(isExpanded: !currentlyPaired) {
                 choiceFormRow(
                     L("标签位置"), width: labelWidth,
-                    choices: [("", L("跟随全局")), ("bottom", L("标签在下")), ("top", L("标签在上"))],
+                    choices: [("", L("跟随默认")), ("bottom", L("下方")), ("top", L("上方"))],
                     selection: textBinding(at: i, key: "labelPosition",
                                            value: customLabelPos == "bottom" || customLabelPos == "top" ? customLabelPos : "")
                 )
@@ -370,12 +370,12 @@ extension MenuBarItemsEditor {
     @inline(never)
     private func inspectorFontSection(_ i: Int, row: Entry, labelWidth: CGFloat) -> AnyView {
         erasedVStack(alignment: .leading, spacing: 9) {
-            fontFamilyRow(L("字体覆写"), at: i, row: row, key: "fontName", width: labelWidth)
+            fontFamilyRow(L("字体"), at: i, row: row, key: "fontName", width: labelWidth)
 
-            FormRow(L("字重字号"), width: labelWidth) {
+            FormRow(L("样式"), width: labelWidth) {
                 fontWeightPicker(at: i, row: row)
                 fontSizePicker(at: i, row: row, caption: false)
-                    .erasedHelp(L("双行布局中，带底部标签最高 12 pt，合并网速最高 10 pt"))
+                    .erasedHelp(L("双行布局中，带标签最高 12 pt，合并网速最高 10 pt"))
                 Spacer(minLength: 0)
             }
         }
@@ -414,7 +414,7 @@ extension MenuBarItemsEditor {
     private func inspectorGraphSection(_ i: Int, key: String, row: Entry, labelWidth: CGFloat) -> AnyView {
         let graph = Self.resolvedGraph(for: row)
         return erasedVStack(alignment: .leading, spacing: 0) {
-            choiceFormRow(L("微图表"), width: labelWidth, choices: MenuBarGraph.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
+            choiceFormRow(L("图表"), width: labelWidth, choices: MenuBarGraph.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
                 get: { graph.rawValue },
                 set: { raw in
                     let option = MenuBarGraph(rawValue: raw) ?? .none
@@ -447,7 +447,7 @@ extension MenuBarItemsEditor {
         let graphSharesVertical = hasCaption && textEmpty
         let defaultH: Double = paired ? 8 : (graph == .ring ? (graphSharesVertical ? 10 : 12) : (graphSharesVertical ? 11 : 14))
         return erasedVStack(alignment: .leading, spacing: 0) {
-            choiceFormRow(L("图表着色"), width: labelWidth, choices: MenuBarGraphColor.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
+            choiceFormRow(L("着色"), width: labelWidth, choices: MenuBarGraphColor.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
                 get: { colorMode.rawValue },
                 set: { picked in
                     mutate(at: i) { entry in
@@ -459,26 +459,26 @@ extension MenuBarItemsEditor {
 
             StagedDisclosure(isExpanded: graph.hasWidth) {
                 graphMetricSliderRow(
-                    at: i, title: L("图表宽度"), key: "sparkWidth", labelWidth: labelWidth,
+                    at: i, title: L("宽度"), key: "sparkWidth", labelWidth: labelWidth,
                     custom: customW, defaultValue: graph == .histogram ? 28.0 : 24.0, range: 8...64, step: 2
                 )
             }
 
             graphMetricSliderRow(
-                at: i, title: L("图表高度"), key: "graphHeight", labelWidth: labelWidth,
+                at: i, title: L("高度"), key: "graphHeight", labelWidth: labelWidth,
                 custom: customH, defaultValue: defaultH, range: 6...20, step: 1
             )
 
             StagedDisclosure(isExpanded: !textEmpty) {
                 graphMetricSliderRow(
-                    at: i, title: L("图表间距"), key: "graphSpacing", labelWidth: labelWidth,
+                    at: i, title: L("间距"), key: "graphSpacing", labelWidth: labelWidth,
                     custom: customGap, defaultValue: hasCaption ? 2 : 0, range: 0...16, step: 1
                 )
             }
 
             StagedDisclosure(isExpanded: graph.hasWidth) {
                 erasedVStack(alignment: .leading, spacing: 0) {
-                    choiceFormRow(L("量程模式"), width: labelWidth, choices: MenuBarGraphScale.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
+                    choiceFormRow(L("量程"), width: labelWidth, choices: MenuBarGraphScale.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
                         get: { scaleMode.rawValue },
                         set: { picked in
                             mutate(at: i) { entry in

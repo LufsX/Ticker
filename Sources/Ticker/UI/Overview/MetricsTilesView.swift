@@ -222,8 +222,8 @@ struct MetricsTilesView: View {
             if rows.isEmpty {
                 EmptyStateView(
                     icon: "square.grid.2x2",
-                    title: L("暂无显示的磁贴"),
-                    detail: L("前往「设置 → 面板」开启并排列磁贴"),
+                    title: L("暂无显示磁贴"),
+                    detail: L("在「设置 → 面板」中开启"),
                     actionTitle: L("前往设置"),
                     action: onOpenTilesSettings
                 )
@@ -400,7 +400,7 @@ struct MetricsTilesView: View {
                 onHide: { change { $0.hidden = true } }
             )
             Divider()
-            Button(L("自定义磁贴布局…"), action: onOpenTilesSettings)
+            Button(L("自定义布局…"), action: onOpenTilesSettings)
         })
     }
 
@@ -781,7 +781,7 @@ struct MetricsTilesView: View {
             id: "cpu",
             icon: "cpu",
             iconTint: .blue,
-            title: L("CPU"),
+            title: "CPU",
             badge: style == .matrix && rawUsage != nil ? ("\(numText)%", loadTint) : badge,
             badgeHelp: style == .matrix ? nil : L("查看 CPU 温度历史"),
             badgeMetric: style != .matrix && temp != nil ? "temp.cpu" : nil,
@@ -964,7 +964,7 @@ struct MetricsTilesView: View {
             id: "gpu",
             icon: "square.grid.3x3.topleft.filled",
             iconTint: .purple,
-            title: L("GPU"),
+            title: "GPU",
             badge: style == .matrix && rawUsage != nil ? ("\(numText)%", tint) : badge,
             badgeMetric: style == .matrix ? nil : badgeMetric,
             metric: "gpu.usage"
@@ -2258,7 +2258,7 @@ private struct ProcessesTile: View, Equatable {
         return erasedPlainButton {
             withAnimation(PanelMotion.quick(reduced: reduced)) { model.select(target) }
         } label: {
-            uiText(target == .cpu ? L("% CPU") : target.compactTitle, size: 10.5, weight: active ? .semibold : .regular, color: active ? .accentColor : .secondary, lineLimit: 1)
+            uiText(target == .cpu ? "% CPU" : target.compactTitle, size: 10.5, weight: active ? .semibold : .regular, color: active ? .accentColor : .secondary, lineLimit: 1)
                 .erasedFrame(width: width, height: 16, alignment: .trailing)
                 .erasedContentRect()
         }

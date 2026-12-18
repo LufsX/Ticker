@@ -142,7 +142,7 @@ struct CurveWindowsEditor: View {
             }
 
             erasedHStack(spacing: 6) {
-                TextField(L("自定义（如 12h、14d、30d）"), text: $customInput)
+                TextField(L("如 12h、14d、30d"), text: $customInput)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 195)
                     .onSubmit(commitCustom)

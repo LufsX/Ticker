@@ -103,7 +103,7 @@ extension HistoryPlot {
             erasedVStack(alignment: .leading, spacing: 10) {
                 erasedHStack(spacing: 6) {
                     statTile(
-                        title: hoverPoint == nil ? (snapshot.currentValue == nil ? L("末点") : L("当前")) : (ageSeconds == 0 ? L("最新") : L10n.ago(ageSeconds)),
+                        title: hoverPoint == nil ? (snapshot.currentValue == nil ? L("最新") : L("当前")) : (ageSeconds == 0 ? L("最新") : L10n.ago(ageSeconds)),
                         value: MetricFormat.display(key, hoverPoint?.value ?? snapshot.currentValue ?? last.value),
                         accent: hoverPoint != nil ? tint : .primary,
                         highlighted: hoverPoint != nil,
@@ -285,7 +285,7 @@ extension HistoryPlot {
                             }
                         }
                         if hasAnySpread && !AxisScale.isDiscreteMetric(key) {
-                            legendSpreadChip(width: 9, height: 5.5, alpha: 0.24, title: L("峰谷"))
+                            legendSpreadChip(width: 9, height: 5.5, alpha: 0.24, title: L("波动范围"))
                         }
                     }
                     .erasedTransition(badge)
@@ -300,17 +300,17 @@ extension HistoryPlot {
                             uiText(L("用户"), size: 10, style: .secondary)
                         }
                         if hasAnySpread {
-                            legendSpreadChip(width: 9, height: 5.5, alpha: 0.24, title: L("峰谷"))
+                            legendSpreadChip(width: 9, height: 5.5, alpha: 0.24, title: L("波动范围"))
                         }
                     }
                     .erasedTransition(badge)
                 } else if hasAnySpread && !AxisScale.isDiscreteMetric(key) {
-                    legendSpreadChip(width: 10, height: 6, alpha: 0.28, title: L("阴影为时段峰谷"))
+                    legendSpreadChip(width: 10, height: 6, alpha: 0.28, title: L("阴影为波动范围"))
                         .erasedTransition(badge)
                 }
                 Spacer(minLength: 4)
                 uiText(
-                    hoverPoint == nil ? L("悬停图表查看各时段均值与峰谷") : TimeAxisFormat.hoverTime(pointTimestamp: activeSample.timestamp, snapshot: snapshot, effectiveSpan: effectiveSpan),
+                    hoverPoint == nil ? L("悬停图表查看详情") : TimeAxisFormat.hoverTime(pointTimestamp: activeSample.timestamp, snapshot: snapshot, effectiveSpan: effectiveSpan),
                     size: 10,
                     style: hoverPoint == nil ? .tertiary : .secondary,
                     lineLimit: 1
@@ -433,8 +433,6 @@ extension HistoryPlot {
                     }
                     .id(key)
                     .erasedTransition()
-                } else {
-                    uiText(L("历史趋势"), size: 11.5, weight: .semibold, style: .secondary, lineLimit: 1)
                 }
                 if snapshot.bucketSeconds >= 10 {
                     StatusPill(text: L10n.resolutionBadge(bucketSeconds: snapshot.bucketSeconds), color: .secondary)
@@ -456,13 +454,13 @@ extension HistoryPlot {
                         let fg: Color = fitToData ? .accentColor : .secondary
                         erasedHStack(spacing: 3) {
                             uiIcon(fitToData ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", size: 8.5, weight: .semibold, color: fg)
-                            uiText(fitToData ? L("完整窗口") : L("适配已有"), size: 10, weight: .medium, color: fg)
+                            uiText(fitToData ? L("全部时间") : L("缩放至已有"), size: 10, weight: .medium, color: fg)
                         }
                         .padding(horizontal: 6.5, vertical: 2)
                         .erasedCapsuleSurface(fill: fitToData ? accentInk(0.14) : primaryInk(0.06))
                     }
                     .erasedTransition()
-                    .erasedHelp(fitToData ? L("切回完整 %@ 时间轴", L10n.duration(seconds)) : L("缩放时间轴以铺满已记录的 %@", L10n.duration(spanSeconds)))
+                    .erasedHelp(fitToData ? L("显示完整 %@", L10n.duration(seconds)) : L("缩放至已记录的 %@", L10n.duration(spanSeconds)))
                 } else {
                     uiText(L("已记录 %@", L10n.duration(spanSeconds)), size: 10.5, style: .secondary, lineLimit: 1)
                         .erasedTransition()

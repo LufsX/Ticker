@@ -16,6 +16,7 @@
 - Refined Overview and Activity tab transitions and removed the duplicate List/Tiles switcher from the Overview header (configure layout in Settings → Panel).
 - Fixed repeated animations when clicking Revert in the Panel Tiles settings editor.
 - Added hover highlights to the Top Processes and Local Services tiles (including half-width port chips) in Overview.
+- Cleaned up and unified UI wording across Chinese and English, pruned unused translation entries, and fixed duplicate “cycles” wording for battery cycle count in English.
 
 ### 2026-12-17
 

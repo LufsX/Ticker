@@ -20,10 +20,10 @@ final class SettingsDraft {
     b:updates.autoInstall
     t:updates.channel
     t:updates.mirror
-    n:sampling.active:接电活跃
-    n:sampling.onBattery:电池供电
-    n:sampling.panelOpen:面板展开
-    n:sampling.idle:空闲降频
+    n:sampling.active:接通电源时
+    n:sampling.onBattery:使用电池时
+    n:sampling.panelOpen:打开面板时
+    n:sampling.idle:空闲时
     n:sampling.processes:进程列表
     b:sampling.recordWhileLockedOnAC
     b:sampling.recordWhileLockedOnBattery

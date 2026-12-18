@@ -191,10 +191,9 @@ struct DashboardView: View {
         let pageKey: DashboardPageKey = {
             switch model.page {
             case .dashboard:
-                let procID = model.showProcesses ? controller.processesModel.map(ObjectIdentifier.init) : nil
                 return DashboardPageKey(
                     page: .dashboard, colorScheme: model.colorScheme, languageRevision: l10n.revision,
-                    historyOriginMetric: nil, processesID: procID, settingsID: nil
+                    historyOriginMetric: nil, processesID: nil, settingsID: nil
                 )
             case .processes:
                 return DashboardPageKey(
@@ -586,7 +585,7 @@ private struct DashboardDeviceStrip: View {
                 label: isPaused ? L("继续") : L("暂停"),
                 active: isPaused,
                 tint: .orange,
-                help: L("暂停或恢复实时数据刷新"),
+                help: L("暂停或恢复刷新"),
                 action: onTogglePause
             )
 
@@ -594,7 +593,7 @@ private struct DashboardDeviceStrip: View {
                 icon: showProcesses ? "list.bullet.rectangle.fill" : "list.bullet.rectangle",
                 label: L("进程"),
                 active: showProcesses,
-                help: L("在概览显示 Top 进程"),
+                help: L("显示高占用进程"),
                 action: onToggleProcesses
             )
 
@@ -861,7 +860,6 @@ private struct DashboardMainColumns: View {
         erasedHStack(alignment: .firstTextBaseline) {
             uiText(L("功耗"), size: 13, weight: .semibold, style: .primary)
             Spacer(minLength: 6)
-            uiText(L("均值 / 峰值"), size: 11.5, style: .secondary)
         }
         .erasedPadding(.bottom, 6)
     }

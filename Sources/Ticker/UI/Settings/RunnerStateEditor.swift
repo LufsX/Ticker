@@ -18,15 +18,13 @@ extension RunnerSettingsSection {
 
             erasedVStack(alignment: .leading, spacing: 6) {
                 erasedHStack(spacing: 5) {
-                    uiText(L("按条件自动切换"), size: 11.5, weight: .semibold, style: .secondary)
+                    uiText(L("条件切换"), size: 11.5, weight: .semibold, style: .secondary)
                     if !rows.isEmpty {
                         StatusPill(text: L("%d 条规则", rows.count), color: .secondary)
-                    } else {
-                        uiCaption(L("可选"), small: true, style: .tertiary)
                     }
                     Spacer(minLength: 4)
                     if !rows.isEmpty {
-                        uiCaption(L("自上而下匹配，未命中则用主图标"), small: true, style: .tertiary, lineLimit: 1)
+                        uiCaption(L("按顺序匹配，未命中则用默认图标"), small: true, style: .tertiary, lineLimit: 1)
                     }
                 }
                 .erasedPadding(.top, 2)
@@ -39,8 +37,8 @@ extension RunnerSettingsSection {
                             erasedHStack(spacing: 8) {
                                 uiIcon("sparkles", size: 12, color: Color.accentColor)
                                 erasedVStack(alignment: .leading, spacing: 1) {
-                                    uiText(L("已加载宠物包「%@」", pack.displayName), size: 11.5, weight: .semibold)
-                                    uiCaption(L("已按可用动画匹配 %d 条推荐规则：%@", missingRecommended.count, previewNames), small: true, lineLimit: 2)
+                                    uiText(L("宠物包「%@」", pack.displayName), size: 11.5, weight: .semibold)
+                                    uiCaption(L("可生成 %d 条规则：%@", missingRecommended.count, previewNames), small: true, lineLimit: 2)
                                 }
                                 Spacer(minLength: 4)
                                 ActionButton(title: L("一键生成"), prominent: true, mini: true) {
@@ -54,8 +52,8 @@ extension RunnerSettingsSection {
                             erasedHStack(spacing: 8) {
                                 uiIcon("pawprint", size: 11.5, style: .secondary)
                                 erasedVStack(alignment: .leading, spacing: 1) {
-                                    uiText(L("已加载宠物包「%@」", pack.displayName), size: 11.5, weight: .semibold)
-                                    uiCaption(L("当前宠物包没有可用于推荐规则的其他动画"), small: true)
+                                    uiText(L("宠物包「%@」", pack.displayName), size: 11.5, weight: .semibold)
+                                    uiCaption(L("没有可匹配的其他动作"), small: true)
                                 }
                                 Spacer(minLength: 0)
                             }
@@ -119,8 +117,8 @@ extension RunnerSettingsSection {
                 erasedHStack(spacing: 8) {
                     uiIcon("pin.fill", size: 11, weight: .semibold, color: Color.accentColor)
                     erasedVStack(alignment: .leading, spacing: 1) {
-                        uiText(L("当前已临时锁定为「%@」", displayTitle), size: 11.5, weight: .semibold, lineLimit: 1)
-                        uiCaption(L("自动规则已暂停，随时可恢复或在状态栏右键切换"), small: true, lineLimit: 1)
+                        uiText(L("已锁定为「%@」", displayTitle), size: 11.5, weight: .semibold, lineLimit: 1)
+                        uiCaption(L("自动切换已暂停，可在菜单栏右键更改"), small: true, lineLimit: 1)
                     }
                     Spacer(minLength: 4)
                     ActionButton(title: L("恢复自动"), mini: true) {
@@ -143,7 +141,7 @@ extension RunnerSettingsSection {
             ScrollView(.horizontal, showsIndicators: false) {
                 erasedHStack(spacing: 4) {
                     quickPresetChip(L("+ 高温"), preset: .highTemp)
-                    quickPresetChip(L("+ GPU"), preset: .highGPU)
+                    quickPresetChip("+ GPU", preset: .highGPU)
                     quickPresetChip(L("+ 空闲休眠"), preset: .idleSleep)
                     quickPresetChip(L("+ 手动状态"), preset: .manual)
                     if !store.states.isEmpty, !missingRecommended.isEmpty {

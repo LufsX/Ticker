@@ -328,9 +328,9 @@ private struct PortRowCard: View, Equatable {
     @inline(never)
     private var endpointDetails: AnyView {
         erasedVStack(alignment: .leading, spacing: 6) {
-            detailLine(L("本地端点"), value: row.localEndpoint, copyKey: "local")
+            detailLine(L("本地地址"), value: row.localEndpoint, copyKey: "local")
             if row.remotePort != 0 {
-                detailLine(L("远程端点"), value: row.remoteEndpoint, copyKey: "remote")
+                detailLine(L("远程地址"), value: row.remoteEndpoint, copyKey: "remote")
             }
             if processRSS > 0 {
                 detailLine(L("内存占用"), value: MetricFormat.display("mem.used", Double(processRSS)), copyKey: nil)
@@ -432,7 +432,7 @@ private func emptyPortState(model: PortsModel, reduced: Bool) -> AnyView {
     return EmptyStateView(
         icon: model.filters.devOnly ? "hammer" : (model.filters.query.isEmpty ? "network.slash" : "magnifyingglass"),
         title: model.emptyMessage,
-        detail: model.filters.devOnly ? L("自动识别开发服务与自定义监听，过滤系统及临时回环端口") : (model.filters.query.isEmpty ? L("可切换筛选或检查排除端口") : L("支持进程名、路径、PID 或 port:3000 / port:10000-20000")),
+        detail: model.filters.devOnly ? L("仅显示开发服务与自定义端口") : (model.filters.query.isEmpty ? L("可调整筛选条件或排除端口") : L("可搜索进程名、PID 或 port:3000-4000")),
         actionTitle: hasFilter ? L("显示全部") : nil,
         action: hasFilter ? {
             withAnimation(PanelMotion.standard(reduced: reduced)) { model.filters = .all }
@@ -549,7 +549,7 @@ private struct WindowPortInspector: View {
                 activityInspectorEmptyView(
                     icon: "network",
                     title: L("选择端口查看详情"),
-                    detail: L("点击左侧任意端口可查看端点信息、启动命令、打开网页或结束进程"),
+                    detail: L("查看地址、命令、打开网页或结束进程"),
                     stats: emptyStats()
                 )
                 .erasedTransition()
@@ -593,12 +593,12 @@ private struct WindowPortInspector: View {
     private func inspectorBody(for row: PortRow) -> AnyView {
         erasedVStack(alignment: .leading, spacing: 11) {
             activityInspectorDetailBlock(
-                title: L("本地端点"), value: row.localEndpoint, copyKey: "local",
+                title: L("本地地址"), value: row.localEndpoint, copyKey: "local",
                 copiedField: model.copiedField, reduced: reduced, onCopy: { model.copy($0, field: $1) }
             )
             if row.remotePort != 0 {
                 activityInspectorDetailBlock(
-                    title: L("远程端点"), value: row.remoteEndpoint, copyKey: "remote",
+                    title: L("远程地址"), value: row.remoteEndpoint, copyKey: "remote",
                     copiedField: model.copiedField, reduced: reduced, onCopy: { model.copy($0, field: $1) }
                 )
             }
