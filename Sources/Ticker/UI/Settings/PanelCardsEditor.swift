@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // MARK: - Unified Panel Cards Manager (Order + Visibility + Per-Metric Toggles)
@@ -9,6 +10,7 @@ struct PanelCardsEditor: View {
 
     @State private var expandedID: String?
     @State private var dropTargetID: String?
+    @State private var bluetoothAuthState: OverviewExtras.BluetoothAuthState = OverviewExtras.bluetoothAuthState
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var orderedCards: [String] {
@@ -102,7 +104,7 @@ struct PanelCardsEditor: View {
     var body: AnyView {
         let list = orderedCards.filter(HardwareCapabilities.supports)
         let hiddenMetrics = hiddenMetricsSet
-        return erasedVStack(alignment: .leading, spacing: 5) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 5) {
             ForEach(list, id: \.self) { id in
                 let i = list.firstIndex(of: id) ?? 0
                 let meta = TickerMeta.card(id)
@@ -119,6 +121,26 @@ struct PanelCardsEditor: View {
                         onMove: moveVisibleCard
                     )
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            let next = OverviewExtras.bluetoothAuthState
+            if bluetoothAuthState != next { bluetoothAuthState = next }
+        })
+    }
+
+    private func requestBluetoothAuthFromCards() {
+        let current = OverviewExtras.bluetoothAuthState
+        bluetoothAuthState = current
+        if current == .notDetermined {
+            overviewExtrasQueue.async {
+                _ = OverviewExtras.scanBluetoothBatteries(requestPermission: true)
+                let next = OverviewExtras.bluetoothAuthState
+                DispatchQueue.main.async {
+                    bluetoothAuthState = next
+                }
+            }
+        } else if current != .allowed {
+            OverviewExtras.openBluetoothPrivacySettings()
         }
     }
 
@@ -173,6 +195,14 @@ struct PanelCardsEditor: View {
             SettingsDragHandle(help: L("拖拽调整顺序"))
             SectionIconBadge(icon: meta.icon, tint: visible ? meta.tint : .secondary, size: 22)
             panelCardTitleButton(id: id, meta: meta, visible: visible, hasParams: hasParams, hiddenCount: hiddenCount, expanded: expanded)
+            if id == "bluetooth" && OverviewExtras.needsBluetoothAuthorization(for: bluetoothAuthState) {
+                let isDenied = bluetoothAuthState == .denied || bluetoothAuthState == .restricted
+                ActionButton(
+                    title: isDenied ? L("前往系统设置") : L("授权蓝牙"),
+                    mini: true,
+                    action: requestBluetoothAuthFromCards
+                )
+            }
             panelCardActions(id: id, index: i, total: total, hasParams: hasParams, expanded: expanded)
             SettingsSwitch(isOn: Binding(get: { visible }, set: { setVisible(id, $0) }))
         }
@@ -197,6 +227,9 @@ struct PanelCardsEditor: View {
             erasedVStack(alignment: .leading, spacing: 1.5) {
                 erasedHStack(spacing: 5) {
                     uiText(meta.title, size: 12, weight: .medium, color: visible ? .primary : .secondary)
+                    if id == "bluetooth" && OverviewExtras.needsBluetoothAuthorization(for: bluetoothAuthState) {
+                        StatusPill(text: L("需要授权"), color: .orange)
+                    }
                     if hiddenCount > 0 {
                         StatusPill(text: L("已隐藏 %d 项", hiddenCount), color: .orange)
                     }
@@ -690,11 +723,13 @@ private struct TilePreviewFace: View, Equatable {
     let tile: Config.Panel.Tile
     let wide: Bool
     let previewSamples: PreviewSampleModel
+    let bluetoothAuthState: OverviewExtras.BluetoothAuthState
     let language: AppLanguage.Resolved
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tile == rhs.tile
             && lhs.wide == rhs.wide
+            && lhs.bluetoothAuthState == rhs.bluetoothAuthState
             && lhs.language == rhs.language
             && lhs.previewSamples === rhs.previewSamples
     }
@@ -757,9 +792,40 @@ private struct FlippablePreviewTileCard: View {
         return .modifier(active: TileFlipFaceModifier(angle: angle), identity: TileFlipFaceModifier(angle: 0))
     }
 
+    private var bluetoothNeedsAuth: Bool {
+        tile.id == "bluetooth" && OverviewExtras.needsBluetoothAuthorization(for: previewSamples.bluetoothAuthState)
+    }
+
+    private func requestBluetoothAuthorization() {
+        let current = OverviewExtras.bluetoothAuthState
+        previewSamples.bluetoothAuthState = current
+        if current == .notDetermined {
+            let samples = previewSamples
+            overviewExtrasQueue.async {
+                var bt = OverviewExtras.scanBluetoothBatteries(requestPermission: true)
+                bt.sort { ($0.minPercent, $0.name) < ($1.minPercent, $1.name) }
+                let nextAuth = OverviewExtras.bluetoothAuthState
+                DispatchQueue.main.async {
+                    samples.bluetoothAuthState = nextAuth
+                    if samples.isTilesPreviewActive { samples.tileBluetooth = bt }
+                }
+            }
+        } else if current != .allowed {
+            OverviewExtras.openBluetoothPrivacySettings()
+        }
+    }
+
     @inline(never)
     private var frontFace: AnyView {
-        AnyView(TilePreviewFace(tile: tile, wide: wide, previewSamples: previewSamples, language: L10n.resolved)
+        let needsBtAuth = bluetoothNeedsAuth
+        let btDenied = previewSamples.bluetoothAuthState == .denied || previewSamples.bluetoothAuthState == .restricted
+        return AnyView(TilePreviewFace(
+            tile: tile,
+            wide: wide,
+            previewSamples: previewSamples,
+            bluetoothAuthState: previewSamples.bluetoothAuthState,
+            language: L10n.resolved
+        )
             .equatable()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(
@@ -772,6 +838,18 @@ private struct FlippablePreviewTileCard: View {
                     )
                     .allowsHitTesting(false)
             )
+            .overlay(alignment: .bottomLeading) {
+                if needsBtAuth && !flipped {
+                    ActionButton(
+                        title: btDenied ? L("前往系统设置") : L("授权蓝牙"),
+                        icon: btDenied ? "gearshape" : "dot.radiowaves.left.and.right",
+                        mini: true,
+                        action: requestBluetoothAuthorization
+                    )
+                    .padding(.leading, 10)
+                    .padding(.bottom, 9)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
                 if hovered && !flipped {
                     erasedHStack(spacing: 3) {
@@ -853,17 +931,14 @@ private struct FlippablePreviewTileCard: View {
                             }
                         }
                     }
-                } else if tile.id == "bluetooth" && OverviewExtras.canRequestBluetoothAudioPermission {
-                    ActionButton(title: L("授权读取耳机电量"), icon: "dot.radiowaves.left.and.right", mini: true) {
-                        let samples = previewSamples
-                        overviewExtrasQueue.async {
-                            var bt = OverviewExtras.scanBluetoothBatteries(requestPermission: true)
-                            bt.sort { ($0.minPercent, $0.name) < ($1.minPercent, $1.name) }
-                            DispatchQueue.main.async {
-                                if samples.isTilesPreviewActive { samples.tileBluetooth = bt }
-                            }
-                        }
-                    }
+                } else if bluetoothNeedsAuth {
+                    let isDenied = previewSamples.bluetoothAuthState == .denied || previewSamples.bluetoothAuthState == .restricted
+                    ActionButton(
+                        title: isDenied ? L("前往系统设置") : L("授权蓝牙"),
+                        icon: isDenied ? "gearshape" : "dot.radiowaves.left.and.right",
+                        mini: true,
+                        action: requestBluetoothAuthorization
+                    )
                 } else if !fixed {
                     uiText(L("此磁贴使用专用布局"), size: 10.5, style: .secondary)
                 }

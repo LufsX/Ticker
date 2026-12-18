@@ -594,6 +594,13 @@ private struct SettingsPreviewCoordinator: View {
                 previewSamples.setMenuTabActive(next == .menu)
                 syncTiles(next == .tiles)
             }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                guard preview == .tiles else { return }
+                let auth = OverviewExtras.bluetoothAuthState
+                if previewSamples.bluetoothAuthState != auth { previewSamples.bluetoothAuthState = auth }
+                previewSamples.tileExtrasFetchedAt = -.infinity
+                syncTiles(true)
+            }
             .onDisappear {
                 extrasWork?.cancel()
                 guard previewSamples.settingsOwner == owner else { return }
@@ -610,12 +617,14 @@ private struct SettingsPreviewCoordinator: View {
         let work = DispatchWorkItem { [weak previewSamples, owner] in
             let net = NetworkProvider.activeInterfaceInfo()
             let vols = OverviewExtras.mountedSecondaryVolumes()
+            let auth = OverviewExtras.bluetoothAuthState
             var bt = OverviewExtras.scanBluetoothBatteries()
             bt.sort { ($0.minPercent, $0.name) < ($1.minPercent, $1.name) }
             DispatchQueue.main.async {
                 MenuTrackingMonitor.shared.performAfterTracking(key: "settings.tiles") {
                     guard let previewSamples, previewSamples.settingsOwner == owner, previewSamples.isTilesPreviewActive else { return }
                     previewSamples.tileExtrasFetchedAt = ProcessInfo.processInfo.systemUptime
+                    if previewSamples.bluetoothAuthState != auth { previewSamples.bluetoothAuthState = auth }
                     if previewSamples.tileNetwork != net { previewSamples.tileNetwork = net }
                     if previewSamples.tileVolumes != vols { previewSamples.tileVolumes = vols }
                     if previewSamples.tileBluetooth != bt { previewSamples.tileBluetooth = bt }

@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import IOKit
@@ -172,7 +173,7 @@ enum OverviewExtras {
         case allowed = 3
     }
 
-    private static let hasBluetoothUsageDescription: Bool = {
+    static let hasBluetoothUsageDescription: Bool = {
         Bundle.main.object(forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription") != nil
     }()
     private static let coreBluetoothHandle: UnsafeMutableRawPointer? = {
@@ -196,6 +197,21 @@ enum OverviewExtras {
 
     static var canRequestBluetoothAudioPermission: Bool {
         hasBluetoothUsageDescription && bluetoothAuthState == .notDetermined
+    }
+
+    static var needsBluetoothAuthorization: Bool {
+        needsBluetoothAuthorization(for: bluetoothAuthState)
+    }
+
+    static func needsBluetoothAuthorization(for state: BluetoothAuthState) -> Bool {
+        hasBluetoothUsageDescription && state != .allowed
+    }
+
+    @MainActor
+    static func openBluetoothPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     // Lazily load IOBluetooth only once authorized or explicitly requested by the user.

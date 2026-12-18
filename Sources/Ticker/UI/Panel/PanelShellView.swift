@@ -88,6 +88,7 @@ final class PreviewSampleModel {
     var tileNetwork: ActiveNetworkInfo? = nil
     var tileVolumes: [MountedVolumeInfo] = []
     var tileBluetooth: [BluetoothDeviceBattery] = []
+    var bluetoothAuthState: OverviewExtras.BluetoothAuthState = OverviewExtras.bluetoothAuthState
     @ObservationIgnored var tileExtrasFetchedAt = -TimeInterval.infinity
     let tileProcesses = OverviewProcesses()
     let tilePorts = OverviewPorts()

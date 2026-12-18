@@ -397,10 +397,13 @@ struct MetricsPanel: View {
         let network: Bool, volumes: Bool, bluetooth: Bool
         var sortByCharge = false
     }
+    private var bluetoothNeedsAuth: Bool {
+        OverviewExtras.needsBluetoothAuthorization(for: bluetoothAuthState)
+    }
     private var tileRows: [TileRow] {
         guard layout == .tiles, let snapshot, !snapshot.values.isEmpty else { return [] }
         return TileRow.pack(tiles) { id in
-            TileRow.isAvailable(id, values: snapshot.values, hasBluetooth: !bluetoothDevices.isEmpty)
+            TileRow.isAvailable(id, values: snapshot.values, hasBluetooth: !bluetoothDevices.isEmpty || bluetoothNeedsAuth)
         }
     }
 
@@ -426,6 +429,7 @@ struct MetricsPanel: View {
                            bluetooth: visible && cards.contains("bluetooth"))
     }
     @State private var bluetoothDevices: [BluetoothDeviceBattery] = []
+    @State private var bluetoothAuthState: OverviewExtras.BluetoothAuthState = OverviewExtras.bluetoothAuthState
     @State private var scrollTracker = ScrollRowHoverTracker()
     private var snapshot: PanelSnapshot? { model.snapshot }
     private var extrasTick: Int { Int((snapshot?.timestamp ?? 0) / 20) }
@@ -481,6 +485,11 @@ struct MetricsPanel: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
             refreshVolumesIfNeeded(demand)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            let nextAuth = OverviewExtras.bluetoothAuthState
+            if bluetoothAuthState != nextAuth { bluetoothAuthState = nextAuth }
+            refreshBluetoothIfNeeded(demand)
+        }
     }
 
     private func restartExtras(_ demand: ExtrasDemand) {
@@ -532,6 +541,8 @@ struct MetricsPanel: View {
     }
 
     private func refreshBluetoothIfNeeded(_ demand: ExtrasDemand) {
+        let nextAuth = OverviewExtras.bluetoothAuthState
+        if bluetoothAuthState != nextAuth { bluetoothAuthState = nextAuth }
         guard demand.bluetooth else {
             if !bluetoothDevices.isEmpty {
                 withAnimation(PanelMotion.snappy(reduced: reduced)) { bluetoothDevices = [] }
@@ -551,6 +562,25 @@ struct MetricsPanel: View {
         )
     }
 
+    private func requestBluetoothAuthorization() {
+        let current = OverviewExtras.bluetoothAuthState
+        bluetoothAuthState = current
+        if current == .notDetermined {
+            let sortByCharge = layout == .tiles
+            overviewExtrasQueue.async {
+                var devices = OverviewExtras.scanBluetoothBatteries(requestPermission: true)
+                if sortByCharge { tickerInsertionSort(&devices) { $0.minPercent < $1.minPercent } }
+                let updatedAuth = OverviewExtras.bluetoothAuthState
+                DispatchQueue.main.async {
+                    bluetoothAuthState = updatedAuth
+                    bluetoothDevices = devices
+                }
+            }
+        } else if current != .allowed {
+            OverviewExtras.openBluetoothPrivacySettings()
+        }
+    }
+
     private func contentView(rows: [TileRow]) -> AnyView {
         return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
             if snapshot?.values.isEmpty != false {
@@ -566,6 +596,8 @@ struct MetricsPanel: View {
                     activeNetwork: model.activeNetwork,
                     mountedVolumes: model.mountedVolumes,
                     bluetoothDevices: bluetoothDevices,
+                    bluetoothAuthState: bluetoothAuthState,
+                    onRequestBluetoothAuth: requestBluetoothAuthorization,
                     topProcesses: model.topProcesses,
                     topPorts: model.topPorts,
                     tiles: tiles,
@@ -598,7 +630,7 @@ struct MetricsPanel: View {
     @inline(never)
     private func cardView(_ card: String) -> SurfaceCard? {
         if card == "bluetooth" {
-            return bluetoothDevices.isEmpty ? nil : bluetoothCard(devices: bluetoothDevices)
+            return (bluetoothDevices.isEmpty && !bluetoothNeedsAuth) ? nil : bluetoothCard(devices: bluetoothDevices)
         }
         guard let reading = headline(for: card) else { return nil }
         return metricCard(card, value: reading.value, hero: reading.text, heroColor: reading.tint)
@@ -624,11 +656,38 @@ struct MetricsPanel: View {
     }
 
     private func bluetoothCard(devices: [BluetoothDeviceBattery]) -> SurfaceCard {
-        let minPct = devices.map(\.minPercent).min() ?? 100
-        return collapsibleCard("bluetooth", hero: "\(minPct)%", heroColor: TickerMeta.batteryColor(percent: Double(minPct))) {
-            erasedVStack(alignment: .leading, spacing: 4) {
+        let needsAuth = bluetoothNeedsAuth
+        let isDenied = bluetoothAuthState == .denied || bluetoothAuthState == .restricted
+        let heroText: String
+        let heroColor: Color
+        if let minPct = devices.map(\.minPercent).min() {
+            heroText = "\(minPct)%"
+            heroColor = TickerMeta.batteryColor(percent: Double(minPct))
+        } else {
+            heroText = L("需要授权")
+            heroColor = .orange
+        }
+        return collapsibleCard("bluetooth", hero: heroText, heroColor: heroColor) {
+            erasedVStack(alignment: .leading, spacing: 6) {
                 ForEach(devices) { device in
                     bluetoothDeviceRow(device)
+                }
+                if needsAuth {
+                    erasedHStack(spacing: 8) {
+                        uiText(
+                            isDenied ? L("未开启蓝牙权限，无法读取耳机电量") : L("需要蓝牙权限以读取设备电量"),
+                            size: 11,
+                            style: .secondary,
+                            lineLimit: 2
+                        )
+                        Spacer(minLength: 4)
+                        ActionButton(
+                            title: isDenied ? L("前往系统设置") : L("授权蓝牙"),
+                            icon: isDenied ? "gearshape" : "dot.radiowaves.left.and.right",
+                            mini: true,
+                            action: requestBluetoothAuthorization
+                        )
+                    }
                 }
             }
             .padding(horizontal: 6, bottom: 2)

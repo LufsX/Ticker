@@ -1199,4 +1199,10 @@ GPU		GPU
 热节流	熱節流	Thermal Throttling
 点击或拖拽添加到布局	點擊或拖曳加入版面	Click or drag to add
 松开隐藏此磁贴	放開以隱藏此磁貼	Drop to hide tile
-授权读取耳机电量	授權讀取耳機電量	Authorize Audio Battery
+需要授权	需要授權	Permission Needed
+授权蓝牙	授權藍牙	Allow Bluetooth
+前往系统设置	前往系統設定	Open System Settings
+需要蓝牙权限	需要藍牙權限	Bluetooth permission needed
+蓝牙权限未开启	藍牙權限未開啟	Bluetooth access off
+需要蓝牙权限以读取设备电量	需要藍牙權限以讀取裝置電量	Bluetooth permission is needed to read device battery
+未开启蓝牙权限，无法读取耳机电量	未開啟藍牙權限，無法讀取耳機電量	Bluetooth access is off; enable it to read headset battery

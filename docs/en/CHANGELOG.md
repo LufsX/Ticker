@@ -6,6 +6,10 @@
 
 ### 2026-12-18
 
+#### New Features
+
+- When Bluetooth permission has not been granted, both Overview (Tiles & List) and Settings → Panel now persistently show a Permission Needed prompt with an action to authorize or open Bluetooth privacy settings.
+
 #### Experience & Performance
 
 - Improved tile context menus: live updates pause while the menu is open and resume with a single smooth refresh instead of bursting repeatedly on cancel.

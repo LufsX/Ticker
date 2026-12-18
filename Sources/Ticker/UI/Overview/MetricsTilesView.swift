@@ -190,6 +190,8 @@ struct MetricsTilesView: View {
     let activeNetwork: ActiveNetworkInfo?
     var mountedVolumes: [MountedVolumeInfo] = []
     let bluetoothDevices: [BluetoothDeviceBattery]
+    var bluetoothAuthState: OverviewExtras.BluetoothAuthState = .allowed
+    var onRequestBluetoothAuth: (() -> Void)? = nil
     let topProcesses: OverviewProcesses
     let topPorts: OverviewPorts
     let tiles: [Config.Panel.Tile]
@@ -1989,23 +1991,62 @@ struct MetricsTilesView: View {
         let minPct = bluetoothDevices.first?.minPercent ?? 100
         let displayDevices = bluetoothDevices.prefix(wide ? 3 : 1)
         let overflow = max(0, bluetoothDevices.count - displayDevices.count)
+        let needsAuth = OverviewExtras.needsBluetoothAuthorization(for: bluetoothAuthState)
+        let isDenied = bluetoothAuthState == .denied || bluetoothAuthState == .restricted
+        let badge: (String, Color)? = {
+            if !bluetoothDevices.isEmpty {
+                return ("\(minPct)%", TickerMeta.batteryColor(percent: Double(minPct)))
+            }
+            if needsAuth {
+                return (L("需要授权"), .orange)
+            }
+            return nil
+        }()
 
         return tileCard(
             id: "bluetooth",
             icon: "dot.radiowaves.left.and.right",
             iconTint: .blue,
             title: L("蓝牙外设"),
-            badge: bluetoothDevices.isEmpty ? nil : ("\(minPct)%", TickerMeta.batteryColor(percent: Double(minPct))),
-            alertTint: (!bluetoothDevices.isEmpty && minPct <= 15) ? .orange : nil
+            badge: badge,
+            alertTint: ((!bluetoothDevices.isEmpty && minPct <= 15) || needsAuth) ? .orange : nil
         ) {
-            if bluetoothDevices.isEmpty {
+            if needsAuth && bluetoothDevices.isEmpty {
+                erasedVStack(alignment: .leading, spacing: 6) {
+                    Spacer(minLength: 0)
+                    uiText(
+                        isDenied ? L("未开启蓝牙权限，无法读取耳机电量") : L("需要蓝牙权限以读取设备电量"),
+                        size: 11,
+                        style: .secondary,
+                        lineLimit: 2
+                    )
+                    if interactive, let onRequestBluetoothAuth {
+                        ActionButton(
+                            title: isDenied ? L("前往系统设置") : L("授权蓝牙"),
+                            icon: isDenied ? "gearshape" : "dot.radiowaves.left.and.right",
+                            mini: true,
+                            action: onRequestBluetoothAuth
+                        )
+                    } else {
+                        Color.clear.erasedFrame(height: 22)
+                    }
+                    Spacer(minLength: 0)
+                }
+            } else if bluetoothDevices.isEmpty {
                 erasedVStack(alignment: .leading, spacing: 0) {
                     Spacer(minLength: 4)
                     tileFooter(L("暂无已连接外设"))
                     Spacer(minLength: 4)
                 }
             } else if !wide, let first = displayDevices.first {
-                if overflow > 0 {
+                if needsAuth {
+                    tileBody(
+                        center: true,
+                        gap: 5.5,
+                        content: bluetoothDeviceView(first),
+                        footer: bluetoothInlineAuthRow(isDenied: isDenied)
+                    )
+                } else if overflow > 0 {
                     tileBody(
                         center: true,
                         gap: 5.5,
@@ -2026,11 +2067,31 @@ struct MetricsTilesView: View {
                             bluetoothDeviceView(dev)
                         }
                     }
-                    if overflow > 0 {
+                    if needsAuth {
+                        bluetoothInlineAuthRow(isDenied: isDenied)
+                    } else if overflow > 0 {
                         tileFooter(L("另有 %d 台已连接设备", overflow))
                     }
                 }
             }
+        }
+    }
+
+    @inline(never)
+    private func bluetoothInlineAuthRow(isDenied: Bool) -> AnyView {
+        if interactive, let onRequestBluetoothAuth {
+            return erasedHStack(spacing: 6) {
+                uiText(isDenied ? L("蓝牙权限未开启") : L("需要蓝牙权限"), size: 10, color: .orange, lineLimit: 1)
+                Spacer(minLength: 4)
+                ActionButton(
+                    title: isDenied ? L("前往系统设置") : L("授权蓝牙"),
+                    mini: true,
+                    action: onRequestBluetoothAuth
+                )
+            }
+        }
+        return erasedHStack(spacing: 6) {
+            Color.clear.erasedFrame(height: 22)
         }
     }
 
@@ -2505,6 +2566,9 @@ final class TilePreviewFixture {
         var resolvedProcesses = topProcesses
         var resolvedPorts = topPorts
 
+        let resolvedBluetoothAuth = live?.bluetoothAuthState ?? OverviewExtras.bluetoothAuthState
+        let btNeedsAuth = OverviewExtras.needsBluetoothAuthorization(for: resolvedBluetoothAuth)
+
         // Scoped observation: each tile subscribes ONLY to its slice of PreviewSampleModel (tileFrame
         // is mutated exclusively while the Panel tab is active, so hidden tiles never re-render).
         if let live {
@@ -2515,7 +2579,7 @@ final class TilePreviewFixture {
                 if live.tilePorts.loaded { resolvedPorts = live.tilePorts }
             case "bluetooth":
                 let bt = live.tileBluetooth
-                if !bt.isEmpty { resolvedBluetooth = bt }
+                if btNeedsAuth || !bt.isEmpty { resolvedBluetooth = bt }
             default:
                 if let (merged, cores) = cachedMergedLive(from: live),
                    TileRow.isAvailable(tile.id, values: merged.values, hasBluetooth: false) {
@@ -2538,6 +2602,7 @@ final class TilePreviewFixture {
             activeNetwork: resolvedNetwork,
             mountedVolumes: resolvedVolumes,
             bluetoothDevices: resolvedBluetooth,
+            bluetoothAuthState: resolvedBluetoothAuth,
             topProcesses: resolvedProcesses,
             topPorts: resolvedPorts,
             tiles: [],
