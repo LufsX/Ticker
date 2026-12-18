@@ -1085,6 +1085,32 @@ struct NetworkCopyBadge: View {
     }
 }
 
+extension AnyView {
+    // Keep the content identity stable and add a stroke only while it is visible.
+    @inline(never)
+    func tileOutline(_ color: Color?, width: CGFloat = 1) -> AnyView {
+        AnyView(overlay {
+            if let color {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(color, lineWidth: width)
+                    .allowsHitTesting(false)
+            }
+        })
+    }
+}
+
+extension SurfaceCard {
+    @inline(never)
+    func activityTileHover(interactive: Bool, hovered: Binding<Bool>, reduced: Bool) -> AnyView {
+        AnyView(AnyView(self)
+            .tileOutline(interactive && hovered.wrappedValue ? accentInk(0.35) : nil)
+            .animation(PanelMotion.micro(reduced: reduced), value: hovered.wrappedValue)
+            .onHover { over in
+                if interactive { hovered.wrappedValue = over }
+            })
+    }
+}
+
 // MARK: - 7. Local Dev Ports Tile (Independent Tile, Reuses PortScanner)
 
 struct PortsTile: View, Equatable {
@@ -1115,7 +1141,7 @@ struct PortsTile: View, Equatable {
             }
         }
 
-        return AnyView(SurfaceCard(padding: 10, cornerRadius: 11) {
+        return SurfaceCard(padding: 10, cornerRadius: 11) {
             erasedVStack(alignment: .leading, spacing: 6) {
                 erasedHStack(spacing: 5) {
                     if interactive {
@@ -1183,16 +1209,7 @@ struct PortsTile: View, Equatable {
             }
             .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(accentInk(interactive && cardHovered ? 0.35 : 0), lineWidth: 1)
-                .allowsHitTesting(false)
-        )
-        .animation(PanelMotion.micro(reduced: reduced), value: cardHovered)
-        .onHover { hovering in
-            guard interactive else { return }
-            cardHovered = hovering
-        })
+        .activityTileHover(interactive: interactive, hovered: $cardHovered, reduced: reduced)
     }
 
     @inline(never)

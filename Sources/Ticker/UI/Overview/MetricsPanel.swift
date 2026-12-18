@@ -39,28 +39,15 @@ final class OverviewProcesses {
     private(set) var rows: [ProcessRow] = []
     private(set) var column: ProcessSortColumn = .memory
     @ObservationIgnored private(set) var sample: [ProcessRow] = []
-    @ObservationIgnored private var scrolling = false
+    @ObservationIgnored var inViewport = false
     @ObservationIgnored private var menuTracking = false
     @ObservationIgnored private var resumeCooldownUntil: TimeInterval = 0
     @ObservationIgnored private var pending: [ProcessRow]?
 
-    private var isSuspended: Bool { scrolling || menuTracking }
-
-    func setScrolling(_ value: Bool) {
-        scrolling = value
-        flushIfReady()
-    }
-
     func setMenuTracking(_ value: Bool) {
         menuTracking = value
-        if !value, pending != nil {
-            resumeCooldownUntil = ProcessInfo.processInfo.systemUptime + ScrollSnapshotBuffer.menuResumeCooldown
-        }
-        flushIfReady()
-    }
-
-    private func flushIfReady() {
-        guard !isSuspended, let pending else { return }
+        guard !value, let pending else { return }
+        resumeCooldownUntil = ProcessInfo.processInfo.systemUptime + ScrollSnapshotBuffer.menuResumeCooldown
         self.pending = nil
         self.sample = pending
         rank()
@@ -73,7 +60,7 @@ final class OverviewProcesses {
     }
 
     func update(_ sample: [ProcessRow]) {
-        if isSuspended {
+        if menuTracking {
             pending = sample
             return
         }
@@ -96,9 +83,14 @@ final class OverviewProcesses {
         if rows != best { rows = best }
     }
 
-    func clear() {
+    func releaseSample() {
         pending = nil
         sample = []
+    }
+
+    func clear() {
+        inViewport = false
+        releaseSample()
         if !rows.isEmpty { rows = [] }
     }
 }
@@ -109,34 +101,21 @@ final class OverviewPorts {
     private(set) var all: [PortRow] = []
     private(set) var loaded = false
 
-    @ObservationIgnored private var scrolling = false
+    @ObservationIgnored var inViewport = false
     @ObservationIgnored private var menuTracking = false
     @ObservationIgnored private var resumeCooldownUntil: TimeInterval = 0
     @ObservationIgnored private var pending: (dev: [PortRow], all: [PortRow])?
 
-    private var isSuspended: Bool { scrolling || menuTracking }
-
-    func setScrolling(_ value: Bool) {
-        scrolling = value
-        flushIfReady()
-    }
-
     func setMenuTracking(_ value: Bool) {
         menuTracking = value
-        if !value, pending != nil {
-            resumeCooldownUntil = ProcessInfo.processInfo.systemUptime + ScrollSnapshotBuffer.menuResumeCooldown
-        }
-        flushIfReady()
-    }
-
-    private func flushIfReady() {
-        guard !isSuspended, let pending else { return }
+        guard !value, let pending else { return }
+        resumeCooldownUntil = ProcessInfo.processInfo.systemUptime + ScrollSnapshotBuffer.menuResumeCooldown
         publish(pending.dev, pending.all)
         self.pending = nil
     }
 
     func update(_ rows: [PortRow]) {
-        if !isSuspended && ProcessInfo.processInfo.systemUptime < resumeCooldownUntil {
+        if !menuTracking && ProcessInfo.processInfo.systemUptime < resumeCooldownUntil {
             return
         }
         var listeners: [PortRow] = []
@@ -155,7 +134,7 @@ final class OverviewPorts {
             if topDev.count == 6 { break }
         }
         let topAll = Array(listeners.prefix(6))
-        if isSuspended {
+        if menuTracking {
             pending = (topDev, topAll)
         } else {
             publish(topDev, topAll)
@@ -169,6 +148,7 @@ final class OverviewPorts {
     }
 
     func clear() {
+        inViewport = false
         pending = nil
         if loaded { loaded = false }
         if !dev.isEmpty { dev = [] }
@@ -176,29 +156,131 @@ final class OverviewPorts {
     }
 }
 
+// Measure tiles in document coordinates. Scrolling moves only the clip.
+// Keep each tile's last sample for stable layout while it is offscreen.
 @MainActor
-final class PanelModel: ObservableObject {
+final class OverviewTileViewport {
+    nonisolated static let space = "overview.tiles"
+
+    @MainActor @Observable
+    final class Tile {
+        let id: String
+        let usesSnapshot: Bool
+        @ObservationIgnored var rect = CGRect.null
+        @ObservationIgnored var needsRefresh = false
+        var snapshot: PanelSnapshot?
+
+        init(id: String) {
+            self.id = id
+            usesSnapshot = id != "processes" && id != "ports" && id != "bluetooth"
+        }
+    }
+
+    private var bounds = CGRect.null
+    private var tiles: [Tile] = []
+    private var scrolling = false
+
+    func add(_ tile: Tile, model: PanelModel) {
+        tiles.append(tile)
+        if tile.usesSnapshot {
+            tile.snapshot = model.snapshot
+            tile.needsRefresh = false
+        }
+        update(tile, model: model)
+    }
+
+    func remove(_ tile: Tile) {
+        tiles.removeAll { $0 === tile }
+    }
+
+    func place(_ tile: Tile, at rect: CGRect, model: PanelModel) {
+        tile.rect = rect
+        update(tile, model: model)
+    }
+
+    func move(to rect: CGRect, model: PanelModel) {
+        guard rect != bounds else { return }
+        bounds = rect
+        for tile in tiles where tile.needsRefresh || !tile.usesSnapshot {
+            update(tile, model: model)
+        }
+    }
+
+    func setScrolling(_ value: Bool, model: PanelModel) {
+        scrolling = value
+        if !value {
+            for tile in tiles where !tile.usesSnapshot { update(tile, model: model) }
+        }
+    }
+
+    private func update(_ tile: Tile, model: PanelModel) {
+        guard !bounds.isNull, !tile.rect.isNull else { return }
+        let visible = bounds.intersects(tile.rect)
+        if tile.usesSnapshot {
+            if visible && tile.needsRefresh {
+                tile.needsRefresh = false
+                tile.snapshot = model.snapshot
+            }
+            return
+        }
+
+        // Start immediately on entry. Keep the scanner's delta baseline if
+        // the user crosses the same edge again during this gesture.
+        guard visible || !scrolling else { return }
+        switch tile.id {
+        case "processes":
+            guard model.topProcesses.inViewport != visible else { return }
+            model.topProcesses.inViewport = visible
+            if !visible { model.topProcesses.releaseSample() }
+        case "ports":
+            guard model.topPorts.inViewport != visible else { return }
+            model.topPorts.inViewport = visible
+        default: return
+        }
+        model.onDemandChange?()
+    }
+
+    func publish(_ snapshot: PanelSnapshot) {
+        for tile in tiles where tile.usesSnapshot {
+            tile.needsRefresh = !bounds.intersects(tile.rect)
+            if !tile.needsRefresh { tile.snapshot = snapshot }
+        }
+    }
+}
+
+@MainActor @Observable
+final class PanelModel {
     private static let collapsedKey = "ticker.panel.collapsedCards"
-    var onCollapsedChange: (() -> Void)?
-    @Published var snapshot: PanelSnapshot? {
+    @ObservationIgnored var onDemandChange: (() -> Void)?
+    // The grid depends on available hardware and the five-second clock for
+    // peripheral refreshes. Only individual tiles need the full sample.
+    private(set) var availability = TileRow.Availability([:])
+    private(set) var networkTick = 0
+    let tileViewport = OverviewTileViewport()
+    var snapshot: PanelSnapshot? {
         didSet {
+            let next = TileRow.Availability(snapshot?.values ?? [:])
+            if next != availability { availability = next }
+            let tick = Int((snapshot?.timestamp ?? 0) / 5)
+            if tick != networkTick { networkTick = tick }
             if coreKeys.isEmpty, let values = snapshot?.values {
                 let ids = CoreKeyExtractor.sortedCoreIDs(from: values)
                 if !ids.isEmpty { coreKeys = ids.map { "cpu.core.\($0)" } }
             }
+            if let snapshot { tileViewport.publish(snapshot) }
         }
     }
-    @Published var collapsedCards: Set<String>
-    @Published var activeNetwork: ActiveNetworkInfo?
-    @Published var mountedVolumes: [MountedVolumeInfo] = []
+    var collapsedCards: Set<String>
+    var activeNetwork: ActiveNetworkInfo?
+    var mountedVolumes: [MountedVolumeInfo] = []
     let topProcesses = OverviewProcesses()
     let topPorts = OverviewPorts()
     private(set) var coreKeys: [String] = []
-    var scrollOffset: CGFloat = 0
-    private var scrollBuffer = ScrollSnapshotBuffer()
-    private var requiredTrendKeys: [String] = []
-    private var trendKeysGeneration = 0
-    private var menuTrackingCancellable: AnyCancellable?
+    @ObservationIgnored var scrollOffset: CGFloat = 0
+    @ObservationIgnored private var scrollBuffer = ScrollSnapshotBuffer()
+    @ObservationIgnored private var requiredTrendKeys: [String] = []
+    @ObservationIgnored private var trendKeysGeneration = 0
+    @ObservationIgnored private var menuTrackingCancellable: AnyCancellable?
     let pageVisibleSubject = CurrentValueSubject<Bool, Never>(true)
 
     func setPageVisible(_ visible: Bool) {
@@ -213,14 +295,6 @@ final class PanelModel: ObservableObject {
         requiredTrendKeys = keys
         trendKeysGeneration &+= 1
         return trendKeysGeneration
-    }
-
-    func setScrolling(_ scrolling: Bool) {
-        topProcesses.setScrolling(scrolling)
-        topPorts.setScrolling(scrolling)
-        if let pending = scrollBuffer.setScrolling(scrolling) {
-            snapshot = mergeMissingTrends(into: pending, from: snapshot)
-        }
     }
 
     func freezeForDisclosure(reduced: Bool = false) {
@@ -239,9 +313,7 @@ final class PanelModel: ObservableObject {
     func resetBuffer() {
         scrollBuffer.reset()
         topProcesses.clear()
-        topProcesses.setScrolling(false)
         topPorts.clear()
-        topPorts.setScrolling(false)
     }
 
     func deliver(_ next: PanelSnapshot) {
@@ -313,7 +385,7 @@ final class PanelModel: ObservableObject {
         if collapsedCards.contains(card) { collapsedCards.remove(card) }
         else { collapsedCards.insert(card) }
         UserDefaults.standard.set(Array(collapsedCards), forKey: Self.collapsedKey)
-        onCollapsedChange?()
+        onDemandChange?()
     }
 
     func activeTrendKeys(
@@ -373,8 +445,45 @@ final class PanelModel: ObservableObject {
     }
 }
 
+// Keep the document in its own hosting view so AppKit can move the clip
+// without invalidating SwiftUI layout and hit testing on every scroll event.
+private struct TileScrollView: NSViewRepresentable {
+    let content: AnyView
+
+    private final class TileClipView: NSClipView {
+        override var isFlipped: Bool { true }
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.contentView = TileClipView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.horizontalScrollElasticity = .none
+        let document = NSHostingView(rootView: AnyView(EmptyView()))
+        document.sizingOptions = []
+        scroll.documentView = document
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let document = scroll.documentView as? NSHostingView<AnyView> else { return }
+        // The grid has a fixed proposed width and a natural height. Resize
+        // the document only when that measured size actually changes.
+        document.rootView = AnyView(content.onGeometryChange(for: CGSize.self) { $0.size } action: { [weak document] size in
+            document?.setFrameSize(size)
+        })
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+}
+
 struct MetricsPanel: View {
-    @ObservedObject var model: PanelModel
+    let model: PanelModel
     let overview: PanelOverviewState
     let metricNamespace: Namespace.ID
     let onInspectMetric: (String) -> Void
@@ -391,6 +500,7 @@ struct MetricsPanel: View {
     private var tiles: [Config.Panel.Tile] { overview.tiles }
     private var matchedMetric: String? { overview.matchedMetric }
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var extrasGeneration: OSAllocatedUnfairLock<Bool>?
     private struct ExtrasDemand: Equatable {
@@ -401,14 +511,14 @@ struct MetricsPanel: View {
         OverviewExtras.needsBluetoothAuthorization(for: bluetoothAuthState)
     }
     private var tileRows: [TileRow] {
-        guard layout == .tiles, let snapshot, !snapshot.values.isEmpty else { return [] }
-        return TileRow.pack(tiles) { id in
-            TileRow.isAvailable(id, values: snapshot.values, hasBluetooth: !bluetoothDevices.isEmpty || bluetoothNeedsAuth)
-        }
+        guard layout == .tiles, model.availability.hasValues else { return [] }
+        let availability = model.availability
+        let hasBluetooth = !bluetoothDevices.isEmpty || bluetoothNeedsAuth
+        return TileRow.pack(tiles) { availability.contains($0, hasBluetooth: hasBluetooth) }
     }
 
     private func extrasDemand(for rows: [TileRow]) -> ExtrasDemand {
-        let visible = snapshot?.values.isEmpty == false
+        let visible = model.availability.hasValues
         if layout == .tiles {
             let network = rows.contains { $0.id == "network" || $0.lastID == "network" }
             var volumes = false
@@ -432,29 +542,56 @@ struct MetricsPanel: View {
     @State private var bluetoothAuthState: OverviewExtras.BluetoothAuthState = OverviewExtras.bluetoothAuthState
     @State private var scrollTracker = ScrollRowHoverTracker()
     private var snapshot: PanelSnapshot? { model.snapshot }
-    private var extrasTick: Int { Int((snapshot?.timestamp ?? 0) / 20) }
-    private var networkTick: Int { Int((snapshot?.timestamp ?? 0) / 5) }
-    private var volumesTick: Int { Int((snapshot?.timestamp ?? 0) / 15) }
+    private var networkTick: Int { model.networkTick }
+    private var extrasTick: Int { networkTick / 4 }
+    private var volumesTick: Int { networkTick / 3 }
+
+    private func scrollContent(rows: [TileRow], viewport: CGSize? = nil) -> AnyView {
+        let content = contentView(rows: rows)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .font(.system(size: 12))
+        return content.trackScrollActivity(
+            scrollTracker,
+            savedOffset: { [weak model] in model?.scrollOffset ?? 0 },
+            onOffsetChanged: { [weak model] offset in
+                guard let model else { return }
+                model.scrollOffset = offset
+                if let viewport {
+                    let bounds = CGRect(origin: CGPoint(x: 0, y: offset), size: viewport)
+                    model.tileViewport.move(to: bounds, model: model)
+                }
+            }
+        )
+    }
 
     var body: some View {
         let rows = tileRows
         let demand = extrasDemand(for: rows)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                contentView(rows: rows)
+        Group {
+            if layout == .tiles {
+                GeometryReader { geometry in
+                    let size = geometry.size
+                    TileScrollView(content: AnyView(scrollContent(rows: rows, viewport: size)
+                        .frame(width: size.width)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .coordinateSpace(name: OverviewTileViewport.space)
+                        .environment(\.colorScheme, colorScheme)
+                        .focusEffectDisabled()
+                    ))
+                    .onChange(of: size, initial: true) { _, size in
+                        let bounds = CGRect(origin: CGPoint(x: 0, y: model.scrollOffset), size: size)
+                        model.tileViewport.move(to: bounds, model: model)
+                    }
+                }
+            } else {
+                ScrollView { scrollContent(rows: rows) }
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .trackScrollActivity(
-                scrollTracker,
-                savedOffset: { [weak model] in model?.scrollOffset ?? 0 },
-                onOffsetChanged: { [weak model] in model?.scrollOffset = $0 }
-            )
         }
-        .font(.system(size: 12))
         .onAppear {
             scrollTracker.onScrollingChanged = { [weak model] scrolling in
-                model?.setScrolling(scrolling)
+                guard let model else { return }
+                model.tileViewport.setScrolling(scrolling, model: model)
             }
             if model.pageVisibleSubject.value {
                 restartExtras(demand)
@@ -583,23 +720,18 @@ struct MetricsPanel: View {
 
     private func contentView(rows: [TileRow]) -> AnyView {
         return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
-            if snapshot?.values.isEmpty != false {
+            if !model.availability.hasValues {
                 EmptyStateView(
                     icon: "waveform.path.ecg",
                     title: L("正在采集硬件数据…"),
                     detail: L("稍后显示实时指标")
                 )
-            } else if layout == .tiles, let snap = snapshot {
+            } else if layout == .tiles {
                 MetricsTilesView(
-                    snapshot: snap,
-                    coreKeys: model.coreKeys,
-                    activeNetwork: model.activeNetwork,
-                    mountedVolumes: model.mountedVolumes,
+                    model: model,
                     bluetoothDevices: bluetoothDevices,
                     bluetoothAuthState: bluetoothAuthState,
                     onRequestBluetoothAuth: requestBluetoothAuthorization,
-                    topProcesses: model.topProcesses,
-                    topPorts: model.topPorts,
                     tiles: tiles,
                     rows: rows,
                     onInspectMetric: onInspectMetric,
@@ -608,7 +740,7 @@ struct MetricsPanel: View {
                     onMutateTiles: onMutateTiles,
                     onOpenUpdates: onOpenUpdates,
                     onOpenTilesSettings: onOpenTilesSettings
-                )
+                ).equatable()
             } else if cards.isEmpty {
                 EmptyStateView(
                     icon: "square.grid.2x2",

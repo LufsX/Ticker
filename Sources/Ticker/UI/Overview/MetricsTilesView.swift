@@ -90,7 +90,7 @@ func overviewLayoutStage(
 
 // MARK: - Tiles Grid Overview
 
-enum TileRow: Identifiable {
+enum TileRow: Identifiable, Equatable {
     case full(Config.Panel.Tile)
     case pair(Config.Panel.Tile, Config.Panel.Tile?)
 
@@ -110,16 +110,31 @@ enum TileRow: Identifiable {
         return id
     }
 
-    static func isAvailable(_ id: String, values v: [String: Double], hasBluetooth: Bool) -> Bool {
-        switch id {
-        case "battery": return v["battery.pct"] != nil
-        case "fan": return v["fan.rpm"] != nil
-        case "bluetooth": return hasBluetooth
-        case "swap": return v["swap.used"] != nil || v["swap.total"] != nil
-        case "power":
-            return v["battery.systemLoad"] != nil || v["power.total"] != nil
-                || v["battery.inputPower"] != nil || v["cpu.power"] != nil || v["gpu.power"] != nil
-        default: return true
+    struct Availability: Equatable {
+        let hasValues: Bool
+        private let battery: Bool
+        private let fan: Bool
+        private let swap: Bool
+        private let power: Bool
+
+        init(_ values: [String: Double]) {
+            hasValues = !values.isEmpty
+            battery = values["battery.pct"] != nil
+            fan = values["fan.rpm"] != nil
+            swap = values["swap.used"] != nil || values["swap.total"] != nil
+            power = values["battery.systemLoad"] != nil || values["power.total"] != nil
+                || values["battery.inputPower"] != nil || values["cpu.power"] != nil || values["gpu.power"] != nil
+        }
+
+        func contains(_ id: String, hasBluetooth: Bool) -> Bool {
+            switch id {
+            case "battery": return battery
+            case "fan": return fan
+            case "bluetooth": return hasBluetooth
+            case "swap": return swap
+            case "power": return power
+            default: return true
+            }
         }
     }
 
@@ -184,110 +199,162 @@ struct TileLayoutMenu: View {
     }
 }
 
-struct MetricsTilesView: View {
-    let snapshot: PanelSnapshot
-    let coreKeys: [String]
-    let activeNetwork: ActiveNetworkInfo?
-    var mountedVolumes: [MountedVolumeInfo] = []
+// Both columns always have the same width. Measure their natural heights at
+// that width, avoiding HStack's min/max width probes through each chart.
+private struct TilePairLayout: Layout {
+    private let gap: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let width = proposal.width, width.isFinite else {
+            var ideal = CGSize.zero
+            for subview in subviews {
+                let size = subview.sizeThatFits(.unspecified)
+                ideal.width = max(ideal.width, size.width)
+                ideal.height = max(ideal.height, size.height)
+            }
+            return CGSize(width: ideal.width * 2 + gap, height: ideal.height)
+        }
+        let column = ProposedViewSize(width: max(0, width - gap) / 2, height: nil)
+        let height = subviews.reduce(CGFloat.zero) { max($0, $1.sizeThatFits(column).height) }
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let width = max(0, bounds.width - gap) / 2
+        let column = ProposedViewSize(width: width, height: bounds.height)
+        var origin = bounds.origin
+        for subview in subviews {
+            subview.place(at: origin, proposal: column)
+            origin.x += width + gap
+        }
+    }
+}
+
+struct MetricsTilesView: View, Equatable {
+    let model: PanelModel
     let bluetoothDevices: [BluetoothDeviceBattery]
-    var bluetoothAuthState: OverviewExtras.BluetoothAuthState = .allowed
-    var onRequestBluetoothAuth: (() -> Void)? = nil
-    let topProcesses: OverviewProcesses
-    let topPorts: OverviewPorts
+    let bluetoothAuthState: OverviewExtras.BluetoothAuthState
+    let onRequestBluetoothAuth: () -> Void
     let tiles: [Config.Panel.Tile]
     let rows: [TileRow]
     let onInspectMetric: (String) -> Void
     let onInspectProcesses: (ProcessSortColumn, ProcessRow?) -> Void
     let onInspectPort: (PortRow?, Bool) -> Void
-    var onMutateTiles: (([Config.Panel.Tile]) -> Void)? = nil
+    let onMutateTiles: ([Config.Panel.Tile]) -> Void
     let onOpenUpdates: () -> Void
     let onOpenTilesSettings: () -> Void
-    var interactive: Bool = true
-    var singleTile: (tile: Config.Panel.Tile, wide: Bool)? = nil
+    private let language = L10n.resolved
 
     @State private var dropTargetTileID: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    private var hasDedicatedBluetoothTile: Bool {
-        tiles.contains { $0.id == "bluetooth" && !$0.hidden }
+    // Samples update LiveTile directly. Rebuild menus and drop targets only
+    // when their layout or the panel's other inputs change.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model && lhs.language == rhs.language &&
+            lhs.tiles == rhs.tiles && lhs.rows == rhs.rows &&
+            lhs.bluetoothDevices == rhs.bluetoothDevices && lhs.bluetoothAuthState == rhs.bluetoothAuthState
     }
 
     @inline(never)
     var body: AnyView {
-        if let single = singleTile {
-            return renderTile(single.tile, wide: single.wide)
+        if rows.isEmpty {
+            return AnyView(EmptyStateView(
+                icon: "square.grid.2x2",
+                title: L("暂无显示磁贴"),
+                detail: L("在「设置 → 面板」中开启"),
+                actionTitle: L("前往设置"),
+                action: onOpenTilesSettings
+            ))
         }
 
-        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
-            if rows.isEmpty {
-                EmptyStateView(
-                    icon: "square.grid.2x2",
-                    title: L("暂无显示磁贴"),
-                    detail: L("在「设置 → 面板」中开启"),
-                    actionTitle: L("前往设置"),
-                    action: onOpenTilesSettings
-                )
-            } else {
-                ForEach(rows) { row in
-                    switch row {
-                    case .full(let tile):
-                        renderTile(tile, wide: true)
-                            .erasedFixedSize(horizontal: false, vertical: true)
-                    case .pair(let left, let right):
-                        erasedHStack(alignment: .top, spacing: 8) {
-                            renderTile(left, wide: false)
-                                .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
-                            if let right {
-                                renderTile(right, wide: false)
-                                    .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
-                            } else {
-                                emptyLiveHalfSlot(after: left)
-                                    .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
-                            }
+        // Capture the current drag target separately from the equatable grid.
+        let targetID = dropTargetTileID
+        let reduced = self.reduced
+        return AnyView(VStack(alignment: .leading, spacing: 8) {
+            ForEach(rows) { row in
+                switch row {
+                case .full(let tile):
+                    renderTile(tile, wide: true, targeted: targetID == tile.id, reduced: reduced)
+                        .fixedSize(horizontal: false, vertical: true)
+                case .pair(let left, let right):
+                    TilePairLayout {
+                        renderTile(left, wide: false, targeted: targetID == left.id, reduced: reduced)
+                        if let right {
+                            renderTile(right, wide: false, targeted: targetID == right.id, reduced: reduced)
+                                .id(right.id)
+                        } else {
+                            emptyLiveHalfSlot(after: left, targetID: targetID, reduced: reduced)
                         }
-                        .erasedFixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
         })
     }
 
-    // MARK: - Dedicated Tile Dispatch
+    private struct LiveTile: View {
+        let grid: MetricsTilesView
+        let tile: Config.Panel.Tile
+        let wide: Bool
+        @State private var frame: OverviewTileViewport.Tile
+        @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
-    @inline(never)
-    private func renderTile(_ tile: Config.Panel.Tile, wide: Bool) -> AnyView {
-        let style = tile.resolvedStyle
-        let view: AnyView
-        switch tile.id {
-        case "system": view = systemTile()
-        case "cpu": view = cpuTile(wide: wide, style: style)
-        case "gpu": view = gpuTile(wide: wide, style: style)
-        case "memory": view = memoryTile(wide: wide, style: style)
-        case "disk": view = diskTile(wide: wide, style: style)
-        case "network": view = networkTile(wide: wide, style: style)
-        case "thermal": view = thermalTile(wide: wide, style: style)
-        case "power": view = powerTile(wide: wide, style: style)
-        case "battery": view = batteryTile(wide: wide, style: style)
-        case "processes":
-            view = AnyView(ProcessesTile(model: topProcesses, interactive: interactive, onInspectProcesses: onInspectProcesses).equatable())
-        case "ports":
-            view = AnyView(PortsTile(model: topPorts, wide: wide, interactive: interactive, onInspectPort: onInspectPort).equatable())
-        case "fan": view = fanTile(wide: wide, style: style)
-        case "swap": view = swapTile(wide: wide, style: style)
-        case "bluetooth": view = bluetoothTile(wide: wide)
-        default: return AnyView(EmptyView())
+        private static let empty = PanelSnapshot(timestamp: 0, values: [:], recent: [:])
+
+        init(grid: MetricsTilesView, tile: Config.Panel.Tile, wide: Bool) {
+            self.grid = grid
+            self.tile = tile
+            self.wide = wide
+            _frame = State(initialValue: OverviewTileViewport.Tile(id: tile.id))
         }
-        let withMenu = attachTileContextMenu(view, tile: tile)
-        return attachTileLiveDrag(withMenu, tile: tile)
+
+        var body: some View {
+            let snapshot = frame.usesSnapshot ? frame.snapshot ?? grid.model.snapshot : nil
+            return content(snapshot ?? Self.empty)
+                .onGeometryChange(for: CGRect.self) { geometry in
+                    voiceOver ? .infinite : geometry.frame(in: .named(OverviewTileViewport.space))
+                } action: { rect in
+                    grid.model.tileViewport.place(frame, at: rect, model: grid.model)
+                }
+                .onAppear { grid.model.tileViewport.add(frame, model: grid.model) }
+                .onDisappear { grid.model.tileViewport.remove(frame) }
+        }
+
+        @inline(never)
+        private func content(_ snapshot: PanelSnapshot) -> AnyView {
+            let model = grid.model
+            return TileContent(
+                snapshot: snapshot,
+                coreKeys: tile.id == "cpu" ? model.coreKeys : [],
+                activeNetwork: tile.id == "network" ? model.activeNetwork : nil,
+                mountedVolumes: tile.id == "disk" ? model.mountedVolumes : [],
+                bluetoothDevices: grid.bluetoothDevices,
+                bluetoothAuthState: grid.bluetoothAuthState,
+                onRequestBluetoothAuth: grid.onRequestBluetoothAuth,
+                topProcesses: model.topProcesses,
+                topPorts: model.topPorts,
+                onInspectMetric: grid.onInspectMetric,
+                onInspectProcesses: grid.onInspectProcesses,
+                onInspectPort: grid.onInspectPort,
+                onOpenUpdates: grid.onOpenUpdates,
+                interactive: true,
+                hasDedicatedBluetoothTile: tile.id == "battery" && grid.tiles.contains { $0.id == "bluetooth" && !$0.hidden }
+            ).render(tile, wide: wide)
+        }
     }
 
     @inline(never)
-    private func emptyLiveHalfSlot(after left: Config.Panel.Tile) -> AnyView {
-        guard interactive, let onMutateTiles else { return AnyView(Color.clear) }
+    private func renderTile(_ tile: Config.Panel.Tile, wide: Bool, targeted: Bool, reduced: Bool) -> AnyView {
+        let view = AnyView(LiveTile(grid: self, tile: tile, wide: wide))
+        let withMenu = attachTileContextMenu(view, tile: tile)
+        return attachTileLiveDrag(withMenu, tile: tile, targeted: targeted, reduced: reduced)
+    }
+
+    @inline(never)
+    private func emptyLiveHalfSlot(after left: Config.Panel.Tile, targetID: String?, reduced: Bool) -> AnyView {
         let slotID = "empty:\(left.id)"
-        let targeted = dropTargetTileID == slotID
+        let targeted = targetID == slotID
         let tiles = self.tiles
-        let reduced = self.reduced
         return AnyView(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(targeted ? accentInk(0.08) : Color.clear)
@@ -324,18 +391,11 @@ struct MetricsTilesView: View {
     }
 
     @inline(never)
-    private func attachTileLiveDrag(_ content: AnyView, tile: Config.Panel.Tile) -> AnyView {
-        guard interactive, let onMutateTiles else { return content }
+    private func attachTileLiveDrag(_ content: AnyView, tile: Config.Panel.Tile, targeted: Bool, reduced: Bool) -> AnyView {
         let meta = TickerMeta.card(tile.id)
-        let targeted = dropTargetTileID == tile.id
         let tiles = self.tiles
-        let reduced = self.reduced
         return AnyView(content
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(accentInk(targeted ? 0.85 : 0), lineWidth: targeted ? 1.5 : 0)
-                    .allowsHitTesting(false)
-            )
+            .tileOutline(targeted ? accentInk(0.85) : nil, width: 1.5)
             .zIndex(targeted ? 2 : 0)
             .draggable(tile.id) { settingsDragPill(meta.title, icon: meta.icon) }
             .dropDestination(for: String.self) { items, _ in
@@ -362,7 +422,6 @@ struct MetricsTilesView: View {
 
     @inline(never)
     private func attachTileContextMenu(_ content: AnyView, tile: Config.Panel.Tile) -> AnyView {
-        guard interactive, let onMutateTiles else { return content }
         let tiles = self.tiles
         let rows = self.rows
         let onOpenTilesSettings = self.onOpenTilesSettings
@@ -403,6 +462,51 @@ struct MetricsTilesView: View {
             Button(L("自定义布局…"), action: onOpenTilesSettings)
         })
     }
+}
+
+@MainActor
+private struct TileContent {
+    let snapshot: PanelSnapshot
+    let coreKeys: [String]
+    let activeNetwork: ActiveNetworkInfo?
+    let mountedVolumes: [MountedVolumeInfo]
+    let bluetoothDevices: [BluetoothDeviceBattery]
+    let bluetoothAuthState: OverviewExtras.BluetoothAuthState
+    var onRequestBluetoothAuth: (() -> Void)? = nil
+    let topProcesses: OverviewProcesses
+    let topPorts: OverviewPorts
+    let onInspectMetric: (String) -> Void
+    let onInspectProcesses: (ProcessSortColumn, ProcessRow?) -> Void
+    let onInspectPort: (PortRow?, Bool) -> Void
+    let onOpenUpdates: () -> Void
+    let interactive: Bool
+    let hasDedicatedBluetoothTile: Bool
+
+    @inline(never)
+    func render(_ tile: Config.Panel.Tile, wide: Bool) -> AnyView {
+        let style = tile.resolvedStyle
+        let view: AnyView
+        switch tile.id {
+        case "system": view = systemTile()
+        case "cpu": view = cpuTile(wide: wide, style: style)
+        case "gpu": view = gpuTile(wide: wide, style: style)
+        case "memory": view = memoryTile(wide: wide, style: style)
+        case "disk": view = diskTile(wide: wide, style: style)
+        case "network": view = networkTile(wide: wide, style: style)
+        case "thermal": view = thermalTile(wide: wide, style: style)
+        case "power": view = powerTile(wide: wide, style: style)
+        case "battery": view = batteryTile(wide: wide, style: style)
+        case "processes":
+            view = AnyView(ProcessesTile(model: topProcesses, interactive: interactive, onInspectProcesses: onInspectProcesses).equatable())
+        case "ports":
+            view = AnyView(PortsTile(model: topPorts, wide: wide, interactive: interactive, onInspectPort: onInspectPort).equatable())
+        case "fan": view = fanTile(wide: wide, style: style)
+        case "swap": view = swapTile(wide: wide, style: style)
+        case "bluetooth": view = bluetoothTile(wide: wide)
+        default: return AnyView(EmptyView())
+        }
+        return view
+    }
 
     // MARK: - Shared Tile Chrome
 
@@ -421,73 +525,84 @@ struct MetricsTilesView: View {
         metric: String? = nil,
         @ErasedViewBuilder content: () -> AnyView
     ) -> AnyView {
-        tileSurface(
-            id: id,
-            icon: icon,
-            iconTint: iconTint,
-            title: title,
-            subtitle: subtitle,
-            badge: badge,
-            customBadge: customBadge,
-            badgeHelp: badgeHelp,
-            badgeMetric: badgeMetric,
-            alertTint: alertTint,
-            metric: metric,
-            content: content()
+        let header = TileHeader(
+            icon: icon, iconTint: iconTint, title: title, subtitle: subtitle,
+            badge: badge, badgeHelp: badgeHelp, badgeMetric: interactive ? badgeMetric : nil,
+            onInspectMetric: onInspectMetric
+        )
+        return tileSurface(
+            id: id, header: header, customBadge: customBadge,
+            alertTint: alertTint, metric: metric, content: content()
         )
     }
 
-    // Pass the completed tile body to keep one shared header and interaction implementation.
+    private struct TileHeader: View, Equatable {
+        let icon: String
+        let iconTint: Color
+        let title: String
+        let subtitle: String?
+        let badge: (text: String, color: Color)?
+        let badgeHelp: String?
+        let badgeMetric: String?
+        let onInspectMetric: (String) -> Void
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.icon == rhs.icon && lhs.iconTint == rhs.iconTint &&
+                lhs.title == rhs.title && lhs.subtitle == rhs.subtitle &&
+                lhs.badge?.text == rhs.badge?.text && lhs.badge?.color == rhs.badge?.color &&
+                lhs.badgeHelp == rhs.badgeHelp && lhs.badgeMetric == rhs.badgeMetric
+        }
+
+        var body: AnyView { row(customBadge: nil) }
+
+        @inline(never)
+        func row(customBadge: AnyView?) -> AnyView {
+            erasedHStack(spacing: 4.5) {
+                uiIcon(icon, size: 11, weight: .semibold, color: iconTint)
+                uiText(title, size: 11.5, weight: .semibold, style: .secondary, lineLimit: 1, minScale: 0.88)
+                    .layoutPriority(1)
+                if let subtitle, !subtitle.isEmpty {
+                    uiText(subtitle, size: 10.5, style: .tertiary, lineLimit: 1)
+                }
+                Spacer(minLength: 2)
+                if let customBadge {
+                    customBadge
+                } else if let badge {
+                    let pill = AnyView(StatusPill(text: badge.text, color: badge.color, compact: true))
+                    if let badgeMetric {
+                        _erasedPlainButton(label: pill) { [onInspectMetric] in
+                            onInspectMetric(badgeMetric)
+                        }
+                        .erasedHelp(badgeHelp ?? "")
+                    } else {
+                        pill
+                    }
+                }
+            }
+        }
+    }
+
     @inline(never)
     private func tileSurface(
         id: String,
-        icon: String,
-        iconTint: Color,
-        title: String,
-        subtitle: String?,
-        badge: (text: String, color: Color)?,
+        header: TileHeader,
         customBadge: AnyView?,
-        badgeHelp: String?,
-        badgeMetric: String?,
         alertTint: Color?,
         metric: String?,
         content: AnyView
     ) -> AnyView {
         let card = SurfaceCard(padding: 10, cornerRadius: 11) {
             erasedVStack(alignment: .leading, spacing: 5.5) {
-                erasedHStack(spacing: 4.5) {
-                    uiIcon(icon, size: 11, weight: .semibold, color: iconTint)
-                    uiText(title, size: 11.5, weight: .semibold, style: .secondary, lineLimit: 1, minScale: 0.88)
-                        .layoutPriority(1)
-                    if let subtitle, !subtitle.isEmpty {
-                        uiText(subtitle, size: 10.5, style: .tertiary, lineLimit: 1)
-                    }
-                    Spacer(minLength: 2)
-                    if let customBadge {
-                        customBadge
-                    } else if let badge {
-                        let pill = AnyView(StatusPill(text: badge.text, color: badge.color, compact: true))
-                        if interactive, let badgeMetric {
-                            _erasedPlainButton(label: pill) { [onInspectMetric] in
-                                onInspectMetric(badgeMetric)
-                            }
-                            .erasedHelp(badgeHelp ?? "")
-                        } else {
-                            pill
-                        }
-                    }
+                if let customBadge {
+                    header.row(customBadge: customBadge)
+                } else {
+                    header.equatable()
                 }
                 content
             }
             .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        let decorated = AnyView(card.overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(
-                    (alertTint ?? .clear).opacity(alertTint == nil ? 0 : 0.45),
-                    lineWidth: alertTint == nil ? 0 : 1.0
-                )
-        ))
+        let decorated = AnyView(card).tileOutline(alertTint?.opacity(0.45))
         guard interactive, let metric else { return decorated }
         return AnyView(TileTapWrapper(hoverID: "tile:\(id)", action: { [onInspectMetric] in
             onInspectMetric(metric)
@@ -496,10 +611,20 @@ struct MetricsTilesView: View {
 
     @inline(never)
     private func heroValue(_ number: String, unit: String = "", color: Color = .primary) -> AnyView {
-        erasedHStack(alignment: .firstTextBaseline, spacing: 2.5) {
-            uiText(number, size: 23, weight: .bold, design: .rounded, color: color, monospacedDigit: true, lineLimit: 1, minScale: 0.7)
-            if !unit.isEmpty {
-                uiText(unit, size: 11.5, weight: .medium, style: .secondary, lineLimit: 1, minScale: 0.8)
+        AnyView(HeroValue(number: number, unit: unit, color: color).equatable())
+    }
+
+    private struct HeroValue: View, Equatable {
+        let number: String
+        let unit: String
+        let color: Color
+
+        var body: AnyView {
+            erasedHStack(alignment: .firstTextBaseline, spacing: 2.5) {
+                uiText(number, size: 23, weight: .bold, design: .rounded, color: color, monospacedDigit: true, lineLimit: 1, minScale: 0.7)
+                if !unit.isEmpty {
+                    uiText(unit, size: 11.5, weight: .medium, style: .secondary, lineLimit: 1, minScale: 0.8)
+                }
             }
         }
     }
@@ -511,12 +636,23 @@ struct MetricsTilesView: View {
 
     @inline(never)
     private func legendItem(color: Color, label: String, value: String, dimmed: Bool = false) -> AnyView {
-        erasedHStack(spacing: 3) {
-            uiDot(color, size: 5.5)
-            uiText(label, size: 10, style: .secondary, lineLimit: 1, minScale: 0.82)
-            uiText(value, size: 10, weight: .medium, color: primaryInk(0.85), monospacedDigit: true, lineLimit: 1, minScale: 0.82)
+        AnyView(LegendItem(color: color, label: label, value: value, dimmed: dimmed).equatable())
+    }
+
+    private struct LegendItem: View, Equatable {
+        let color: Color
+        let label: String
+        let value: String
+        let dimmed: Bool
+
+        var body: AnyView {
+            erasedHStack(spacing: 3) {
+                uiDot(color, size: 5.5)
+                uiText(label, size: 10, style: .secondary, lineLimit: 1, minScale: 0.82)
+                uiText(value, size: 10, weight: .medium, color: primaryInk(0.85), monospacedDigit: true, lineLimit: 1, minScale: 0.82)
+            }
+            .erasedOpacity(dimmed ? 0.45 : 1)
         }
-        .erasedOpacity(dimmed ? 0.45 : 1)
     }
 
     @inline(never)
@@ -604,7 +740,6 @@ struct MetricsTilesView: View {
 
     @inline(never)
     private func systemTile() -> AnyView {
-        let chip = ChipProfile.current
         let uptimeText = L("已运行 %@", L10n.duration(OverviewExtras.systemUptimeSeconds()))
         let updateVersion: String? = {
             guard AppUpdater.isInitialized else { return nil }
@@ -621,50 +756,77 @@ struct MetricsTilesView: View {
         let batState = Int((v["battery.state"] ?? 0).rounded())
         let isDeficit = ((v["battery.inputPower"] ?? 0) > 0.5 || batState > 0) && (v["battery.watt"] ?? 0) < -0.4
 
-        return FlowChipRow(spacing: 5) {
-            uiText(chip.shortBrand, size: 10.5, weight: .semibold, color: .accentColor)
-                .padding(horizontal: 7.5, vertical: 2.5)
-                .erasedRoundedFill(accentInk(0.13), radius: 5.5)
-            if let coreBadge = Self.coreTopologyText { systemChip(coreBadge) }
-            if chip.memoryGB > 0 { systemChip("\(chip.memoryGB) GB") }
-            systemChip(Self.osText)
-            systemChip(uptimeText)
-            if thermalState >= 2 {
-                systemAlertChip(L("热节流"), color: .red, metric: "thermal.state")
-            }
-            if memPressure >= 2 {
-                systemAlertChip(L("内存压力"), color: memPressure >= 4 ? .red : .orange, metric: "mem.pressure")
-            }
-            if isDeficit {
-                systemAlertChip(L("供电不足"), color: .orange, metric: "battery.watt")
-            }
-            if let ver = updateVersion {
-                erasedPlainButton(action: onOpenUpdates) {
-                    uiText(L("更新 %@", ver), size: 10.5, weight: .semibold, color: .green)
-                        .padding(horizontal: 7, vertical: 2.5)
-                        .erasedRoundedFill(Color.green.opacity(0.15), radius: 5.5)
+        return AnyView(SystemTile(
+            uptimeText: uptimeText, updateVersion: updateVersion,
+            thermalState: thermalState, memPressure: memPressure, isDeficit: isDeficit,
+            interactive: interactive, onInspectMetric: onInspectMetric, onOpenUpdates: onOpenUpdates
+        ).equatable())
+    }
+
+    private struct SystemTile: View, Equatable {
+        let uptimeText: String
+        let updateVersion: String?
+        let thermalState: Int
+        let memPressure: Int
+        let isDeficit: Bool
+        let interactive: Bool
+        let onInspectMetric: (String) -> Void
+        let onOpenUpdates: () -> Void
+        private let language = L10n.resolved
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.uptimeText == rhs.uptimeText && lhs.updateVersion == rhs.updateVersion &&
+                lhs.thermalState == rhs.thermalState && lhs.memPressure == rhs.memPressure &&
+                lhs.isDeficit == rhs.isDeficit && lhs.interactive == rhs.interactive && lhs.language == rhs.language
+        }
+
+        var body: AnyView {
+            let chip = ChipProfile.current
+            return FlowChipRow(spacing: 5) {
+                uiText(chip.shortBrand, size: 10.5, weight: .semibold, color: .accentColor)
+                    .padding(horizontal: 7.5, vertical: 2.5)
+                    .erasedRoundedFill(accentInk(0.13), radius: 5.5)
+                if let coreBadge = TileContent.coreTopologyText { systemChip(coreBadge) }
+                if chip.memoryGB > 0 { systemChip("\(chip.memoryGB) GB") }
+                systemChip(TileContent.osText)
+                systemChip(uptimeText)
+                if thermalState >= 2 {
+                    systemAlertChip(L("热节流"), color: .red, metric: "thermal.state")
+                }
+                if memPressure >= 2 {
+                    systemAlertChip(L("内存压力"), color: memPressure >= 4 ? .red : .orange, metric: "mem.pressure")
+                }
+                if isDeficit {
+                    systemAlertChip(L("供电不足"), color: .orange, metric: "battery.watt")
+                }
+                if let ver = updateVersion {
+                    erasedPlainButton(action: onOpenUpdates) {
+                        uiText(L("更新 %@", ver), size: 10.5, weight: .semibold, color: .green)
+                            .padding(horizontal: 7, vertical: 2.5)
+                            .erasedRoundedFill(Color.green.opacity(0.15), radius: 5.5)
+                    }
                 }
             }
+            .erasedPadding(.horizontal, 1)
         }
-        .erasedPadding(.horizontal, 1)
-    }
 
-    @inline(never)
-    private func systemAlertChip(_ text: String, color: Color, metric: String) -> AnyView {
-        let pill = erasedHStack(spacing: 3.5) {
-            uiDot(color, size: 5)
-            uiText(text, size: 10, weight: .semibold, color: color)
+        @inline(never)
+        private func systemAlertChip(_ text: String, color: Color, metric: String) -> AnyView {
+            let pill = erasedHStack(spacing: 3.5) {
+                uiDot(color, size: 5)
+                uiText(text, size: 10, weight: .semibold, color: color)
+            }
+            .padding(horizontal: 6.5, vertical: 2.5)
+            .erasedRoundedFill(color.opacity(0.14), radius: 5.5)
+            return tileMetricLink(pill, metric: metric, interactive: interactive, inspect: onInspectMetric)
         }
-        .padding(horizontal: 6.5, vertical: 2.5)
-        .erasedRoundedFill(color.opacity(0.14), radius: 5.5)
-        return tileMetricLink(pill, metric: metric, interactive: interactive, inspect: onInspectMetric)
-    }
 
-    @inline(never)
-    private func systemChip(_ text: String) -> AnyView {
-        uiText(text, size: 10.5, weight: .medium, style: .secondary, monospacedDigit: true)
-            .padding(horizontal: 7, vertical: 2.5)
-            .erasedRoundedFill(primaryInk(0.065), radius: 5.5)
+        @inline(never)
+        private func systemChip(_ text: String) -> AnyView {
+            uiText(text, size: 10.5, weight: .medium, style: .secondary, monospacedDigit: true)
+                .padding(horizontal: 7, vertical: 2.5)
+                .erasedRoundedFill(primaryInk(0.065), radius: 5.5)
+        }
     }
 
     @inline(never)
@@ -2158,7 +2320,7 @@ private struct ProcessesTile: View, Equatable {
         let rows = model.rows
         let column = model.column
         let peak = max(rows.first.map { value($0, column) } ?? 0, column == .cpu ? 20 : 0.5)
-        return AnyView(SurfaceCard(padding: 10, cornerRadius: 11) {
+        return SurfaceCard(padding: 10, cornerRadius: 11) {
             erasedVStack(alignment: .leading, spacing: 6) {
                 erasedHStack(spacing: 5) {
                     erasedPlainButton {
@@ -2181,8 +2343,9 @@ private struct ProcessesTile: View, Equatable {
                 .erasedPadding(.horizontal, 5)
 
                 if rows.isEmpty {
+                    // Reserve the five rows while the first visible scan is in flight.
                     uiText(L("正在读取进程…"), size: 11, style: .tertiary)
-                        .erasedPadding(.vertical, 8)
+                        .erasedFrame(height: 5 * 21 + 4 * 2)
                 } else {
                     erasedVStack(alignment: .leading, spacing: 2) {
                         ForEach(rows) { proc in
@@ -2192,16 +2355,7 @@ private struct ProcessesTile: View, Equatable {
                 }
             }
         }
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(accentInk(interactive && cardHovered ? 0.35 : 0), lineWidth: 1)
-                .allowsHitTesting(false)
-        )
-        .animation(PanelMotion.micro(reduced: reduced), value: cardHovered)
-        .onHover { hovering in
-            guard interactive else { return }
-            cardHovered = hovering
-        })
+        .activityTileHover(interactive: interactive, hovered: $cardHovered, reduced: reduced)
     }
 
     private func value(_ row: ProcessRow, _ column: ProcessSortColumn) -> Double {
@@ -2278,11 +2432,7 @@ private struct TileTapWrapper: View {
     @inline(never)
     var body: AnyView {
         AnyView(content
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(accentInk(hovered ? 0.35 : 0), lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
+            .tileOutline(hovered ? accentInk(0.35) : nil)
             .animation(PanelMotion.micro(reduced: reduced), value: hovered)
             .contentShape(Rectangle())
             .onTapGesture(perform: action)
@@ -2582,7 +2732,7 @@ final class TilePreviewFixture {
                 if btNeedsAuth || !bt.isEmpty { resolvedBluetooth = bt }
             default:
                 if let (merged, cores) = cachedMergedLive(from: live),
-                   TileRow.isAvailable(tile.id, values: merged.values, hasBluetooth: false) {
+                   TileRow.Availability(merged.values).contains(tile.id, hasBluetooth: false) {
                     resolvedSnapshot = merged
                     resolvedCoreKeys = cores
                     if tile.id == "network" {
@@ -2596,7 +2746,7 @@ final class TilePreviewFixture {
             }
         }
 
-        let view = MetricsTilesView(
+        let view = TileContent(
             snapshot: resolvedSnapshot,
             coreKeys: resolvedCoreKeys,
             activeNetwork: resolvedNetwork,
@@ -2605,16 +2755,13 @@ final class TilePreviewFixture {
             bluetoothAuthState: resolvedBluetoothAuth,
             topProcesses: resolvedProcesses,
             topPorts: resolvedPorts,
-            tiles: [],
-            rows: [],
             onInspectMetric: { _ in },
             onInspectProcesses: { _, _ in },
             onInspectPort: { _, _ in },
             onOpenUpdates: {},
-            onOpenTilesSettings: {},
             interactive: false,
-            singleTile: (tile, wide)
-        )
+            hasDedicatedBluetoothTile: false
+        ).render(tile, wide: wide)
         if tile.id == "system" {
             return AnyView(
                 SurfaceCard(padding: 6, cornerRadius: 10) {

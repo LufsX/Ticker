@@ -8,7 +8,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     init(onClearHistoryCache: @escaping () async throws -> Void) {
         self.onClearHistoryCache = onClearHistoryCache
         super.init()
-        metrics.onCollapsedChange = { [weak self] in
+        metrics.onDemandChange = { [weak self] in
             guard let self else { return }
             self.syncOverviewDemands()
         }
@@ -599,12 +599,13 @@ final class PanelController: NSObject, NSPopoverDelegate {
         )
     }
 
+    var wantsOverviewProcesses: Bool { metrics.topProcesses.inViewport && shell.wantsOverviewProcesses }
+    var wantsOverviewPorts: Bool { metrics.topPorts.inViewport && shell.wantsOverviewPorts }
+
     private func syncOverviewDemands() {
-        let processes = shell.wantsOverviewProcesses
-        let ports = shell.wantsOverviewPorts
-        if !processes { metrics.topProcesses.clear() }
-        if !ports { metrics.topPorts.clear() }
-        onOverviewDemand?(activeOverviewTrendKeys(), processes, ports)
+        if !shell.wantsOverviewProcesses { metrics.topProcesses.clear() }
+        if !shell.wantsOverviewPorts { metrics.topPorts.clear() }
+        onOverviewDemand?(activeOverviewTrendKeys(), wantsOverviewProcesses, wantsOverviewPorts)
     }
 
     private func releasePage(_ target: PanelPage, includeSharedCaches: Bool = true) {

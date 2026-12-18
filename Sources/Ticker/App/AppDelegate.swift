@@ -185,8 +185,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if page == .metrics {
                     self.sampler.setOverviewDemand(
                         trendKeys: keys,
-                        processes: panel.shell.wantsOverviewProcesses,
-                        ports: panel.shell.wantsOverviewPorts
+                        processes: panel.wantsOverviewProcesses,
+                        ports: panel.wantsOverviewPorts
                     )
                 }
                 self.sampler.setPage(page, activity: panel.shell.activitySubPage)
@@ -440,7 +440,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if let rows, forced || !panel.ports.isPaused { panel.ports.update(rows) }
                     panel.ports.tick()
                 }
-                if panel.showing(.metrics), panel.shell.wantsOverviewPorts, let rows {
+                if panel.showing(.metrics), panel.wantsOverviewPorts, let rows {
                     panel.metrics.topPorts.update(rows)
                 }
                 if panel.showing(.settings), panel.previewSamples.isTilesPreviewActive, let rows {
@@ -463,7 +463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if let rows, forced || !panel.processes.isPaused { panel.processes.update(rows) }
                     panel.processes.tick()
                 }
-                if panel.showing(.metrics), panel.shell.wantsOverviewProcesses, let rows {
+                if panel.showing(.metrics), panel.wantsOverviewProcesses, let rows {
                     panel.metrics.topProcesses.update(rows)
                 }
                 if panel.showing(.settings), panel.previewSamples.isTilesPreviewActive, let rows {
