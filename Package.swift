@@ -20,8 +20,10 @@ let package = Package(
                     "-Xfrontend", "-sil-inline-caller-benefit-reduction-factor", "-Xfrontend", "6",
                     "-Xfrontend", "-disable-reflection-names",
                     "-Xfrontend", "-disable-preallocated-instantiation-caches",
-                    // Let IRGen share Swift support code before link-time optimization.
+                    // Keep shared helpers small before the IR outliner and full LTO.
                     "-Xfrontend", "-enable-single-module-llvm-emission",
+                    "-Xllvm", "-inline-threshold=0",
+                    "-Xllvm", "-inlinehint-threshold=0",
                     "-Xllvm", "-ir-outliner",
                     "-Xllvm", "-enable-linkonceodr-ir-outlining"
                 ], .when(configuration: .release))
@@ -35,11 +37,13 @@ let package = Package(
                     "-Xlinker", "-no_exported_symbols",
                     "-Xlinker", "-no_function_starts",
                     "-Xlinker", "-merge_zero_fill_sections",
+                    "-Xlinker", "-mllvm", "-Xlinker", "-inline-threshold=0",
                     "-Xlinker", "-mllvm", "-Xlinker", "-enable-merge-functions",
                     "-Xlinker", "-mllvm", "-Xlinker", "-mergefunc-use-aliases",
                     "-Xlinker", "-mllvm", "-Xlinker", "-enable-machine-outliner=always",
                     "-Xlinker", "-mllvm", "-Xlinker", "-machine-outliner-reruns=3",
                     // Share repeated ARM64 function frame sequences across the release image.
+                    "-Xlinker", "-mllvm", "-Xlinker", "-enable-shrink-wrap=false",
                     "-Xlinker", "-mllvm", "-Xlinker", "-homogeneous-prolog-epilog"
                 ], .when(configuration: .release))
             ]
