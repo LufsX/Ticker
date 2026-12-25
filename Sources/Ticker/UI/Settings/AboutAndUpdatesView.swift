@@ -174,7 +174,7 @@ struct AboutAndUpdatesView: View {
                     Image(systemName: ui.copiedVersion ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(ui.copiedVersion ? Color.green : Color.secondary.opacity(0.75))
-                        .contentTransition(.symbolEffect(.replace))
+                        .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                 }
                 .erasedContentRect()
             }
@@ -205,7 +205,7 @@ struct AboutAndUpdatesView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .contentTransition(.opacity)
+                .contentTransition(reduced ? .identity : .opacity)
         }
         .erasedFrame(height: 15, alignment: .leading)
         .erasedMotion(.quick, reduced: reduced, value: isChecking)
@@ -218,13 +218,13 @@ struct AboutAndUpdatesView: View {
         case .idle, .upToDate, .failed: title = L("检查更新")
         case .available, .readyToRelaunch: title = L("重新检查")
         case .checking, .downloading:
-            return AnyView(ActionButton(title: L("取消"), icon: "xmark") { updater.cancel() })
+            return ActionButton(title: L("取消"), icon: "xmark") { updater.cancel() }
         case .installing:
             return AnyView(EmptyView())
         }
-        return AnyView(ActionButton(title: title, icon: "arrow.triangle.2.circlepath") {
+        return ActionButton(title: title, icon: "arrow.triangle.2.circlepath") {
             updater.check(channel: selectedChannel, mirror: selectedMirror)
-        })
+        }
     }
 
     @inline(never)

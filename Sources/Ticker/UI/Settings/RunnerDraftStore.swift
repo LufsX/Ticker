@@ -89,6 +89,24 @@ struct RunnerDraftStore {
     }
 
     @inline(never)
+    func stateBoolBinding(at index: Int, _ key: String, value: Bool) -> Binding<Bool> {
+        Binding(get: { value }, set: { setStateField(at: index, key, to: $0) })
+    }
+
+    @inline(never)
+    func stateStringBinding(at index: Int, _ key: String, value: String) -> Binding<String> {
+        Binding(get: { value }, set: { setStateField(at: index, key, to: $0) })
+    }
+
+    @inline(never)
+    func stateNumberBinding(at index: Int, _ key: String, value: Double, scale: Double = 1, nilIfNonPositive: Bool = false) -> Binding<Double> {
+        Binding(
+            get: { value / scale },
+            set: { next in setStateField(at: index, key, to: (nilIfNonPositive && next <= 0) ? nil : next * scale) }
+        )
+    }
+
+    @inline(never)
     func setStateAsset(at index: Int, path: String, template: Bool) {
         mutateState(at: index) { entry in
             entry["style"] = RunnerStyle.custom.rawValue
@@ -233,7 +251,8 @@ struct AsyncRunnerIconBadge: View {
                        maximumSpriteWidth: playing && batchPreview ? Int((badgeWidth - 2) * 2) : nil)
     }
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let activePlay = playing && inViewport
         let request = request(playing: activePlay)
         let current = loaded?.request == request ? loaded : nil
@@ -241,7 +260,7 @@ struct AsyncRunnerIconBadge: View {
             MenuBarRunner.cachedCustom(path: $0.path, animation: $0.animation, thumbnailOnly: $0.thumbnailOnly, maximumSpriteWidth: $0.maximumSpriteWidth)
                 ?? (activePlay ? MenuBarRunner.cachedCustom(path: $0.path, animation: $0.animation, thumbnailOnly: true) : nil)
         } : nil
-        erasedGroup {
+        return AnyView(erasedGroup {
             if let first = current?.image ?? cached?.frames.first ?? fallbackImage {
                 let frames = activePlay ? (current?.frames ?? cached?.frames ?? []) : []
                 RunnerAssetThumb(
@@ -291,7 +310,7 @@ struct AsyncRunnerIconBadge: View {
             } else {
                 loaded = nil
             }
-        }
+        })
     }
 }
 
@@ -299,18 +318,17 @@ private struct ViewportTrackingModifier: ViewModifier {
     let enabled: Bool
     @Binding var inViewport: Bool
 
-    @ViewBuilder
-    func body(content: Content) -> some View {
+    @inline(never)
+    func body(content: Content) -> AnyView {
         if enabled {
-            content.onGeometryChange(for: Bool.self) { geometry in
+            return AnyView(content.onGeometryChange(for: Bool.self) { geometry in
                 guard let viewport = geometry.bounds(of: .scrollView) else { return true }
                 return viewport.intersects(CGRect(origin: .zero, size: geometry.size))
             } action: { visible in
                 if inViewport != visible { inViewport = visible }
-            }
-        } else {
-            content
+            })
         }
+        return AnyView(content)
     }
 }
 

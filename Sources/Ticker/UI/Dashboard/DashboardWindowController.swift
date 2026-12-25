@@ -399,7 +399,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
 
     private let onClearHistoryCache: () async throws -> Void
     private var window: DashboardWindow?
-    private var host: NSHostingController<DashboardView>?
+    private var host: NSHostingController<DashboardView?>?
     private var lastConfig = Config()
     private var activeTheme = "system"
     private var isClosingConfirmed = false
@@ -512,6 +512,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     func ensureProcesses() -> ProcessesModel {
         if let existing = processesModel { return existing }
         let m = ProcessesModel()
+        m.tracksAllColumns = true
         m.configure(lastConfig.ports)
         m.onRescan = { [weak self] in
             guard let self else { return }
@@ -833,14 +834,12 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         }
         if active != .settings {
             previewSamplesModel?.isSettingsVisible = false
-            if releaseWarmSlots {
-                previewSamplesModel?.clearPreviews()
-                if !hasDirtySettings {
-                    settingsDraft = nil
-                    previewSamplesModel = nil
-                }
-                MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: false)
+            previewSamplesModel?.clearPreviews()
+            if !hasDirtySettings {
+                settingsDraft = nil
+                previewSamplesModel = nil
             }
+            MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: false)
         }
         malloc_zone_pressure_relief(nil, 0)
     }
@@ -886,7 +885,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             onSaved: { [weak self] in self?.onSaved?() }
         )
 
-        let controller = NSHostingController(rootView: root)
+        let controller = NSHostingController(rootView: Optional(root))
         controller.sizingOptions = []
         controller.safeAreaRegions = []
         controller.view.focusRingType = .none
@@ -1013,6 +1012,12 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         window?.makeFirstResponder(nil)
         window?.removeTrafficLightObserver()
         window?.delegate = nil
+        if let host {
+            host.rootView = nil
+            host.view.needsLayout = true
+            host.view.layoutSubtreeIfNeeded()
+            host.view.removeFromSuperview()
+        }
         window?.contentViewController = nil
         window?.contentView = nil
         host = nil

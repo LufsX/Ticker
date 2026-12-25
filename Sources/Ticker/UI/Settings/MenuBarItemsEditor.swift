@@ -692,24 +692,24 @@ private struct ItemCard: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         if loaded || drawer == nil || expanded || dropTargeted || voiceOver {
-            makeExpandableSettingsCard(
+            return AnyView(makeExpandableSettingsCard(
                 expanded: expanded, hovered: hovered && !expanded, dropTargeted: dropTargeted, reduced: reduced,
                 header: header().settingsScrollHover(isHovered: $hovered), drawer: drawer
             )
-            .onAppear { loaded = true }
-        } else {
-            // Reserve the inspector button and vertical padding. Once loaded,
-            // keep the header so scrolling back doesn't rebuild its controls.
-            Color.clear.frame(height: 22 + 2 * 7)
-                .onGeometryChange(for: Bool.self) { geometry in
-                    guard let viewport = geometry.bounds(of: .scrollView) else { return true }
-                    return viewport.insetBy(dx: 0, dy: -160).intersects(CGRect(origin: .zero, size: geometry.size))
-                } action: { nearby in
-                    if nearby { loaded = true }
-                }
+            .onAppear { loaded = true })
         }
+        // Reserve the inspector button and vertical padding. Once loaded,
+        // keep the header so scrolling back doesn't rebuild its controls.
+        return AnyView(Color.clear.frame(height: 22 + 2 * 7)
+            .onGeometryChange(for: Bool.self) { geometry in
+                guard let viewport = geometry.bounds(of: .scrollView) else { return true }
+                return viewport.insetBy(dx: 0, dy: -160).intersects(CGRect(origin: .zero, size: geometry.size))
+            } action: { nearby in
+                if nearby { loaded = true }
+            })
     }
 }
 
@@ -728,7 +728,7 @@ private struct GroupHighlight: ViewModifier {
                 radius: 10, fill: compact ? .clear : primaryInk(0.035),
                 stroke: highlight ? accentInk(targeted ? 1 : 0.68) : primaryInk(compact ? 0 : 0.10),
                 lineWidth: targeted ? 1.5 : 1
-            ).animation(PanelMotion.micro(reduced: reduced), value: highlight))
+            ).erasedMotion(.micro, reduced: reduced, value: highlight))
             .padding(compact ? -3 : 0)
             .contentShape(Rectangle())
             .onEnvironmentScrollHover(id: id, isHovered: hover))

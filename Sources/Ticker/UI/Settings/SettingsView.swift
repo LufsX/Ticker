@@ -60,8 +60,9 @@ struct SettingsDeckHost: View {
     let onSaved: () -> Void
     var windowMode: Bool = false
 
-    var body: some View {
-        ZStack {
+    @inline(never)
+    var body: AnyView {
+        AnyView(ZStack {
             if draft.loaded || !draft.message.isEmpty {
                 SettingsView(
                     draft: draft,
@@ -79,7 +80,7 @@ struct SettingsDeckHost: View {
         .task(id: previewSamples.isSettingsVisible) {
             guard previewSamples.isSettingsVisible else { return }
             await draft.checkDiskOnOpen()
-        }
+        })
     }
 }
 
@@ -103,10 +104,14 @@ struct SettingsView: View {
     var windowMode: Bool = false
 
     @State private var category: SettingsCategory
-    @State private var settledCategories: Set<SettingsCategory>
-    @State private var expandedCategories: Set<SettingsCategory>
+    @State private var settledMask: UInt8
+    @State private var expandedMask: UInt8
     @State private var confirmReload = false
     @Environment(\.accessibilityReduceMotion) var reduced
+
+    private static func bit(for category: SettingsCategory) -> UInt8 {
+        1 << UInt8(category.order)
+    }
 
     init(
         draft: SettingsDraft,
@@ -128,9 +133,10 @@ struct SettingsView: View {
         let requestedCard = draft.pendingFocus?.cardIndex
         let needsImmediateFull = requestedCard.map { $0 >= Self.initialCardCount(for: initialCategory) } ?? false
         let initialFull = needsImmediateFull || !Self.usesProgressiveMount(initialCategory)
+        let mask = initialFull ? Self.bit(for: initialCategory) : 0
         _category = State(initialValue: initialCategory)
-        _settledCategories = State(initialValue: initialFull ? [initialCategory] : [])
-        _expandedCategories = State(initialValue: initialFull ? [initialCategory] : [])
+        _settledMask = State(initialValue: mask)
+        _expandedMask = State(initialValue: mask)
     }
 
     private static func usesProgressiveMount(_ category: SettingsCategory) -> Bool {
@@ -149,11 +155,12 @@ struct SettingsView: View {
     }
 
     private func selectCategory(_ next: SettingsCategory, immediateFull: Bool = false) {
-        guard category != next || (immediateFull && !settledCategories.contains(next)) else { return }
+        let mask = Self.bit(for: next)
+        guard category != next || (immediateFull && (settledMask & mask) == 0) else { return }
         previewSamples.pauseLiveUpdates(for: 0.32)
         if immediateFull || !Self.usesProgressiveMount(next) {
-            expandedCategories.insert(next)
-            settledCategories.insert(next)
+            expandedMask |= mask
+            settledMask |= mask
         }
         guard category != next else { return }
         category = next
@@ -264,8 +271,9 @@ struct SettingsView: View {
         verticalTransition: Bool
     ) -> AnyView {
         let activeCategory = category
-        let isExpanded = expandedCategories.contains(activeCategory)
-        let isSettled = settledCategories.contains(activeCategory)
+        let activeBit = Self.bit(for: activeCategory)
+        let isExpanded = (expandedMask & activeBit) != 0
+        let isSettled = (settledMask & activeBit) != 0
         let cardCount = visibleCardCount(for: activeCategory, settled: isSettled)
         let language = L10n.resolved
         let request = draft.pendingFocus
@@ -302,13 +310,14 @@ struct SettingsView: View {
             .allowsHitTesting(false)
         )
         .task(id: SettleKey(category: activeCategory, visible: previewSamples.isSettingsVisible)) {
-            guard previewSamples.isSettingsVisible, !settledCategories.contains(activeCategory) else { return }
+            let bit = Self.bit(for: activeCategory)
+            guard previewSamples.isSettingsVisible, (settledMask & bit) == 0 else { return }
             // Wait until after the 280ms page or category slide finishes so expansion never hitches mid-transition.
             let delay = reduced ? PanelMotion.microDuration : (PanelMotion.stageDuration + 0.04)
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, previewSamples.isSettingsVisible, category == activeCategory else { return }
-            if !expandedCategories.contains(activeCategory) {
-                expandedCategories.insert(activeCategory)
+            if (expandedMask & bit) == 0 {
+                expandedMask |= bit
                 // Let the expanded card claim its full height before attaching below-the-fold LazyVStack cards
                 // so offscreen cards (e.g. menuBar items editor) stay lazy until scrolled into view.
                 if activeCategory == .menu {
@@ -316,8 +325,8 @@ struct SettingsView: View {
                     guard !Task.isCancelled, previewSamples.isSettingsVisible, category == activeCategory else { return }
                 }
             }
-            if !settledCategories.contains(activeCategory) {
-                settledCategories.insert(activeCategory)
+            if (settledMask & bit) == 0 {
+                settledMask |= bit
             }
         })
     }
@@ -484,7 +493,7 @@ private struct SettingsCategorySelector: View {
                 count: items.count,
                 selectedIndex: selectedIndex,
                 spacing: spacing,
-                surface: AnyView(CapsuleSurface(fill: accentInk(0.14), stroke: accentInk(0.35)))
+                surface: CapsuleSurface(fill: accentInk(0.14), stroke: accentInk(0.35))
             )
 
             erasedHStack(spacing: spacing) {
@@ -522,16 +531,17 @@ private struct SettingsCategoryLabel: View, Equatable {
             && lhs.language == rhs.language
     }
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let isHovered = hovered && !selected
-        itemLabel(isHovered: isHovered)
-            .animation(nil, value: selected)
+        return AnyView(itemLabel(isHovered: isHovered)
+            .erasedAnimation(nil, value: selected)
             .erasedPadding(.horizontal, isSidebar ? 10 : 4)
             .erasedFrame(height: isSidebar ? Self.sidebarHeight : 25)
             .background { itemHoverBackground(isHovered: isHovered) }
             .erasedAnimation(selected ? nil : PanelMotion.quick(reduced: reduced), value: isHovered)
             .erasedContentRect()
-            .erasedOnHover { hovered = $0 }
+            .erasedOnHover { hovered = $0 })
     }
 
     @inline(never)
@@ -553,15 +563,12 @@ private struct SettingsCategoryLabel: View, Equatable {
         .erasedFlexFrame(minWidth: 0, maxWidth: .infinity)
     }
 
-    @ViewBuilder
-    private func itemHoverBackground(isHovered: Bool) -> some View {
-        if isHovered {
-            if isSidebar {
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(primaryInk(0.05))
-            } else {
-                Capsule(style: .continuous).fill(primaryInk(0.055))
-            }
+    private func itemHoverBackground(isHovered: Bool) -> AnyView {
+        guard isHovered else { return AnyView(EmptyView()) }
+        if isSidebar {
+            return AnyView(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(primaryInk(0.05)))
         }
+        return AnyView(Capsule(style: .continuous).fill(primaryInk(0.055)))
     }
 }
 
@@ -636,7 +643,7 @@ private struct SettingsPreviewCoordinator: View {
     }
 }
 
-private struct SettingsPaneKey: Equatable {
+private struct SettingsPaneKey: Hashable {
     let tab: SettingsCategory
     let isSettled: Bool
     let cardCount: Int
@@ -649,7 +656,7 @@ private struct SettingsPaneKey: Equatable {
     let scrollFocus: SettingsDraft.FocusRequest?
 }
 
-/// Keep each visited pane's scroll position and editor state across layer transitions.
+/// Hosts only the active Settings category while preserving per-category scroll offsets.
 private struct SettingsPaneDeck: NSViewRepresentable {
     let activeCategory: SettingsCategory
     let isSettled: Bool
@@ -682,11 +689,11 @@ private struct SettingsPaneDeck: NSViewRepresentable {
         )
     }
 
-    private func makeRootView() -> SettingsCategoryPane {
+    private func makeRootView(coordinator: Coordinator) -> AnyView {
         let tab = activeCategory
         let settled = isSettled
         let builder = buildCard
-        return SettingsCategoryPane(
+        return AnyView(SettingsCategoryPane(
             tab: tab,
             cardCount: cardCount,
             cardSpacing: cardSpacing,
@@ -698,14 +705,17 @@ private struct SettingsPaneDeck: NSViewRepresentable {
             disabled: disabled,
             language: language,
             scrollFocus: scrollFocus,
+            savedOffset: { [weak coordinator] in coordinator?.scrollOffsets[tab] ?? 0 },
+            onOffsetChanged: { [weak coordinator] y in coordinator?.scrollOffsets[tab] = y },
             buildCard: { index, paneReduced in
                 builder(tab, index, settled, paneReduced)
             }
-        )
+        ))
     }
 
     final class Coordinator {
         var lastCategory: SettingsCategory?
+        var scrollOffsets: [SettingsCategory: CGFloat] = [:]
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -721,8 +731,9 @@ private struct SettingsPaneDeck: NSViewRepresentable {
     }
 
     func updateNSView(_ view: LayerSlotDeckView, context: Context) {
-        let prev = context.coordinator.lastCategory
-        context.coordinator.lastCategory = activeCategory
+        let coord = context.coordinator
+        let prev = coord.lastCategory
+        coord.lastCategory = activeCategory
         let dir = prev.map { activeCategory.order >= $0.order ? 1 : -1 } ?? 1
         let slide: CGFloat = reduced ? 0 : (verticalTransition ? 6 : 12)
         let duration = reduced ? PanelMotion.microDuration : PanelMotion.stageDuration
@@ -733,7 +744,8 @@ private struct SettingsPaneDeck: NSViewRepresentable {
             vertical: verticalTransition,
             slideDistance: slide,
             duration: duration,
-            makeContent: makeRootView
+            keepWarm: { _ in false },
+            makeContent: { makeRootView(coordinator: coord) }
         )
     }
 
@@ -759,8 +771,9 @@ private struct MenuBarPreviewOverlay: View, Equatable {
             && lhs.language == rhs.language
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
+    @inline(never)
+    var body: AnyView {
+        AnyView(VStack(spacing: 0) {
             MenuBarPreviewCard(
                 draft: draft,
                 samples: previewSamples,
@@ -783,15 +796,15 @@ private struct MenuBarPreviewOverlay: View, Equatable {
             if next > 20, abs(next - previewSamples.headerHeight) > 0.5 {
                 previewSamples.headerHeight = next
             }
-        }
+        })
     }
 }
 
 private struct MenuPreviewTopSpacer: View {
     let samples: PreviewSampleModel
 
-    var body: some View {
-        Color.clear.frame(height: max(0, samples.headerHeight - 10))
+    var body: AnyView {
+        AnyView(Color.clear.frame(height: max(0, samples.headerHeight - 10)))
     }
 }
 
@@ -808,44 +821,54 @@ private struct SettingsCategoryPane: View {
     let disabled: Bool
     let language: AppLanguage.Resolved
     let scrollFocus: SettingsDraft.FocusRequest?
+    let savedOffset: () -> CGFloat
+    let onOffsetChanged: (CGFloat) -> Void
     let buildCard: (Int, Bool) -> SurfaceCard
 
     @State private var scrollTracker = ScrollRowHoverTracker()
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var colorScheme
 
-    private func cards(_ range: Range<Int>, reduced: Bool) -> some View {
-        ForEach(range, id: \.self) { index in
+    private func cards(_ range: Range<Int>, reduced: Bool) -> AnyView {
+        AnyView(ForEach(range, id: \.self) { index in
             buildCard(index, reduced)
                 .fixedSize(horizontal: false, vertical: true)
                 .geometryGroup()
                 .id(index)
-        }
+        })
     }
 
     @inline(never)
-    var body: some View {
+    var body: AnyView {
         let paneReduced = reduced
         let scrollContent = ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: cardSpacing) {
+                Group {
                     if tab == .menu {
-                        MenuPreviewTopSpacer(samples: previewSamples)
-                        // The runner owns playback and library state even when scrolled offscreen.
-                        cards(0..<2, reduced: paneReduced)
-                        if cardCount > 2 {
-                            LazyVStack(alignment: .leading, spacing: cardSpacing) {
-                                cards(2..<cardCount, reduced: paneReduced)
+                        VStack(alignment: .leading, spacing: cardSpacing) {
+                            MenuPreviewTopSpacer(samples: previewSamples)
+                            // The runner owns playback and library state even when scrolled offscreen.
+                            cards(0..<2, reduced: paneReduced)
+                            if cardCount > 2 {
+                                LazyVStack(alignment: .leading, spacing: cardSpacing) {
+                                    cards(2..<cardCount, reduced: paneReduced)
+                                }
                             }
                         }
+                    } else if tab == .panel || tab == .general {
+                        LazyVStack(alignment: .leading, spacing: cardSpacing) {
+                            cards(0..<cardCount, reduced: paneReduced)
+                        }
                     } else {
-                        cards(0..<cardCount, reduced: paneReduced)
+                        VStack(alignment: .leading, spacing: cardSpacing) {
+                            cards(0..<cardCount, reduced: paneReduced)
+                        }
                     }
                 }
                 .frame(maxWidth: constrainedWidth ?? .infinity, alignment: .leading)
                 .padding(horizontal: horizontalPadding, vertical: verticalPadding)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .trackScrollActivity(scrollTracker)
+                .trackScrollActivity(scrollTracker, savedOffset: savedOffset, onOffsetChanged: onOffsetChanged)
             }
             .task(id: scrollFocus) {
                 guard let request = scrollFocus,
@@ -861,7 +884,7 @@ private struct SettingsCategoryPane: View {
             }
         }
 
-        Color.clear.overlay {
+        return AnyView(Color.clear.overlay {
             Group {
                 if tab == .menu {
                     ZStack(alignment: .top) {
@@ -881,6 +904,6 @@ private struct SettingsCategoryPane: View {
                 }
             }
             .disabled(disabled)
-        }
+        })
     }
 }

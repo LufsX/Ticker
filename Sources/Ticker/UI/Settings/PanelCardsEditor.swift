@@ -998,7 +998,7 @@ private struct FlippablePreviewTileCard: View {
 
     @inline(never)
     private var doneFlipButton: AnyView {
-        AnyView(Button(action: onFlip) {
+        erasedTactileButton(scale: 0.96, action: onFlip) {
             erasedHStack(spacing: 2.5) {
                 uiIcon("checkmark", size: 8.5, weight: .bold, color: .accentColor)
                 uiText(L("完成"), size: 10, weight: .semibold, color: .accentColor)
@@ -1007,8 +1007,7 @@ private struct FlippablePreviewTileCard: View {
             .erasedCapsuleSurface(fill: accentInk(0.14), stroke: accentInk(0.32))
             .erasedFixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(TactilePressStyle(scale: 0.96))
-        .erasedHelp(L("翻转回预览")))
+        .erasedHelp(L("翻转回预览"))
     }
 
     @inline(never)

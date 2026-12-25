@@ -114,10 +114,7 @@ extension RunnerSettingsSection {
             }
             .erasedHelp(L("在菜单栏预览中查看该状态"))
 
-            SettingsSwitch(isOn: Binding(
-                get: { isEnabled },
-                set: { on in store.setStateField(at: i, "enabled", to: on) }
-            ))
+            SettingsSwitch(isOn: store.stateBoolBinding(at: i, "enabled", value: isEnabled))
 
             erasedPlainButton {
                 toggleStateExpanded(id: rowID, expanded: expanded)
@@ -268,10 +265,7 @@ extension RunnerSettingsSection {
     private func discreteStateChips(index i: Int, row: RunnerDraftStore.Entry, spec: DiscreteMetricSpec) -> ChoiceChipStrip {
         ChoiceChipStrip(
             choices: spec.shortChoices,
-            selection: Binding(
-                get: { row.string("value")?.lowercased() ?? spec.runnerDefault },
-                set: { v in store.setStateField(at: i, "value", to: v) }
-            ),
+            selection: store.stateStringBinding(at: i, "value", value: row.string("value")?.lowercased() ?? spec.runnerDefault),
             compact: true,
             animate: true
         )
@@ -292,10 +286,7 @@ extension RunnerSettingsSection {
 
             stateFieldRow(L("持续"), spacing: 5) {
                 SettingsDurationControls(
-                    value: Binding(
-                        get: { row.draftNumber("for") ?? 0 },
-                        set: { v in store.setStateField(at: i, "for", to: v > 0 ? v : nil) }
-                    ),
+                    value: store.stateNumberBinding(at: i, "for", value: row.draftNumber("for") ?? 0, nilIfNonPositive: true),
                     fieldWidth: 48,
                     hint: L("秒（0 = 立即）"),
                     smallHint: true,
@@ -316,10 +307,7 @@ extension RunnerSettingsSection {
             .labelsHidden()
             .frame(maxWidth: 165)
 
-            MetricOperatorPicker(selection: Binding(
-                get: { row.string("op") ?? ">=" },
-                set: { op in store.setStateField(at: i, "op", to: op) }
-            ))
+            MetricOperatorPicker(selection: store.stateStringBinding(at: i, "op", value: row.string("op") ?? ">="))
 
             if let discreteSpec {
                 if discreteSpec.segmented {
@@ -329,10 +317,7 @@ extension RunnerSettingsSection {
                 let unit = ThresholdUnit.forMetric(metric)
                 DoubleTextField(
                     placeholder: L("值"),
-                    value: Binding(
-                        get: { (row.draftNumber("value") ?? 60) / unit.scale },
-                        set: { next in store.setStateField(at: i, "value", to: next * unit.scale) }
-                    ),
+                    value: store.stateNumberBinding(at: i, "value", value: row.draftNumber("value") ?? 60, scale: unit.scale),
                     width: 62
                 )
                 if !unit.label.isEmpty {

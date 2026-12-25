@@ -271,9 +271,9 @@ struct CopyActionButton: View {
             erasedHStack(spacing: mini ? 3.5 : 4.5) {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .foregroundStyle(copied ? Color.green : Color.primary)
-                    .contentTransition(.symbolEffect(.replace))
+                    .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                 Text(copied ? L("已复制") : title)
-                    .contentTransition(.numericText())
+                    .contentTransition(reduced ? .identity : .numericText())
             }
         }
         .buttonStyle(TickerButtonStyle(mini: mini))
@@ -612,16 +612,14 @@ func issueBannerDisclosure(
 final class LayerSlotDeckView: NSView {
     private final class SlotView: NSView {
         var isInteractive = true
-        var lastKey: Any?
+        var lastKey: AnyHashable?
         var pendingEvict: ((AnyHashable) -> Void)?
-        let hostingView: NSView
-        let applyRoot: (Any) -> Void
+        let hostingView: NSHostingView<AnyView?>
 
         override var isFlipped: Bool { true }
 
-        init(frame: NSRect, hostingView: NSView, applyRoot: @escaping (Any) -> Void) {
+        init(frame: NSRect, hostingView: NSHostingView<AnyView?>) {
             self.hostingView = hostingView
-            self.applyRoot = applyRoot
             hostingView.frame = NSRect(origin: .zero, size: frame.size)
             hostingView.autoresizingMask = [.width, .height]
             super.init(frame: frame)
@@ -645,6 +643,9 @@ final class LayerSlotDeckView: NSView {
 
         func teardown() {
             layer?.removeAllAnimations()
+            hostingView.rootView = nil
+            hostingView.needsLayout = true
+            hostingView.layoutSubtreeIfNeeded()
             hostingView.removeFromSuperview()
             removeFromSuperview()
         }
@@ -679,30 +680,29 @@ final class LayerSlotDeckView: NSView {
         }
     }
 
-    func apply<Key: Equatable, Content: View>(
+    @inline(never)
+    func apply(
         id: AnyHashable,
-        key: Key,
+        key: AnyHashable,
         direction: Int,
         vertical: Bool,
         slideDistance: CGFloat,
         duration: CFTimeInterval,
         keepWarm: @escaping (AnyHashable) -> Bool = { _ in true },
         onEvict: ((AnyHashable) -> Void)? = nil,
-        makeContent: () -> Content
+        makeContent: () -> AnyView
     ) {
         let nextSlot: SlotView
         if let existing = slots[id] {
             nextSlot = existing
-            if (existing.lastKey as? Key) != key {
+            if existing.lastKey != key {
                 existing.lastKey = key
-                existing.applyRoot(makeContent())
+                existing.hostingView.rootView = makeContent()
             }
         } else {
-            let host = NSHostingView(rootView: makeContent())
+            let host = NSHostingView<AnyView?>(rootView: makeContent())
             host.sizingOptions = []
-            let created = SlotView(frame: bounds, hostingView: host) { [weak host] value in
-                if let typed = value as? Content { host?.rootView = typed }
-            }
+            let created = SlotView(frame: bounds, hostingView: host)
             created.lastKey = key
             created.layer?.opacity = 0
             addSubview(created)

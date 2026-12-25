@@ -24,8 +24,9 @@ struct HistoryCacheRow: View {
         return String(format: "%.1f MB", Double(bytes) / (1024 * 1024))
     }
 
-    var body: some View {
-        erasedVStack(alignment: .leading, spacing: 4) {
+    @inline(never)
+    var body: AnyView {
+        AnyView(erasedVStack(alignment: .leading, spacing: 4) {
             if let formattedSize {
                 erasedHStack(spacing: 8) {
                     uiCaption(L("本地缓存 %@", formattedSize), style: .secondary, monospacedDigit: true)
@@ -69,7 +70,7 @@ struct HistoryCacheRow: View {
             clearTask?.cancel()
             clearTask = nil
             clearing = false
-        }
+        })
     }
 }
 
@@ -118,11 +119,12 @@ struct CurveWindowsEditor: View {
         }
     }
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let remainingPresets = Self.presetSeconds.filter { !windows.contains($0) }
         let parsedCustom = parseSeconds(customInput)
-        erasedVStack(alignment: .leading, spacing: 8) {
-            AnyView(FlowChipRow {
+        return erasedVStack(alignment: .leading, spacing: 8) {
+            FlowChipRow {
                 ForEach(windows, id: \.self) { sec in
                     RemovableChipPill(
                         title: label(for: sec),
@@ -130,15 +132,15 @@ struct CurveWindowsEditor: View {
                         onRemove: windows.count > 1 ? { remove(sec) } : nil
                     )
                 }
-            })
+            }
 
             if !remainingPresets.isEmpty {
-                AnyView(FlowChipRow(spacing: 5) {
+                FlowChipRow(spacing: 5) {
                     uiCaption(L("快速添加")).erasedPadding(.vertical, 2)
                     ForEach(remainingPresets, id: \.self) { sec in
                         ActionButton(title: "+ \(label(for: sec))", mini: true) { add(sec) }
                     }
-                })
+                }
             }
 
             erasedHStack(spacing: 6) {
@@ -147,7 +149,7 @@ struct CurveWindowsEditor: View {
                     .frame(width: 195)
                     .onSubmit(commitCustom)
                 ActionButton(title: L("添加"), action: commitCustom)
-                    .disabled(parsedCustom.map { windows.contains($0) } ?? true)
+                    .erasedDisabled(parsedCustom.map { windows.contains($0) } ?? true)
             }
         }
     }

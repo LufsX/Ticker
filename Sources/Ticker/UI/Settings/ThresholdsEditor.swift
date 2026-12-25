@@ -279,7 +279,9 @@ struct ThresholdsEditor: View {
             FlowChipRow(spacing: 4) {
                 ForEach(ThresholdScheme.allCases) { scheme in
                     ActionButton(title: scheme.title, mini: true) {
-                        updateRule(metric) { scheme.apply(to: &$0, metric: metric) }
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            updateRule(metric) { scheme.apply(to: &$0, metric: metric) }
+                        }
                     }
                 }
             }

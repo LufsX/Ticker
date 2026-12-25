@@ -125,7 +125,7 @@ final class SettingsDraft {
     @ObservationIgnored private var cachedThresholdsRev = -1
     @ObservationIgnored private var cachedThresholds: [String: Config.Menu.Threshold] = [:]
 
-    struct FocusRequest: Equatable {
+    struct FocusRequest: Hashable {
         let id: Int
         let category: SettingsCategory
         let cardIndex: Int?
@@ -901,9 +901,7 @@ final class SettingsDraft {
                 data = try ConfigFile.encodeDocument(object)
             }
             try ConfigFile.save(data, replacing: baseline, migratingLegacyValues: false)
-            baseline = data
-            original = storage
-            load()
+            try load(disk: data)
             savedBanner = true
             return true
         } catch let error as ConfigFile.Displaced {

@@ -383,7 +383,7 @@ struct PanelShellView: View {
     }
 }
 
-private struct PanelPageKey: Equatable {
+private struct PanelPageKey: Hashable {
     let page: PanelPage
     let colorScheme: ColorScheme
     let languageRevision: Int
@@ -485,7 +485,7 @@ private struct PanelPageDeck: NSViewRepresentable {
             vertical: false,
             slideDistance: reduced ? 0 : 14,
             duration: duration,
-            keepWarm: { ($0 as? PanelPage) == .metrics || ($0 as? PanelPage) == .settings },
+            keepWarm: { ($0 as? PanelPage) == .metrics },
             onEvict: { evicted in
                 if let p = evicted as? PanelPage { onReleasePage(p) }
             },
@@ -512,18 +512,14 @@ private struct PanelHeaderBar: View {
         let pages = PanelPage.allCases
         let selectedIndex = pages.firstIndex(of: page) ?? 0
         return erasedZStack(alignment: .leading) {
-            GeometryReader { geo in
-                let spacing: CGFloat = 3
-                let slotWidth = max(1, (geo.size.width - spacing * CGFloat(pages.count - 1)) / CGFloat(pages.count))
-                SegmentSurface(radius: 7, selected: true)
-                    .shadow(color: Color.black.opacity(0.09), radius: 2, y: 1)
-                    .erasedFrame(width: slotWidth, height: geo.size.height)
-                    .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
-                    .erasedAnimation(
-                        reduced ? nil : PanelMotion.tactile(reduced: false, keyboard: keyboardTriggered),
-                        value: selectedIndex
-                    )
-            }
+            SlidingTrackHighlight(
+                count: pages.count,
+                selectedIndex: selectedIndex,
+                spacing: 3,
+                surface: AnyView(SegmentSurface(radius: 7, selected: true)
+                    .shadow(color: Color.black.opacity(0.09), radius: 2, y: 1)),
+                keyboardTriggered: keyboardTriggered
+            )
 
             erasedHStack(spacing: 3) {
                 ForEach(pages) { item in

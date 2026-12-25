@@ -281,7 +281,8 @@ struct ThresholdRampBar: View, Equatable {
         return primaryInk(0.22)
     }
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let palette: [Color] = {
             var list: [Color] = []
             if !smooth || baseHex != nil {
@@ -291,7 +292,7 @@ struct ThresholdRampBar: View, Equatable {
             return list.isEmpty ? [primaryInk(0.22)] : list
         }()
 
-        erasedGroup {
+        return AnyView(erasedGroup {
             if smooth && palette.count >= 2 {
                 LinearGradient(colors: palette, startPoint: .leading, endPoint: .trailing)
             } else {
@@ -302,9 +303,9 @@ struct ThresholdRampBar: View, Equatable {
                 }
             }
         }
-        .frame(height: height)
+        .erasedFrame(height: height)
         .clipShape(Capsule(style: .continuous))
         .overlay(Capsule(style: .continuous).strokeBorder(primaryInk(0.12), lineWidth: 0.5))
-        .animation(PanelMotion.standard(reduced: reduced), value: smooth)
+        .erasedMotion(.standard, reduced: reduced, value: smooth))
     }
 }

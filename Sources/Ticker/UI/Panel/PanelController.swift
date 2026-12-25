@@ -398,9 +398,6 @@ final class PanelController: NSObject, NSPopoverDelegate {
         }
         if let screen = button.window?.screen { shell.screenSize = screen.visibleFrame.size }
         activatePage(shell.page, activity: request.activity)
-        if !settings.loaded {
-            Task { [weak self] in await self?.settings.checkDiskOnOpen() }
-        }
         previewSamples.isSettingsVisible = (shell.page == .settings)
         metrics.setPageVisible(shell.page == .metrics)
         let activePopover = ensurePopover()
@@ -686,7 +683,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         metrics.scrollOffset = 0
         metrics.setPageVisible(true)
         for p in PanelPage.allCases { releasePage(p, includeSharedCaches: false) }
-        releaseTransientUICaches(relieveMemory: false)
+        releaseTransientUICaches(relieveMemory: true)
         let offSpace = finishDashboardFocusSuppression?() == true
         if openDashboard == nil {
             if (openedViaKeyboard || NSWorkspace.shared.isVoiceOverEnabled), let button = anchorButton {

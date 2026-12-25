@@ -115,6 +115,26 @@ struct FontOptionPicker: NSViewRepresentable {
             }
         }
 
+        private static let presetFamilies = ["SF Mono", "Menlo", "Monaco", "Helvetica Neue", "Avenir Next", "PingFang SC", "DIN Alternate"]
+
+        func isPreset(_ value: String) -> Bool {
+            switch self {
+            case .family(let allowInherit):
+                if allowInherit && value.isEmpty { return true }
+                return value == "System-Regular" || Self.presetFamilies.contains(value)
+            case .weight:
+                return value.isEmpty || MenuBarFontWeight(rawValue: value) != nil
+            case .size(let caption):
+                if value.isEmpty { return true }
+                guard let v = Double(value) else { return false }
+                if caption {
+                    let steps = (v - 5.0) * 2.0
+                    return v >= 5.0 && v <= 11.0 && abs(steps - steps.rounded()) < 1e-6
+                }
+                return v >= 6.0 && v <= 16.0 && abs(v - v.rounded()) < 1e-6
+            }
+        }
+
         func populate(_ menu: NSMenu, selection: String) {
             func add(_ value: String) {
                 let item = NSMenuItem(title: title(for: value), action: nil, keyEquivalent: "")
@@ -126,7 +146,7 @@ struct FontOptionPicker: NSViewRepresentable {
                 if allowInherit { add("") }
                 add("System-Regular")
                 menu.addItem(.separator())
-                for name in ["SF Mono", "Menlo", "Monaco", "Helvetica Neue", "Avenir Next", "PingFang SC", "DIN Alternate"] {
+                for name in Self.presetFamilies {
                     add(name)
                 }
             case .weight:
@@ -148,7 +168,7 @@ struct FontOptionPicker: NSViewRepresentable {
     private struct Schema: Hashable {
         let kind: Kind
         let language: AppLanguage.Resolved
-        let selection: String
+        let customSelection: String?
     }
 
     let label: String
@@ -162,11 +182,12 @@ struct FontOptionPicker: NSViewRepresentable {
     func updateNSView(_ button: LazyPopUpButton, context: Context) {
         let current = selection
         let binding = $selection
+        let custom = kind.isPreset(current) ? nil : current
         button.onSelect = { binding.wrappedValue = $0 }
         button.populate = { [kind] menu in kind.populate(menu, selection: current) }
         button.updateClosedSelection(
             label: label, selection: current, title: kind.title(for: current),
-            tag: Schema(kind: kind, language: L10n.resolved, selection: current)
+            tag: Schema(kind: kind, language: L10n.resolved, customSelection: custom)
         )
     }
 

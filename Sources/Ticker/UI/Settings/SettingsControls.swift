@@ -145,6 +145,7 @@ struct LoginItemSetting: View {
 struct TestNotificationControl: View {
     @State private var sending = false
     @State private var feedback: (ok: Bool, text: String)?
+    @State private var sendTask: Task<Void, Never>?
 
     @inline(never)
     var body: AnyView {
@@ -153,9 +154,12 @@ struct TestNotificationControl: View {
                 ActionButton(title: sending ? L("发送中…") : L("发送测试通知"), icon: "paperplane") {
                     guard !sending else { return }
                     sending = true
-                    Task {
+                    sendTask?.cancel()
+                    sendTask = Task { @MainActor in
                         let res = await AlertNotifications.sendTestNotification()
+                        guard !Task.isCancelled else { return }
                         sending = false
+                        sendTask = nil
                         feedback = (res.ok, res.message)
                     }
                 }
@@ -166,6 +170,11 @@ struct TestNotificationControl: View {
                 }
                 Spacer(minLength: 0)
             }
+        }
+        .erasedOnDisappear {
+            sendTask?.cancel()
+            sendTask = nil
+            sending = false
         }
     }
 }
@@ -556,6 +565,7 @@ struct SlidingTrackHighlight: View {
     let spacing: CGFloat
     var surface = AnyView(SegmentSurface(radius: 5.5, selected: true)
         .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5))
+    var keyboardTriggered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -566,7 +576,7 @@ struct SlidingTrackHighlight: View {
             surface
                 .erasedFrame(width: slotWidth, height: geo.size.height)
                 .offset(x: CGFloat(selectedIndex) * (slotWidth + spacing))
-                .erasedAnimation(reduced ? nil : PanelMotion.tactile(reduced: reduced), value: selectedIndex)
+                .erasedAnimation(reduced ? nil : PanelMotion.tactile(reduced: reduced, keyboard: keyboardTriggered), value: selectedIndex)
         })
     }
 }
@@ -665,17 +675,17 @@ private func _settingsScrollHover(_ content: AnyView, onChange: @escaping (Bool)
 
 extension View {
     @inline(__always)
-    func settingsScrollHover<ID: Equatable>(_ id: ID, hovered: Binding<ID?>) -> AnyView {
+    func settingsScrollHover(isHovered: Binding<Bool>) -> AnyView {
         _settingsScrollHover(AnyView(self)) { over in
-            if over { hovered.wrappedValue = id }
-            else if hovered.wrappedValue == id { hovered.wrappedValue = nil }
+            if isHovered.wrappedValue != over { isHovered.wrappedValue = over }
         }
     }
 
     @inline(__always)
-    func settingsScrollHover(isHovered: Binding<Bool>) -> AnyView {
+    func settingsScrollHover<ID: Equatable>(_ id: ID, hovered: Binding<ID?>) -> AnyView {
         _settingsScrollHover(AnyView(self)) { over in
-            if isHovered.wrappedValue != over { isHovered.wrappedValue = over }
+            if over { hovered.wrappedValue = id }
+            else if hovered.wrappedValue == id { hovered.wrappedValue = nil }
         }
     }
 

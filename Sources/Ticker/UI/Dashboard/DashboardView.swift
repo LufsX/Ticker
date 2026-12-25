@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct DashboardView: View {
-    unowned let controller: DashboardWindowController
+    weak var controller: DashboardWindowController?
     @ObservedObject var model: DashboardModel
     let telemetry: DashboardTelemetry
     let onSelectPage: (DashboardPage, Bool) -> Void
@@ -56,7 +56,7 @@ struct DashboardView: View {
                 model.isCompactHUD = false
             },
             onClose: {
-                controller.close()
+                controller?.close()
             }
         ))
     }
@@ -150,7 +150,7 @@ struct DashboardView: View {
     private func topTabButton(_ item: DashboardPage, isDark: Bool) -> AnyView {
         let selected = model.page == item
         let hovered = hoveredTab == item && !selected
-        let dirty = item == .settings && controller.hasDirtySettings
+        let dirty = item == .settings && (controller?.hasDirtySettings == true)
         let titleColor: Color = selected ? .primary : (hovered ? primaryInk(0.85) : .secondary)
 
         return AnyView(erasedPlainButton {
@@ -198,7 +198,7 @@ struct DashboardView: View {
             case .processes:
                 return DashboardPageKey(
                     page: .processes, colorScheme: model.colorScheme, languageRevision: l10n.revision,
-                    historyOriginMetric: nil, processesID: controller.processesModel.map(ObjectIdentifier.init), settingsID: nil
+                    historyOriginMetric: nil, processesID: controller?.processesModel.map(ObjectIdentifier.init), settingsID: nil
                 )
             case .ports:
                 return DashboardPageKey(
@@ -211,7 +211,7 @@ struct DashboardView: View {
                     historyOriginMetric: model.historyOriginMetric, processesID: nil, settingsID: nil
                 )
             case .settings:
-                let draftID = controller.settingsDraft.map(ObjectIdentifier.init)
+                let draftID = controller?.settingsDraft.map(ObjectIdentifier.init)
                 return DashboardPageKey(
                     page: .settings, colorScheme: model.colorScheme, languageRevision: l10n.revision,
                     historyOriginMetric: nil, processesID: nil, settingsID: draftID
@@ -246,7 +246,7 @@ struct DashboardView: View {
     }
 }
 
-private struct DashboardPageKey: Equatable {
+private struct DashboardPageKey: Hashable {
     let page: DashboardPage
     let colorScheme: ColorScheme
     let languageRevision: Int
@@ -261,7 +261,7 @@ private struct DashboardPageDeck: NSViewRepresentable {
     let keyboardTriggered: Bool
     let reduced: Bool
     let isMiniaturized: Bool
-    unowned let controller: DashboardWindowController
+    weak var controller: DashboardWindowController?
     let model: DashboardModel
     let telemetry: DashboardTelemetry
     let hoverState: DashboardHoverState
@@ -276,6 +276,7 @@ private struct DashboardPageDeck: NSViewRepresentable {
     let onSaved: () -> Void
 
     private func makeRootView() -> AnyView {
+        guard let controller else { return AnyView(EmptyView()) }
         let content: AnyView
         switch key.page {
         case .dashboard:
@@ -337,7 +338,7 @@ private struct DashboardPageDeck: NSViewRepresentable {
             vertical: false,
             slideDistance: reduced ? 0 : 12,
             duration: duration,
-            keepWarm: { !isMiniaturized && (($0 as? DashboardPage) == .dashboard || ($0 as? DashboardPage) == .settings) },
+            keepWarm: { !isMiniaturized && ($0 as? DashboardPage) == .dashboard },
             makeContent: makeRootView
         )
         if isMiniaturized {
@@ -353,7 +354,7 @@ private struct DashboardPageDeck: NSViewRepresentable {
 // MARK: - Overview Page (Translucent Borderless Layout + Floating Hover Inspector)
 
 private struct DashboardOverviewPage: View {
-    unowned let controller: DashboardWindowController
+    weak var controller: DashboardWindowController?
     @ObservedObject var model: DashboardModel
     let telemetry: DashboardTelemetry
     let hoverState: DashboardHoverState
@@ -428,15 +429,17 @@ private struct DashboardOverviewPage: View {
             )
 
             StagedDisclosure(isExpanded: model.showProcesses) {
-                erasedVStack(alignment: .leading, spacing: 10) {
-                    uiDivider(0.35)
-                    DashboardOptionalProcessesStrip(
-                        processes: controller.ensureProcesses(),
-                        onViewAll: onViewProcesses,
-                        onSelectProcess: onSelectProcess
-                    )
+                if let controller {
+                    erasedVStack(alignment: .leading, spacing: 10) {
+                        uiDivider(0.35)
+                        DashboardOptionalProcessesStrip(
+                            processes: controller.ensureProcesses(),
+                            onViewAll: onViewProcesses,
+                            onSelectProcess: onSelectProcess
+                        )
+                    }
+                    .erasedPadding(.top, 11)
                 }
-                .erasedPadding(.top, 11)
             }
         }
     }
@@ -640,15 +643,15 @@ private struct DashboardControlButton: View {
                 if let label {
                     erasedHStack(spacing: 4.5) {
                         uiIcon(icon, size: 9.5, weight: .semibold, color: fg)
-                            .contentTransition(.symbolEffect(.replace))
+                            .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                         uiText(label, size: 11, weight: active ? .semibold : .medium, color: fg)
-                            .contentTransition(.numericText())
+                            .contentTransition(reduced ? .identity : .numericText())
                     }
                     .padding(horizontal: 8, vertical: 4)
                 } else {
                     uiIcon(icon, size: 10.5, weight: .semibold, color: fg)
                         .rotationEffect(.degrees(iconRotation))
-                        .contentTransition(.symbolEffect(.replace))
+                        .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                         .erasedFrame(width: 24, height: 22)
                 }
             }

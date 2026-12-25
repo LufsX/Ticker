@@ -241,6 +241,7 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
         var runnerRGB: UInt32?
         var playback: RunnerPreviewPlayback?
         private var runnerHost: RunnerSpriteLayerHost?
+        private var framesReleased = false
         private var playing: RunnerPreviewPlayback?
         private var animationRevision = 0
         private var activeSub: AnyCancellable?
@@ -287,10 +288,20 @@ private struct MenuBarPreviewDrawing: NSViewRepresentable {
             let effAppearance = appearance ?? effectiveAppearance
             runnerHost?.sync(in: self, renderer: renderer, leftPadding: 0,
                             scale: scale, appearance: effAppearance, rgb: runnerRGB)
+            framesReleased = false
         }
 
         func syncPlayback() {
-            let next = window != nil && samples.isMenuTabActive && playback?.isAnimated == true ? playback : nil
+            let active = window != nil && samples.isMenuTabActive
+            if !active {
+                if !framesReleased {
+                    runnerHost?.releaseFrames()
+                    framesReleased = true
+                }
+            } else if framesReleased {
+                syncSprites()
+            }
+            let next = active && playback?.isAnimated == true ? playback : nil
             guard playing != next else { return }
             let restart = playing?.runner.style != next?.runner.style || playing?.firstFrame != next?.firstFrame
                 || playing?.timing != next?.timing
@@ -409,7 +420,8 @@ struct MenuBarPreviewCard: View, Equatable {
         let exceedsNotchSafeWidth = notchAvailable.map { available in
             totalWidth > max(0, min(available - 180, available * 0.55))
         } ?? false
-        return AnyView(AnyView(SurfaceCard(padding: 10, cornerRadius: 10, highlighted: true) {
+        let activeAssetRequest = samples.isMenuPaneVisible ? preview.assetRequest : nil
+        return AnyView(SurfaceCard(padding: 10, cornerRadius: 10, highlighted: true) {
             erasedVStack(alignment: .leading, spacing: 8) {
                 previewHeaderBar(
                     totalWidth: totalWidth, widest: widest,
@@ -420,22 +432,25 @@ struct MenuBarPreviewCard: View, Equatable {
                 )
                 previewBarStrip(preview)
             }
-        })
+        }
         .onChange(of: widths, initial: true) { _, measured in
             if samples.slotWidths != measured { samples.slotWidths = measured }
             if let id = samples.selectedSlotID, measured[id] == nil { samples.selectedSlotID = nil }
             if let id = samples.hoveredSlotID, measured[id] == nil { samples.hoveredSlotID = nil }
         }
         .onChange(of: draft.menuEditorRev) { samples.clearSlotFocus() }
-        .onDisappear { samples.clearSlotFocus() }
+        .onDisappear {
+            samples.clearSlotFocus()
+            loadedRunnerAsset = nil
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
             screenRevision &+= 1
         }
         .task(id: widthKey, priority: .utility) {
             await measureRunnerWidth(for: widthKey)
         }
-        .task(id: preview.assetRequest, priority: .utility) {
-            await loadRunnerAsset(for: preview.assetRequest)
+        .task(id: activeAssetRequest, priority: .utility) {
+            await loadRunnerAsset(for: activeAssetRequest)
         })
     }
 

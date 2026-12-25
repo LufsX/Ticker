@@ -58,7 +58,23 @@ struct RunnerSettingsSection: View {
     var body: AnyView {
         let enabled = store.enabled
         let menuVisible = previewSamples.isMenuPaneVisible
-        let libraryRequest = menuVisible && expanded && enabled && (ui.tab == .library || (ui.tab == .states && (ui.defaultExpanded || ui.expandedStateID != nil)))
+        let needsCustomPicker: Bool = {
+            if ui.tab == .library { return true }
+            guard ui.tab == .states else { return false }
+            if ui.defaultExpanded && store.style == RunnerStyle.custom.rawValue { return true }
+            if let expandedID = ui.expandedStateID,
+               let idx = ui.rowIDs.firstIndex(of: expandedID) {
+                let rows = store.states
+                if rows.indices.contains(idx) {
+                    let row = rows[idx]
+                    let explicitStyle = row.string("style") ?? ""
+                    let explicitPath = row.string("customPath") ?? ""
+                    return explicitStyle == RunnerStyle.custom.rawValue || !explicitPath.isEmpty
+                }
+            }
+            return false
+        }()
+        let libraryRequest = menuVisible && expanded && enabled && needsCustomPicker
             ? ui.libraryRevision : nil
         let countRequest = menuVisible && expanded && enabled && libraryRequest == nil && ui.loadedLibraryRevision != ui.libraryRevision ? ui.libraryRevision : nil
         return AnyView(erasedVStack(alignment: .leading, spacing: 0) {
@@ -91,6 +107,9 @@ struct RunnerSettingsSection: View {
             if isExpanded && store.states.isEmpty && !ui.defaultExpanded {
                 ui.defaultExpanded = true
             }
+        }
+        .onChange(of: menuVisible) { _, visible in
+            if !visible { handleDisappear() }
         }
         .onDisappear { handleDisappear() }
         .task(id: countRequest, priority: .utility) {
@@ -596,7 +615,7 @@ private struct RunnerPositionRow: View {
     @inline(never)
     var body: AnyView {
         let group = enabled ? draft.menuEditorSlots().first(where: \.hasRunner) : nil
-        return AnyView(FormRow(L("菜单栏位置"), width: labelWidth, primary: true) {
+        return FormRow(L("菜单栏位置"), width: labelWidth, primary: true) {
             uiText(group?.title ?? L("启用后可调整分组与顺序"), size: 11.5, style: .secondary, lineLimit: 1)
             Spacer(minLength: 4)
             if let group, group.hasMetrics, let id = MenuBarGrouping.nextGroupID(in: draft.menuItems) {
@@ -610,6 +629,6 @@ private struct RunnerPositionRow: View {
                     }
                 }
             }
-        })
+        }
     }
 }

@@ -201,9 +201,12 @@ extension MenuBarItemsEditor {
     }
 
     @inline(never)
-    private func textBinding(at index: Int, key: String, value: String, inheritWhenEmpty: Bool = true) -> Binding<String> {
+    private func textBinding(at index: Int, key: String, value: String, inheritWhenEmpty: Bool = true, defaultValue: String? = nil) -> Binding<String> {
         Binding(get: { value }, set: { text in
-            mutate(at: index) { $0[key] = inheritWhenEmpty && text.isEmpty ? nil : text }
+            mutate(at: index) {
+                if let defaultValue, text == defaultValue { $0[key] = nil }
+                else { $0[key] = inheritWhenEmpty && text.isEmpty ? nil : text }
+            }
         })
     }
 
@@ -219,7 +222,7 @@ extension MenuBarItemsEditor {
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 11.5).monospaced())
                 if row["template"] != nil {
-                    ActionButton(title: L("恢复默认")) {
+                    ActionButton(title: L("恢复默认"), mini: true) {
                         withAnimation(PanelMotion.quick(reduced: reduced)) {
                             mutate(at: i) { $0.removeValue(forKey: "template") }
                         }
@@ -245,10 +248,10 @@ extension MenuBarItemsEditor {
 
     @inline(never)
     private func choiceFormRow(_ title: String, width: CGFloat, choices: [(String, String)], selection: Binding<String>) -> AnyView {
-        AnyView(FormRow(title, width: width) {
+        FormRow(title, width: width) {
             ChoiceChipStrip(choices: choices, selection: selection, compact: true, animate: true)
             Spacer(minLength: 0)
-        })
+        }
     }
 
     @inline(never)
@@ -343,10 +346,10 @@ extension MenuBarItemsEditor {
     private func fontFamilyRow(_ title: String, at index: Int, row: Entry, key: String, width: CGFloat) -> AnyView {
         let name = row.string(key) ?? ""
         let selection = textBinding(at: index, key: key, value: name == "System-Bold" ? "System-Regular" : name)
-        return AnyView(FormRow(title, width: width) {
+        return FormRow(title, width: width) {
             FontFamilyPicker(selection: selection, allowInherit: true)
             Spacer(minLength: 0)
-        })
+        }
     }
 
     @inline(never)
@@ -478,14 +481,11 @@ extension MenuBarItemsEditor {
 
             StagedDisclosure(isExpanded: graph.hasWidth) {
                 erasedVStack(alignment: .leading, spacing: 0) {
-                    choiceFormRow(L("量程"), width: labelWidth, choices: MenuBarGraphScale.allCases.map { ($0.rawValue, $0.title) }, selection: Binding(
-                        get: { scaleMode.rawValue },
-                        set: { picked in
-                            mutate(at: i) { entry in
-                                entry["graphScale"] = picked == MenuBarGraphScale.fixed.rawValue ? nil : picked
-                            }
-                        }
-                    ))
+                    choiceFormRow(
+                        L("量程"), width: labelWidth,
+                        choices: MenuBarGraphScale.allCases.map { ($0.rawValue, $0.title) },
+                        selection: textBinding(at: i, key: "graphScale", value: scaleMode.rawValue, defaultValue: MenuBarGraphScale.fixed.rawValue)
+                    )
 
                     StagedDisclosure(isExpanded: scaleMode == .fixed) {
                         fixedBoundsRow(at: i, key: key, row: row, labelWidth: labelWidth)
