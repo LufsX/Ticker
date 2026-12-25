@@ -761,20 +761,46 @@ struct MenuDSL {
         if xOut.capacity < emitCount { xOut.reserveCapacity(emitCount) }
         if emitLevelColors && colorOut.capacity < emitCount { colorOut.reserveCapacity(emitCount) }
 
+        let pixelSteps = Double(max(20, min(1000, Int((Double(width) * 2.0).rounded()))))
+        let quantScale = 1000.0 / pixelSteps
+        var flat = true
+        var firstH: UInt8 = 0
+        var firstColor: UInt32 = 0
         for i in keepStart..<bucketBuf.count {
             let entry = bucketBuf[i]
             let xNorm = (entry.ts - windowStart) / visibleSpan
-            let xQuant = Int16(min(1500.0, max(-1500.0, (xNorm * 1000.0).rounded())))
+            let xPix = (xNorm * pixelSteps).rounded()
+            let xQuant = Int16(min(1500.0, max(-1500.0, (xPix * quantScale).rounded())))
             let frac = usePerceptualFixed
                 ? normalizedFraction(key: key, kind: kind, value: entry.value, values: values)
                 : min(1, max(0, (entry.value - loBound) / span))
-            out.append(UInt8((frac * 100).rounded()))
+            let h = UInt8((frac * 100).rounded())
+            out.append(h)
             xOut.append(xQuant)
+            let rgb = emitLevelColors ? levelRGB(
+                rawValue: entry.value, key: key, kind: kind, values: values,
+                threshold: threshold, palette: palette
+            ) : 0
+            if emitLevelColors { colorOut.append(rgb) }
+            if i == keepStart {
+                firstH = h
+                firstColor = rgb
+            } else if h != firstH || (emitLevelColors && rgb != firstColor) {
+                flat = false
+            }
+        }
+        // Collapse flat lines to fixed endpoints so steady metrics trigger 0Hz redraws.
+        if flat && out.count >= 2 && (xOut.first ?? 0) <= 0 && (xOut.last ?? 0) >= 990 {
+            out.removeAll(keepingCapacity: true)
+            xOut.removeAll(keepingCapacity: true)
+            out.append(firstH)
+            out.append(firstH)
+            xOut.append(0)
+            xOut.append(1000)
             if emitLevelColors {
-                colorOut.append(levelRGB(
-                    rawValue: entry.value, key: key, kind: kind, values: values,
-                    threshold: threshold, palette: palette
-                ))
+                colorOut.removeAll(keepingCapacity: true)
+                colorOut.append(firstColor)
+                colorOut.append(firstColor)
             }
         }
     }

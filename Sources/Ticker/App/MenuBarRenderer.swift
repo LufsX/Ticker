@@ -510,16 +510,42 @@ final class MenuBarRenderer {
         resolvedRunner = target
         runnerAsset = target.flatMap {
             $0.style == RunnerStyle.custom.rawValue
-                ? MenuBarRunner.loadCustom(path: $0.customPath, animation: $0.animation)
+                ? MenuBarRunner.cachedCustom(path: $0.customPath, animation: $0.animation)
                 : nil
         }
         return true
     }
 
+    private var customAssetLoadToken = 0
+
+    func loadCustomAssetAsync(onLoaded: @escaping () -> Void) {
+        guard let resolved = resolvedRunner,
+              resolved.style == RunnerStyle.custom.rawValue,
+              runnerAsset == nil,
+              let path = resolved.customPath, !path.isEmpty else { return }
+        if let hit = MenuBarRunner.cachedCustom(path: path, animation: resolved.animation) {
+            runnerAsset = hit
+            onLoaded()
+            return
+        }
+        customAssetLoadToken &+= 1
+        let token = customAssetLoadToken
+        let animation = resolved.animation
+        Task { @MainActor [weak self] in
+            let asset = await MenuBarRunner.loadForBadge(
+                path: path, animation: animation, thumbnailOnly: false, maximumSpriteWidth: nil
+            )
+            guard let self, self.customAssetLoadToken == token,
+                  self.resolvedRunner == resolved, let asset else { return }
+            self.runnerAsset = asset
+            onLoaded()
+        }
+    }
+
     @discardableResult
     func refreshCustomAsset() -> Bool {
         guard let resolved = resolvedRunner, resolved.style == RunnerStyle.custom.rawValue else { return false }
-        let asset = MenuBarRunner.loadCustom(path: resolved.customPath, animation: resolved.animation)
+        let asset = MenuBarRunner.cachedCustom(path: resolved.customPath, animation: resolved.animation)
         guard asset?.frames.first !== runnerAsset?.frames.first else { return false }
         runnerAsset = asset
         return true
@@ -921,6 +947,7 @@ final class MenuBarRenderer {
                                 } else {
                                     context.setFillColor(alphas.barMono)
                                 }
+                                var hasBars = false
                                 for i in 0..<count {
                                     let slotFromRight = count - 1 - i
                                     let barX = rightEdge - CGFloat(slotFromRight + 1) * barW - CGFloat(slotFromRight) * barGap
@@ -928,8 +955,10 @@ final class MenuBarRenderer {
                                     let raw = segment.heights[i]
                                     guard raw > 0 else { continue }
                                     let barH = max(1.0, innerH * CGFloat(min(100, raw)) / 100.0)
-                                    context.fill(CGRect(x: barX, y: innerBottom, width: barW, height: barH))
+                                    context.addRect(CGRect(x: barX, y: innerBottom, width: barW, height: barH))
+                                    hasBars = true
                                 }
+                                if hasBars { context.fillPath() }
                             }
                             context.restoreGState()
                         }

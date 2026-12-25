@@ -204,9 +204,11 @@ private final class StatusBarSlot: NSObject {
     }
 
     @objc func windowChanged() {
+        let wasOccluded = occluded
         occluded = observedWindow.map { !$0.occlusionState.contains(.visible) } ?? false
         if occluded { drawing.renderer?.trimTransientCaches() }
         owner?.updateOcclusion()
+        if wasOccluded && !occluded { owner?.refresh() }
     }
 
     private func toggleDashboard() {
@@ -230,6 +232,7 @@ private final class StatusBarSlot: NSObject {
 
     func refresh(values: [String: Double], trends: [String: [MetricPoint]], hidden: Bool, resolvedRunner: ResolvedRunner?, revealing: Bool = false) {
         guard let button, let renderer = drawing.renderer else { return }
+        if NSScreen.screens.count == 1 && occluded && !revealing { return }
         let appearance = button.effectiveAppearance
         let scale = button.window?.backingScaleFactor ?? 2
         let env = Environment(appearance: appearance.name, scale: scale)
@@ -243,8 +246,15 @@ private final class StatusBarSlot: NSObject {
             metric: activeRunner?.speedMetric
         )
         let runnerColorChanged = drawing.runnerRGB != nextRunnerRGB
-        let assetChanged = !hidden && !revealing && activeRunner?.style == RunnerStyle.custom.rawValue
-            && renderer.activeRunnerAsset == nil && renderer.refreshCustomAsset()
+        let needsCustomDecode = !hidden && !revealing && activeRunner?.style == RunnerStyle.custom.rawValue && renderer.activeRunnerAsset == nil
+        let assetChanged = needsCustomDecode && renderer.refreshCustomAsset()
+        if needsCustomDecode && !assetChanged {
+            renderer.loadCustomAssetAsync { [weak self] in
+                guard let self, let btn = self.button else { return }
+                self.drawing.syncRunnerSprites(appearance: btn.effectiveAppearance)
+                self.drawing.needsDisplay = true
+            }
+        }
         let envChanged = environment != env
         let geometryChanged = envChanged || wasHidden != hidden
         let spriteChanged = stateChanged || assetChanged || runnerColorChanged || geometryChanged

@@ -273,7 +273,7 @@ extension MenuBarRunner {
             cache.removeAll { $0.thumbnailOnly || $0.key.maxWidth > 0 }
         }
         var fullCount = cache.count(where: { !$0.thumbnailOnly })
-        while fullCount > 1, let oldest = cache.firstIndex(where: { !$0.thumbnailOnly }) {
+        while fullCount > 4, let oldest = cache.firstIndex(where: { !$0.thumbnailOnly }) {
             cache.remove(at: oldest)
             fullCount -= 1
         }
