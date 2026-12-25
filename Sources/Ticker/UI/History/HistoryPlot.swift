@@ -270,24 +270,31 @@ struct HistoryPlot: View {
 
         @inline(never)
         private func drawYGrid(_ context: GraphicsContext, left plotLeft: CGFloat, right plotRight: CGFloat, bottom plotBottom: CGFloat) {
+            var baseGrid = Path()
+            var dashedGrid = Path()
             for (index, tick) in axis.ticks.enumerated() {
                 let y = geom.y(tick.value, height: size.height, axis: axis)
                 let isZeroCrossing = axis.min < 0 && axis.max > 0 && abs(tick.value) < 1e-9
                 let isBaseline = index == 0 || isZeroCrossing
 
-                var grid = Path()
-                grid.move(to: CGPoint(x: plotLeft, y: y))
-                grid.addLine(to: CGPoint(x: plotRight, y: y))
                 if isBaseline {
-                    context.stroke(grid, with: .color(primaryInk(0.15)), lineWidth: 0.75)
+                    baseGrid.move(to: CGPoint(x: plotLeft, y: y))
+                    baseGrid.addLine(to: CGPoint(x: plotRight, y: y))
                 } else {
-                    context.stroke(grid, with: .color(primaryInk(0.08)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                    dashedGrid.move(to: CGPoint(x: plotLeft, y: y))
+                    dashedGrid.addLine(to: CGPoint(x: plotRight, y: y))
                 }
 
                 let text = Text(tick.label)
                     .font(.system(size: 9.5).monospacedDigit())
                     .foregroundStyle(.secondary.opacity(0.85))
                 context.draw(text, at: CGPoint(x: geom.axisWidth, y: y), anchor: .trailing)
+            }
+            if !baseGrid.isEmpty {
+                context.stroke(baseGrid, with: .color(primaryInk(0.15)), lineWidth: 0.75)
+            }
+            if !dashedGrid.isEmpty {
+                context.stroke(dashedGrid, with: .color(primaryInk(0.08)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
             }
 
             if let rightAxis {
@@ -397,16 +404,17 @@ struct HistoryPlot: View {
             // Keep both axes and the series in a single backing surface, including during transitions.
             drawYGrid(context, left: plotLeft, right: plotRight, bottom: plotBottom)
             // 1. Vertical time gridlines + X-axis labels
+            var emphVGrid = Path()
+            var regularVGrid = Path()
             var lastLabelRight: CGFloat = -1000
             for tick in xTicks {
                 let x = geom.x(tick.timestamp, width: size.width, end: snapshot.timestamp, span: effectiveSpan)
-                var vGrid = Path()
-                vGrid.move(to: CGPoint(x: x, y: geom.padTop))
-                vGrid.addLine(to: CGPoint(x: x, y: plotBottom))
                 if tick.emphasized {
-                    context.stroke(vGrid, with: .color(primaryInk(0.11)), style: StrokeStyle(lineWidth: 0.75, dash: [2, 2.5]))
+                    emphVGrid.move(to: CGPoint(x: x, y: geom.padTop))
+                    emphVGrid.addLine(to: CGPoint(x: x, y: plotBottom))
                 } else {
-                    context.stroke(vGrid, with: .color(primaryInk(0.055)), style: StrokeStyle(lineWidth: 0.75, dash: [2, 3]))
+                    regularVGrid.move(to: CGPoint(x: x, y: geom.padTop))
+                    regularVGrid.addLine(to: CGPoint(x: x, y: plotBottom))
                 }
 
                 let w = HistoryTextMetrics.axisLabelWidth(tick.label)
@@ -430,6 +438,12 @@ struct HistoryPlot: View {
                     context.draw(label, at: CGPoint(x: labelX, y: plotBottom + 11), anchor: anchor)
                     lastLabelRight = leftEdge + w
                 }
+            }
+            if !regularVGrid.isEmpty {
+                context.stroke(regularVGrid, with: .color(primaryInk(0.055)), style: StrokeStyle(lineWidth: 0.75, dash: [2, 3]))
+            }
+            if !emphVGrid.isEmpty {
+                context.stroke(emphVGrid, with: .color(primaryInk(0.11)), style: StrokeStyle(lineWidth: 0.75, dash: [2, 2.5]))
             }
 
             // 2. Subtle recording-start boundary marker when data covers only a small tail of a long window

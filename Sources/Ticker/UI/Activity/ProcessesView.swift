@@ -295,43 +295,47 @@ private struct ProcessList: View {
     @State private var scrollTracker = ScrollRowHoverTracker()
 
     @inline(never)
-    private func listRows() -> AnyView {
+    private func listRows(lazy: Bool) -> AnyView {
         let barScale = ProcessBarScale(model: model)
         let iconRev = (model.iconRevision &<< 32) | (ProcessIconCache.shared.revision & 0xFFFF_FFFF)
-        return LazyVStack(alignment: .leading, spacing: 5) {
-            ForEach(model.items) { item in
-                let expanded = model.selection == item.id
-                ProcessRowCard(item: item, model: model, expanded: expanded,
-                               sortColumn: barScale.column,
-                               barPercent: barScale.percent(for: item),
-                               iconRevision: iconRev,
-                               directory: expanded ? model.directory : "",
-                               commandLine: expanded ? model.commandLine : "",
-                               path: expanded ? model.selectedPath : "",
-                               copiedField: expanded ? model.copiedField : nil,
-                               busy: expanded && model.processAction.isBusy,
-                               childCount: expanded && !item.isGroup ? model.childCount(for: item.primary.pid) : 0,
-                               parentProcess: expanded && !item.isGroup ? model.parentProcess(for: item.primary) : nil,
-                               associatedPorts: expanded && !item.isGroup ? model.associatedPorts : [])
-                    .equatable()
-                    .zIndex(expanded ? 2 : 0)
-                    .erasedTransition()
-            }
+        let rows = ForEach(model.items) { item in
+            let expanded = model.selection == item.id
+            ProcessRowCard(item: item, model: model, expanded: expanded,
+                           sortColumn: barScale.column,
+                           barPercent: barScale.percent(for: item),
+                           iconRevision: iconRev,
+                           directory: expanded ? model.directory : "",
+                           commandLine: expanded ? model.commandLine : "",
+                           path: expanded ? model.selectedPath : "",
+                           copiedField: expanded ? model.copiedField : nil,
+                           busy: expanded && model.processAction.isBusy,
+                           childCount: expanded && !item.isGroup ? model.childCount(for: item.primary.pid) : 0,
+                           parentProcess: expanded && !item.isGroup ? model.parentProcess(for: item.primary) : nil,
+                           associatedPorts: expanded && !item.isGroup ? model.associatedPorts : [])
+                .equatable()
+                .zIndex(expanded ? 2 : 0)
+                .erasedTransition()
         }
-        .erasedMotion(.reorder, reduced: reduced, value: model.processAction.removalRevision)
-        .erasedMotion(.reorder, reduced: reduced, value: model.orderRevision)
+        let stack = lazy
+            ? AnyView(LazyVStack(alignment: .leading, spacing: 5) { rows })
+            : AnyView(VStack(alignment: .leading, spacing: 5) { rows })
+        return stack
+            .erasedMotion(.reorder, reduced: reduced, value: model.processAction.removalRevision)
+            .erasedMotion(.reorder, reduced: reduced, value: model.orderRevision)
     }
 
     @inline(never)
     var body: AnyView {
-        activityPopoverListContainer(
+        let useNative = model.items.count <= 60
+        return activityPopoverListContainer(
             isEmpty: model.items.isEmpty,
             emptyTransition: .opacity,
             emptyAnimation: PanelMotion.quick(reduced: reduced),
             hoverTracker: scrollTracker,
             onScrollingChanged: { [weak model] scrolling in model?.setScrolling(scrolling) },
+            useNativeScroll: useNative,
             empty: { AnyView(emptyProcessState(model: model, reduced: reduced)) },
-            content: { listRows() }
+            content: { listRows(lazy: !useNative) }
         )
     }
 }
@@ -677,8 +681,7 @@ private struct WindowProcessRow: View, Equatable {
         let memory = MetricFormat.display("mem.used", Double(item.memoryBytes))
         let diskIO = formatProcessDiskRate(item.diskIOPerSec)
         let wakeups = formatProcessWakeups(item.wakeupsPerSec)
-        let name = item.isGroup ? "\(item.name), ×\(item.memberCount)" : item.name
-        return erasedPlainButton(action: onSelect) {
+        let button = erasedPlainButton(action: onSelect) {
             erasedHStack(spacing: 8) {
                 nameColumn
                 metricColumns(threads: threads, cpu: cpu, memory: memory, diskIO: diskIO, wakeups: wakeups)
@@ -691,8 +694,10 @@ private struct WindowProcessRow: View, Equatable {
             .erasedContentRect()
             .accessibilityHidden(true)
         }
-        .accessibilityLabel(Text(verbatim: "\(name), \(threads), \(cpu), \(memory), \(diskIO), \(wakeups)"))
-        .onScrollRowHover(hoverTracker, id: item.id, isHovered: $hovered)
+        let labeled: AnyView = NSWorkspace.shared.isVoiceOverEnabled
+            ? AnyView(button.accessibilityLabel(Text(verbatim: "\(item.isGroup ? "\(item.name), ×\(item.memberCount)" : item.name), \(threads), \(cpu), \(memory), \(diskIO), \(wakeups)")))
+            : button
+        return labeled.onScrollRowHover(hoverTracker, id: item.id, isHovered: $hovered)
     }
 }
 

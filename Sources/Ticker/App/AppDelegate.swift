@@ -750,12 +750,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @MainActor @objc private func menuCopySystemBrief() {
         let topProcesses: [ProcessDisplayItem] = {
             if let procs = dashboard?.processesModel {
-                if procs.hasOverviewSample || !procs.topCPUItems.isEmpty { return procs.topCPUItems }
-                if !procs.items.isEmpty { return procs.items }
+                let top = procs.computeTopCPUItems()
+                if !top.isEmpty { return top }
             }
             if let procs = panel?.processes {
-                if !procs.topCPUItems.isEmpty { return procs.topCPUItems }
-                if !procs.items.isEmpty { return procs.items }
+                let top = procs.computeTopCPUItems()
+                if !top.isEmpty { return top }
             }
             return []
         }()

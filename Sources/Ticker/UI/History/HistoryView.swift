@@ -219,7 +219,6 @@ struct HistoryView: View {
     let onReturnToMetrics: (() -> Void)?
     var windowMode: Bool = false
     @State private var sidebarQuery = ""
-    @State private var overlayHovered = false
     @State private var exportError: String?
     @State private var exportErrorTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -373,7 +372,19 @@ struct HistoryView: View {
             Spacer(minLength: 6)
 
             let exportable = exportableSnapshot
-            overlayPickerControl
+            HistoryOverlayPickerControl(
+                metric: model.metric,
+                overlayMetric: model.overlayMetric,
+                allowedKeySet: model.allowedKeySet,
+                reduced: reduced,
+                language: L10n.resolved,
+                onSelect: { next in
+                    withAnimation(PanelMotion.tactile(reduced: reduced)) {
+                        model.overlayMetric = next
+                    }
+                }
+            )
+            .equatable()
 
             HistoryPauseButton(isPaused: $model.isPaused, reduced: reduced)
 
@@ -398,171 +409,6 @@ struct HistoryView: View {
                     .erasedTransition(.badge, reduced: reduced)
             }
         }
-    }
-
-    private static let overlaySuggestionTable = """
-    temp.*:fan.rpm power.total cpu.power cpu.usage
-    fan.*:temp.cpu temp.soc power.total thermal.state
-    power.total|cpu.power|dram.power|battery.systemLoad:cpu.freq temp.cpu cpu.usage gpu.power
-    gpu.power|ane.power:gpu.freq gpu.usage temp.gpu power.total
-    cpu.freq*:cpu.power power.total temp.cpu cpu.usage
-    gpu.freq:gpu.power gpu.usage temp.gpu power.total
-    cpu.*:cpu.freq cpu.power temp.cpu mem.pct
-    gpu.*:gpu.freq gpu.power temp.gpu gpu.usage
-    net.down:net.up disk.write cpu.usage
-    net.up:net.down disk.read cpu.usage
-    mem.*:swap.used mem.pressurePct mem.pressure cpu.usage
-    swap.*:mem.pct mem.used mem.pressurePct
-    disk.read:disk.write cpu.usage mem.pct
-    disk.write:disk.read cpu.usage mem.pct
-    disk.*:disk.io mem.pct cpu.usage
-    battery.*:battery.systemLoad power.total battery.temp temp.cpu
-    thermal.state:temp.cpu fan.rpm power.total
-    *:temp.cpu fan.rpm power.total cpu.freq
-    """
-
-    @inline(never)
-    private func suggestedOverlayKeys(for primary: String) -> [String] {
-        let allowed = model.allowedKeySet
-        for line in Self.overlaySuggestionTable.split(separator: "\n") {
-            guard let sep = line.firstIndex(of: ":") else { continue }
-            let matched = line[..<sep].split(separator: "|").contains { pat in
-                pat.last == "*" ? primary.hasPrefix(pat.dropLast()) : primary == pat
-            }
-            guard matched else { continue }
-            var out: [String] = []
-            for token in line[line.index(after: sep)...].split(separator: " ") {
-                let k = String(token)
-                if k != primary && !MetricsStore.isStaticMetadataKey(k) && (allowed.isEmpty || allowed.contains(k)) {
-                    out.append(k)
-                    if out.count >= 4 { break }
-                }
-            }
-            return out
-        }
-        return []
-    }
-
-    private func overlayMetricGroups() -> [MetricGroup] {
-        TickerMeta.filteredMetricGroups(
-            includeCores: false,
-            allowedKeys: model.allowedKeySet.isEmpty ? nil : model.allowedKeySet,
-            alwaysInclude: model.overlayMetric,
-            excluding: model.metric,
-            excludeStaticMetadata: true
-        )
-    }
-
-    @ViewBuilder
-    private func overlayMenuItem(_ key: String) -> some View {
-        let selected = model.overlayMetric == key
-        Button {
-            withAnimation(PanelMotion.tactile(reduced: reduced)) {
-                model.overlayMetric = selected ? nil : key
-            }
-        } label: {
-            if selected {
-                Label(MetricFormat.label(key).name, systemImage: "checkmark")
-            } else {
-                Text(MetricFormat.label(key).name)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var overlayMenuContents: some View {
-        if model.overlayMetric != nil {
-            Button {
-                withAnimation(PanelMotion.tactile(reduced: reduced)) {
-                    model.overlayMetric = nil
-                }
-            } label: {
-                Label(L("关闭叠加"), systemImage: "xmark.circle")
-            }
-            Divider()
-        }
-
-        let suggestions = suggestedOverlayKeys(for: model.metric)
-        if !suggestions.isEmpty {
-            Section(L("推荐搭配")) {
-                ForEach(suggestions, id: \.self) { key in
-                    overlayMenuItem(key)
-                }
-            }
-            Divider()
-        }
-
-        ForEach(overlayMetricGroups()) { group in
-            Menu(group.title) {
-                ForEach(group.keys, id: \.self) { key in
-                    overlayMenuItem(key)
-                }
-            }
-        }
-    }
-
-    @inline(never)
-    private var overlayPickerControl: AnyView {
-        let activeKey = model.overlayMetric
-        let isActive = activeKey != nil
-        let color = activeKey.map { HistoryPlot.overlayColor(primaryKey: model.metric, overlayKey: $0) } ?? .clear
-        let motion = PanelMotion.tactile(reduced: reduced)
-        let fill: Color = isActive
-            ? color.opacity(overlayHovered ? 0.16 : 0.11)
-            : Color(nsColor: .controlBackgroundColor).opacity(overlayHovered ? 0.96 : 0.82)
-        let stroke: Color = isActive
-            ? color.opacity(overlayHovered ? 0.44 : 0.32)
-            : primaryInk(overlayHovered ? 0.20 : 0.12)
-        return erasedHStack(spacing: 0) {
-            Menu {
-                overlayMenuContents
-            } label: {
-                erasedHStack(spacing: 4.5) {
-                    if let activeKey {
-                        uiDot(color, size: 5.5)
-                        uiText(MetricFormat.label(activeKey).name, size: 11, weight: .medium, lineLimit: 1, truncation: .tail)
-                            .erasedFlexFrame(maxWidth: 102, alignment: .leading)
-                    } else {
-                        uiIcon("square.2.layers.3d", size: 10.5, weight: .medium)
-                        uiText(L("对比"), size: 11, weight: .medium)
-                    }
-                    uiIcon("chevron.down", size: 8, weight: .semibold)
-                        .erasedOpacity(0.62)
-                }
-                .erasedPadding(leading: isActive ? 7.5 : 8.5, trailing: isActive ? 5.5 : 8.5)
-                .erasedFrame(height: 22)
-                .erasedBackground(Color.clear)
-                .erasedContentRect()
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .erasedFixedSize()
-            .erasedHelp(L("叠加对比其他指标"))
-
-            if isActive {
-                erasedHStack(spacing: 0) {
-                    Rectangle()
-                        .fill(color.opacity(0.28))
-                        .erasedFrame(width: 0.75, height: 11)
-
-                    erasedPlainButton {
-                        withAnimation(motion) { model.overlayMetric = nil }
-                    } label: {
-                        uiIcon("xmark", size: 8.5, weight: .bold, color: color)
-                            .erasedFrame(width: 20, height: 22)
-                            .erasedContentRect()
-                    }
-                    .erasedHelp(L("关闭叠加"))
-                }
-                .erasedTransition(.badge, reduced: reduced)
-            }
-        }
-        .cardSurface(radius: 5.5, fill: fill, stroke: stroke)
-        .erasedFixedSize()
-        .erasedOnHover { overlayHovered = $0 }
-        .erasedMotion(.micro, reduced: reduced, value: overlayHovered)
-        .erasedAnimation(motion, value: activeKey)
     }
 
     @inline(never)
@@ -692,7 +538,7 @@ private struct HistoryPauseButton: View {
             Image(systemName: isPaused ? "play.fill" : "pause.fill")
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(isPaused ? Color.orange : (hovered ? .primary : .secondary))
-                .contentTransition(.symbolEffect(.replace))
+                .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                 .erasedFrame(width: 28, height: 22)
                 .cardSurface(
                     radius: 5.5,
@@ -1054,5 +900,185 @@ private struct HistoryWindowBar: View, Equatable {
             }
         }
         .erasedMotion(.tactile, reduced: reduced, value: selected)
+    }
+}
+
+private struct HistoryOverlayPickerControl: View, Equatable {
+    let metric: String
+    let overlayMetric: String?
+    let allowedKeySet: Set<String>
+    let reduced: Bool
+    let language: AppLanguage.Resolved
+    let onSelect: (String?) -> Void
+
+    @State private var overlayHovered = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.metric == rhs.metric
+            && lhs.overlayMetric == rhs.overlayMetric
+            && lhs.allowedKeySet == rhs.allowedKeySet
+            && lhs.reduced == rhs.reduced
+            && lhs.language == rhs.language
+    }
+
+    private static let overlaySuggestionTable = """
+    temp.*:fan.rpm power.total cpu.power cpu.usage
+    fan.*:temp.cpu temp.soc power.total thermal.state
+    power.total|cpu.power|dram.power|battery.systemLoad:cpu.freq temp.cpu cpu.usage gpu.power
+    gpu.power|ane.power:gpu.freq gpu.usage temp.gpu power.total
+    cpu.freq*:cpu.power power.total temp.cpu cpu.usage
+    gpu.freq:gpu.power gpu.usage temp.gpu power.total
+    cpu.*:cpu.freq cpu.power temp.cpu mem.pct
+    gpu.*:gpu.freq gpu.power temp.gpu gpu.usage
+    net.down:net.up disk.write cpu.usage
+    net.up:net.down disk.read cpu.usage
+    mem.*:swap.used mem.pressurePct mem.pressure cpu.usage
+    swap.*:mem.pct mem.used mem.pressurePct
+    disk.read:disk.write cpu.usage mem.pct
+    disk.write:disk.read cpu.usage mem.pct
+    disk.*:disk.io mem.pct cpu.usage
+    battery.*:battery.systemLoad power.total battery.temp temp.cpu
+    thermal.state:temp.cpu fan.rpm power.total
+    *:temp.cpu fan.rpm power.total cpu.freq
+    """
+
+    @inline(never)
+    private func suggestedOverlayKeys() -> [String] {
+        for line in Self.overlaySuggestionTable.split(separator: "\n") {
+            guard let sep = line.firstIndex(of: ":") else { continue }
+            let matched = line[..<sep].split(separator: "|").contains { pat in
+                pat.last == "*" ? metric.hasPrefix(pat.dropLast()) : metric == pat
+            }
+            guard matched else { continue }
+            var out: [String] = []
+            for token in line[line.index(after: sep)...].split(separator: " ") {
+                let k = String(token)
+                if k != metric && !MetricsStore.isStaticMetadataKey(k) && (allowedKeySet.isEmpty || allowedKeySet.contains(k)) {
+                    out.append(k)
+                    if out.count >= 4 { break }
+                }
+            }
+            return out
+        }
+        return []
+    }
+
+    private func overlayMetricGroups() -> [MetricGroup] {
+        TickerMeta.filteredMetricGroups(
+            includeCores: false,
+            allowedKeys: allowedKeySet.isEmpty ? nil : allowedKeySet,
+            alwaysInclude: overlayMetric,
+            excluding: metric,
+            excludeStaticMetadata: true
+        )
+    }
+
+    @inline(never)
+    private func overlayMenuItem(_ key: String) -> AnyView {
+        let selected = overlayMetric == key
+        return AnyView(Button {
+            onSelect(selected ? nil : key)
+        } label: {
+            if selected {
+                Label(MetricFormat.label(key).name, systemImage: "checkmark")
+            } else {
+                Text(MetricFormat.label(key).name)
+            }
+        })
+    }
+
+    @inline(never)
+    private var overlayMenuContents: AnyView {
+        let suggestions = suggestedOverlayKeys()
+        let groups = overlayMetricGroups()
+        return AnyView(Group {
+            if overlayMetric != nil {
+                Button { onSelect(nil) } label: {
+                    Label(L("关闭叠加"), systemImage: "xmark.circle")
+                }
+                Divider()
+            }
+
+            if !suggestions.isEmpty {
+                Section(L("推荐搭配")) {
+                    ForEach(suggestions, id: \.self) { key in
+                        overlayMenuItem(key)
+                    }
+                }
+                Divider()
+            }
+
+            ForEach(groups) { group in
+                Menu(group.title) {
+                    ForEach(group.keys, id: \.self) { key in
+                        overlayMenuItem(key)
+                    }
+                }
+            }
+        })
+    }
+
+    @inline(never)
+    var body: AnyView {
+        let activeKey = overlayMetric
+        let isActive = activeKey != nil
+        let color = activeKey.map { HistoryPlot.overlayColor(primaryKey: metric, overlayKey: $0) } ?? .clear
+        let motion = PanelMotion.tactile(reduced: reduced)
+        let fill: Color = isActive
+            ? color.opacity(overlayHovered ? 0.16 : 0.11)
+            : Color(nsColor: .controlBackgroundColor).opacity(overlayHovered ? 0.96 : 0.82)
+        let stroke: Color = isActive
+            ? color.opacity(overlayHovered ? 0.44 : 0.32)
+            : primaryInk(overlayHovered ? 0.20 : 0.12)
+        return erasedHStack(spacing: 0) {
+            Menu {
+                overlayMenuContents
+            } label: {
+                erasedHStack(spacing: 4.5) {
+                    if let activeKey {
+                        uiDot(color, size: 5.5)
+                        uiText(MetricFormat.label(activeKey).name, size: 11, weight: .medium, lineLimit: 1, truncation: .tail)
+                            .erasedFlexFrame(maxWidth: 102, alignment: .leading)
+                    } else {
+                        uiIcon("square.2.layers.3d", size: 10.5, weight: .medium)
+                        uiText(L("对比"), size: 11, weight: .medium)
+                    }
+                    uiIcon("chevron.down", size: 8, weight: .semibold)
+                        .erasedOpacity(0.62)
+                }
+                .erasedPadding(leading: isActive ? 7.5 : 8.5, trailing: isActive ? 5.5 : 8.5)
+                .erasedFrame(height: 22)
+                .erasedBackground(Color.clear)
+                .erasedContentRect()
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .erasedFixedSize()
+            .erasedHelp(L("叠加对比其他指标"))
+
+            if isActive {
+                erasedHStack(spacing: 0) {
+                    Rectangle()
+                        .fill(color.opacity(0.28))
+                        .erasedFrame(width: 0.75, height: 11)
+
+                    erasedPlainButton {
+                        onSelect(nil)
+                    } label: {
+                        uiIcon("xmark", size: 8.5, weight: .bold, color: color)
+                            .erasedFrame(width: 20, height: 22)
+                            .erasedContentRect()
+                    }
+                    .erasedHelp(L("关闭叠加"))
+                }
+                .erasedTransition(.badge, reduced: reduced)
+            }
+        }
+        .cardSurface(radius: 5.5, fill: fill, stroke: stroke)
+        .erasedFixedSize()
+        .erasedOnHover { overlayHovered = $0 }
+        .erasedMotion(.micro, reduced: reduced, value: overlayHovered)
+        .erasedAnimation(motion, value: activeKey)
     }
 }

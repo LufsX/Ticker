@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @inline(never)
@@ -64,6 +65,7 @@ struct MountedVolumeRow: View {
 
 struct AllSensorsDisclosure: View {
     let tick: Int
+    let pageVisible: CurrentValueSubject<Bool, Never>
     @State private var expanded = false
     @State private var sensors: [ThermalSensorReading] = []
     @State private var loaded = false
@@ -99,10 +101,13 @@ struct AllSensorsDisclosure: View {
                     .padding(horizontal: 6, top: 4)
             }
         }
-        .onAppear { if expanded { startReading() } }
+        .onAppear { if expanded && pageVisible.value { startReading() } }
         .onDisappear { stopReading() }
+        .onReceive(pageVisible.dropFirst().removeDuplicates()) { visible in
+            if visible && expanded { startReading() } else if !visible { stopReading() }
+        }
         .onChange(of: expanded) { _, isNowOpen in
-            if isNowOpen { startReading() } else { stopReading() }
+            if isNowOpen && pageVisible.value { startReading() } else { stopReading() }
         }
         .onChange(of: tick) { _, _ in reload() })
     }

@@ -102,16 +102,18 @@ extension HistoryPlot {
 
             erasedVStack(alignment: .leading, spacing: 10) {
                 erasedHStack(spacing: 6) {
-                    statTile(
+                    HistoryStatTile(
                         title: hoverPoint == nil ? (snapshot.currentValue == nil ? L("最新") : L("当前")) : (ageSeconds == 0 ? L("最新") : L10n.ago(ageSeconds)),
                         value: MetricFormat.display(key, hoverPoint?.value ?? snapshot.currentValue ?? last.value),
                         accent: hoverPoint != nil ? tint : .primary,
                         highlighted: hoverPoint != nil,
-                        dotColor: tint
+                        dotColor: tint,
+                        reduced: reduced
                     )
-                    statTile(title: L("平均"), value: average)
-                    statTile(title: L("最低"), value: minimum)
-                    statTile(title: L("最高"), value: maximum)
+                    .equatable()
+                    HistoryStatTile(title: L("平均"), value: average, reduced: reduced).equatable()
+                    HistoryStatTile(title: L("最低"), value: minimum, reduced: reduced).equatable()
+                    HistoryStatTile(title: L("最高"), value: maximum, reduced: reduced).equatable()
                 }
                 .erasedMotion(.standard, reduced: reduced, value: statSwitchKey)
 
@@ -395,27 +397,35 @@ extension HistoryPlot {
             return samples.nearestSample(to: target, maxGap: max(bucket * 1.5, effectiveSpan * 0.06))
         }
 
-        @inline(never)
-        private func statTile(title: String, value: String, accent: Color = .primary,
-                              highlighted: Bool = false, dotColor: Color? = nil) -> AnyView {
-            erasedVStack(alignment: .leading, spacing: 2.5) {
-                erasedHStack(spacing: 4) {
-                    if let dotColor {
-                        uiDot(dotColor, size: 5)
+        private struct HistoryStatTile: View, Equatable {
+            let title: String
+            let value: String
+            var accent: Color = .primary
+            var highlighted: Bool = false
+            var dotColor: Color? = nil
+            let reduced: Bool
+
+            @inline(never)
+            var body: AnyView {
+                erasedVStack(alignment: .leading, spacing: 2.5) {
+                    erasedHStack(spacing: 4) {
+                        if let dotColor {
+                            uiDot(dotColor, size: 5)
+                        }
+                        uiText(title, size: 10, weight: .medium, color: highlighted ? accent : .secondary, lineLimit: 1)
                     }
-                    uiText(title, size: 10, weight: .medium, color: highlighted ? accent : .secondary, lineLimit: 1)
+                    uiText(value, size: 13, weight: .semibold, design: .rounded, color: accent, lineLimit: 1, minScale: 0.8)
+                        .contentTransition(reduced ? .identity : .numericText())
                 }
-                uiText(value, size: 13, weight: .semibold, design: .rounded, color: accent, lineLimit: 1, minScale: 0.8)
-                    .contentTransition(reduced ? .identity : .numericText())
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+                .padding(horizontal: 8.5, vertical: 6.5)
+                .cardSurface(
+                    radius: 8.5,
+                    fill: highlighted ? accent.opacity(0.11) : Color(nsColor: .controlBackgroundColor).opacity(0.72),
+                    stroke: highlighted ? accent.opacity(0.4) : primaryInk(0.09)
+                )
+                .erasedMotion(.quick, reduced: reduced, value: highlighted)
             }
-            .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
-            .padding(horizontal: 8.5, vertical: 6.5)
-            .cardSurface(
-                radius: 8.5,
-                fill: highlighted ? accent.opacity(0.11) : Color(nsColor: .controlBackgroundColor).opacity(0.72),
-                stroke: highlighted ? accent.opacity(0.4) : primaryInk(0.09)
-            )
-            .erasedMotion(.quick, reduced: reduced, value: highlighted)
         }
 
         @inline(never)

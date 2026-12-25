@@ -315,6 +315,7 @@ final class ProcessesModel: ActivityActionModel {
         }
     }
     private(set) var displayLimit = 40
+    @ObservationIgnored var tracksAllColumns = false
     var isScrolling: Bool { scrollBuffer.isScrolling }
 
     private struct GroupBucket {
@@ -478,7 +479,6 @@ final class ProcessesModel: ActivityActionModel {
                 pathCache = pathCache.filter { live.contains($0.key) }
                 searchMatches = searchMatches.filter { live.contains($0.key) }
             }
-            updateTopCPUItems(from: rows)
             if let target = pendingFocusTarget {
                 pendingFocusTarget = nil
                 if let matched = Self.focusMatch(target, in: rows) {
@@ -645,6 +645,20 @@ final class ProcessesModel: ActivityActionModel {
                 rebuild(userInitiated: false)
             }
         }
+    }
+
+    func computeTopCPUItems() -> [ProcessDisplayItem] {
+        if !topCPUItems.isEmpty { return topCPUItems }
+        guard let rows = snapshot ?? overviewRows, !rows.isEmpty else { return items }
+        var best: [ProcessRow] = []
+        best.reserveCapacity(4)
+        let higher: (ProcessRow, ProcessRow) -> Bool = {
+            $0.cpuPercent > $1.cpuPercent || ($0.cpuPercent == $1.cpuPercent && $0.memoryBytes > $1.memoryBytes)
+        }
+        for row in rows {
+            activityInsertTopK(row, into: &best, limit: 3, by: higher)
+        }
+        return best.map { ProcessDisplayItem.single($0) }
     }
 
     private func updateTopCPUItems(from rows: [ProcessRow]) {
@@ -1148,7 +1162,8 @@ final class ProcessesModel: ActivityActionModel {
                 self.selection = nil
             }
         }
-        guard !Self.visuallyEqual(items, top, selected: selection ?? retainedGroupID) else { return }
+        let collapsedColumn: ProcessSortColumn? = tracksAllColumns ? nil : column
+        guard !Self.visuallyEqual(items, top, selected: selection ?? retainedGroupID, collapsedColumn: collapsedColumn) else { return }
         let commonCount = min(top.count, items.count)
         var firstDiff = commonCount
         for i in 0..<commonCount where top[i].id != items[i].id {
@@ -1172,11 +1187,12 @@ final class ProcessesModel: ActivityActionModel {
 
     @inline(never)
     private static func visuallyEqual(_ lhs: [ProcessDisplayItem], _ rhs: [ProcessDisplayItem],
-                                      selected: ProcessDisplayItem.ID?) -> Bool {
+                                      selected: ProcessDisplayItem.ID?,
+                                      collapsedColumn: ProcessSortColumn? = nil) -> Bool {
         guard lhs.count == rhs.count else { return false }
         for i in 0..<lhs.count {
             let a = lhs[i]
-            if !ProcessDisplayItem.visuallyMatches(a, rhs[i], includeDetail: a.id == selected) {
+            if !ProcessDisplayItem.visuallyMatches(a, rhs[i], includeDetail: a.id == selected, collapsedColumn: collapsedColumn) {
                 return false
             }
         }

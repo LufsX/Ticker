@@ -116,6 +116,7 @@ final class ScrollRowHoverTracker {
     var onScrollingChanged: ((Bool) -> Void)?
 
     private var inLiveScroll = false
+    private var lastScrollEventAt: Double = 0
     private var settleWorkItem: DispatchWorkItem?
     private var activeHover: HoverSlot?
     private var pendingHover: HoverSlot?
@@ -127,7 +128,8 @@ final class ScrollRowHoverTracker {
 
     func scrollDidEndLive() {
         inLiveScroll = false
-        scheduleSettle()
+        lastScrollEventAt = ProcessInfo.processInfo.systemUptime
+        scheduleSettle(after: Self.settleDelay)
     }
 
     func scrollBoundsDidChange() {
@@ -135,8 +137,7 @@ final class ScrollRowHoverTracker {
     }
 
     private func markScrolling() {
-        settleWorkItem?.cancel()
-        settleWorkItem = nil
+        lastScrollEventAt = ProcessInfo.processInfo.systemUptime
         if !isScrolling {
             isScrolling = true
             if let current = activeHover {
@@ -146,17 +147,22 @@ final class ScrollRowHoverTracker {
             }
             onScrollingChanged?(true)
         }
-        if !inLiveScroll {
-            scheduleSettle()
+        if !inLiveScroll, settleWorkItem == nil {
+            scheduleSettle(after: Self.settleDelay)
         }
     }
 
-    private func scheduleSettle() {
-        settleWorkItem?.cancel()
+    private func scheduleSettle(after delay: TimeInterval) {
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, !self.inLiveScroll else { return }
+                guard let self else { return }
                 self.settleWorkItem = nil
+                guard !self.inLiveScroll else { return }
+                let remaining = Self.settleDelay - (ProcessInfo.processInfo.systemUptime - self.lastScrollEventAt)
+                if remaining > 0.008 {
+                    self.scheduleSettle(after: remaining)
+                    return
+                }
                 if self.isScrolling {
                     self.isScrolling = false
                     self.onScrollingChanged?(false)
@@ -171,7 +177,7 @@ final class ScrollRowHoverTracker {
             }
         }
         settleWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleDelay, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func rowHover(id: AnyHashable, isHovered: Binding<Bool>, hovering: Bool) {
@@ -752,11 +758,57 @@ struct ScrollSnapshotBuffer {
     }
 }
 
+/// AppKit NSScrollView hosting an isolated NSHostingView document so wheel/momentum scrolling
+/// moves only the clip rect without triggering SwiftUI layout, hit-testing, or LazyVStack churn.
+struct NativeDocumentScrollView: NSViewRepresentable {
+    let content: AnyView
+
+    private final class FlippedClipView: NSClipView {
+        override var isFlipped: Bool { true }
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.contentView = FlippedClipView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.horizontalScrollElasticity = .none
+        let document = NSHostingView<AnyView?>(rootView: nil)
+        document.sizingOptions = []
+        scroll.documentView = document
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let document = scroll.documentView as? NSHostingView<AnyView?> else { return }
+        document.rootView = AnyView(content.onGeometryChange(for: CGSize.self) { $0.size } action: { [weak document] size in
+            guard let document, document.frame.size != size else { return }
+            document.setFrameSize(size)
+        })
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: ()) {
+        if let document = scroll.documentView as? NSHostingView<AnyView?> {
+            document.rootView = nil
+            document.needsLayout = true
+            document.layoutSubtreeIfNeeded()
+        }
+        scroll.documentView = nil
+    }
+}
+
 @MainActor
 func releaseTransientUICaches(relieveMemory: Bool = false) {
     ProcessIconCache.shared.clear()
     HistoryTextMetrics.clearCache()
     FontFamilyPicker.releaseTransientCaches()
+    TilePreviewFixture.release()
     Killer.clearProtectedCache()
     MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: relieveMemory)
     CATransaction.flush()
@@ -1051,9 +1103,10 @@ struct SegmentSurface: View {
     var selected = false
     @Environment(\.colorScheme) private var colorScheme
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let isLight = colorScheme == .light
-        RoundedCardSurface(
+        return RoundedCardSurface(
             radius: radius,
             fill: selected
                 ? Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.88 : 0.85)
@@ -1169,10 +1222,10 @@ struct SurfaceCard: View {
     }
 
     @inline(never)
-    var body: some View {
+    var body: AnyView {
         let isLight = colorScheme == .light
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
+        return AnyView(content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
@@ -1186,6 +1239,6 @@ struct SurfaceCard: View {
                             shape.strokeBorder(Self.borderStyle(isLight: isLight), lineWidth: 0.75)
                         }
                     }
-            )
+            ))
     }
 }

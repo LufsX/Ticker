@@ -249,7 +249,7 @@ private struct PowerFlowColumnsLayout: Layout {
     }
 }
 
-struct PowerFlowDiagram: View {
+struct PowerFlowDiagram: View, Equatable {
     let wide: Bool
     let adapterWatts: Double?
     let inputWatts: Double?
@@ -264,6 +264,27 @@ struct PowerFlowDiagram: View {
     let batteryState: Int
     let interactive: Bool
     let onInspectMetric: (String) -> Void
+
+    private static func q(_ v: Double?) -> Int {
+        guard let v, v.isFinite else { return Int.min }
+        return Int((v * 10).rounded())
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.wide == rhs.wide
+            && lhs.batteryState == rhs.batteryState
+            && lhs.interactive == rhs.interactive
+            && lhs.inputDetail == rhs.inputDetail
+            && q(lhs.adapterWatts) == q(rhs.adapterWatts)
+            && q(lhs.inputWatts) == q(rhs.inputWatts)
+            && q(lhs.systemWatts) == q(rhs.systemWatts)
+            && q(lhs.computeWatts) == q(rhs.computeWatts)
+            && q(lhs.cpuWatts) == q(rhs.cpuWatts)
+            && q(lhs.gpuWatts) == q(rhs.gpuWatts)
+            && q(lhs.aneWatts) == q(rhs.aneWatts)
+            && q(lhs.dramWatts) == q(rhs.dramWatts)
+            && q(lhs.batteryWatts) == q(rhs.batteryWatts)
+    }
 
     @inline(never)
     var body: AnyView {

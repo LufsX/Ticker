@@ -198,6 +198,7 @@ struct VectorSparkline: NSViewRepresentable {
         private var hoverIndex: Int?
         private var tracking: NSTrackingArea?
         private var hoverX: CGFloat?
+        weak var scrollTracker: ScrollRowHoverTracker?
 
         private let gridLayer = CAShapeLayer()
         private let fillGradientLayer = CAGradientLayer()
@@ -320,11 +321,19 @@ struct VectorSparkline: NSViewRepresentable {
         }
 
         override func mouseEntered(with event: NSEvent) {
+            guard scrollTracker?.isScrolling != true else { return }
             hoverX = convert(event.locationInWindow, from: nil).x
             updateHoverOverlay()
         }
 
         override func mouseMoved(with event: NSEvent) {
+            guard scrollTracker?.isScrolling != true else {
+                if hoverX != nil {
+                    hoverX = nil
+                    hideHoverOverlay()
+                }
+                return
+            }
             hoverX = convert(event.locationInWindow, from: nil).x
             updateHoverOverlay()
         }
@@ -617,12 +626,14 @@ struct VectorSparkline: NSViewRepresentable {
 
     func makeNSView(context: Context) -> SparkView {
         let v = SparkView(frame: .zero)
+        v.scrollTracker = context.environment.scrollRowHoverTracker
         v.setupChartLayers()
         v.update(self)
         return v
     }
 
     func updateNSView(_ view: SparkView, context: Context) {
+        view.scrollTracker = context.environment.scrollRowHoverTracker
         view.update(self)
     }
 }
@@ -761,6 +772,7 @@ private struct DashboardHoverButton: View {
     let content: AnyView
 
     @State private var hovered = false
+    @State private var hoverID = UUID()
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -809,10 +821,9 @@ private struct DashboardHoverButton: View {
             .erasedContentRect()
         let button = pressScale.map { _erasedTactileButton(scale: $0, label: label, action: onTap) }
             ?? _erasedPlainButton(label: label, action: onTap)
-        return button.erasedOnHover { over in
-            hovered = over
-            onHover(over)
-        }
+        return AnyView(button
+            .onEnvironmentScrollHover(id: hoverID, isHovered: $hovered)
+            .onChange(of: hovered) { _, over in onHover(over) })
     }
 }
 
@@ -1079,7 +1090,7 @@ struct DashboardBottomModules: View {
     @inline(never)
     private func thermalModule(vals: [String: Double]) -> AnyView {
         let fanRPM = vals["fan.rpm"]
-        return erasedVStack(alignment: .leading, spacing: 7) {
+        return AnyView(erasedVStack(alignment: .leading, spacing: 7) {
             erasedHStack(spacing: 6) {
                 uiText(L("温度"), size: 12, weight: .semibold, style: .primary)
                 if let fanRPM {
@@ -1098,10 +1109,10 @@ struct DashboardBottomModules: View {
         .erasedRoundedFill(thermalHovered ? primaryInk(0.036) : Color.clear, radius: 6)
         .erasedMotion(.micro, reduced: reduced, value: thermalHovered)
         .erasedContentRect()
-        .erasedOnHover { over in
-            thermalHovered = over
+        .onEnvironmentScrollHover(id: "dash:thermal", isHovered: $thermalHovered)
+        .onChange(of: thermalHovered) { _, over in
             hoverState.set(.thermal, hovering: over)
-        }
+        })
     }
 
     @inline(never)
@@ -1236,7 +1247,7 @@ private struct DashboardThermalCell: View {
             .erasedMotion(.micro, reduced: reduced, value: hovered)
             .erasedContentRect()
         }
-        .erasedOnHover { hovered = $0 }
+        .onEnvironmentScrollHover(id: "dash:thermal:\(label)", isHovered: $hovered)
     }
 }
 

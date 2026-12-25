@@ -1,10 +1,20 @@
 import AppKit
 import SwiftUI
 
-enum ProcessIcon {
+enum ProcessIcon: Equatable {
     case image(NSImage)
     case symbol(String, Color)
     case badge(String, Color, Bool) // text, tint, hexagon
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.image(let a), .image(let b)): return a === b
+        case (.symbol(let aName, let aTint), .symbol(let bName, let bTint)): return aName == bName && aTint == bTint
+        case (.badge(let aText, let aTint, let aHex), .badge(let bText, let bTint, let bHex)):
+            return aText == bText && aTint == bTint && aHex == bHex
+        default: return false
+        }
+    }
 }
 
 @MainActor @Observable
@@ -742,7 +752,7 @@ func processDetailLine(title: String, value: String, copyKey: String?, copiedFie
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 10))
                     .foregroundStyle(copied ? .green : .secondary)
-                    .contentTransition(.symbolEffect(.replace))
+                    .contentTransition(reduced ? .identity : .symbolEffect(.replace))
             }
             .erasedMotion(.quick, reduced: reduced, value: copied)
             .erasedHelp(copied ? L("已复制") : L("复制%@", title))
@@ -831,7 +841,7 @@ struct ActivityToolbarTrailing: View {
             Image(systemName: isPaused ? "play.fill" : "pause.fill")
                 .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(isPaused ? Color.orange : (pauseHovered ? .primary : .secondary))
-                .contentTransition(.symbolEffect(.replace))
+                .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                 .erasedFrame(width: 24, height: 22)
                 .erasedRoundedFill(
                     isPaused
@@ -989,6 +999,7 @@ func activityPopoverListContainer(
     emptyAnimation: Animation?,
     hoverTracker: ScrollRowHoverTracker,
     onScrollingChanged: @escaping (Bool) -> Void,
+    useNativeScroll: Bool = false,
     empty: () -> AnyView,
     content: () -> AnyView
 ) -> AnyView {
@@ -997,6 +1008,20 @@ func activityPopoverListContainer(
             empty()
                 .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .erasedTransition(emptyTransition)
+        } else if useNativeScroll {
+            let listContent = content()
+                .padding(horizontal: 10, top: 2, bottom: 6)
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
+                .trackScrollActivity(hoverTracker)
+            GeometryReader { geo in
+                NativeDocumentScrollView(content: AnyView(
+                    listContent
+                        .frame(width: geo.size.width)
+                        .fixedSize(horizontal: false, vertical: true)
+                ))
+            }
+            .onAppear { hoverTracker.onScrollingChanged = onScrollingChanged }
+            .erasedTransition()
         } else {
             ScrollView {
                 content()
@@ -1254,7 +1279,7 @@ private func inspectorCopyButton(
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(copied ? .green : .secondary)
-                .contentTransition(.symbolEffect(.replace))
+                .contentTransition(reduced ? .identity : .symbolEffect(.replace))
             uiText(copied ? L("已复制") : L("复制"), size: 10, weight: .medium, color: copied ? .green : .secondary)
         }
         .padding(horizontal: 5.5, vertical: 2)

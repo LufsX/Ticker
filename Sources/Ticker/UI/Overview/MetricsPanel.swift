@@ -310,6 +310,12 @@ final class PanelModel {
         }
     }
 
+    func setScrolling(_ scrolling: Bool) {
+        if let flushed = scrollBuffer.setScrolling(scrolling) {
+            snapshot = mergeMissingTrends(into: flushed, from: snapshot)
+        }
+    }
+
     func resetBuffer() {
         scrollBuffer.reset()
         topProcesses.clear()
@@ -445,40 +451,20 @@ final class PanelModel {
     }
 }
 
-// Keep the document in its own hosting view so AppKit can move the clip
-// without invalidating SwiftUI layout and hit testing on every scroll event.
-private struct TileScrollView: NSViewRepresentable {
-    let content: AnyView
+private struct MetricsExtrasTickObserver: View {
+    let model: PanelModel
+    let onNetworkTick: () -> Void
+    let onExtrasTick: () -> Void
+    let onVolumesTick: () -> Void
 
-    private final class TileClipView: NSClipView {
-        override var isFlipped: Bool { true }
-    }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.contentView = TileClipView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
-        scroll.horizontalScrollElasticity = .none
-        let document = NSHostingView(rootView: AnyView(EmptyView()))
-        document.sizingOptions = []
-        scroll.documentView = document
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let document = scroll.documentView as? NSHostingView<AnyView> else { return }
-        // The grid has a fixed proposed width and a natural height. Resize
-        // the document only when that measured size actually changes.
-        document.rootView = AnyView(content.onGeometryChange(for: CGSize.self) { $0.size } action: { [weak document] size in
-            document?.setFrameSize(size)
-        })
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
-        proposal.replacingUnspecifiedDimensions(by: .zero)
+    var body: AnyView {
+        let tick = model.networkTick
+        return AnyView(Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onChange(of: tick / 4) { _, _ in onExtrasTick() }
+            .onChange(of: tick) { _, _ in onNetworkTick() }
+            .onChange(of: tick / 3) { _, _ in onVolumesTick() })
     }
 }
 
@@ -543,8 +529,6 @@ struct MetricsPanel: View {
     @State private var scrollTracker = ScrollRowHoverTracker()
     private var snapshot: PanelSnapshot? { model.snapshot }
     private var networkTick: Int { model.networkTick }
-    private var extrasTick: Int { networkTick / 4 }
-    private var volumesTick: Int { networkTick / 3 }
 
     private func scrollContent(rows: [TileRow], viewport: CGSize? = nil) -> AnyView {
         let content = contentView(rows: rows)
@@ -572,7 +556,7 @@ struct MetricsPanel: View {
             if layout == .tiles {
                 GeometryReader { geometry in
                     let size = geometry.size
-                    TileScrollView(content: AnyView(scrollContent(rows: rows, viewport: size)
+                    NativeDocumentScrollView(content: AnyView(scrollContent(rows: rows, viewport: size)
                         .frame(width: size.width)
                         .fixedSize(horizontal: false, vertical: true)
                         .coordinateSpace(name: OverviewTileViewport.space)
@@ -588,9 +572,16 @@ struct MetricsPanel: View {
                 ScrollView { scrollContent(rows: rows) }
             }
         }
+        .background(MetricsExtrasTickObserver(
+            model: model,
+            onNetworkTick: { refreshActiveNetworkIfNeeded(demand) },
+            onExtrasTick: { refreshBluetoothIfNeeded(demand) },
+            onVolumesTick: { refreshVolumesIfNeeded(demand) }
+        ))
         .onAppear {
             scrollTracker.onScrollingChanged = { [weak model] scrolling in
                 guard let model else { return }
+                model.setScrolling(scrolling)
                 model.tileViewport.setScrolling(scrolling, model: model)
             }
             if model.pageVisibleSubject.value {
@@ -610,9 +601,6 @@ struct MetricsPanel: View {
             extrasGeneration?.withLock { $0 = false }
             extrasGeneration = nil
         }
-        .onChange(of: extrasTick) { _, _ in refreshBluetoothIfNeeded(demand) }
-        .onChange(of: networkTick) { _, _ in refreshActiveNetworkIfNeeded(demand) }
-        .onChange(of: volumesTick) { _, _ in refreshVolumesIfNeeded(demand) }
         .onChange(of: demand) { _, next in
             if extrasGeneration != nil { restartExtras(next) }
         }
@@ -703,12 +691,15 @@ struct MetricsPanel: View {
         let current = OverviewExtras.bluetoothAuthState
         bluetoothAuthState = current
         if current == .notDetermined {
+            guard let generation = extrasGeneration else { return }
             let sortByCharge = layout == .tiles
             overviewExtrasQueue.async {
+                guard generation.withLock({ $0 }) else { return }
                 var devices = OverviewExtras.scanBluetoothBatteries(requestPermission: true)
                 if sortByCharge { tickerInsertionSort(&devices) { $0.minPercent < $1.minPercent } }
                 let updatedAuth = OverviewExtras.bluetoothAuthState
                 DispatchQueue.main.async {
+                    guard generation.withLock({ $0 }) else { return }
                     bluetoothAuthState = updatedAuth
                     bluetoothDevices = devices
                 }
@@ -926,7 +917,7 @@ struct MetricsPanel: View {
                 detailRows("temp.soc=SoC 温度|temp.ane=神经引擎温度|power.total=计算功耗|dram.power=内存功耗")
                 if show("thermal.sensors") {
                     overviewDivider().padding(.top, 2)
-                    AllSensorsDisclosure(tick: Int((snapshot?.timestamp ?? 0) / 5))
+                    AllSensorsDisclosure(tick: Int((snapshot?.timestamp ?? 0) / 5), pageVisible: model.pageVisibleSubject)
                 }
             }
         case "fan":

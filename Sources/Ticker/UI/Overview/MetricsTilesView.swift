@@ -173,29 +173,32 @@ struct TileLayoutMenu: View {
     let onMoveLater: () -> Void
     let onHide: () -> Void
 
-    var body: some View {
+    @inline(never)
+    var body: AnyView {
         let styles = PanelTileStyle.supported(for: tile.id)
-        if styles.count > 1 {
-            Menu(L("切换图表样式")) {
-                ForEach(styles) { candidate in
-                    Button {
-                        onSelectStyle(candidate)
-                    } label: {
-                        Label(candidate.title, systemImage: tile.resolvedStyle == candidate ? "checkmark" : candidate.icon)
+        return AnyView(Group {
+            if styles.count > 1 {
+                Menu(L("切换图表样式")) {
+                    ForEach(styles) { candidate in
+                        Button {
+                            onSelectStyle(candidate)
+                        } label: {
+                            Label(candidate.title, systemImage: tile.resolvedStyle == candidate ? "checkmark" : candidate.icon)
+                        }
                     }
                 }
             }
-        }
-        if Config.Panel.Tile.allowsHalfWidth(tile.id) {
-            Button(tile.span == 2 ? L("切换为半宽") : L("切换为通栏")) {
-                onSelectSpan(tile.span == 2 ? 1 : 2)
+            if Config.Panel.Tile.allowsHalfWidth(tile.id) {
+                Button(tile.span == 2 ? L("切换为半宽") : L("切换为通栏")) {
+                    onSelectSpan(tile.span == 2 ? 1 : 2)
+                }
             }
-        }
-        if canMoveEarlier || canMoveLater {
-            Button(L("前移"), action: onMoveEarlier).disabled(!canMoveEarlier)
-            Button(L("后移"), action: onMoveLater).disabled(!canMoveLater)
-        }
-        Button(L("隐藏此磁贴"), action: onHide)
+            if canMoveEarlier || canMoveLater {
+                Button(L("前移"), action: onMoveEarlier).disabled(!canMoveEarlier)
+                Button(L("后移"), action: onMoveLater).disabled(!canMoveLater)
+            }
+            Button(L("隐藏此磁贴"), action: onHide)
+        })
     }
 }
 
@@ -1760,7 +1763,7 @@ private struct TileContent {
                     batteryState: batState,
                     interactive: interactive,
                     onInspectMetric: onInspectMetric
-                ))
+                ).equatable())
                 if wide {
                     diagram
                 } else {
@@ -2586,7 +2589,17 @@ private func batteryRingBadge(percent: Double, icon: String, tint: Color, size: 
 /// Cached realistic telemetry fixture for rendering real Tiles inside Settings live preview.
 @MainActor
 final class TilePreviewFixture {
-    static let shared = TilePreviewFixture()
+    private static var _shared: TilePreviewFixture?
+    static var shared: TilePreviewFixture {
+        if let existing = _shared { return existing }
+        let created = TilePreviewFixture()
+        _shared = created
+        return created
+    }
+
+    static func release() {
+        _shared = nil
+    }
 
     let snapshot: PanelSnapshot
     let coreKeys: [String]
