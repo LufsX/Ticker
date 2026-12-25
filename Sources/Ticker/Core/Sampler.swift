@@ -57,7 +57,7 @@ final class MetricProviders {
 /// All mutable provider and history state belongs to this queue.
 final class Sampler {
     let queue = DispatchQueue(label: "com.ticker.sampler", qos: .utility, autoreleaseFrequency: .workItem)
-    private lazy var timer = DispatchSource.makeTimerSource(queue: queue)
+    private var timer: DispatchSourceTimer?
     private lazy var providers = MetricProviders()
     let store = MetricsStore()
     let file = ConfigFile()
@@ -234,6 +234,7 @@ final class Sampler {
                 let now = MetricsStore.monotonicNow()
                 do {
                     try self.store.clearDiskHistory(at: now)
+                    self.cachedDashTrends = nil
                     self.lastHistorySave = now
                     self.hasUnsavedHistory = false
                     reply.resume()
@@ -291,8 +292,10 @@ final class Sampler {
         }
     }
 
+    private var alertsFastSampling = FastSamplingDemand()
     private var configFastSampling = FastSamplingDemand()
     private var fastSampling = FastSamplingDemand()
+    private var cachedDashTrends: (window: Int, keys: [String], at: Double, recent: [String: [MetricPoint]])?
     private var menuBarOccluded = false
     private var idlePolicy = MenuIdlePolicy()
 
@@ -554,6 +557,9 @@ final class Sampler {
                 || self.dashboard.historyWindow != next.historyWindow
                 || (self.dashboard.historyPaused && !next.historyPaused))
             self.dashboard = next
+            if !next.overview || next.curveWindow != self.cachedDashTrends?.window || next.trendKeys != self.cachedDashTrends?.keys {
+                self.cachedDashTrends = nil
+            }
             self.deliveryLock.withLock {
                 if !next.overview { self.pendingDelivery.dashSnapshot = nil }
                 if !next.history {
@@ -770,8 +776,10 @@ final class Sampler {
             self.stopped = false
             self.thermalState = ProcessInfo.processInfo.thermalState
             self.lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
-            self.timer.setEventHandler { [weak self] in self?.fire() }
-            self.timer.schedule(deadline: .now())
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            self.timer = timer
+            timer.setEventHandler { [weak self] in self?.fire() }
+            timer.schedule(deadline: .now())
             let now = MetricsStore.monotonicNow()
             self.refreshPowerSource(now: now)
             _ = self.file.reload()
@@ -782,7 +790,7 @@ final class Sampler {
                 self.lastHistorySave = now
             }
             self.syncPauseState()
-            self.timer.resume()
+            timer.resume()
         }
     }
     func stop() {
@@ -793,7 +801,8 @@ final class Sampler {
                 self.pendingDelivery.reset(keepingAlerts: true)
             }
             self.cancelConfigWatchers()
-            self.timer.cancel()
+            self.timer?.cancel()
+            self.timer = nil
             if self.persistHistory && (self.hasUnsavedHistory || self.store.needsHistoryCheckpoint || self.store.hasRecentOrWALData) {
                 self.saveHistory(at: MetricsStore.monotonicNow(), fullCheckpoint: true)
             }
@@ -812,11 +821,14 @@ final class Sampler {
                 self.conditions.remove(reason)
             }
             self.refreshPowerSource(now: MetricsStore.monotonicNow())
+            if wasInactive != self.isScreenInactive {
+                self.refreshFastSamplingDemand()
+            }
             self.syncPauseState()
             // Refresh the menu bar immediately when unlocking after background locked recording.
             if wasInactive && !self.isScreenInactive && !self.effectivelyPaused {
                 self.lastTick = -.infinity
-                self.timer.schedule(deadline: .now())
+                self.timer?.schedule(deadline: .now())
             }
         }
     }
@@ -833,7 +845,7 @@ final class Sampler {
             // IOPS also reports ordinary updates while the power source stays the same.
             if changedSource && !self.effectivelyPaused {
                 self.lastTick = -.infinity
-                self.timer.schedule(deadline: .now())
+                self.timer?.schedule(deadline: .now())
             }
         }
     }
@@ -850,19 +862,21 @@ final class Sampler {
                 saveHistory(at: MetricsStore.monotonicNow())
             }
             providers.reset()
-            timer.schedule(deadline: .distantFuture)
+            cachedDashTrends = nil
+            timer?.schedule(deadline: .distantFuture)
             malloc_zone_pressure_relief(nil, 0)
         } else {
             providers.reset()
             processScanner.reset()
             lastProcessScan = -.infinity
             lastMenuUpdate = -.infinity
+            cachedDashTrends = nil
             interval = 0
             lastTick = -.infinity
             segment += 1
             rules.reset()
             runnerStateEvaluator.reset()
-            timer.schedule(deadline: .now())
+            timer?.schedule(deadline: .now())
         }
     }
     private func publishConfig() {
@@ -889,9 +903,11 @@ final class Sampler {
         }
         runnerFrame %= max(1, runnerTiming.count)
         trendKeys = Self.extractMenuTrendKeys(from: config.menubar.items)
-        var demand = FastSamplingDemand()
+        var alertDemand = FastSamplingDemand()
+        for alert in config.alerts { alertDemand.include(alert.metric) }
+        alertsFastSampling = alertDemand
+        var demand = alertDemand
         for item in config.menubar.items where !item.isRunner { demand.include(item.metric) }
-        for alert in config.alerts { demand.include(alert.metric) }
         if runner.enabled {
             demand.include(runner.metric)
             for state in runner.states ?? [] where state.isEnabled {
@@ -1186,54 +1202,98 @@ final class Sampler {
 
     @inline(never)
     private func refreshFastSamplingDemand() {
+        if isScreenInactive {
+            fastSampling = alertsFastSampling
+            return
+        }
         let panel = file.config.panel
-        if (panelOpen && panel.resolvedLayout == .list) || previewActive || (dashboard.overview && !dashboard.compactHUD) || !file.config.sampling.throttleBackgroundMetrics {
+        if previewActive || (dashboard.overview && !dashboard.compactHUD) || !file.config.sampling.throttleBackgroundMetrics {
             fastSampling = FastSamplingDemand(report: HardwareProvider.reportFlagAll, thermal: HardwareProvider.thermalMaskAll, options: .max)
             return
         }
         var demand = configFastSampling
         if panelOpen {
-            // Only accelerate metrics displayed by the active tiles. Menu, alert and
-            // history demands are additive and keep their own sampling cadence.
-            for tile in panel.tiles where !tile.hidden {
-                switch tile.id {
-                case "system":
-                    demand.include("mem.pressure")
-                    demand.include("battery.watt")
-                case "cpu":
-                    demand.include("cpu.freq")
-                    demand.include("cpu.power")
-                    demand.include("temp.cpu")
-                    demand.include("cpu.load1")
-                    let cpuStyle = tile.resolvedStyle
-                    if cpuStyle == .cores || cpuStyle == .matrix { demand.options |= FastSamplingDemand.cores }
-                case "gpu":
-                    demand.include("gpu.usage")
-                    demand.include("gpu.freq")
-                    demand.include("gpu.power")
-                    demand.include("temp.gpu")
-                case "memory":
-                    demand.include("mem.pressure")
-                    let memStyle = tile.resolvedStyle
-                    if memStyle == .pressure || (tile.span == 2 && memStyle == .bar) { demand.include("swap.used") }
-                case "disk":
-                    demand.include("disk.free")
-                case "network": demand.include("net.down")
-                case "thermal":
-                    demand.include("temp.cpu")
-                    demand.include("temp.gpu")
-                    demand.include("temp.soc")
-                    if tile.span == 2 || tile.resolvedStyle == .matrix {
+            if panel.resolvedLayout == .list {
+                let hidden = Set(panel.hiddenCards)
+                for card in panel.cards where !hidden.contains(card) {
+                    switch card {
+                    case "cpu":
+                        demand.include("cpu.freq")
+                        demand.include("cpu.power")
+                        demand.include("temp.cpu")
+                        demand.include("cpu.load1")
+                        demand.options |= FastSamplingDemand.cores
+                    case "gpu":
+                        demand.include("gpu.usage")
+                        demand.include("gpu.freq")
+                        demand.include("gpu.power")
+                        demand.include("temp.gpu")
+                    case "memory":
+                        demand.include("mem.pressure")
+                        demand.include("swap.used")
+                    case "network": demand.include("net.down")
+                    case "thermal":
+                        demand.include("temp.cpu")
+                        demand.include("temp.gpu")
+                        demand.include("temp.soc")
                         demand.include("temp.ane")
+                        demand.include("battery.temp")
+                    case "disk": demand.include("disk.free")
+                    case "battery":
+                        demand.include("battery.watt")
+                        demand.include("battery.systemLoad")
+                        demand.include("battery.temp")
+                    case "fan": demand.include("fan.rpm")
+                    case "swap": demand.include("swap.used")
+                    case "power":
+                        demand.include("power.total")
+                        demand.include("battery.systemLoad")
+                    default: break
                     }
-                    if tile.span == 2 && tile.resolvedStyle == .matrix { demand.include("battery.temp") }
-                case "power":
-                    demand.include("power.total")
-                    demand.include("battery.systemLoad")
-                case "battery": demand.include("battery.watt")
-                case "swap": demand.include("swap.used")
-                case "fan": demand.include("fan.rpm")
-                default: break
+                }
+            } else {
+                // Only accelerate metrics displayed by the active tiles. Menu, alert and
+                // history demands are additive and keep their own sampling cadence.
+                for tile in panel.tiles where !tile.hidden {
+                    switch tile.id {
+                    case "system":
+                        demand.include("mem.pressure")
+                        demand.include("battery.watt")
+                    case "cpu":
+                        demand.include("cpu.freq")
+                        demand.include("cpu.power")
+                        demand.include("temp.cpu")
+                        demand.include("cpu.load1")
+                        let cpuStyle = tile.resolvedStyle
+                        if cpuStyle == .cores || cpuStyle == .matrix { demand.options |= FastSamplingDemand.cores }
+                    case "gpu":
+                        demand.include("gpu.usage")
+                        demand.include("gpu.freq")
+                        demand.include("gpu.power")
+                        demand.include("temp.gpu")
+                    case "memory":
+                        demand.include("mem.pressure")
+                        let memStyle = tile.resolvedStyle
+                        if memStyle == .pressure || (tile.span == 2 && memStyle == .bar) { demand.include("swap.used") }
+                    case "disk":
+                        demand.include("disk.free")
+                    case "network": demand.include("net.down")
+                    case "thermal":
+                        demand.include("temp.cpu")
+                        demand.include("temp.gpu")
+                        demand.include("temp.soc")
+                        if tile.span == 2 || tile.resolvedStyle == .matrix {
+                            demand.include("temp.ane")
+                        }
+                        if tile.span == 2 && tile.resolvedStyle == .matrix { demand.include("battery.temp") }
+                    case "power":
+                        demand.include("power.total")
+                        demand.include("battery.systemLoad")
+                    case "battery": demand.include("battery.watt")
+                    case "swap": demand.include("swap.used")
+                    case "fan": demand.include("fan.rpm")
+                    default: break
+                    }
                 }
             }
         }
@@ -1288,11 +1348,12 @@ final class Sampler {
             }
         }
         let fast = fastSampling
-        let needsPurgeable = (panelOpen && fast.options & FastSamplingDemand.diskSpace != 0)
+        let screenInactive = isScreenInactive
+        let needsPurgeable = !screenInactive && ((panelOpen && fast.options & FastSamplingDemand.diskSpace != 0)
             || (dashboard.overview && !dashboard.compactHUD)
             || (configFastSampling.options & FastSamplingDemand.diskSpace != 0)
             || (historyOpen && (Self.needsPurgeableMetric(historyMetric) || Self.needsPurgeableMetric(historyOverlayMetric)))
-            || (dashboard.history && (Self.needsPurgeableMetric(dashboard.historyMetric) || Self.needsPurgeableMetric(dashboard.historyOverlayMetric)))
+            || (dashboard.history && (Self.needsPurgeableMetric(dashboard.historyMetric) || Self.needsPurgeableMetric(dashboard.historyOverlayMetric))))
         var values = providers.sample(
             at: now,
             cadence: interval,
@@ -1316,7 +1377,6 @@ final class Sampler {
             }
         }
         values["thermal.state"] = Double(thermalState.rawValue)
-        let screenInactive = isScreenInactive
         store.record(values, at: now, segment: segment)
         if persistHistory {
             hasUnsavedHistory = true
@@ -1369,7 +1429,18 @@ final class Sampler {
                 let aggregate = first.hasPrefix("cpu.freq.") ? "cpu.freq" : "cpu.usage"
                 keys.replaceSubrange(..<end, with: [aggregate])
             }
-            dashSnapshot = store.snapshot(trendKeys: keys, window: dashboard.curveWindow)
+            let win = dashboard.curveWindow
+            if win > 60,
+               let cached = cachedDashTrends,
+               cached.window == win,
+               cached.keys == keys,
+               now - cached.at < Self.historyRefreshCadence(for: win) - 0.05 {
+                dashSnapshot = PanelSnapshot(timestamp: now, values: values, recent: cached.recent)
+            } else {
+                let fresh = store.snapshot(trendKeys: keys, window: win)
+                cachedDashTrends = win > 60 ? (win, keys, now, fresh.recent) : nil
+                dashSnapshot = fresh
+            }
         } else {
             dashSnapshot = nil
         }
@@ -1432,7 +1503,7 @@ final class Sampler {
             || dashboard.overview || dashboard.history || dashboard.ports || dashboard.processes
         var leewayMs = isScreenInactive
             ? max(250, min(1000, Int((interval * 100).rounded())))
-            : (anyLive ? 100 : max(100, min(1000, Int((interval * 150).rounded()))))
+            : (anyLive ? min(100, max(15, Int((interval * 150).rounded()))) : max(100, min(1000, Int((interval * 150).rounded()))))
         if runnerActive && !idle {
             let step = runnerStepInterval
             earliest = min(earliest, lastRunnerStep + step)
@@ -1442,7 +1513,7 @@ final class Sampler {
             earliest = min(earliest, lastPreviewStep + step)
             leewayMs = min(leewayMs, max(5, min(50, Int((step * 200).rounded()))))
         }
-        timer.schedule(deadline: .now() + max(0, earliest - now), leeway: .milliseconds(leewayMs))
+        timer?.schedule(deadline: .now() + max(0, earliest - now), leeway: .milliseconds(leewayMs))
     }
     private func updateCadence(at now: Double) {
         let sampling = file.config.sampling
@@ -1452,10 +1523,10 @@ final class Sampler {
             let base = max(sampling.idle, onBattery ? sampling.onBattery : sampling.active)
             preferred = lowPowerMode ? max(base, lowPowerFloor) : base
         } else {
-            if idle || now >= nextIdleCheck {
+            if now >= nextIdleCheck {
                 let elapsed = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)
                 idle = elapsed >= 60
-                nextIdleCheck = idle ? -Double.infinity : now + max(1.0, 60.0 - elapsed)
+                nextIdleCheck = idle ? (interval > 0 && interval < 1.0 ? now + 1.0 : -Double.infinity) : now + max(1.0, 60.0 - elapsed)
             }
             let dashTelemetryOpen = dashboard.overview || dashboard.history || dashboard.ports || dashboard.processes
             let anyLivePanel = panelOpen || historyOpen || portsOpen || dashTelemetryOpen

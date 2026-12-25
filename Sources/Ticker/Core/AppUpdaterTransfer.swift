@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import os
 
 extension AppUpdater {
     // MARK: - Configuration & Errors
@@ -507,24 +508,55 @@ extension AppUpdater {
     // MARK: - Extract, Verify & Relaunch
 
     private nonisolated static func runTool(_ path: String, _ arguments: [String]) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = arguments
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            process.terminationHandler = { proc in
-                if proc.terminationStatus == 0 {
-                    cont.resume()
-                } else {
-                    cont.resume(throwing: NSError(domain: "TickerUpdater", code: Int(proc.terminationStatus)))
+        struct RunState {
+            var process: Process?
+            var cancelled = false
+        }
+        let state = OSAllocatedUnfairLock(initialState: RunState())
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: path)
+                process.arguments = arguments
+                process.standardOutput = FileHandle.nullDevice
+                process.standardError = FileHandle.nullDevice
+                let alreadyCancelled = state.withLock { s -> Bool in
+                    if s.cancelled { return true }
+                    s.process = process
+                    return false
+                }
+                if alreadyCancelled {
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                process.terminationHandler = { proc in
+                    let wasCancelled = state.withLock { s -> Bool in
+                        s.process = nil
+                        return s.cancelled
+                    }
+                    if wasCancelled {
+                        cont.resume(throwing: CancellationError())
+                    } else if proc.terminationStatus == 0 {
+                        cont.resume()
+                    } else {
+                        cont.resume(throwing: NSError(domain: "TickerUpdater", code: Int(proc.terminationStatus)))
+                    }
+                }
+                do {
+                    try process.run()
+                } catch {
+                    state.withLock { $0.process = nil }
+                    process.terminationHandler = nil
+                    cont.resume(throwing: error)
                 }
             }
-            do {
-                try process.run()
-            } catch {
-                process.terminationHandler = nil
-                cont.resume(throwing: error)
+        } onCancel: {
+            let proc = state.withLock { s -> Process? in
+                s.cancelled = true
+                return s.process
+            }
+            if let proc, proc.isRunning {
+                proc.terminate()
             }
         }
     }

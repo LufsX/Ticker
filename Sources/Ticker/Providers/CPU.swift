@@ -136,6 +136,10 @@ struct CPUProvider {
     private var coreWarmup = 0
     private var cores: [Double] = []
     private var keys: [String] = []
+    private var hasCachedCores = false
+    private var cachedEff: Double?
+    private var cachedPerf: Double?
+    private var cachedSuper: Double?
     private var lastLoadCheck = -Double.infinity
     private var cachedLoads: (Double, Double, Double) = (0, 0, 0)
     private var hasCachedLoads = false
@@ -238,14 +242,20 @@ struct CPUProvider {
                                 values["cpu.user"] = Double(userTicks) / denom * 100
                                 values["cpu.system"] = Double(sysTicks) / denom * 100
                             }
-                            if effTotal > 0 { values["cpu.usage.e"] = Double(effBusy) / Double(effTotal) * 100 }
-                            if perfTotal > 0 { values["cpu.usage.p"] = Double(perfBusy) / Double(perfTotal) * 100 }
-                            if superTotal > 0 { values["cpu.usage.s"] = Double(superBusy) / Double(superTotal) * 100 }
-                            for i in cores.indices { values[keys[i]] = cores[i] }
+                            cachedEff = effTotal > 0 ? Double(effBusy) / Double(effTotal) * 100 : nil
+                            cachedPerf = perfTotal > 0 ? Double(perfBusy) / Double(perfTotal) * 100 : nil
+                            cachedSuper = superTotal > 0 ? Double(superBusy) / Double(superTotal) * 100 : nil
+                            hasCachedCores = true
                         }
                     }
                 }
             }
+        }
+        if hasCachedCores {
+            if let v = cachedEff { values["cpu.usage.e"] = v }
+            if let v = cachedPerf { values["cpu.usage.p"] = v }
+            if let v = cachedSuper { values["cpu.usage.s"] = v }
+            for i in cores.indices { values[keys[i]] = cores[i] }
         }
         if !hasCachedLoads || now - lastLoadCheck >= (fastLoad ? 4.0 : 10.0) {
             var loads: (Double, Double, Double) = (0, 0, 0)

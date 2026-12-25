@@ -57,8 +57,9 @@ final class HardwareProvider {
     private static let powerFlagTemp: UInt32 = 1 << 2
 
     private let report = ticker_report_create()
-    private var thermal = ticker_thermal_create()
+    private var thermal: UnsafeMutableRawPointer?
     private var storage = StoragePowerProvider()
+    private var recordedBatteryCapability = false
     private var lastFastThermal = -Double.infinity, lastSlowThermal = -Double.infinity
     private var lastSlowReport = -Double.infinity, slowReportWarmup = 0
     private var lastStorage = -Double.infinity, lastPower = -Double.infinity
@@ -81,10 +82,17 @@ final class HardwareProvider {
         ticker_report_destroy(report)
         ticker_thermal_destroy(thermal)
     }
+    private func ensureThermal() -> UnsafeMutableRawPointer? {
+        if thermal == nil {
+            thermal = ticker_thermal_create()
+        }
+        return thermal
+    }
+
     func reset() {
         ticker_report_reset(report)
         ticker_thermal_destroy(thermal)
-        thermal = ticker_thermal_create()
+        thermal = nil
         sensors = Self.emptySensors
         hasFans = false
         smcMask = 0
@@ -164,8 +172,9 @@ final class HardwareProvider {
             if fastThermalDue || slowThermalDue { lastFastThermal = now }
             if slowThermalDue { lastSlowThermal = now }
             var t = Self.emptySensors
+            let thermalHandle = ensureThermal()
             let fanCount = withUnsafeMutablePointer(to: &t) {
-                $0.withMemoryRebound(to: Double.self, capacity: 8) { ticker_thermal_read_masked(thermal, thermalMask, $0) }
+                $0.withMemoryRebound(to: Double.self, capacity: 8) { ticker_thermal_read_masked(thermalHandle, thermalMask, $0) }
             }
             if (thermalMask & Self.thermalMaskCpu) != 0 { sensors.0 = t.0 }
             if (thermalMask & Self.thermalMaskGpu) != 0 { sensors.1 = t.1 }
@@ -178,9 +187,12 @@ final class HardwareProvider {
             HardwareCapabilities.recordFan(hasFans)
         }
         let storageInterval = (fastStorage ? 5.0 : 10.0) * max(1, cadence)
-        let storageDue = now - lastStorage >= storageInterval - 0.1 || (queryPurgeable && !storage.hasQueriedPurgeable)
+        let storageDue = now - lastStorage >= storageInterval - 0.1 || (queryPurgeable && storage.needsPurgeableQuery)
         let hasBattery = storage.ensureServices(at: now)
-        HardwareCapabilities.recordBattery(hasBattery)
+        if !recordedBatteryCapability {
+            recordedBatteryCapability = true
+            HardwareCapabilities.recordBattery(hasBattery)
+        }
         // AppleSmartBattery's IORegistry telemetry updates only ~every 30s; overlay live
         // AppleSMC readings with a minimal key mask (3 keys on battery, +3 on AC, temp on demand/slow cadence).
         // Run SMC before storage.sample so tick #1 populates smcMask before AppleSmartBattery fallback.
@@ -200,8 +212,9 @@ final class HardwareProvider {
             }
             if flags != 0 {
                 var p = Self.emptyPower
+                let thermalHandle = ensureThermal()
                 _ = withUnsafeMutablePointer(to: &p) {
-                    $0.withMemoryRebound(to: Double.self, capacity: 6) { ticker_power_read(thermal, flags, $0) }
+                    $0.withMemoryRebound(to: Double.self, capacity: 6) { ticker_power_read(thermalHandle, flags, $0) }
                 }
                 if powerDue {
                     lastPower = now
@@ -225,6 +238,8 @@ final class HardwareProvider {
         if storageDue {
             lastStorage = now
             storage.sample(into: &disks, at: now, smcMask: smcMask, queryPurgeable: queryPurgeable)
+        } else if queryPurgeable {
+            storage.syncPurgeableIfReady(into: &disks)
         }
         if sensors.0.isFinite { values["temp.cpu"] = sensors.0 }
         if sensors.1.isFinite { values["temp.gpu"] = sensors.1 }

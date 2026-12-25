@@ -422,7 +422,7 @@ func L(_ key: UnsafePointer<CChar>, _ value: Int) -> String {
 }
 
 @inline(never)
-func L<First: CVarArg, Second: CVarArg>(_ key: UnsafePointer<CChar>, _ first: First, _ second: Second) -> String {
+func L(_ key: UnsafePointer<CChar>, _ first: CVarArg, _ second: CVarArg) -> String {
     L10n.formatCString(key, [first, second])
 }
 

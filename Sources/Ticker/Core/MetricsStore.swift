@@ -280,10 +280,12 @@ final class MetricsStore {
     private static let overviewTrends = ["cpu.usage", "cpu.system", "mem.used", "swap.used", "net.down", "net.up", "gpu.usage", "gpu.power", "temp.cpu", "temp.gpu", "fan.rpm", "disk.free", "battery.pct"]
 
     func snapshot(trendKeys: [String]? = nil, window: Int = 60) -> PanelSnapshot {
-        if window > 60 {
-            ensureDiskHistoryLoaded(monotonicNow: Self.monotonicNow())
-        }
         lock.lock()
+        if window > 60 && diskHistoryDeferred {
+            lock.unlock()
+            ensureDiskHistoryLoaded(monotonicNow: Self.monotonicNow())
+            lock.lock()
+        }
         defer { lock.unlock() }
         let requested = trendKeys ?? Self.overviewTrends
         var recent = [String: [MetricPoint]](minimumCapacity: requested.count)
@@ -370,8 +372,12 @@ final class MetricsStore {
 
     func historySnapshot(for requested: String, window: Int) -> HistorySnapshot {
         let wallNow = Date().timeIntervalSince1970
-        ensureDiskHistoryLoaded(monotonicNow: Self.monotonicNow())
         lock.lock()
+        if diskHistoryDeferred {
+            lock.unlock()
+            ensureDiskHistoryLoaded(monotonicNow: Self.monotonicNow())
+            lock.lock()
+        }
         defer { lock.unlock() }
         let now = timestamp.isFinite ? timestamp : 0
         let keys: [String]

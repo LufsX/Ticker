@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import IOKit
 import IOKit.ps
+import os
 
 struct ThermalSensorReading: Identifiable, Equatable {
     let name: String
@@ -110,8 +111,7 @@ enum OverviewExtras {
     ]
     private static let baseVolumeKeySet = Set(baseVolumeKeys)
     private static let importantAvailKeySet: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey]
-    private static var volumeCacheLock = os_unfair_lock()
-    private static var importantAvailCache: [String: (checkedAt: Double, value: Double)] = [:]
+    private static let importantAvailCache = OSAllocatedUnfairLock(initialState: [String: (checkedAt: Double, value: Double)]())
 
     /// Reads secondary mounted volumes (external SSDs, USB drives, extra partitions),
     /// skipping the root volume (shown in the main disk row) and read-only disk images.
@@ -131,19 +131,17 @@ enum OverviewExtras {
             activePaths.insert(path)
             // Only query CacheDelete (.volumeAvailableCapacityForImportantUsageKey) for writable
             // non-root volumes, cached for 60s per volume to avoid XPC churn.
-            var importantAvail: Double?
-            os_unfair_lock_lock(&volumeCacheLock)
-            if let cached = importantAvailCache[path], now - cached.checkedAt < 60.0 {
-                importantAvail = cached.value
+            var importantAvail: Double? = importantAvailCache.withLock { cache in
+                if let cached = cache[path], now - cached.checkedAt < 60.0 {
+                    return cached.value
+                }
+                return nil
             }
-            os_unfair_lock_unlock(&volumeCacheLock)
             if importantAvail == nil {
                 let fetched = (try? url.resourceValues(forKeys: importantAvailKeySet))?
                     .volumeAvailableCapacityForImportantUsage.map(Double.init) ?? 0
                 importantAvail = fetched
-                os_unfair_lock_lock(&volumeCacheLock)
-                importantAvailCache[path] = (now, fetched)
-                os_unfair_lock_unlock(&volumeCacheLock)
+                importantAvailCache.withLock { $0[path] = (now, fetched) }
             }
             // Non-APFS filesystems (ExFAT/FAT/NTFS) report 0 for ImportantUsage; fall back to standard capacity.
             let standardAvail = rv.volumeAvailableCapacity.map(Double.init) ?? 0
@@ -157,11 +155,12 @@ enum OverviewExtras {
                 isInternal: rv.volumeIsInternal ?? false
             ))
         }
-        os_unfair_lock_lock(&volumeCacheLock)
-        if importantAvailCache.count > activePaths.count {
-            importantAvailCache = importantAvailCache.filter { activePaths.contains($0.key) }
+        let paths = activePaths
+        importantAvailCache.withLock { cache in
+            if cache.count > paths.count {
+                cache = cache.filter { paths.contains($0.key) }
+            }
         }
-        os_unfair_lock_unlock(&volumeCacheLock)
         tickerInsertionSort(&result) { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         return result
     }

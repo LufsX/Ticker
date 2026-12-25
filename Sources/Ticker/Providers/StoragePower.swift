@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import IOKit
+import os
 
 struct StoragePowerProvider {
     static let smcLoadBit: UInt8 = 1 << 0
@@ -126,25 +127,23 @@ struct StoragePowerProvider {
     }
 
     private final class PurgeableCache: @unchecked Sendable {
-        private var lock = os_unfair_lock()
-        private var value: Double?
-        private var inFlight = false
+        private struct State {
+            var value: Double?
+            var inFlight = false
+        }
+        private let stateLock = OSAllocatedUnfairLock(initialState: State())
 
         var current: Double? {
-            os_unfair_lock_lock(&lock)
-            let v = value
-            os_unfair_lock_unlock(&lock)
-            return v
+            stateLock.withLock { $0.value }
         }
 
         func refreshAsync(physicalFree: Double, total: Double) {
-            os_unfair_lock_lock(&lock)
-            if inFlight {
-                os_unfair_lock_unlock(&lock)
-                return
+            let shouldStart = stateLock.withLock { state -> Bool in
+                if state.inFlight { return false }
+                state.inFlight = true
+                return true
             }
-            inFlight = true
-            os_unfair_lock_unlock(&lock)
+            guard shouldStart else { return }
             DispatchQueue.global(qos: .utility).async { [self] in
                 var computed: Double?
                 if let important = try? StoragePowerProvider.rootURL
@@ -154,14 +153,15 @@ struct StoragePowerProvider {
                     let available = max(physicalFree, min(total, Double(important)))
                     computed = max(0, available - physicalFree)
                 }
-                os_unfair_lock_lock(&lock)
-                if let computed {
-                    value = computed
-                } else if value == nil {
-                    value = 0.0
+                let resolved = computed
+                stateLock.withLock { state in
+                    if let resolved {
+                        state.value = resolved
+                    } else if state.value == nil {
+                        state.value = 0.0
+                    }
+                    state.inFlight = false
                 }
-                inFlight = false
-                os_unfair_lock_unlock(&lock)
             }
         }
     }
@@ -174,6 +174,7 @@ struct StoragePowerProvider {
     private let purgeableCache = PurgeableCache()
     private var lastPurgeableCheck = -Double.infinity
     private var lastPurgeableFree = -Double.infinity
+    private var hasRequestedPurgeable = false
     private var hasPublishedPurgeable = false
     private var lastBatteryRead = -Double.infinity
     private var cachedBattery: [String: Double] = [:]
@@ -187,7 +188,18 @@ struct StoragePowerProvider {
     init() {}
 
     var hasBattery: Bool { (services?.battery ?? 0) != 0 }
-    var hasQueriedPurgeable: Bool { hasPublishedPurgeable }
+    var needsPurgeableQuery: Bool { !hasRequestedPurgeable }
+
+    mutating func syncPurgeableIfReady(into values: inout [String: Double]) {
+        guard !hasPublishedPurgeable,
+              let purgeable = purgeableCache.current,
+              let physicalFree = values["disk.physicalFree"],
+              let total = values["disk.total"] else { return }
+        let available = min(total, physicalFree + purgeable)
+        values["disk.free"] = available
+        values["disk.purgeable"] = max(0, available - physicalFree)
+        hasPublishedPurgeable = true
+    }
 
     mutating func ensureServices(at now: Double) -> Bool {
         if services == nil {
@@ -233,6 +245,7 @@ struct StoragePowerProvider {
             // Query macOS purgeable space via CacheDelete off Sampler.queue at most once per minute
             // (or after a >= 256 MB shift with a 10s cooldown) so XPC never stalls sampling/runner ticks.
             if queryPurgeable {
+                hasRequestedPurgeable = true
                 let elapsed = now - lastPurgeableCheck
                 let significantShift = abs(physicalFree - lastPurgeableFree) >= 256_000_000 && elapsed >= 10
                 if elapsed >= 60 || significantShift {

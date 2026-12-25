@@ -385,7 +385,7 @@ enum CLI {
     @inline(never)
     private static func printTable(
         _ rows: [[String]],
-        rightAlign: Set<Int> = [],
+        rightAlign: UInt8 = 0,
         minWidths: [Int] = [],
         maxWidths: [Int] = []
     ) {
@@ -408,7 +408,8 @@ enum CLI {
                 } else {
                     let pad = max(0, widths[i] - cell.count)
                     let spaces = pad > 0 ? String(repeating: " ", count: pad) : ""
-                    line += rightAlign.contains(i) ? (spaces + cell) : (cell + spaces)
+                    let alignRight = i < 8 && (rightAlign & (1 << UInt8(i))) != 0
+                    line += alignRight ? (spaces + cell) : (cell + spaces)
                 }
             }
             writeLine(line)
@@ -464,7 +465,7 @@ enum CLI {
         for r in rows {
             table.append([r.transport, r.localEndpoint, r.remoteEndpoint, r.state, String(r.pid), r.name])
         }
-        printTable(table, rightAlign: [4], minWidths: [5, 16, 8, 5, 7], maxWidths: [5, 32, 32, 0, 7])
+        printTable(table, rightAlign: 1 << 4, minWidths: [5, 16, 8, 5, 7], maxWidths: [5, 32, 32, 0, 7])
     }
 
     // MARK: - --processes
@@ -551,7 +552,7 @@ enum CLI {
                 r.name,
             ])
         }
-        printTable(table, rightAlign: [0, 1, 2, 3, 4, 5], minWidths: [7, 7, 9, 11, 8, 4])
+        printTable(table, rightAlign: 0x3F, minWidths: [7, 7, 9, 11, 8, 4])
     }
 
     // MARK: - --sample

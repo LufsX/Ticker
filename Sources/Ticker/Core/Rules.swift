@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Observation
+import os
 
 struct AlertEvent {
     let title: String
@@ -362,19 +363,14 @@ struct AlertHistoryEntry: Identifiable, Equatable {
 }
 
 private enum AlertMuteCache {
-    private static var lock = os_unfair_lock()
-    private static var mutedUntilEpoch: Double = 0
+    private static let mutedUntilEpoch = OSAllocatedUnfairLock(initialState: 0.0)
 
     static func set(_ epoch: Double) {
-        os_unfair_lock_lock(&lock)
-        mutedUntilEpoch = epoch
-        os_unfair_lock_unlock(&lock)
+        mutedUntilEpoch.withLock { $0 = epoch }
     }
 
     static func isMutedNow() -> Bool {
-        os_unfair_lock_lock(&lock)
-        let until = mutedUntilEpoch
-        os_unfair_lock_unlock(&lock)
+        let until = mutedUntilEpoch.withLock { $0 }
         return until > 0 && until > Date().timeIntervalSince1970
     }
 }
