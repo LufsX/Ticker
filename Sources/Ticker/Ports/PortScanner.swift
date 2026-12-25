@@ -63,7 +63,8 @@ final class PortScanner {
                     statePtr.pointee.seenProcs[key] = cached
                 } else {
                     let name = str(0)
-                    let path = str(1)
+                    let scannedPath = str(1)
+                    let path = scannedPath.isEmpty ? ProcessScanner.resolvePath(pid: pid, start: start) : scannedPath
                     statePtr.pointee.lastName = name
                     statePtr.pointee.lastPath = path
                     statePtr.pointee.seenProcs[key] = CachedProc(name: name, path: path)

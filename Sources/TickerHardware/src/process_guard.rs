@@ -1,8 +1,8 @@
 use crate::darwin::proc::*;
 use crate::darwin::{IoHandle, geteuid, getpid, getuid, task_self};
+use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int};
 use core::ptr::from_mut;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 const SZOMB: u32 = 5;
 const TASK_AUDIT_TOKEN: u32 = 15;
@@ -15,9 +15,15 @@ unsafe extern "C" {
     fn task_name_for_pid(task: IoHandle, pid: Pid, name: *mut IoHandle) -> c_int;
     fn task_info(task: IoHandle, flavor: u32, info: *mut c_int, count: *mut u32) -> c_int;
     fn mach_port_deallocate(task: IoHandle, name: IoHandle) -> c_int;
+    fn os_unfair_lock_lock(lock: *mut u32);
+    fn os_unfair_lock_unlock(lock: *mut u32);
 }
 
-static ANCESTOR_LOCK: AtomicBool = AtomicBool::new(false);
+#[repr(transparent)]
+struct OsUnfairLock(UnsafeCell<u32>);
+unsafe impl Sync for OsUnfairLock {}
+
+static ANCESTOR_LOCK: OsUnfairLock = OsUnfairLock(UnsafeCell::new(0));
 static mut ANCESTOR_PPID: Pid = -1;
 static mut ANCESTOR_PPID_START: u64 = 0;
 static mut ANCESTOR_COUNT: usize = 0;
@@ -62,16 +68,11 @@ fn check_ancestors(target: Pid, target_start: u64, this_pid: Pid) -> Result<(), 
     } else {
         0
     };
-    while ANCESTOR_LOCK
-        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        core::hint::spin_loop();
-    }
+    unsafe { os_unfair_lock_lock(ANCESTOR_LOCK.0.get()) };
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
-            ANCESTOR_LOCK.store(false, Ordering::Release);
+            unsafe { os_unfair_lock_unlock(ANCESTOR_LOCK.0.get()) };
         }
     }
     let _guard = Guard;

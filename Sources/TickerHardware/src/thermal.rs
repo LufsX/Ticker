@@ -528,13 +528,12 @@ pub struct TickerThermal {
 pub extern "C" fn ticker_thermal_create() -> *mut TickerThermal {
     let smc = SmcConnection::open();
     let fans = smc.as_ref().and_then(FanKeys::open);
-    let power = smc.as_ref().map(PowerKeys::open);
     into_handle(TickerThermal {
         sensors: Sensors::open(),
         retry_in: 30,
         smc,
         fans,
-        power,
+        power: None,
     })
 }
 
@@ -617,9 +616,10 @@ pub unsafe extern "C" fn ticker_power_read(
 ) -> c_int {
     let mut values = [f64::NAN; 6];
     let mut count = 0;
-    if let Some(handle) = unsafe { handle.as_ref() }
-        && let (Some(smc), Some(power)) = (&handle.smc, &handle.power)
+    if let Some(handle) = unsafe { handle.as_mut() }
+        && let Some(smc) = handle.smc.as_ref()
     {
+        let power = handle.power.get_or_insert_with(|| PowerKeys::open(smc));
         count = power.read(smc, flags, &mut values);
     }
     if !out.is_null() {

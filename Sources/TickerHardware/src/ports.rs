@@ -1,6 +1,7 @@
 use crate::darwin::proc::*;
 use crate::darwin::{RawBuf, drop_handle, getuid, into_handle};
 use core::ffi::{CStr, c_char, c_int, c_void};
+use core::mem::MaybeUninit;
 use core::ptr;
 
 const AF_INET: c_int = 2;
@@ -338,7 +339,7 @@ fn scan_pid(
     uid: Uid,
     fds: &mut RawBuf<FdInfo>,
     pending: &mut RawBuf<PendingSocket>,
-    path_buf: &mut [u8; PROC_PIDPATHINFO_MAXSIZE],
+    include_path: bool,
     callback: PortCallback,
     context: *mut c_void,
 ) -> Result<(), c_int> {
@@ -348,16 +349,14 @@ fn scan_pid(
     }
     pid_fds(pid, (owner.nfiles as usize).saturating_add(16), fds)?;
     let fd_slice = fds.as_slice();
-    if !fd_slice.iter().any(|fd| fd.fd_type == PROX_FDTYPE_SOCKET) {
-        return Ok(());
-    }
 
     unsafe { pending.set_len(0) };
+    let mut socket_buf = MaybeUninit::<SocketFdInfo>::uninit();
     for fd in fd_slice {
         if fd.fd_type != PROX_FDTYPE_SOCKET {
             continue;
         }
-        let Some(socket) = socket_info(pid, fd.fd) else {
+        let Some(socket) = socket_info(pid, fd.fd, &mut socket_buf) else {
             continue;
         };
         let local_port = u16::from_be(socket.local_port as u16);
@@ -448,7 +447,13 @@ fn scan_pid(
         return Ok(());
     }
 
-    let path_len = pid_path(pid, path_buf);
+    let mut path_buf = MaybeUninit::<[u8; PROC_PIDPATHINFO_MAXSIZE]>::uninit();
+    let (path_ptr, path_len) = if include_path {
+        let len = pid_path_uninit(pid, &mut path_buf);
+        (path_buf.as_ptr().cast::<u8>(), len)
+    } else {
+        (b"\0".as_ptr(), 0)
+    };
     // Verify PID identity once after collecting all socket FDs and path for this process.
     let current = identity(pid, uid)?;
     if owner.start_seconds != current.start_seconds
@@ -496,7 +501,7 @@ fn scan_pid(
         ];
         let ptrs: [*const u8; 4] = [
             name.as_ptr(),
-            path_buf.as_ptr(),
+            path_ptr,
             local_buf.as_ptr(),
             remote_buf.as_ptr(),
         ];
@@ -510,7 +515,6 @@ pub struct TickerPortScanner {
     pids: RawBuf<Pid>,
     fds: RawBuf<FdInfo>,
     pending: RawBuf<PendingSocket>,
-    path_buf: RawBuf<[u8; PROC_PIDPATHINFO_MAXSIZE]>,
 }
 
 impl TickerPortScanner {
@@ -519,22 +523,17 @@ impl TickerPortScanner {
             pids: RawBuf::new(),
             fds: RawBuf::new(),
             pending: RawBuf::new(),
-            path_buf: RawBuf::new(),
         }
     }
 
     fn scan(
         &mut self,
         pid: Pid,
+        include_path: bool,
         callback: PortCallback,
         context: *mut c_void,
     ) -> Result<(), c_int> {
         let uid = unsafe { getuid() };
-        if !self.path_buf.reserve_total(1) {
-            return Err(ENOMEM);
-        }
-        let path_ref = unsafe { &mut *self.path_buf.as_mut_ptr() };
-        path_ref[0] = 0;
 
         if pid != 0 {
             return scan_pid(
@@ -542,7 +541,7 @@ impl TickerPortScanner {
                 uid,
                 &mut self.fds,
                 &mut self.pending,
-                path_ref,
+                include_path,
                 callback,
                 context,
             );
@@ -555,7 +554,7 @@ impl TickerPortScanner {
                     uid,
                     &mut self.fds,
                     &mut self.pending,
-                    path_ref,
+                    include_path,
                     callback,
                     context,
                 )
@@ -581,7 +580,10 @@ pub unsafe extern "C" fn ticker_port_scanner_scan(
 ) -> c_int {
     match (unsafe { handle.as_mut() }, callback) {
         (Some(scanner), Some(callback)) if pid >= 0 => {
-            scanner.scan(pid, callback, context).err().unwrap_or(0)
+            scanner
+                .scan(pid, false, callback, context)
+                .err()
+                .unwrap_or(0)
         }
         _ => EINVAL,
     }
@@ -600,7 +602,7 @@ pub unsafe extern "C" fn ticker_ports_scan(
 ) -> c_int {
     match callback {
         Some(callback) if pid >= 0 => TickerPortScanner::new()
-            .scan(pid, callback, context)
+            .scan(pid, true, callback, context)
             .err()
             .unwrap_or(0),
         _ => EINVAL,

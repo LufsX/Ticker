@@ -288,8 +288,11 @@ pub fn vnode_paths(pid: Pid) -> Result<VnodePathInfo, c_int> {
 }
 
 #[inline]
-pub fn socket_info(pid: Pid, fd: c_int) -> Option<SocketFdInfo> {
-    let mut output = MaybeUninit::<SocketFdInfo>::uninit();
+pub fn socket_info(
+    pid: Pid,
+    fd: c_int,
+    output: &mut MaybeUninit<SocketFdInfo>,
+) -> Option<&SocketFdInfo> {
     let size = size_of::<SocketFdInfo>() as c_int;
     let bytes = unsafe {
         proc_pidfdinfo(
@@ -300,17 +303,19 @@ pub fn socket_info(pid: Pid, fd: c_int) -> Option<SocketFdInfo> {
             size,
         )
     };
-    (bytes == size).then(|| unsafe { output.assume_init() })
+    // SAFETY: a successful query initializes the supplied SocketFdInfo record.
+    (bytes == size).then(|| unsafe { output.assume_init_ref() })
 }
 
-pub fn pid_path(pid: Pid, path: &mut [u8; PROC_PIDPATHINFO_MAXSIZE]) -> usize {
-    let len = unsafe { proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+pub fn pid_path_uninit(pid: Pid, path: &mut MaybeUninit<[u8; PROC_PIDPATHINFO_MAXSIZE]>) -> usize {
+    let base = path.as_mut_ptr().cast::<u8>();
+    let len = unsafe { proc_pidpath(pid, base.cast(), PROC_PIDPATHINFO_MAXSIZE as u32) };
     if len <= 0 {
-        path[0] = 0;
+        unsafe { base.write(0) };
         0
     } else {
         let n = (len as usize).min(PROC_PIDPATHINFO_MAXSIZE - 1);
-        path[n] = 0;
+        unsafe { base.add(n).write(0) };
         n
     }
 }
