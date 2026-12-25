@@ -155,53 +155,49 @@ private struct PortList: View {
     @State private var hoverTracker = ScrollRowHoverTracker()
 
     @inline(never)
-    private func listRows(lazy: Bool) -> AnyView {
-        let rows = ForEach(model.visibleRows) { row in
-            let expanded = model.selection == row.id
-            PortRowCard(
-                row: row,
-                expanded: expanded,
-                directory: expanded ? model.directory : "",
-                commandLine: expanded ? model.commandLine : "",
-                processRSS: expanded ? model.processRSS : 0,
-                copiedField: expanded ? model.copiedField : nil,
-                busy: expanded && model.processAction.isBusy,
-                hoverTracker: hoverTracker,
-                onToggle: {
-                    model.freezeForDisclosure(reduced: reduced)
-                    withAnimation(PanelMotion.snappy(reduced: reduced)) {
-                        model.select(row)
-                    }
-                },
-                onCopy: { text, field in model.copy(text, field: field) },
-                onOpenBrowser: { model.openInBrowser(row) },
-                onReveal: { model.revealInFinder(row.path) },
-                onEnd: { model.requestEnd(row) }
-            )
-            .equatable()
-            .zIndex(expanded ? 2 : 0)
-            .erasedTransition()
+    private func listRows() -> AnyView {
+        LazyVStack(alignment: .leading, spacing: 5) {
+            ForEach(model.visibleRows) { row in
+                let expanded = model.selection == row.id
+                PortRowCard(
+                    row: row,
+                    expanded: expanded,
+                    directory: expanded ? model.directory : "",
+                    commandLine: expanded ? model.commandLine : "",
+                    processRSS: expanded ? model.processRSS : 0,
+                    copiedField: expanded ? model.copiedField : nil,
+                    busy: expanded && model.processAction.isBusy,
+                    hoverTracker: hoverTracker,
+                    onToggle: {
+                        model.freezeForDisclosure(reduced: reduced)
+                        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+                            model.select(row)
+                        }
+                    },
+                    onCopy: { text, field in model.copy(text, field: field) },
+                    onOpenBrowser: { model.openInBrowser(row) },
+                    onReveal: { model.revealInFinder(row.path) },
+                    onEnd: { model.requestEnd(row) }
+                )
+                .equatable()
+                .zIndex(expanded ? 2 : 0)
+                .erasedTransition()
+            }
         }
-        let stack = lazy
-            ? AnyView(LazyVStack(alignment: .leading, spacing: 5) { rows })
-            : AnyView(VStack(alignment: .leading, spacing: 5) { rows })
-        return stack
-            .erasedMotion(.reorder, reduced: reduced, value: model.processAction.removalRevision)
-            .erasedMotion(.reorder, reduced: reduced, value: model.filterRevision)
+        .erasedMotion(.reorder, reduced: reduced, value: model.processAction.removalRevision)
+        .erasedMotion(.reorder, reduced: reduced, value: model.filterRevision)
     }
 
     @inline(never)
     var body: AnyView {
-        let useNative = model.visibleRows.count <= 60
-        return activityPopoverListContainer(
+        activityPopoverListContainer(
             isEmpty: model.visibleRows.isEmpty,
             emptyTransition: PanelMotion.card(reduced: reduced),
             emptyAnimation: PanelMotion.standard(reduced: reduced),
             hoverTracker: hoverTracker,
             onScrollingChanged: { [weak model] scrolling in model?.setScrolling(scrolling) },
-            useNativeScroll: useNative,
             empty: { AnyView(emptyPortState(model: model, reduced: reduced).id(model.emptyKind)) },
-            content: { listRows(lazy: !useNative) }
+            content: { listRows() }
         )
         .erasedMotion(.quick, reduced: reduced, value: model.emptyKind)
     }

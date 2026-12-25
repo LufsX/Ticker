@@ -999,7 +999,6 @@ func activityPopoverListContainer(
     emptyAnimation: Animation?,
     hoverTracker: ScrollRowHoverTracker,
     onScrollingChanged: @escaping (Bool) -> Void,
-    useNativeScroll: Bool = false,
     empty: () -> AnyView,
     content: () -> AnyView
 ) -> AnyView {
@@ -1008,20 +1007,6 @@ func activityPopoverListContainer(
             empty()
                 .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .erasedTransition(emptyTransition)
-        } else if useNativeScroll {
-            let listContent = content()
-                .padding(horizontal: 10, top: 2, bottom: 6)
-                .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
-                .trackScrollActivity(hoverTracker)
-            GeometryReader { geo in
-                NativeDocumentScrollView(content: AnyView(
-                    listContent
-                        .frame(width: geo.size.width)
-                        .fixedSize(horizontal: false, vertical: true)
-                ))
-            }
-            .onAppear { hoverTracker.onScrollingChanged = onScrollingChanged }
-            .erasedTransition()
         } else {
             ScrollView {
                 content()

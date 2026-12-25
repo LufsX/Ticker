@@ -288,14 +288,8 @@ final class ProcessHeaderButton: NSButton {
                 } else {
                     symbolImage = nil
                 }
-                if case .badge(let text, _, _) = nextIcon {
-                    let line = Self.makeCTLine(text, attrs: Self.badgeAttrs)
-                    iconBadgeLine = line
-                    iconBadgeWidth = Self.width(of: line)
-                } else {
-                    iconBadgeLine = nil
-                    iconBadgeWidth = 0
-                }
+                iconBadgeLine = nil
+                iconBadgeWidth = 0
             }
         }
 
@@ -319,8 +313,8 @@ final class ProcessHeaderButton: NSButton {
             let scale = showBar ? CGFloat(visibleBarPercent) / 100 : 0.001
             CATransaction.begin()
             CATransaction.setDisableActions(!animateBar)
-            CATransaction.setAnimationDuration(PanelMotion.microDuration)
-            CATransaction.setAnimationTimingFunction(PanelMotion.caMicroTiming)
+            CATransaction.setAnimationDuration(sortChanged ? PanelMotion.standardDuration : PanelMotion.microDuration)
+            CATransaction.setAnimationTimingFunction(sortChanged ? PanelMotion.caTimingFunction : PanelMotion.caMicroTiming)
             barLayer.transform = CATransform3DMakeScale(scale, 1, 1)
             barLayer.opacity = showBar ? 1 : 0
             CATransaction.commit()
@@ -347,28 +341,19 @@ final class ProcessHeaderButton: NSButton {
         let textChanged = metaChanged || cpuChanged || memChanged || rateChanged || prev?.cpuBand != signature.cpuBand
 
         if identityChanged || prev?.membersCount != signature.membersCount {
-            if name != item.name || titleLine == nil {
+            if name != item.name {
                 name = item.name
-                let line = Self.makeCTLine(name, attrs: Self.titleAttrs)
-                titleLine = line
-                titleWidth = Self.width(of: line)
+                titleLine = nil
             }
             let nextBadge = item.isGroup ? "×\(item.memberCount)" : nil
             if groupBadge != nextBadge {
                 groupBadge = nextBadge
-                if let nextBadge {
-                    let line = Self.makeCTLine(nextBadge, attrs: Self.countBadgeCTAttrs)
-                    badgeLine = line
-                    badgeWidth = ceil(Self.width(of: line)) + 10
-                } else {
-                    badgeLine = nil
-                    badgeWidth = 0
-                }
+                badgeLine = nil
             }
         }
         if metaChanged {
             meta = item.metaSummary
-            metaLine = Self.makeCTLine(meta, attrs: Self.metaAttrs)
+            metaLine = nil
         }
         if cpuChanged {
             cpu = formatProcessCPUTenths(header.cpuTenths)
@@ -393,16 +378,8 @@ final class ProcessHeaderButton: NSButton {
             primaryText = cpu
             secondaryText = memory
         }
-        if primaryLine == nil || primaryText != prevPrimary {
-            let line = Self.makeCTLine(primaryText, attrs: Self.primaryAttrs)
-            primaryLine = line
-            primaryWidth = Self.width(of: line)
-        }
-        if secondaryLine == nil || secondaryText != prevSecondary {
-            let line = Self.makeCTLine(secondaryText, attrs: Self.secondaryAttrs)
-            secondaryLine = line
-            secondaryWidth = Self.width(of: line)
-        }
+        if primaryText != prevPrimary { primaryLine = nil }
+        if secondaryText != prevSecondary { secondaryLine = nil }
         if textChanged || iconChanged { needsDisplay = true }
     }
 
@@ -430,9 +407,57 @@ final class ProcessHeaderButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let header = presentation, let ctx = NSGraphicsContext.current?.cgContext,
-              let primary = primaryLine, let secondary = secondaryLine,
-              let titleLine, let metaLine else { return }
+        guard let header = presentation, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        // Shape lazily on draw so offscreen rows do zero CoreText work, while onscreen rows reuse cached lines.
+        let primary: CTLine
+        if let cached = primaryLine {
+            primary = cached
+        } else {
+            let line = Self.makeCTLine(primaryText, attrs: Self.primaryAttrs)
+            primaryLine = line
+            primaryWidth = Self.width(of: line)
+            primary = line
+        }
+        let secondary: CTLine
+        if let cached = secondaryLine {
+            secondary = cached
+        } else {
+            let line = Self.makeCTLine(secondaryText, attrs: Self.secondaryAttrs)
+            secondaryLine = line
+            secondaryWidth = Self.width(of: line)
+            secondary = line
+        }
+        let title: CTLine
+        if let cached = titleLine {
+            title = cached
+        } else {
+            let line = Self.makeCTLine(name, attrs: Self.titleAttrs)
+            titleLine = line
+            titleWidth = Self.width(of: line)
+            title = line
+        }
+        let metaL: CTLine
+        if let cached = metaLine {
+            metaL = cached
+        } else {
+            let line = Self.makeCTLine(meta, attrs: Self.metaAttrs)
+            metaLine = line
+            metaL = line
+        }
+        let badge: CTLine?
+        if let groupBadge {
+            if let cached = badgeLine {
+                badge = cached
+            } else {
+                let line = Self.makeCTLine(groupBadge, attrs: Self.countBadgeCTAttrs)
+                badgeLine = line
+                badgeWidth = ceil(Self.width(of: line)) + 10
+                badge = line
+            }
+        } else {
+            badge = nil
+        }
+
         let leading: CGFloat = 9
         let trailing = bounds.width - 9
         let labelX = leading + 26
@@ -448,10 +473,10 @@ final class ProcessHeaderButton: NSButton {
 
         if let icon { drawIcon(icon, in: NSRect(x: leading, y: 13, width: 18, height: 18), ctx: ctx) }
 
-        let nameSpace = badgeLine == nil ? titleMaxWidth : max(0, titleMaxWidth - badgeWidth - 5)
-        Self.drawCTText(titleLine, font: Self.titleFont, color: labelCG,
+        let nameSpace = badge == nil ? titleMaxWidth : max(0, titleMaxWidth - badgeWidth - 5)
+        Self.drawCTText(title, font: Self.titleFont, color: labelCG,
                         in: ctx, x: labelX, topY: 6.5, maxWidth: nameSpace, ellipsis: Self.ellipsisTitleLine)
-        if let badge = badgeLine, nameSpace > 0 {
+        if let badge, nameSpace > 0 {
             let drawnNameW = min(titleWidth, nameSpace)
             let pillRect = NSRect(x: labelX + drawnNameW + 5, y: 7.5, width: badgeWidth, height: 14)
             Self.fillRoundedRect(pillRect, radius: 7, color: NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor, in: ctx)
@@ -459,7 +484,7 @@ final class ProcessHeaderButton: NSButton {
                             in: ctx, x: pillRect.minX + 5, topY: pillRect.minY + 1)
         }
 
-        Self.drawCTText(metaLine, font: Self.metaFont, color: secondaryCG,
+        Self.drawCTText(metaL, font: Self.metaFont, color: secondaryCG,
                         in: ctx, x: labelX, topY: 24.5, maxWidth: titleMaxWidth, ellipsis: Self.ellipsisMetaLine)
 
         let col = header.sortColumn
@@ -494,13 +519,20 @@ final class ProcessHeaderButton: NSButton {
             let color = NSColor(tint)
             Self.fillRoundedRect(rect, radius: 4.5, color: color.withAlphaComponent(0.16).cgColor, in: ctx)
             symbolImage?.draw(in: rect.insetBy(dx: 4, dy: 4), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        case .badge(_, let tint, _):
+        case .badge(let text, let tint, _):
             let color = NSColor(tint)
             Self.fillRoundedRect(rect, radius: 4.5, color: color.withAlphaComponent(0.16).cgColor, in: ctx)
-            if let line = iconBadgeLine {
-                Self.drawCTText(line, font: Self.badgeFont, color: color.cgColor,
-                                in: ctx, x: rect.midX - iconBadgeWidth / 2, topY: rect.minY + 3.5)
+            let line: CTLine
+            if let cached = iconBadgeLine {
+                line = cached
+            } else {
+                let created = Self.makeCTLine(text, attrs: Self.badgeAttrs)
+                iconBadgeLine = created
+                iconBadgeWidth = Self.width(of: created)
+                line = created
             }
+            Self.drawCTText(line, font: Self.badgeFont, color: color.cgColor,
+                            in: ctx, x: rect.midX - iconBadgeWidth / 2, topY: rect.minY + 3.5)
         }
     }
 }

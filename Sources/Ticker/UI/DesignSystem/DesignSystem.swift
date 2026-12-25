@@ -1103,10 +1103,9 @@ struct SegmentSurface: View {
     var selected = false
     @Environment(\.colorScheme) private var colorScheme
 
-    @inline(never)
-    var body: AnyView {
+    var body: some View {
         let isLight = colorScheme == .light
-        return RoundedCardSurface(
+        RoundedCardSurface(
             radius: radius,
             fill: selected
                 ? Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.88 : 0.85)

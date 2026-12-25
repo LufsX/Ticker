@@ -295,47 +295,43 @@ private struct ProcessList: View {
     @State private var scrollTracker = ScrollRowHoverTracker()
 
     @inline(never)
-    private func listRows(lazy: Bool) -> AnyView {
+    private func listRows() -> AnyView {
         let barScale = ProcessBarScale(model: model)
         let iconRev = (model.iconRevision &<< 32) | (ProcessIconCache.shared.revision & 0xFFFF_FFFF)
-        let rows = ForEach(model.items) { item in
-            let expanded = model.selection == item.id
-            ProcessRowCard(item: item, model: model, expanded: expanded,
-                           sortColumn: barScale.column,
-                           barPercent: barScale.percent(for: item),
-                           iconRevision: iconRev,
-                           directory: expanded ? model.directory : "",
-                           commandLine: expanded ? model.commandLine : "",
-                           path: expanded ? model.selectedPath : "",
-                           copiedField: expanded ? model.copiedField : nil,
-                           busy: expanded && model.processAction.isBusy,
-                           childCount: expanded && !item.isGroup ? model.childCount(for: item.primary.pid) : 0,
-                           parentProcess: expanded && !item.isGroup ? model.parentProcess(for: item.primary) : nil,
-                           associatedPorts: expanded && !item.isGroup ? model.associatedPorts : [])
-                .equatable()
-                .zIndex(expanded ? 2 : 0)
-                .erasedTransition()
+        return LazyVStack(alignment: .leading, spacing: 5) {
+            ForEach(model.items) { item in
+                let expanded = model.selection == item.id
+                ProcessRowCard(item: item, model: model, expanded: expanded,
+                               sortColumn: barScale.column,
+                               barPercent: barScale.percent(for: item),
+                               iconRevision: iconRev,
+                               directory: expanded ? model.directory : "",
+                               commandLine: expanded ? model.commandLine : "",
+                               path: expanded ? model.selectedPath : "",
+                               copiedField: expanded ? model.copiedField : nil,
+                               busy: expanded && model.processAction.isBusy,
+                               childCount: expanded && !item.isGroup ? model.childCount(for: item.primary.pid) : 0,
+                               parentProcess: expanded && !item.isGroup ? model.parentProcess(for: item.primary) : nil,
+                               associatedPorts: expanded && !item.isGroup ? model.associatedPorts : [])
+                    .equatable()
+                    .zIndex(expanded ? 2 : 0)
+                    .erasedTransition()
+            }
         }
-        let stack = lazy
-            ? AnyView(LazyVStack(alignment: .leading, spacing: 5) { rows })
-            : AnyView(VStack(alignment: .leading, spacing: 5) { rows })
-        return stack
-            .erasedMotion(.reorder, reduced: reduced, value: model.processAction.removalRevision)
-            .erasedMotion(.reorder, reduced: reduced, value: model.orderRevision)
+        .erasedMotion(.reorder, reduced: reduced, value: model.processAction.removalRevision)
+        .erasedMotion(.reorder, reduced: reduced, value: model.orderRevision)
     }
 
     @inline(never)
     var body: AnyView {
-        let useNative = model.items.count <= 60
-        return activityPopoverListContainer(
+        activityPopoverListContainer(
             isEmpty: model.items.isEmpty,
             emptyTransition: .opacity,
             emptyAnimation: PanelMotion.quick(reduced: reduced),
             hoverTracker: scrollTracker,
             onScrollingChanged: { [weak model] scrolling in model?.setScrolling(scrolling) },
-            useNativeScroll: useNative,
             empty: { AnyView(emptyProcessState(model: model, reduced: reduced)) },
-            content: { listRows(lazy: !useNative) }
+            content: { listRows() }
         )
     }
 }
