@@ -88,14 +88,44 @@ final class DashboardStatusModel: ObservableObject {
 }
 
 @MainActor
-final class DashboardTelemetry: ObservableObject {
+@Observable
+final class DashboardTelemetry {
     let status = DashboardStatusModel()
     var isCompactHUD = false
 
-    @Published var snapshot: PanelSnapshot? {
+    // Keep the slower bottom-strip readings independent of network and disk rates.
+    struct Summary: Equatable {
+        let fan, cpu, gpu, soc, ane, battery, health: Int?
+        let free: Double?
+
+        init(_ values: [String: Double]) {
+            func rounded(_ key: String) -> Int? { values[key].map { Int($0.rounded()) } }
+            fan = rounded("fan.rpm")
+            cpu = rounded("temp.cpu")
+            gpu = rounded("temp.gpu")
+            soc = rounded("temp.soc")
+            ane = rounded("temp.ane")
+            battery = rounded("battery.pct")
+            health = rounded("battery.health")
+            free = values["disk.free"]
+        }
+    }
+
+    private(set) var summary = Summary([:])
+    private(set) var hasSystemPower = false
+    private(set) var hasClusterUsage = false
+
+    var snapshot: PanelSnapshot? {
         didSet {
             guard !isCompactHUD else { return }
-            if coreKeys.isEmpty, let values = snapshot?.values {
+            let values = snapshot?.values ?? [:]
+            let nextSummary = Summary(values)
+            if summary != nextSummary { summary = nextSummary }
+            let systemPower = values["battery.systemLoad"] != nil
+            let clusters = CPUProvider.hasClusterUsage(in: values)
+            if hasSystemPower != systemPower { hasSystemPower = systemPower }
+            if hasClusterUsage != clusters { hasClusterUsage = clusters }
+            if coreKeys.isEmpty, !values.isEmpty {
                 let ids = CoreKeyExtractor.sortedCoreIDs(from: values)
                 if !ids.isEmpty {
                     let kinds = CPUProvider.clusterKinds
@@ -124,8 +154,8 @@ final class DashboardTelemetry: ObservableObject {
     private(set) var effCoreKeys: [String] = []
     private(set) var perfCoreKeys: [String] = []
     private(set) var superCoreKeys: [String] = []
-    private var scrollBuffer = ScrollSnapshotBuffer()
-    private var menuTrackingCancellable: AnyCancellable?
+    @ObservationIgnored private var scrollBuffer = ScrollSnapshotBuffer()
+    @ObservationIgnored private var menuTrackingCancellable: AnyCancellable?
 
     init() {
         menuTrackingCancellable = MenuTrackingMonitor.shared.isTrackingSubject

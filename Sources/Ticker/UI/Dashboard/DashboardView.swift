@@ -422,10 +422,10 @@ private struct DashboardOverviewPage: View {
     @inline(never)
     private func bottomSectionView() -> AnyView {
         erasedVStack(alignment: .leading, spacing: 0) {
-            DashboardBottomStripHost(
+            DashboardBottomModules(
                 telemetry: telemetry,
                 hoverState: hoverState,
-                onInspectMetric: onInspectMetric
+                onInspect: onInspectMetric
             )
 
             StagedDisclosure(isExpanded: model.showProcesses) {
@@ -670,10 +670,10 @@ private struct DashboardControlButton: View {
     }
 }
 
-// MARK: - Main 2-Column Borderless Telemetry Split
+// MARK: - Main Telemetry Columns
 
 private struct DashboardMainColumns: View {
-    @ObservedObject var telemetry: DashboardTelemetry
+    let telemetry: DashboardTelemetry
     let hoverState: DashboardHoverState
     let curveWindow: Int
     let processorMode: ProcessorDisplayMode
@@ -701,7 +701,6 @@ private struct DashboardMainColumns: View {
 
     private struct ClusterRowSpec: Identifiable {
         let title: String
-        let percent: Double?
         let usageKey: String
         let freqKey: String
         let freqMinCeiling: Double
@@ -714,12 +713,15 @@ private struct DashboardMainColumns: View {
     }
 
     @inline(never)
-    private func processorHeader(cpuTotal: Double) -> AnyView {
+    private func processorHeader() -> AnyView {
         erasedHStack(alignment: .center, spacing: 8) {
             uiText(L("处理器"), size: 13, weight: .semibold, style: .primary)
             processorModeToggle
             Spacer(minLength: 6)
-            uiText("CPU \(Int(cpuTotal.rounded()))%", size: 12, weight: .medium, style: .secondary, monospacedDigit: true)
+            DashboardReadout(telemetry: telemetry) { snapshot in
+                let total = snapshot?.values["cpu.usage"] ?? 0
+                return uiText("CPU \(Int(total.rounded()))%", size: 12, weight: .medium, style: .secondary, monospacedDigit: true)
+            }
         }
         .erasedPadding(.bottom, 6)
     }
@@ -727,20 +729,17 @@ private struct DashboardMainColumns: View {
     @inline(never)
     private func clusterRow(
         spec: ClusterRowSpec,
-        vals: [String: Double],
-        recent: [String: [MetricPoint]],
         showFreq: Bool
     ) -> AnyView {
         let metricKey = showFreq ? spec.freqKey : spec.usageKey
         return processorClusterRow(
             title: spec.title,
-            percent: spec.percent,
-            freqMHz: vals[spec.freqKey],
+            telemetry: telemetry,
+            usageKey: spec.usageKey,
+            freqKey: spec.freqKey,
             showFrequency: showFreq,
             freqMinCeiling: spec.freqMinCeiling,
             coreKeys: spec.coreKeys,
-            values: vals,
-            points: recent[metricKey] ?? [],
             accent: spec.accent,
             windowSeconds: Double(curveWindow),
             reduced: reduced,
@@ -750,11 +749,10 @@ private struct DashboardMainColumns: View {
     }
 
     @inline(never)
-    private func cpuClusterSpecs(vals: [String: Double], cpuTotal: Double) -> [ClusterRowSpec] {
-        guard CPUProvider.hasClusterUsage(in: vals) else {
+    private func cpuClusterSpecs() -> [ClusterRowSpec] {
+        guard telemetry.hasClusterUsage else {
             return [ClusterRowSpec(
                 title: "CPU",
-                percent: cpuTotal,
                 usageKey: "cpu.usage",
                 freqKey: "cpu.freq",
                 freqMinCeiling: 2000,
@@ -769,7 +767,6 @@ private struct DashboardMainColumns: View {
         if clusters.contains(3) {
             specs.append(ClusterRowSpec(
                 title: L("超级核"),
-                percent: vals["cpu.usage.s"],
                 usageKey: "cpu.usage.s",
                 freqKey: "cpu.freq.s",
                 freqMinCeiling: 2400,
@@ -782,7 +779,6 @@ private struct DashboardMainColumns: View {
         if clusters.contains(2) {
             specs.append(ClusterRowSpec(
                 title: L("性能核"),
-                percent: vals["cpu.usage.p"],
                 usageKey: "cpu.usage.p",
                 freqKey: "cpu.freq.p",
                 freqMinCeiling: 2000,
@@ -795,7 +791,6 @@ private struct DashboardMainColumns: View {
         if clusters.contains(1) {
             specs.append(ClusterRowSpec(
                 title: L("能效核"),
-                percent: vals["cpu.usage.e"],
                 usageKey: "cpu.usage.e",
                 freqKey: "cpu.freq.e",
                 freqMinCeiling: 1500,
@@ -820,17 +815,12 @@ private struct DashboardMainColumns: View {
 
     @inline(never)
     private func leftColumn(
-        snap: PanelSnapshot?,
-        vals: [String: Double],
-        recent: [String: [MetricPoint]],
         showFreq: Bool,
         axisStart: String
     ) -> AnyView {
-        let cpuTotal = vals["cpu.usage"] ?? 0
-        let specs = cpuClusterSpecs(vals: vals, cpuTotal: cpuTotal)
+        let specs = cpuClusterSpecs()
         let gpuSpec = ClusterRowSpec(
             title: "GPU",
-            percent: vals["gpu.usage"] ?? 0,
             usageKey: "gpu.usage",
             freqKey: "gpu.freq",
             freqMinCeiling: 1000,
@@ -840,16 +830,16 @@ private struct DashboardMainColumns: View {
             showDivider: false
         )
         return erasedVStack(alignment: .leading, spacing: 0) {
-            processorHeader(cpuTotal: cpuTotal)
+            processorHeader()
             ForEach(specs) { spec in
                 if spec.showDivider { uiDivider(0.32) }
-                clusterRow(spec: spec, vals: vals, recent: recent, showFreq: showFreq)
+                clusterRow(spec: spec, showFreq: showFreq)
             }
             uiDivider(0.32)
-            clusterRow(spec: gpuSpec, vals: vals, recent: recent, showFreq: showFreq)
+            clusterRow(spec: gpuSpec, showFreq: showFreq)
             timeAxisRow(start: axisStart, leading: 114, trailing: 42, bottom: 12)
             dashboardMemorySection(
-                snapshot: snap,
+                telemetry: telemetry,
                 scheme: scheme,
                 onHoverChange: { hoverState.set(.memory, hovering: $0) },
                 onInspect: onInspectMetric
@@ -868,25 +858,21 @@ private struct DashboardMainColumns: View {
     }
 
     @inline(never)
-    private func inlinePowerSection(
-        vals: [String: Double],
-        recent: [String: [MetricPoint]],
-        axisStart: String
-    ) -> AnyView {
+    private func inlinePowerSection(axisStart: String) -> AnyView {
         let win = Double(curveWindow)
         return erasedVStack(spacing: 5) {
             inlinePowerRow(
-                label: "CPU", watts: (vals["cpu.power"] ?? 0) / 1000, points: recent["cpu.power"] ?? [],
+                label: "CPU", telemetry: telemetry, key: "cpu.power",
                 tint: DashboardPalette.perfBlue(scheme), minCeiling: 10, windowSeconds: win,
                 onHoverChange: { hoverState.set(.cpuPower, hovering: $0) }, onTap: { onInspectMetric("cpu.power") }
             )
             inlinePowerRow(
-                label: "GPU", watts: (vals["gpu.power"] ?? 0) / 1000, points: recent["gpu.power"] ?? [],
+                label: "GPU", telemetry: telemetry, key: "gpu.power",
                 tint: DashboardPalette.gpuLavender(scheme), minCeiling: 2, windowSeconds: win,
                 onHoverChange: { hoverState.set(.gpuPower, hovering: $0) }, onTap: { onInspectMetric("gpu.power") }
             )
             inlinePowerRow(
-                label: "ANE", watts: (vals["ane.power"] ?? 0) / 1000, points: recent["ane.power"] ?? [],
+                label: "ANE", telemetry: telemetry, key: "ane.power",
                 tint: DashboardPalette.effMint(scheme), minCeiling: 1, windowSeconds: win,
                 onHoverChange: { hoverState.set(.anePower, hovering: $0) }, onTap: { onInspectMetric("ane.power") }
             )
@@ -896,62 +882,39 @@ private struct DashboardMainColumns: View {
     }
 
     @inline(never)
-    private func rightColumn(
-        vals: [String: Double],
-        recent: [String: [MetricPoint]],
-        axisStart: String
-    ) -> AnyView {
-        let sysPower = vals["battery.systemLoad"]
-        let computePower = vals["power.total"]
+    private func rightColumn(axisStart: String) -> AnyView {
         let win = Double(curveWindow)
         return erasedVStack(alignment: .leading, spacing: 0) {
             powerHeader()
-            if sysPower != nil {
+            if telemetry.hasSystemPower {
                 powerChartRow(
-                    title: L("整机功耗"), currentWatts: sysPower, points: recent["battery.systemLoad"] ?? [],
+                    title: L("整机功耗"), telemetry: telemetry, key: "battery.systemLoad",
                     valueColor: .primary, stroke: DashboardPalette.systemLine(scheme), minCeiling: 15, windowSeconds: win,
                     onHoverChange: { hoverState.set(.systemPower, hovering: $0) }, onTap: { onInspectMetric("battery.systemLoad") }
                 )
                 uiDivider(0.32)
             }
             powerChartRow(
-                title: L("计算功耗"), currentWatts: computePower, points: recent["power.total"] ?? [],
+                title: L("计算功耗"), telemetry: telemetry, key: "power.total",
                 valueColor: DashboardPalette.perfBlue(scheme), stroke: DashboardPalette.perfBlue(scheme), minCeiling: 10, windowSeconds: win,
                 onHoverChange: { hoverState.set(.computePower, hovering: $0) }, onTap: { onInspectMetric("power.total") }
             )
             uiDivider(0.32)
-            inlinePowerSection(vals: vals, recent: recent, axisStart: axisStart)
+            inlinePowerSection(axisStart: axisStart)
         }
         .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     @inline(never)
     var body: AnyView {
-        let snap = telemetry.snapshot
-        let vals = snap?.values ?? [:]
-        let recent = snap?.recent ?? [:]
         let showFreq = processorMode == .frequency
         let axisStart = curveWindow <= 60 ? "-60s" : "-5m"
 
         return erasedHStack(alignment: .top, spacing: 22) {
-            leftColumn(snap: snap, vals: vals, recent: recent, showFreq: showFreq, axisStart: axisStart)
+            leftColumn(showFreq: showFreq, axisStart: axisStart)
             uiDivider(0.4)
-            rightColumn(vals: vals, recent: recent, axisStart: axisStart)
+            rightColumn(axisStart: axisStart)
         }
         .erasedFixedSize(horizontal: false, vertical: true)
-    }
-}
-
-private struct DashboardBottomStripHost: View {
-    @ObservedObject var telemetry: DashboardTelemetry
-    let hoverState: DashboardHoverState
-    let onInspectMetric: (String) -> Void
-
-    var body: some View {
-        DashboardBottomModules(
-            snapshot: telemetry.snapshot,
-            hoverState: hoverState,
-            onInspect: onInspectMetric
-        )
     }
 }
