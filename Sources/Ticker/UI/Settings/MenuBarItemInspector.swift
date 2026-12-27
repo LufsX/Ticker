@@ -40,7 +40,7 @@ extension MenuBarItemsEditor {
         let inherit = ("inherit", L("默认"))
         return erasedVStack(alignment: .leading, spacing: 8) {
             FormRow(L("分组名称"), width: width) {
-                TextField(group.automaticTitle, text: name).textFieldStyle(.roundedBorder)
+                TextField(group.automaticTitle, text: name).tickerTextField()
                 if !name.wrappedValue.isEmpty {
                     EditorIconButton(systemName: "xmark.circle.fill", help: L("清空")) { name.wrappedValue = "" }
                 }
@@ -219,7 +219,7 @@ extension MenuBarItemsEditor {
                     L("例如 {v}{u}"),
                     text: textBinding(at: i, key: "template", value: currentTemplate, inheritWhenEmpty: false)
                 )
-                .textFieldStyle(.roundedBorder)
+                .tickerTextField()
                 .font(.system(size: 11.5).monospaced())
                 if row["template"] != nil {
                     ActionButton(title: L("恢复默认"), mini: true) {
@@ -313,7 +313,7 @@ extension MenuBarItemsEditor {
                         L("留空隐藏"),
                         text: textBinding(at: i, key: "label", value: row.string("label") ?? "", inheritWhenEmpty: false)
                     )
-                    .textFieldStyle(.roundedBorder)
+                    .tickerTextField()
                     .font(.system(size: 11.5))
                     .erasedTransition()
                 } else {

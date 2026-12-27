@@ -535,14 +535,15 @@ private struct HistoryPauseButton: View {
                 .foregroundStyle(isPaused ? Color.orange : (hovered ? .primary : .secondary))
                 .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                 .erasedFrame(width: 28, height: 22)
-                .cardSurface(
+                .controlSurface(
                     radius: 5.5,
                     fill: isPaused
                         ? Color.orange.opacity(hovered ? 0.22 : 0.14)
                         : Color(nsColor: .controlBackgroundColor).opacity(hovered ? 0.96 : 0.82),
                     stroke: isPaused
                         ? Color.orange.opacity(hovered ? 0.48 : 0.34)
-                        : primaryInk(hovered ? 0.20 : 0.12)
+                        : primaryInk(hovered ? 0.20 : 0.12),
+                    tint: isPaused ? Color.orange.opacity(0.16) : nil
                 )
                 .erasedMotion(.micro, reduced: reduced, value: hovered)
                 .erasedMotion(.quick, reduced: reduced, value: isPaused)
@@ -691,7 +692,7 @@ private struct HistoryMetricSidebar: View, Equatable {
                 .erasedPadding(top: 5, leading: 14, bottom: 5, trailing: 8)
                 .background {
                     if hasActiveCoreCollapsed {
-                        RoundedCardSurface(radius: 6.5, fill: accentInk(0.14), stroke: accentInk(0.28), lineWidth: 0.6)
+                        selectionSurface(radius: 6.5)
                             .matchedGeometryEffect(id: "history-sidebar-pill", in: sidebarNamespace)
                     }
                 }
@@ -788,7 +789,7 @@ private struct HistorySidebarRow: View, Equatable {
             .erasedPadding(top: 5, leading: indented ? 26 : 14, bottom: 5, trailing: 8)
             .background {
                 if active {
-                    RoundedCardSurface(radius: 6.5, fill: accentInk(0.14), stroke: accentInk(0.28), lineWidth: 0.6)
+                    selectionSurface(radius: 6.5)
                         .matchedGeometryEffect(id: "history-sidebar-pill", in: sidebarNamespace)
                 } else if isHovered {
                     RoundedRectangle(cornerRadius: 6.5, style: .continuous)
@@ -1070,7 +1071,7 @@ private struct HistoryOverlayPickerControl: View, Equatable {
                 .erasedTransition(.badge, reduced: reduced)
             }
         }
-        .cardSurface(radius: 5.5, fill: fill, stroke: stroke)
+        .controlSurface(radius: 5.5, fill: fill, stroke: stroke, tint: isActive ? fill : nil)
         .erasedFixedSize()
         .erasedOnHover { overlayHovered = $0 }
         .erasedMotion(.micro, reduced: reduced, value: overlayHovered)

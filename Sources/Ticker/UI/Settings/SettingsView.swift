@@ -479,7 +479,7 @@ private struct SettingsCategorySelector: View {
                     ForEach(items) { itemButton(for: $0) }
                 }
                 .background(alignment: .topLeading) {
-                    RoundedCardSurface(radius: 7.5, fill: accentInk(0.14), stroke: accentInk(0.28), lineWidth: 0.6)
+                    selectionSurface(radius: 7.5)
                         .erasedFrame(height: SettingsCategoryLabel.sidebarHeight)
                         .offset(y: CGFloat(selectedIndex) * (SettingsCategoryLabel.sidebarHeight + spacing))
                         .erasedAnimation(reduced ? nil : PanelMotion.tactile(reduced: reduced), value: selectedIndex)
@@ -493,7 +493,7 @@ private struct SettingsCategorySelector: View {
                 count: items.count,
                 selectedIndex: selectedIndex,
                 spacing: spacing,
-                surface: CapsuleSurface(fill: accentInk(0.14), stroke: accentInk(0.35))
+                surface: selectionSurface(stroke: accentInk(0.35), lineWidth: 0.75)
             )
 
             erasedHStack(spacing: spacing) {

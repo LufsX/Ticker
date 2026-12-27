@@ -236,6 +236,23 @@ struct SegmentedProgressBar: NSViewRepresentable {
 }
 
 final class LazyPopUpButton: NSPopUpButton, NSMenuDelegate {
+    private lazy var originalBezel = bezelStyle
+
+    func updateMaterial(usesGlass: Bool) {
+        #if compiler(>=6.2) && canImport(SwiftUICore, _version: 7.0)
+        if #available(macOS 26, *) {
+            let original = originalBezel
+            let style: NSButton.BezelStyle = usesGlass ? .glass : original
+            if bezelStyle != style {
+                // The glass bezel lowers vertical hugging and can stretch an entire form row.
+                let hugging = contentHuggingPriority(for: .vertical)
+                bezelStyle = style
+                setContentHuggingPriority(hugging, for: .vertical)
+            }
+        }
+        #endif
+    }
+
     var currentSelection = ""
     var schemaTag: AnyHashable?
     var populated = false
@@ -369,6 +386,7 @@ struct CategorizedMetricPicker: NSViewRepresentable, Equatable {
     }
 
     func updateNSView(_ button: LazyPopUpButton, context: Context) {
+        button.updateMaterial(usesGlass: context.environment.usesPanelGlass)
         let binding = $selection
         let inc = includeCores
         let allowed = allowedKeys

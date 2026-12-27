@@ -57,14 +57,15 @@ struct PresetTileButton: View {
             }
             .erasedFlexFrame(maxWidth: .infinity)
             .padding(horizontal: 8, vertical: subtitle == nil ? 6.5 : 6)
-            .cardSurface(
+            .controlSurface(
                 radius: 7.5,
                 fill: active
                     ? accentInk(hovered ? 0.17 : 0.13)
                     : (hovered ? accentInk(0.09) : primaryInk(0.045)),
                 stroke: active
                     ? accentInk(0.48)
-                    : (hovered ? accentInk(0.32) : primaryInk(0.08))
+                    : (hovered ? accentInk(0.32) : primaryInk(0.08)),
+                tint: active ? accentInk(0.16) : nil
             )
             .erasedMotion(.micro, reduced: reduced, value: hovered)
             .erasedMotion(.micro, reduced: reduced, value: active)
@@ -211,7 +212,7 @@ struct SavedMenuPresetsSection: View {
             if showSaveField {
                 erasedHStack(spacing: 6) {
                     TextField(L("预设名称（如 工作 / 专注）"), text: $presetName)
-                        .textFieldStyle(.roundedBorder)
+                        .tickerTextField()
                         .font(.system(size: 11.5))
                         .onSubmit {
                             savePreset()
@@ -471,6 +472,7 @@ func EditorIconButton(
     erasedPlainButton(action: action) {
         uiIcon(systemName, size: 10.5, color: disabled ? Color.secondary.opacity(0.35) : (destructive ? Color.red.opacity(0.8) : Color.secondary))
             .erasedFrame(width: 20, height: 20)
+            .controlSurface(radius: 6, tint: destructive ? Color.red.opacity(0.10) : nil)
             .erasedContentRect()
     }
     .erasedDisabled(disabled)
@@ -504,6 +506,13 @@ func SettingsSwitch(
         .labelsHidden()
         .toggleStyle(.switch)
         .controlSize(mini ? .mini : .small)
+        .background {
+            // Leave dragging, keyboard focus and accessibility to the native switch.
+            AnyView(Color.clear)
+                .controlSurface(tint: isOn.wrappedValue ? accentInk(0.22) : nil, interactive: false)
+                .padding(-1.5)
+                .allowsHitTesting(false)
+        }
     if let accessibilityLabel {
         return AnyView(toggle.accessibilityLabel(accessibilityLabel))
     }
@@ -538,7 +547,8 @@ func SettingsInspectorButton(
     erasedPlainButton(action: action) {
         uiIcon("slider.horizontal.3", size: 10.5, weight: .medium, color: expanded ? .accentColor : .secondary)
             .erasedFrame(width: 22, height: 22)
-            .erasedRoundedFill(expanded ? accentInk(0.14) : Color.clear, radius: 5)
+            .controlSurface(radius: 5, fill: expanded ? accentInk(0.14) : .clear,
+                            tint: expanded ? accentInk(0.18) : nil)
     }
     .erasedHelp(help)
 }
@@ -561,7 +571,7 @@ func SettingsNumberField(
     width: CGFloat = 48
 ) -> AnyView {
     AnyView(TextField(placeholder, text: text)
-        .textFieldStyle(.roundedBorder)
+        .tickerTextField()
         .erasedFrame(width: width)
         .monospacedDigit())
 }
@@ -605,9 +615,10 @@ func RemovableChipPill(
         }
     }
     .padding(horizontal: accented ? 9 : 8, vertical: 4)
-    .erasedCapsuleSurface(
+    .controlSurface(
         fill: accented ? accentInk(0.13) : primaryInk(0.06),
-        stroke: accented ? accentInk(0.32) : primaryInk(0.10)
+        stroke: accented ? accentInk(0.32) : primaryInk(0.10),
+        tint: accented ? accentInk(0.14) : nil
     )
 }
 
@@ -839,11 +850,11 @@ struct HotkeyRecorderControl: View {
                         }
                     }
                     .padding(horizontal: 10, vertical: 7)
-                    .cardSurface(
+                    .controlSurface(
                         radius: 8,
                         fill: recording ? accentInk(0.08) : Color(nsColor: .textBackgroundColor).opacity(0.7),
                         stroke: recording ? Color.accentColor : (!isValid ? Color.red.opacity(0.6) : primaryInk(0.12)),
-                        lineWidth: recording ? 1.25 : 0.75
+                        lineWidth: recording ? 1.25 : 0.75, tint: recording ? accentInk(0.14) : nil
                     )
                 }
 

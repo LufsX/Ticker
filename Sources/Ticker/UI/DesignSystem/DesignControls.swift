@@ -47,7 +47,7 @@ struct DoubleTextField: View {
         .onChange(of: focused) { _, isFocused in
             if !isFocused { rawText = nil }
         }
-        .textFieldStyle(.roundedBorder)
+        .tickerTextField()
         .frame(width: width)
         .monospacedDigit())
     }
@@ -83,7 +83,7 @@ struct OptionalDoubleTextField: View {
         .onChange(of: focused) { _, isFocused in
             if !isFocused { rawText = nil }
         }
-        .textFieldStyle(.roundedBorder)
+        .tickerTextField()
         .frame(width: width)
         .monospacedDigit())
     }
@@ -109,6 +109,7 @@ struct ChoiceChipStrip: View {
                 }
             }
         }
+        .glassControlGroup()
     }
 }
 
@@ -166,11 +167,7 @@ func SwitchRow(
             }
         }
         Spacer(minLength: mini ? 4 : 8)
-        Toggle("", isOn: isOn)
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(mini ? .mini : .small)
-            .accessibilityLabel(title)
+        SettingsSwitch(isOn: isOn, mini: mini, accessibilityLabel: title)
     }
 }
 
@@ -233,7 +230,8 @@ struct TickerButtonStyle: ButtonStyle {
                 .foregroundStyle(fg)
                 .erasedPadding(.horizontal, mini ? 7 : 8.5)
                 .erasedFrame(height: mini ? 19 : 22)
-                .cardSurface(radius: mini ? 5 : 5.5, fill: bg, stroke: stroke)
+                .controlSurface(radius: mini ? 5 : 5.5, fill: bg, stroke: stroke,
+                                tint: prominent || destructive ? bg : nil)
                 .scaleEffect(pressed && isEnabled && !reduced ? 0.97 : 1.0)
                 .erasedMotion(.micro, reduced: reduced, value: (hovered ? 2 : 0) | (pressed ? 1 : 0))
                 .erasedOnHover { hovered = $0 }
@@ -350,9 +348,10 @@ struct FilterChipButton: View {
             }
             .erasedFixedSize(horizontal: true, vertical: false)
             .padding(horizontal: compact ? 6.5 : 8, vertical: compact ? 3.5 : 4)
-            .erasedCapsuleSurface(
+            .controlSurface(
                 fill: active ? accentInk(hovered ? 0.19 : 0.14) : primaryInk(hovered ? 0.085 : 0.045),
-                stroke: active ? accentInk(0.4) : primaryInk(hovered ? 0.14 : 0.08)
+                stroke: active ? accentInk(0.4) : primaryInk(hovered ? 0.14 : 0.08),
+                tint: active ? accentInk(0.18) : nil
             )
             .erasedMotion(.micro, reduced: reduced, value: (active ? 2 : 0) | (hovered ? 1 : 0))
         }
@@ -517,6 +516,7 @@ struct SmoothSlider: View {
     var step: Double = 1
     @ViewState private var hovered = false
     @GestureState private var dragging = false
+    @Environment(\.usesPanelGlass) private var usesGlass
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -524,7 +524,7 @@ struct SmoothSlider: View {
         AnyView(GeometryReader { geo in
             let span = max(0.0001, range.upperBound - range.lowerBound)
             let fraction = min(max((value - range.lowerBound) / span, 0), 1)
-            let knob: CGFloat = 12
+            let knob: CGFloat = usesGlass ? 20 : 12
             let travel = max(1, geo.size.width - knob)
             let active = hovered || dragging
             let positionAnimation = dragging || reduced ? nil : PanelMotion.tactile(reduced: reduced)
@@ -541,11 +541,8 @@ struct SmoothSlider: View {
                     .fill(Color.accentColor)
                     .frame(width: max(4, fraction * travel + knob / 2), height: 4)
                     .animation(positionAnimation, value: fraction)
-                Circle()
-                    .fill(Color.white)
-                    .shadow(color: .black.opacity(active ? 0.28 : 0.2), radius: active ? 2 : 1.5, y: 0.5)
-                    .overlay(Circle().strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5))
-                    .frame(width: knob, height: knob)
+                thumb(active: active)
+                    .frame(width: knob, height: usesGlass ? 14 : knob)
                     .scaleEffect(active && !reduced ? 1.14 : 1.0)
                     .animation(PanelMotion.tactile(reduced: reduced), value: active)
                     .offset(x: fraction * travel)
@@ -567,6 +564,20 @@ struct SmoothSlider: View {
             )
         }
         .frame(height: 18))
+    }
+
+    @ViewBuilder private func thumb(active: Bool) -> some View {
+        if usesGlass {
+            AnyView(Color.clear)
+                .controlSurface(stroke: primaryInk(0.14), lineWidth: 0.5,
+                                tint: active ? accentInk(0.20) : Color(nsColor: .controlBackgroundColor).opacity(0.58))
+                .allowsHitTesting(false)
+        } else {
+            Circle()
+                .fill(Color.white)
+                .shadow(color: .black.opacity(active ? 0.28 : 0.2), radius: active ? 2 : 1.5, y: 0.5)
+                .overlay(Circle().strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5))
+        }
     }
 }
 

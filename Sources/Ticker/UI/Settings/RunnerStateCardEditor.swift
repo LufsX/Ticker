@@ -235,7 +235,7 @@ extension RunnerSettingsSection {
                     get: { row.string("name") ?? "" },
                     set: { store.renameState(at: i, to: $0) }
                 ))
-                .textFieldStyle(.roundedBorder)
+                .tickerTextField()
                 .font(.system(size: 11.5))
             }
 

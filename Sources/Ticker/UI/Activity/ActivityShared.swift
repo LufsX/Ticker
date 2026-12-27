@@ -1075,7 +1075,7 @@ func activityWindowTableContainer<Selection: Hashable>(
 @inline(never)
 func WindowRowBackground(selected: Bool, hovered: Bool) -> AnyView {
     if selected {
-        return RoundedCardSurface(radius: 7.5, fill: accentInk(0.13), stroke: accentInk(0.35), lineWidth: 0.75)
+        return selectionSurface(radius: 7.5, fill: accentInk(0.13), stroke: accentInk(0.35), lineWidth: 0.75)
     }
     if hovered {
         return AnyView(RoundedRectangle(cornerRadius: 7.5, style: .continuous)

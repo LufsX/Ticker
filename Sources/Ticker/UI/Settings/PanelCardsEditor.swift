@@ -310,7 +310,7 @@ private struct PanelParamToggleTile: View {
                 Spacer(minLength: 0)
             }
             .padding(horizontal: 7, vertical: 5)
-            .cardSurface(
+            .controlSurface(
                 radius: 6.5,
                 fill: shown
                     ? accentInk(hovered ? 0.14 : 0.08)
@@ -318,7 +318,7 @@ private struct PanelParamToggleTile: View {
                 stroke: shown
                     ? accentInk(hovered ? 0.42 : 0.25)
                     : primaryInk(hovered ? 0.12 : 0.06),
-                lineWidth: 0.6
+                lineWidth: 0.6, tint: shown ? accentInk(0.12) : nil
             )
             .erasedContentRect()
         }
@@ -679,7 +679,7 @@ struct PanelTilesEditor: View {
                             uiText("+ \(meta.title)", size: 10.5, weight: .medium, style: .secondary, lineLimit: 1)
                         }
                         .padding(horizontal: 7, vertical: 3.5)
-                        .erasedCapsuleSurface(fill: primaryInk(0.055), stroke: primaryInk(0.10))
+                        .controlSurface(fill: primaryInk(0.055), stroke: primaryInk(0.10))
                         .erasedContentRect()
                         .onTapGesture {
                             setVisible(tile.id, true)
@@ -1004,7 +1004,7 @@ private struct FlippablePreviewTileCard: View {
                 uiText(L("完成"), size: 10, weight: .semibold, color: .accentColor)
             }
             .padding(horizontal: 6, vertical: 2.5)
-            .erasedCapsuleSurface(fill: accentInk(0.14), stroke: accentInk(0.32))
+            .controlSurface(fill: accentInk(0.14), stroke: accentInk(0.32), tint: accentInk(0.14))
             .erasedFixedSize(horizontal: true, vertical: false)
         }
         .erasedHelp(L("翻转回预览"))

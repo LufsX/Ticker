@@ -519,10 +519,10 @@ struct MenuBarItemsEditor: View {
                     uiText(paired ? L("已合并 · 拆分") : L("已拆分 · 合并"), size: 10, weight: .medium, color: paired ? .accentColor : .secondary, lineLimit: 1)
                 }
                 .padding(horizontal: 8, vertical: 2.5)
-                .erasedCapsuleSurface(
+                .controlSurface(
                     fill: paired ? accentInk(0.11) : primaryInk(0.045),
                     stroke: paired ? accentInk(0.32) : primaryInk(0.10),
-                    lineWidth: 0.6
+                    lineWidth: 0.6, tint: paired ? accentInk(0.16) : nil
                 )
             }
             .erasedFixedSize(horizontal: true, vertical: false)

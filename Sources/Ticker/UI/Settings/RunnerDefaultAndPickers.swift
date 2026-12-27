@@ -238,7 +238,7 @@ extension RunnerSettingsSection {
                 count: items.count,
                 selectedIndex: selectedIndex,
                 spacing: spacing,
-                surface: RoundedCardSurface(
+                surface: selectionSurface(
                     radius: 8,
                     fill: accentInk(0.13),
                     stroke: accentInk(0.55),
@@ -572,6 +572,7 @@ private struct PetActionPopUpPicker: NSViewRepresentable, Equatable {
     }
 
     func updateNSView(_ button: LazyPopUpButton, context: Context) {
+        button.updateMaterial(usesGlass: context.environment.usesPanelGlass)
         let st = states
         let ex = extraAnims
         button.onSelect = onSelect

@@ -180,6 +180,7 @@ struct FontOptionPicker: NSViewRepresentable {
     }
 
     func updateNSView(_ button: LazyPopUpButton, context: Context) {
+        button.updateMaterial(usesGlass: context.environment.usesPanelGlass)
         let current = selection
         let binding = $selection
         let custom = kind.isPreset(current) ? nil : current
@@ -227,7 +228,7 @@ struct FontFamilyPicker: View {
             } label: {
                 uiIcon("textformat", size: 10.5, style: .secondary)
                     .erasedFrame(width: 22, height: 22)
-                    .erasedRoundedFill(primaryInk(0.06), radius: 5)
+                    .controlSurface(radius: 5, fill: primaryInk(0.06))
             }
             .background(PopoverAnchor(box: anchorBox))
             .erasedHelp(L("浏览全部系统字体"))
@@ -281,7 +282,7 @@ struct ThresholdColorField: View {
                 get: { hex },
                 set: onChange
             ))
-            .textFieldStyle(.roundedBorder)
+            .tickerTextField()
             .font(.system(size: 10.5).monospaced())
             .accessibilityLabel(L("十六进制色值"))
         }
@@ -302,7 +303,7 @@ private struct FontBrowserPopover: View {
         let matches = search.isEmpty ? allFamilies : allFamilies.filter { $0.localizedCaseInsensitiveContains(search) }
         return erasedVStack(alignment: .leading, spacing: 8) {
             TextField(L("搜索系统字体…"), text: $search)
-                .textFieldStyle(.roundedBorder)
+                .tickerTextField()
             ScrollView {
                 AnyView(LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(matches, id: \.self) { family in

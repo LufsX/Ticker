@@ -1106,9 +1106,20 @@ struct SegmentSurface: View {
     let radius: CGFloat
     var selected = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.usesPanelGlass) private var usesGlass
 
     var body: some View {
         let isLight = colorScheme == .light
+        if usesGlass {
+            AnyView(Color.clear)
+                .controlSurface(radius: radius, tint: selected ? accentInk(0.20) : nil, interactive: false)
+                .allowsHitTesting(false)
+        } else {
+            original(isLight: isLight)
+        }
+    }
+
+    private func original(isLight: Bool) -> AnyView {
         RoundedCardSurface(
             radius: radius,
             fill: selected
@@ -1142,7 +1153,9 @@ func CardBox(
 ) -> AnyView {
     let sized = expandWidth ? content.erasedFlexFrame(maxWidth: .infinity, alignment: .leading) : content
     let padded = (hPad == 0 && vPad == 0) ? sized : sized.padding(horizontal: hPad, vertical: vPad)
-    return _cardSurface(padded, radius: radius, fill: fill, stroke: stroke, lineWidth: lineWidth)
+    return AnyView(padded.background(GlassCardBackground(
+        radius: radius, fill: fill ?? primaryInk(0.035), stroke: stroke ?? primaryInk(0.07), lineWidth: lineWidth
+    )))
 }
 
 @inline(__always)
@@ -1174,6 +1187,7 @@ struct SurfaceCard: View {
     let highlighted: Bool
     let content: AnyView
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.usesPanelGlass) private var usesGlass
 
     // Stretch the straight edges of the standard card instead of rasterizing
     // a full-height gradient for every intermediate disclosure height.
@@ -1228,20 +1242,24 @@ struct SurfaceCard: View {
     var body: AnyView {
         let isLight = colorScheme == .light
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return AnyView(content
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                shape.fill(Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.78 : 0.62))
-                    .overlay {
-                        if highlighted {
-                            shape.strokeBorder(accentInk(0.46), lineWidth: 1)
-                        } else if cornerRadius == 10, let border = isLight ? Self.lightBorder : Self.darkBorder {
-                            border
-                        } else {
-                            shape.strokeBorder(Self.borderStyle(isLight: isLight), lineWidth: 0.75)
-                        }
-                    }
-            ))
+        let base = content.padding(padding).frame(maxWidth: .infinity, alignment: .leading)
+        let fill = Color(nsColor: .controlBackgroundColor).opacity(isLight ? 0.78 : 0.62)
+        if usesGlass {
+            return AnyView(base.background(GlassCardBackground(
+                radius: cornerRadius, fill: fill,
+                stroke: highlighted ? accentInk(0.46) : primaryInk(0.08), lineWidth: highlighted ? 1 : 0.5
+            )))
+        }
+        return AnyView(base.background(
+            shape.fill(fill).overlay {
+                if highlighted {
+                    shape.strokeBorder(accentInk(0.46), lineWidth: 1)
+                } else if cornerRadius == 10, let border = isLight ? Self.lightBorder : Self.darkBorder {
+                    border
+                } else {
+                    shape.strokeBorder(Self.borderStyle(isLight: isLight), lineWidth: 0.75)
+                }
+            }
+        ))
     }
 }

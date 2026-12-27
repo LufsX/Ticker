@@ -93,7 +93,7 @@ extension SettingsView {
             }
             Spacer(minLength: 4)
             TextField(title, text: text, prompt: Text(fallbackText))
-                .textFieldStyle(.roundedBorder)
+                .tickerTextField()
                 .erasedFrame(width: 58)
                 .monospacedDigit()
                 .accessibilityLabel(title)

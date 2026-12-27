@@ -46,7 +46,7 @@ struct ExcludedPortsEditor: View {
     private var addPortBar: AnyView {
         erasedHStack(spacing: 6) {
             TextField(L("端口号 (0–65535)"), text: $input)
-                .textFieldStyle(.roundedBorder)
+                .tickerTextField()
                 .frame(width: 165)
                 .onSubmit(addPort)
             ActionButton(title: L("添加"), action: addPort)

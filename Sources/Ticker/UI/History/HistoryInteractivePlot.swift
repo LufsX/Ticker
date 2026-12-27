@@ -419,10 +419,11 @@ extension HistoryPlot {
                 }
                 .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
                 .padding(horizontal: 8.5, vertical: 6.5)
-                .cardSurface(
+                .controlSurface(
                     radius: 8.5,
                     fill: highlighted ? accent.opacity(0.11) : Color(nsColor: .controlBackgroundColor).opacity(0.72),
-                    stroke: highlighted ? accent.opacity(0.4) : primaryInk(0.09)
+                    stroke: highlighted ? accent.opacity(0.4) : primaryInk(0.09),
+                    tint: highlighted ? accent.opacity(0.14) : nil, interactive: false
                 )
                 .erasedMotion(.quick, reduced: reduced, value: highlighted)
             }
@@ -467,7 +468,8 @@ extension HistoryPlot {
                             uiText(fitToData ? L("全部时间") : L("缩放至已有"), size: 10, weight: .medium, color: fg)
                         }
                         .padding(horizontal: 6.5, vertical: 2)
-                        .erasedCapsuleSurface(fill: fitToData ? accentInk(0.14) : primaryInk(0.06))
+                        .controlSurface(fill: fitToData ? accentInk(0.14) : primaryInk(0.06),
+                                        tint: fitToData ? accentInk(0.16) : nil)
                     }
                     .erasedTransition()
                     .erasedHelp(fitToData ? L("显示完整 %@", L10n.duration(seconds)) : L("缩放至已记录的 %@", L10n.duration(spanSeconds)))

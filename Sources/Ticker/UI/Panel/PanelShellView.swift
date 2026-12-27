@@ -315,6 +315,7 @@ struct PanelShellView: View {
     @Namespace private var tabNamespace
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.usesPanelGlass) private var usesGlass
 
     var body: some View {
         let isLight = shell.colorScheme == .light
@@ -376,7 +377,7 @@ struct PanelShellView: View {
         }
         .id(l10n.revision)
         .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .erasedBackground(Color(nsColor: .windowBackgroundColor).opacity(isLight ? 0.42 : 0.22))
+        .erasedBackground(usesGlass ? .clear : Color(nsColor: .windowBackgroundColor).opacity(isLight ? 0.42 : 0.22))
         .environment(\.colorScheme, shell.colorScheme)
         .preferredColorScheme(shell.colorScheme)
         .focusEffectDisabled()
