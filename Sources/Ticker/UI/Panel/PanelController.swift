@@ -185,7 +185,10 @@ final class PanelController: NSObject, NSPopoverDelegate {
     }
 
     private var hasActiveModalOrFilePanel: Bool {
-        NSApp.modalWindow != nil || NSApp.windows.contains { $0 is NSSavePanel && $0.isVisible }
+        ModalPanelGuard.isActive
+            || NSApp.modalWindow != nil
+            || host?.view.window?.attachedSheet != nil
+            || NSApp.windows.contains { $0 is NSSavePanel && $0.isVisible }
     }
 
     func checkIdleAutoClose() {
@@ -623,6 +626,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
             previewSamples.clearPreviews()
             if includeSharedCaches { MenuBarRunner.trimCache(clearThumbnails: true, relieveMemory: true) }
         }
+    }
+
+    func popoverShouldClose(_ popover: NSPopover) -> Bool {
+        guard popover === self.popover else { return true }
+        return !hasActiveModalOrFilePanel
     }
 
     func popoverWillClose(_ notification: Notification) {

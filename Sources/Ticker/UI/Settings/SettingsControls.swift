@@ -297,13 +297,65 @@ struct SavedMenuPresetsSection: View {
 }
 
 @MainActor
+enum ModalPanelGuard {
+    private static var activeCount = 0
+    private static var graceDeadline: TimeInterval = 0
+
+    static var isPresenting: Bool { activeCount > 0 }
+
+    static var isActive: Bool {
+        activeCount > 0 || ProcessInfo.processInfo.systemUptime < graceDeadline
+    }
+
+    static func begin() {
+        activeCount += 1
+    }
+
+    static func end() {
+        activeCount = max(0, activeCount - 1)
+        // Brief grace period while focus returns from out-of-process open/save panel or TCC prompt.
+        graceDeadline = ProcessInfo.processInfo.systemUptime + 0.35
+    }
+}
+
+@MainActor
 @inline(never)
 func presentModalPanel(_ panel: NSSavePanel, onOK: @escaping () -> Void) {
-    if let window = NSApp.keyWindow {
-        panel.appearance = window.effectiveAppearance
-        panel.beginSheetModal(for: window) { if $0 == .OK { onOK() } }
-    } else if panel.runModal() == .OK {
-        onOK()
+    guard !ModalPanelGuard.isPresenting else { return }
+    let keyWindow = NSApp.keyWindow
+    // Only attach sheets to regular titled windows (e.g. Dashboard). Attaching an XPC file
+    // sheet to an NSPopover's _NSPopoverWindow clips to the popover and tears down the panel
+    // if focus shifts during first-launch XPC warm-up or a macOS TCC folder permission prompt.
+    let sheetHost: NSWindow? = keyWindow.flatMap { win in
+        !(win is NSPanel) && win.styleMask.contains(.titled) ? win : nil
+    }
+    if let appearance = keyWindow?.effectiveAppearance {
+        panel.appearance = appearance
+    }
+    ModalPanelGuard.begin()
+    let finish: (NSApplication.ModalResponse) -> Void = { response in
+        ModalPanelGuard.end()
+        if response == .OK { onOK() }
+        if let keyWindow, keyWindow.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            keyWindow.makeKeyAndOrderFront(nil)
+        }
+    }
+    if let sheetHost {
+        panel.beginSheetModal(for: sheetHost, completionHandler: finish)
+    } else {
+        let baseLevel = keyWindow?.level.rawValue ?? NSWindow.Level.modalPanel.rawValue
+        panel.level = NSWindow.Level(rawValue: max(NSWindow.Level.modalPanel.rawValue, baseLevel + 1))
+        panel.collectionBehavior.insert([.moveToActiveSpace, .fullScreenAuxiliary])
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin(completionHandler: finish)
+        panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontRegardless()
+        DispatchQueue.main.async {
+            guard ModalPanelGuard.isPresenting else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+        }
     }
 }
 

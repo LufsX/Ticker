@@ -171,7 +171,9 @@ private struct ConfigFileSection: View {
                 }
                 .alert(L("放弃未保存的更改并导入配置？"), isPresented: $confirmImport) {
                     Button(L("取消"), role: .cancel) {}
-                    Button(L("导入…"), role: .destructive, action: onImport)
+                    Button(L("导入…"), role: .destructive) {
+                        DispatchQueue.main.async { onImport() }
+                    }
                 }
             }
 

@@ -489,13 +489,8 @@ struct HistoryView: View {
             }
         }
 
-        if let hostWindow = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.level != .statusBar }) {
-            panel.beginSheetModal(for: hostWindow) { response in
-                if response == .OK, let url = panel.url { writeFile(url) }
-            }
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            if panel.runModal() == .OK, let url = panel.url { writeFile(url) }
+        presentModalPanel(panel) {
+            if let url = panel.url { writeFile(url) }
         }
     }
 
