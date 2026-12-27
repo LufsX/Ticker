@@ -465,34 +465,31 @@ impl PowerKeys {
         let mut count = 0;
         if (mask & POWER_FLAG_CORE) != 0 {
             let load = smc.read_key(self.system_load);
-            if load.is_finite() && (0.0..=500.0).contains(&load) {
+            if load.is_finite() && load >= 0.0 {
                 out[0] = load;
                 count += 1;
             }
             let mv = smc.read_key(self.batt_voltage);
             let ma = smc.read_key(self.batt_current);
-            if mv.is_finite()
-                && ma.is_finite()
-                && (5_000.0..=25_000.0).contains(&mv)
-                && (-15_000.0..=15_000.0).contains(&ma)
-            {
+            // Battery current is signed, including discharge.
+            if mv.is_finite() && mv > 0.0 && ma.is_finite() {
                 out[1] = (mv * ma) / 1_000_000.0;
                 count += 1;
             }
         }
         if (mask & POWER_FLAG_INPUT) != 0 {
             let pin = smc.read_key(self.input_power);
-            if pin.is_finite() && (0.0..=500.0).contains(&pin) {
+            if pin.is_finite() && pin >= 0.0 {
                 out[2] = pin;
                 count += 1;
             }
             let vin = smc.read_key(self.input_voltage);
-            if vin.is_finite() && (0.0..=100.0).contains(&vin) {
+            if vin.is_finite() && vin >= 0.0 {
                 out[3] = vin;
                 count += 1;
             }
             let iin = smc.read_key(self.input_current);
-            if iin.is_finite() && (0.0..=50.0).contains(&iin) {
+            if iin.is_finite() && iin >= 0.0 {
                 out[4] = iin;
                 count += 1;
             }
@@ -810,7 +807,7 @@ mod tests {
         assert!(core_count > 0 && core_count <= 2);
         assert!(core_out[2..].iter().all(|v| v.is_nan()));
         if out[0].is_finite() {
-            assert!((0.0..=500.0).contains(&out[0]));
+            assert!(out[0] >= 0.0);
         }
     }
 }

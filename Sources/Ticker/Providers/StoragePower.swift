@@ -42,7 +42,7 @@ struct StoragePowerProvider {
     private static func cfDouble(_ ref: CFTypeRef?) -> Double? {
         guard let ref, CFGetTypeID(ref) == CFNumberGetTypeID() else { return nil }
         var out: Double = 0
-        return CFNumberGetValue(unsafeDowncast(ref, to: CFNumber.self), .float64Type, &out) ? out : nil
+        return CFNumberGetValue(unsafeDowncast(ref, to: CFNumber.self), .float64Type, &out) && out.isFinite ? out : nil
     }
 
     @inline(never)
@@ -317,7 +317,7 @@ struct StoragePowerProvider {
                         if let watts = Self.cfDouble(Self.dictValue(adapter, Self.kWatts)), watts > 0 {
                             cachedAdapterWatts = watts
                         }
-                        if let rawAdapterV = Self.cfDouble(Self.dictValue(adapter, Self.kAdapterVoltage)), (1...100_000).contains(rawAdapterV) {
+                        if let rawAdapterV = Self.cfDouble(Self.dictValue(adapter, Self.kAdapterVoltage)), rawAdapterV > 0 {
                             cachedAdapterVoltage = rawAdapterV / 1000.0
                         }
                     }
@@ -329,20 +329,20 @@ struct StoragePowerProvider {
                 let needsTelemetry = (smcMask & Self.smcLoadBit) == 0 || (external && (smcMask & smcInputAll) != smcInputAll)
                 if needsTelemetry, let telemetry = Self.cfDict(services.battery, Self.kPowerTelemetryData) {
                     if (smcMask & Self.smcLoadBit) == 0,
-                       let rawLoad = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemLoad)), (0...500_000).contains(rawLoad) {
+                       let rawLoad = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemLoad)), rawLoad >= 0 {
                         cachedBattery["battery.systemLoad"] = rawLoad / 1000.0
                     }
                     if external {
                         if (smcMask & Self.smcInputPowerBit) == 0,
-                           let rawPowerIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemPowerIn)), (0...500_000).contains(rawPowerIn) {
+                           let rawPowerIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemPowerIn)), rawPowerIn >= 0 {
                             cachedBattery["battery.inputPower"] = rawPowerIn / 1000.0
                         }
                         if (smcMask & Self.smcInputVoltageBit) == 0,
-                           let rawVoltageIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemVoltageIn)), (1...100_000).contains(rawVoltageIn) {
+                           let rawVoltageIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemVoltageIn)), rawVoltageIn > 0 {
                             cachedBattery["battery.inputVoltage"] = rawVoltageIn / 1000.0
                         }
                         if (smcMask & Self.smcInputCurrentBit) == 0,
-                           let rawCurrentIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemCurrentIn)), (0...50_000).contains(rawCurrentIn) {
+                           let rawCurrentIn = Self.cfDouble(Self.dictValue(telemetry, Self.kSystemCurrentIn)), rawCurrentIn >= 0 {
                             cachedBattery["battery.inputCurrent"] = rawCurrentIn / 1000.0
                         }
                     }
