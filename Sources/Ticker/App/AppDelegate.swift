@@ -97,10 +97,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.configure(config, issue: issue)
             dashboard = controller
         }
-        if NSApp.activationPolicy() != .regular {
+        let promotedFromAccessory = NSApp.activationPolicy() != .regular
+        if promotedFromAccessory {
             NSApp.setActivationPolicy(.regular)
         }
-        dashboard?.show(page: page, historyMetric: historyMetric, processSort: processSort, settingsFocus: settingsFocus)
+        dashboard?.show(
+            page: page,
+            historyMetric: historyMetric,
+            processSort: processSort,
+            settingsFocus: settingsFocus,
+            promotedFromAccessory: promotedFromAccessory
+        )
     }
 
     @MainActor private func toggleDashboard() {

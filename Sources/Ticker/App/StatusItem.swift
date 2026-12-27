@@ -1,6 +1,18 @@
 import AppKit
 import SwiftUI
 
+/// macOS 27's out-of-process MenuBarAgent invokes status item actions via FrontBoardServices
+/// (`NSMenuBarNavigateAction`), where `NSApp.currentEvent` can be `nil` or lack modifier flags.
+/// Combine the event's flags with AppKit & HID session flags so Option/Control/Command clicks stay reliable.
+private func effectiveStatusModifiers(for event: NSEvent?) -> NSEvent.ModifierFlags {
+    var flags = (event?.modifierFlags ?? []).union(NSEvent.modifierFlags)
+    let cgFlags = CGEventSource.flagsState(.combinedSessionState)
+    if cgFlags.contains(.maskAlternate) { flags.insert(.option) }
+    if cgFlags.contains(.maskControl) { flags.insert(.control) }
+    if cgFlags.contains(.maskCommand) { flags.insert(.command) }
+    return flags
+}
+
 /// Draw inside a child view so updating readings never triggers menu bar relayout,
 /// render animated runner frames on a dedicated CALayer so frame steps never redraw text,
 /// and intercept pointer clicks directly so NSStatusBarButtonCell does not paint a
@@ -68,12 +80,15 @@ private final class StatusDrawingView: NSView {
         runnerHost?.setFrame(frame)
     }
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.command) {
+        let mods = effectiveStatusModifiers(for: event)
+        if mods.contains(.command) {
             super.mouseDown(with: event)
-        } else if event.modifierFlags.contains(.control) {
+        } else if mods.contains(.control) {
             onContextClick?()
-        } else if event.modifierFlags.contains(.option) {
+        } else if mods.contains(.option) {
             onOptionClick?()
         } else {
             onPrimaryClick?()
@@ -123,6 +138,7 @@ private final class StatusBarSlot: NSObject {
     }
     private var lastA11yValue = ""
     private var wasHidden = false
+    private var lastClickAt: TimeInterval = 0
     private struct Environment: Equatable {
         let appearance: NSAppearance.Name, scale: CGFloat
     }
@@ -149,9 +165,18 @@ private final class StatusBarSlot: NSObject {
         button.focusRingType = .none
         drawing.frame = button.bounds
         drawing.autoresizingMask = [.width, .height]
-        drawing.onPrimaryClick = { [weak self] in self?.openPanel() }
-        drawing.onOptionClick = { [weak self] in self?.toggleDashboard() }
-        drawing.onContextClick = { [weak self] in self?.showContextMenu() }
+        drawing.onPrimaryClick = { [weak self] in
+            guard let self, self.beginClick() else { return }
+            self.openPanel()
+        }
+        drawing.onOptionClick = { [weak self] in
+            guard let self, self.beginClick() else { return }
+            self.scheduleToggleDashboard()
+        }
+        drawing.onContextClick = { [weak self] in
+            guard let self, self.beginClick() else { return }
+            self.showContextMenu()
+        }
         drawing.onAppearanceChange = { [weak owner] in owner?.refresh() }
         drawing.onWindowChange = { [weak self] in self?.observeWindow() }
         menuAnchor.frame = button.bounds
@@ -211,9 +236,20 @@ private final class StatusBarSlot: NSObject {
         if wasOccluded && !occluded { owner?.refresh() }
     }
 
-    private func toggleDashboard() {
+    private func beginClick() -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastClickAt >= 0.06 else { return false }
+        lastClickAt = now
+        return true
+    }
+
+    private func scheduleToggleDashboard() {
         owner?.reveal()
-        owner?.onToggleDashboard?()
+        // Defer past the mouseDown / NSMenuBarNavigateAction turn so switching
+        // activationPolicy (.accessory -> .regular) and ordering Dashboard front cannot race.
+        DispatchQueue.main.async { [weak self] in
+            self?.owner?.onToggleDashboard?()
+        }
     }
 
     private func showContextMenu() { owner?.showContextMenu(from: self) }
@@ -222,12 +258,16 @@ private final class StatusBarSlot: NSObject {
     @objc private func handleClick() {
         let event = NSApp.currentEvent
         button?.highlight(false)
-        guard event?.modifierFlags.contains(.command) != true else { return }
-        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+        let mods = effectiveStatusModifiers(for: event)
+        guard !mods.contains(.command) else { return }
+        guard beginClick() else { return }
+        if event?.type == .rightMouseUp || event?.type == .rightMouseDown || mods.contains(.control) {
             showContextMenu()
-        } else if event?.modifierFlags.contains(.option) == true {
-            toggleDashboard()
-        } else { openPanel() }
+        } else if mods.contains(.option) {
+            scheduleToggleDashboard()
+        } else {
+            openPanel()
+        }
     }
 
     func refresh(values: [String: Double], trends: [String: [MetricPoint]], hidden: Bool, resolvedRunner: ResolvedRunner?, revealing: Bool = false) {

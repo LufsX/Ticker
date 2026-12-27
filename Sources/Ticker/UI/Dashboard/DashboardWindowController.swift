@@ -697,7 +697,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     func show(page target: DashboardPage? = nil, historyMetric: String? = nil, processSort: ProcessSort? = nil,
-              settingsFocus: (SettingsCategory, Int?)? = nil) {
+              settingsFocus: (SettingsCategory, Int?)? = nil, promotedFromAccessory: Bool = false) {
         if model.showProcesses { _ = ensureProcesses() }
         if target == .settings, let (category, cardIndex) = settingsFocus {
             ensureSettings().0.focus(category: category, cardIndex: cardIndex)
@@ -733,8 +733,17 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             win.collectionBehavior = [.moveToActiveSpace]
         }
         win.makeKeyAndOrderFront(nil)
+        win.orderFrontRegardless()
         win.alignTrafficLights()
         NSApp.activate(ignoringOtherApps: true)
+        if promotedFromAccessory || !win.isKeyWindow {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak win] in
+                guard let win, win.isVisible, !win.suppressKeyFocus else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                win.makeKeyAndOrderFront(nil)
+                win.alignTrafficLights()
+            }
+        }
         if needsMoveToActiveSpace {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak win] in
                 guard let self, let win, !self.model.isPinned else { return }
