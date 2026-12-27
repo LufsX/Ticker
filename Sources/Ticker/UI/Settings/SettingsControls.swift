@@ -40,7 +40,7 @@ struct PresetTileButton: View {
     let icon: String
     var active: Bool = false
     let action: () -> Void
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -75,8 +75,8 @@ struct PresetTileButton: View {
 }
 
 struct LoginItemSetting: View {
-    @State private var status: SMAppService.Status = .notRegistered
-    @State private var error: String?
+    @ViewState private var status: SMAppService.Status = .notRegistered
+    @ViewState private var error: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var isRegistered: Bool {
@@ -143,9 +143,9 @@ struct LoginItemSetting: View {
 }
 
 struct TestNotificationControl: View {
-    @State private var sending = false
-    @State private var feedback: (ok: Bool, text: String)?
-    @State private var sendTask: Task<Void, Never>?
+    @ViewState private var sending = false
+    @ViewState private var feedback: (ok: Bool, text: String)?
+    @ViewState private var sendTask: Task<Void, Never>?
 
     @inline(never)
     var body: AnyView {
@@ -181,8 +181,8 @@ struct TestNotificationControl: View {
 
 struct SavedMenuPresetsSection: View {
     let draft: SettingsDraft
-    @State private var presetName = ""
-    @State private var showSaveField = false
+    @ViewState private var presetName = ""
+    @ViewState private var showSaveField = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private func summary(for entry: [String: Any]) -> String {
@@ -730,10 +730,10 @@ struct HotkeyRecorderControl: View {
     @Binding var spec: String
     let isActive: () -> Bool
     let onRecordingChanged: (Bool) -> Void
-    @State private var recording = false
-    @State private var monitor: Any?
-    @State private var clickMonitor: Any?
-    @State private var hint: String?
+    @ViewState private var recording = false
+    @ViewState private var monitor: Any?
+    @ViewState private var clickMonitor: Any?
+    @ViewState private var hint: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var tokens: [String] {

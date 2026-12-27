@@ -17,8 +17,8 @@ struct HistoryPlot: View {
         let window: Int
     }
 
-    @State private var fitScope: FitScope?
-    @State private var fitGeneration = 0
+    @ViewState private var fitScope: FitScope?
+    @ViewState private var fitGeneration = 0
     @Environment(\.accessibilityReduceMotion) private var reduced
     private var tint: Color { TickerMeta.metricColor(for: key) }
 

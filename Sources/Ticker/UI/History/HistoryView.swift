@@ -218,9 +218,9 @@ struct HistoryView: View {
     let metricNamespace: Namespace.ID
     let onReturnToMetrics: (() -> Void)?
     var windowMode: Bool = false
-    @State private var sidebarQuery = ""
-    @State private var exportError: String?
-    @State private var exportErrorTask: Task<Void, Never>?
+    @ViewState private var sidebarQuery = ""
+    @ViewState private var exportError: String?
+    @ViewState private var exportErrorTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
@@ -526,7 +526,7 @@ struct HistoryView: View {
 private struct HistoryPauseButton: View {
     @Binding var isPaused: Bool
     let reduced: Bool
-    @State private var hovered = false
+    @ViewState private var hovered = false
 
     @inline(never)
     var body: AnyView {
@@ -570,8 +570,8 @@ private struct HistoryMetricSidebar: View, Equatable {
     let reduced: Bool
     let onSelect: (String) -> Void
 
-    @State private var showCores = false
-    @State private var hoverTracker = ScrollRowHoverTracker()
+    @ViewState private var showCores = false
+    @ViewState private var hoverTracker = ScrollRowHoverTracker()
     @Namespace private var sidebarNamespace
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -775,7 +775,7 @@ private struct HistorySidebarRow: View, Equatable {
             && lhs.indented == rhs.indented && lhs.reduced == rhs.reduced
     }
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
 
     @inline(never)
     var body: AnyView {
@@ -911,7 +911,7 @@ private struct HistoryOverlayPickerControl: View, Equatable {
     let language: AppLanguage.Resolved
     let onSelect: (String?) -> Void
 
-    @State private var overlayHovered = false
+    @ViewState private var overlayHovered = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.metric == rhs.metric

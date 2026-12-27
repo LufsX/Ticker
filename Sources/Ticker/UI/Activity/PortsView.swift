@@ -481,7 +481,7 @@ struct PortsView: View {
     let activityState: PanelActivityState
     let onSelectSubPage: (ActivitySubPage) -> Void
     let onReleaseSubPage: (ActivitySubPage) -> Void
-    @State private var hoveredSubPage: ActivitySubPage?
+    @ViewState private var hoveredSubPage: ActivitySubPage?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private func sideSlide(trailing: Bool) -> AnyTransition {

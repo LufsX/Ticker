@@ -18,7 +18,7 @@ struct AboutAndUpdatesView: View {
     @Binding var mirror: String
 
     @ObservedObject private var updater = AppUpdater.shared
-    @State private var ui = AboutUIState()
+    @ViewState private var ui = AboutUIState()
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var selectedChannel: UpdateChannel {

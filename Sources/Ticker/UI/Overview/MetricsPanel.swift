@@ -488,7 +488,7 @@ struct MetricsPanel: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var extrasGeneration: OSAllocatedUnfairLock<Bool>?
+    @ViewState private var extrasGeneration: OSAllocatedUnfairLock<Bool>?
     private struct ExtrasDemand: Equatable {
         let network: Bool, volumes: Bool, bluetooth: Bool
         var sortByCharge = false
@@ -524,9 +524,9 @@ struct MetricsPanel: View {
                            volumes: visible && cards.contains("disk") && !model.collapsedCards.contains("disk") && show("disk.volumes"),
                            bluetooth: visible && cards.contains("bluetooth"))
     }
-    @State private var bluetoothDevices: [BluetoothDeviceBattery] = []
-    @State private var bluetoothAuthState: OverviewExtras.BluetoothAuthState = OverviewExtras.bluetoothAuthState
-    @State private var scrollTracker = ScrollRowHoverTracker()
+    @ViewState private var bluetoothDevices: [BluetoothDeviceBattery] = []
+    @ViewState private var bluetoothAuthState: OverviewExtras.BluetoothAuthState = OverviewExtras.bluetoothAuthState
+    @ViewState private var scrollTracker = ScrollRowHoverTracker()
     private var snapshot: PanelSnapshot? { model.snapshot }
     private var networkTick: Int { model.networkTick }
 

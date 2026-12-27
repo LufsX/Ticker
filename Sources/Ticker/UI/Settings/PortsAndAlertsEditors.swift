@@ -4,7 +4,7 @@ import SwiftUI
 
 struct ExcludedPortsEditor: View {
     @Binding var value: Any
-    @State private var input = ""
+    @ViewState private var input = ""
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var ports: [Int] { value as? [Int] ?? [] }
@@ -59,7 +59,7 @@ struct ExcludedPortsEditor: View {
 
 struct AlertsEditor: View {
     @Binding var value: Any
-    @State private var rowIDs: [UUID] = []
+    @ViewState private var rowIDs: [UUID] = []
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private typealias Entry = [String: Any]
@@ -323,7 +323,7 @@ private struct AlertMuteControlBar: View {
 
 private struct AlertHistorySection: View {
     private let center = AlertCenter.shared
-    @State private var expanded = false
+    @ViewState private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private static let timeFormatter: DateFormatter = {

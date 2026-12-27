@@ -241,8 +241,8 @@ struct AsyncRunnerIconBadge: View {
         let maximumSpriteWidth: Int?
     }
 
-    @State private var loaded: (request: Request, image: CGImage, monochrome: Bool, frames: [CGImage])?
-    @State private var inViewport = true
+    @ViewState private var loaded: (request: Request, image: CGImage, monochrome: Bool, frames: [CGImage])?
+    @ViewState private var inViewport = true
 
     private func request(playing: Bool) -> Request? {
         guard style == RunnerStyle.custom.rawValue, let path, !path.isEmpty else { return nil }

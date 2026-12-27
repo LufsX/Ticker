@@ -114,7 +114,7 @@ struct ScrollHoverRowButton: View {
     let action: () -> Void
     let label: (Bool) -> AnyView
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)

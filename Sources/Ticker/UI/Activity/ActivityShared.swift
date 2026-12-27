@@ -828,9 +828,9 @@ struct ActivityToolbarTrailing: View {
     @Binding var isPaused: Bool
     let onRefresh: () -> Void
 
-    @State private var spin = 0.0
-    @State private var pauseHovered = false
-    @State private var refreshHovered = false
+    @ViewState private var spin = 0.0
+    @ViewState private var pauseHovered = false
+    @ViewState private var refreshHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -1092,7 +1092,7 @@ struct WindowSortableColumnHeader: View {
     let reduced: Bool
     let action: () -> Void
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
 
     @inline(never)
     private var sortChevron: AnyView {
@@ -1395,7 +1395,7 @@ struct ProcessPortChip: View {
     let reduced: Bool
     let onInspect: ((PortRow) -> Void)?
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
 
     @inline(never)
     private func chipLabel(interactive: Bool) -> AnyView {

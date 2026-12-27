@@ -8,12 +8,12 @@ struct MenuBarItemsEditor: View {
     let slots: [MenuBarSlotSpec]
     let samples: PreviewSampleModel
 
-    @State private var rowIDs: [UUID] = []
-    @State private var expandedID: UUID?
-    @State private var dropTargetID: UUID?
-    @State private var dropGroup: String?
-    @State private var expandedGroup: String?
-    @State private var pendingGroupID: String?
+    @ViewState private var rowIDs: [UUID] = []
+    @ViewState private var expandedID: UUID?
+    @ViewState private var dropTargetID: UUID?
+    @ViewState private var dropGroup: String?
+    @ViewState private var expandedGroup: String?
+    @ViewState private var pendingGroupID: String?
     @Environment(\.accessibilityReduceMotion) var reduced
 
     typealias Entry = [String: Any]
@@ -687,8 +687,8 @@ private struct ItemCard: View {
     let dropTargeted: Bool
     let header: () -> AnyView
     let drawer: (() -> AnyView)?
-    @State private var hovered = false
-    @State private var loaded = false
+    @ViewState private var hovered = false
+    @ViewState private var loaded = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduced
 

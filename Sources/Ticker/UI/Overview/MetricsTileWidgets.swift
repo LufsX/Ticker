@@ -1072,7 +1072,7 @@ struct NetworkCopyBadge: View {
     let timestamp: Double
     let interactive: Bool
 
-    @State private var copiedAt: Double?
+    @ViewState private var copiedAt: Double?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var copied: Bool {
@@ -1146,8 +1146,8 @@ struct PortsTile: View, Equatable {
     let interactive: Bool
     let onInspectPort: (PortRow?, Bool) -> Void
 
-    @State private var devOnly = true
-    @State private var cardHovered = false
+    @ViewState private var devOnly = true
+    @ViewState private var cardHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)

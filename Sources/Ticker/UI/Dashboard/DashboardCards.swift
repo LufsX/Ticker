@@ -771,8 +771,8 @@ private struct DashboardHoverButton: View {
     let onHover: (Bool) -> Void
     let content: AnyView
 
-    @State private var hovered = false
-    @State private var hoverID = UUID()
+    @ViewState private var hovered = false
+    @ViewState private var hoverID = UUID()
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -1070,7 +1070,7 @@ struct DashboardBottomModules: View {
     let hoverState: DashboardHoverState
     let onInspect: (String) -> Void
 
-    @State private var thermalHovered = false
+    @ViewState private var thermalHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private struct CompactModuleSpec: Identifiable {
@@ -1232,7 +1232,7 @@ private struct DashboardThermalCell: View {
     let value: Double?
     let onTap: () -> Void
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -1840,7 +1840,7 @@ private struct HUDIconButton: View {
     let help: String
     let action: () -> Void
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)

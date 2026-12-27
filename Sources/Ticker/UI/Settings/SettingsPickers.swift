@@ -200,7 +200,7 @@ struct FontFamilyPicker: View {
     @Binding var selection: String
     var allowInherit: Bool = false
 
-    @State private var anchorBox = PopoverAnchor.Box()
+    @ViewState private var anchorBox = PopoverAnchor.Box()
     @MainActor static func releaseTransientCaches() {
         DetachedPopover.shared.close()
     }
@@ -247,7 +247,7 @@ struct ThresholdColorField: View {
     let fallbackHex: String
     let onChange: (String) -> Void
 
-    @State private var anchorBox = PopoverAnchor.Box()
+    @ViewState private var anchorBox = PopoverAnchor.Box()
     private static var swatches: [String] {
         "#34C759 #30D158 #0A84FF #64D2FF #FF9F0A #FFD60A #FF453A #BF5AF2 #FFFFFF #8E8E93".split(separator: " ").map(String.init)
     }
@@ -293,8 +293,8 @@ private struct FontBrowserPopover: View {
     let initialSelection: String
     let onSelect: (String) -> Void
 
-    @State private var search = ""
-    @State private var hovered: String?
+    @ViewState private var search = ""
+    @ViewState private var hovered: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -346,7 +346,7 @@ private struct ColorPalettePopover: View {
     let onPick: (String) -> Void
     let onCustom: (String) -> Void
 
-    @State private var hoveredCode: String?
+    @ViewState private var hoveredCode: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -601,7 +601,7 @@ final class NativeMetricMenuPresenter: NSObject, NSMenuDelegate {
 struct NativeMetricMenuButton: View {
     let openMenu: (NSView?) -> Void
     @ErasedViewBuilder let content: (@escaping () -> Void) -> AnyView
-    @State private var anchorBox = PopoverAnchor.Box()
+    @ViewState private var anchorBox = PopoverAnchor.Box()
 
     var body: AnyView {
         AnyView(content { openMenu(anchorBox.view) }

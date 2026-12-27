@@ -152,7 +152,7 @@ private extension PortRow {
 private struct PortList: View {
     let model: PortsModel
     let reduced: Bool
-    @State private var hoverTracker = ScrollRowHoverTracker()
+    @ViewState private var hoverTracker = ScrollRowHoverTracker()
 
     @inline(never)
     private func listRows() -> AnyView {
@@ -240,7 +240,7 @@ private struct PortRowCard: View, Equatable {
             ))
     }
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var isProtected: Bool {
@@ -367,7 +367,7 @@ private struct WindowPortRow: View, Equatable {
     let hoverTracker: ScrollRowHoverTracker
     let onSelect: () -> Void
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -443,7 +443,7 @@ private func emptyPortState(model: PortsModel, reduced: Bool) -> AnyView {
 private struct WindowPortTable: View {
     let model: PortsModel
     let reduced: Bool
-    @State private var hoverTracker = ScrollRowHoverTracker()
+    @ViewState private var hoverTracker = ScrollRowHoverTracker()
 
     @inline(never)
     private var headerRow: AnyView {

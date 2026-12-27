@@ -49,7 +49,7 @@ struct RunnerSettingsSection: View {
     let previewSamples: PreviewSampleModel
     var expanded: Bool = true
 
-    @State var ui = RunnerEditorUI()
+    @ViewState var ui = RunnerEditorUI()
     @Environment(\.accessibilityReduceMotion) var reduced
 
     var store: RunnerDraftStore { RunnerDraftStore(draft: draft) }

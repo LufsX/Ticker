@@ -11,6 +11,9 @@ RUST_OUT   := .build/hardware
 SCRIPT_OUT := .build/scripts
 RUST_LIB   := $(RUST_OUT)/release/libticker_hardware.a
 SCRIPT_BIN := $(SCRIPT_OUT)/release/ticker-scripts
+# Swift Build filters some release linker flags. Keep full LTO with the native
+# backend while SwiftPM still offers it, otherwise use the toolchain default.
+SWIFT_BUILD_FLAGS ?= $(shell swift build --help | grep -q '^[[:space:]]*native[[:space:]]' && echo --build-system native)
 RUSTFLAGS_HW := -C force-unwind-tables=no -C symbol-mangling-version=v0
 export TMPDIR := $(CURDIR)/.build/tmp
 export CLANG_MODULE_CACHE_PATH := $(CURDIR)/.build/ModuleCache
@@ -36,7 +39,7 @@ build: hardware scripts
 	@digest=$$("$(SCRIPT_BIN)" sha256 "$(RUST_LIB)") && \
 		archive="$(CURDIR)/$(RUST_OUT)/libticker_hardware-$$digest.a" && \
 		ln -sfn "release/libticker_hardware.a" "$$archive" && \
-		swift build -c release --experimental-lto-mode full -Xlinker "$$archive" \
+		swift build $(SWIFT_BUILD_FLAGS) -c release --experimental-lto-mode full -Xlinker "$$archive" \
 			-Xlinker -object_path_lto -Xlinker "$(TMPDIR)/Ticker-lto.o" \
 			--cache-path .build/cache --config-path .build/config --security-path .build/security --manifest-cache local
 	@printf 'built %s\n' "$(BIN)"

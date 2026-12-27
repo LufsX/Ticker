@@ -6,7 +6,7 @@ import SwiftUI
 struct OverviewLayoutSegmentedPicker: View {
     let layout: PanelOverviewLayout
     let onSelectLayout: (PanelOverviewLayout) -> Void
-    @State private var hoveredMode: PanelOverviewLayout?
+    @ViewState private var hoveredMode: PanelOverviewLayout?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -248,7 +248,7 @@ struct MetricsTilesView: View, Equatable {
     let onOpenTilesSettings: () -> Void
     private let language = L10n.resolved
 
-    @State private var dropTargetTileID: String?
+    @ViewState private var dropTargetTileID: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     // Samples update LiveTile directly. Rebuild menus and drop targets only
@@ -299,7 +299,7 @@ struct MetricsTilesView: View, Equatable {
         let grid: MetricsTilesView
         let tile: Config.Panel.Tile
         let wide: Bool
-        @State private var frame: OverviewTileViewport.Tile
+        @ViewState private var frame: OverviewTileViewport.Tile
         @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
         private static let empty = PanelSnapshot(timestamp: 0, values: [:], recent: [:])
@@ -2315,7 +2315,7 @@ private struct ProcessesTile: View, Equatable {
     }
 
     let onInspectProcesses: (ProcessSortColumn, ProcessRow?) -> Void
-    @State private var cardHovered = false
+    @ViewState private var cardHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -2429,7 +2429,7 @@ private struct TileTapWrapper: View {
     let action: () -> Void
     let content: AnyView
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)

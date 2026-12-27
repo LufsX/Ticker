@@ -2,6 +2,10 @@ import AppKit
 import Combine
 import SwiftUI
 
+// Select the property wrapper explicitly. The macOS 27 SDK also exports a
+// State macro whose implementation isn't bundled with Command Line Tools.
+typealias ViewState<Value> = SwiftUI.State<Value>
+
 /// Tracks active AppKit NSMenu sessions (context menus, popups, submenus) so live
 /// telemetry ticks buffer instead of re-evaluating SwiftUI trees mid-menu and
 /// dismissing an open menu.

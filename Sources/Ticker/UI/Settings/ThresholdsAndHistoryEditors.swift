@@ -5,11 +5,11 @@ import SwiftUI
 
 struct HistoryCacheRow: View {
     let clear: () async throws -> Void
-    @State private var sizeBytes: Int64?
-    @State private var clearing = false
-    @State private var failure: String?
+    @ViewState private var sizeBytes: Int64?
+    @ViewState private var clearing = false
+    @ViewState private var failure: String?
 
-    @State private var clearTask: Task<Void, Never>?
+    @ViewState private var clearTask: Task<Void, Never>?
     @MainActor private static var pendingClear: Task<Void, Error>?
 
     nonisolated private static func readSize() async -> Int64? {
@@ -76,7 +76,7 @@ struct HistoryCacheRow: View {
 
 struct CurveWindowsEditor: View {
     @Binding var value: Any
-    @State private var customInput = ""
+    @ViewState private var customInput = ""
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private static let presetSeconds: [Int] = [

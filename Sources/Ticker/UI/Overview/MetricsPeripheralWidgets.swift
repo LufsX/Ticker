@@ -22,7 +22,7 @@ func mountedVolumesStrip(volumes: [MountedVolumeInfo]) -> AnyView {
 
 struct MountedVolumeRow: View {
     let volume: MountedVolumeInfo
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -66,11 +66,11 @@ struct MountedVolumeRow: View {
 struct AllSensorsDisclosure: View {
     let tick: Int
     let pageVisible: CurrentValueSubject<Bool, Never>
-    @State private var expanded = false
-    @State private var sensors: [ThermalSensorReading] = []
-    @State private var loaded = false
-    @State private var scanner: OverviewThermalScanner?
-    @State private var pendingScan: DispatchWorkItem?
+    @ViewState private var expanded = false
+    @ViewState private var sensors: [ThermalSensorReading] = []
+    @ViewState private var loaded = false
+    @ViewState private var scanner: OverviewThermalScanner?
+    @ViewState private var pendingScan: DispatchWorkItem?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -183,8 +183,8 @@ func bluetoothDeviceRow(_ device: BluetoothDeviceBattery) -> AnyView {
 struct ActiveNetworkRow: View {
     let info: ActiveNetworkInfo?
     let tick: Int
-    @State private var copied = false
-    @State private var ipHovered = false
+    @ViewState private var copied = false
+    @ViewState private var ipHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)

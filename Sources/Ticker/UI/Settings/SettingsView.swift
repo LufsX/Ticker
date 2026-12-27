@@ -103,10 +103,10 @@ struct SettingsView: View {
     let onSaved: () -> Void
     var windowMode: Bool = false
 
-    @State private var category: SettingsCategory
-    @State private var settledMask: UInt8
-    @State private var expandedMask: UInt8
-    @State private var confirmReload = false
+    @ViewState private var category: SettingsCategory
+    @ViewState private var settledMask: UInt8
+    @ViewState private var expandedMask: UInt8
+    @ViewState private var confirmReload = false
     @Environment(\.accessibilityReduceMotion) var reduced
 
     private static func bit(for category: SettingsCategory) -> UInt8 {
@@ -523,7 +523,7 @@ private struct SettingsCategoryLabel: View, Equatable {
     let selected: Bool
     let isSidebar: Bool
     let language: AppLanguage.Resolved
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -580,8 +580,8 @@ private struct SettingsPreviewCoordinator: View {
     let draft: SettingsDraft
     let previewSamples: PreviewSampleModel
 
-    @State private var owner = UUID()
-    @State private var extrasWork: DispatchWorkItem?
+    @ViewState private var owner = UUID()
+    @ViewState private var extrasWork: DispatchWorkItem?
 
     private var preview: Preview {
         guard previewSamples.isSettingsVisible, draft.loaded else { return .inactive }
@@ -825,7 +825,7 @@ private struct SettingsCategoryPane: View {
     let onOffsetChanged: (CGFloat) -> Void
     let buildCard: (Int, Bool) -> SurfaceCard
 
-    @State private var scrollTracker = ScrollRowHoverTracker()
+    @ViewState private var scrollTracker = ScrollRowHoverTracker()
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var colorScheme
 

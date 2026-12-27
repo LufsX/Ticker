@@ -47,8 +47,8 @@ extension HistoryPlot {
         var overlayColor: Color = .orange
         var switchKind: HistoryChartTransition = .overlay
 
-        @State private var hoverTimestamp: Double?
-        @State private var fitTransition: HistoryChartTransition?
+        @ViewState private var hoverTimestamp: Double?
+        @ViewState private var fitTransition: HistoryChartTransition?
         @Environment(\.accessibilityReduceMotion) private var reduced
         private var key: String { snapshot.metric }
         private var seconds: Int { snapshot.window }

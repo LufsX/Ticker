@@ -135,7 +135,7 @@ private struct ConfigFileSection: View {
     let onExport: () -> Void
     let onImport: () -> Void
     let onReset: () -> Void
-    @State private var confirmImport = false
+    @ViewState private var confirmImport = false
 
     private func withConfigFileURL(_ body: (URL) -> Void) {
         do {
@@ -186,8 +186,8 @@ private struct ResetDefaultsRow: View {
     let draft: SettingsDraft
     let onReset: () -> Void
 
-    @State private var confirming = false
-    @State private var feedback: String?
+    @ViewState private var confirming = false
+    @ViewState private var feedback: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)

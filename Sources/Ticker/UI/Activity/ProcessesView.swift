@@ -202,7 +202,7 @@ private func parentProcessLabel(ppid: Int32) -> String {
 private struct WindowProcessTable: View {
     let model: ProcessesModel
     let reduced: Bool
-    @State private var hoverTracker = ScrollRowHoverTracker()
+    @ViewState private var hoverTracker = ScrollRowHoverTracker()
 
     @inline(never)
     private func tableRows() -> AnyView {
@@ -292,7 +292,7 @@ private struct WindowProcessTableHeader: View {
 private struct ProcessList: View {
     let model: ProcessesModel
     let reduced: Bool
-    @State private var scrollTracker = ScrollRowHoverTracker()
+    @ViewState private var scrollTracker = ScrollRowHoverTracker()
 
     @inline(never)
     private func listRows() -> AnyView {
@@ -596,7 +596,7 @@ private struct WindowProcessRow: View, Equatable {
     let hoverTracker: ScrollRowHoverTracker
     let onSelect: () -> Void
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var cpuTenths: Int { processCPUTenths(item.cpuPercent) }
@@ -919,7 +919,7 @@ private struct WindowParentProcessButton: View {
     let reduced: Bool
     let action: () -> Void
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
 
     @inline(never)
     var body: AnyView {

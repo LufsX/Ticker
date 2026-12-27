@@ -16,7 +16,7 @@ struct DashboardView: View {
     let onSaved: () -> Void
 
     @Namespace private var tabNamespace
-    @State private var hoveredTab: DashboardPage?
+    @ViewState private var hoveredTab: DashboardPage?
     @StateObject private var hoverState = DashboardHoverState()
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -364,7 +364,7 @@ private struct DashboardOverviewPage: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var scrollTracker = ScrollRowHoverTracker()
+    @ViewState private var scrollTracker = ScrollRowHoverTracker()
 
     @inline(never)
     private func deviceStripView() -> AnyView {
@@ -496,7 +496,7 @@ private struct DashboardMiniSegmented: View {
     let onSelect: (Int) -> Void
 
     @Namespace private var thumbNamespace
-    @State private var hovered: Int?
+    @ViewState private var hovered: Int?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -631,7 +631,7 @@ private struct DashboardControlButton: View {
     let help: String
     let action: () -> Void
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)

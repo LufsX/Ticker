@@ -504,7 +504,7 @@ private struct PanelHeaderBar: View {
     let settingsDirty: Bool
     let onSelectPage: (PanelPage, Bool) -> Void
 
-    @State private var hoveredTab: PanelPage?
+    @ViewState private var hoveredTab: PanelPage?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)

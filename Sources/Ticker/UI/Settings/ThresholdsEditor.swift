@@ -5,9 +5,9 @@ import SwiftUI
 
 struct ThresholdsEditor: View {
     @Binding var value: Any
-    @State private var newMetric = "temp.cpu"
-    @State private var expandedMetric: String?
-    @State private var hoveredMetric: String?
+    @ViewState private var newMetric = "temp.cpu"
+    @ViewState private var expandedMetric: String?
+    @ViewState private var hoveredMetric: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private typealias Entry = [String: Any]

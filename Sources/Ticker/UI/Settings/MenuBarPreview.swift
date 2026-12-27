@@ -384,11 +384,11 @@ struct MenuBarPreviewCard: View, Equatable {
 
     private static let slotGap: CGFloat = 9
     @StateObject private var cache = MenuBarPreviewCache()
-    @State private var darkBackdrop = (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
-    @State private var alertLevel: PreviewAlertLevel = .none
-    @State private var measuredRunnerWidth = MenuBarRunner.width
-    @State private var loadedRunnerAsset: (request: PreviewRunnerAsset, asset: MenuBarRunner.CustomAsset?)?
-    @State private var screenRevision = 0
+    @ViewState private var darkBackdrop = (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+    @ViewState private var alertLevel: PreviewAlertLevel = .none
+    @ViewState private var measuredRunnerWidth = MenuBarRunner.width
+    @ViewState private var loadedRunnerAsset: (request: PreviewRunnerAsset, asset: MenuBarRunner.CustomAsset?)?
+    @ViewState private var screenRevision = 0
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduced
 

@@ -21,7 +21,7 @@ struct DoubleTextField: View {
     @Binding var value: Double
     var width: CGFloat = 64
 
-    @State private var rawText: String?
+    @ViewState private var rawText: String?
     @FocusState private var focused: Bool
 
     @inline(never)
@@ -58,7 +58,7 @@ struct OptionalDoubleTextField: View {
     @Binding var value: Double?
     var width: CGFloat = 54
 
-    @State private var rawText: String?
+    @ViewState private var rawText: String?
     @FocusState private var focused: Bool
 
     @inline(never)
@@ -199,7 +199,7 @@ struct TickerButtonStyle: ButtonStyle {
         let mini: Bool
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.accessibilityReduceMotion) private var reduced
-        @State private var hovered = false
+        @ViewState private var hovered = false
 
         @inline(never)
         var body: AnyView {
@@ -261,8 +261,8 @@ struct CopyActionButton: View {
     var mini: Bool = false
     let text: () -> String
 
-    @State private var copied = false
-    @State private var resetTask: Task<Void, Never>?
+    @ViewState private var copied = false
+    @ViewState private var resetTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -335,7 +335,7 @@ struct FilterChipButton: View {
     let active: Bool
     var compact: Bool = false
     let action: () -> Void
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -405,10 +405,10 @@ struct StagedDisclosure: View {
     let isExpanded: Bool
     let freezeOnCollapse: Bool
     let content: () -> AnyView
-    @State private var mounted: Bool
-    @State private var revealed: Bool
-    @State private var animationGen = 0
-    @State private var cache: ContentCache?
+    @ViewState private var mounted: Bool
+    @ViewState private var revealed: Bool
+    @ViewState private var animationGen = 0
+    @ViewState private var cache: ContentCache?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
@@ -515,7 +515,7 @@ struct SmoothSlider: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
     var step: Double = 1
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @GestureState private var dragging = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 

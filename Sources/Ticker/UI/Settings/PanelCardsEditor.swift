@@ -8,9 +8,9 @@ struct PanelCardsEditor: View {
     @Binding var hiddenValue: Any
     @Binding var hiddenMetricsValue: Any
 
-    @State private var expandedID: String?
-    @State private var dropTargetID: String?
-    @State private var bluetoothAuthState: OverviewExtras.BluetoothAuthState = OverviewExtras.bluetoothAuthState
+    @ViewState private var expandedID: String?
+    @ViewState private var dropTargetID: String?
+    @ViewState private var bluetoothAuthState: OverviewExtras.BluetoothAuthState = OverviewExtras.bluetoothAuthState
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var orderedCards: [String] {
@@ -299,7 +299,7 @@ private struct PanelParamToggleTile: View {
     let title: String
     let shown: Bool
     let action: () -> Void
-    @State private var hovered = false
+    @ViewState private var hovered = false
 
     @inline(never)
     var body: AnyView {
@@ -334,9 +334,9 @@ struct PanelTilesEditor: View {
     var expandedRows: Bool = true
     // A span change can move either half to a different row.
     @Namespace private var tileNamespace
-    @State private var flippedID: String?
-    @State private var dropTargetID: String?
-    @State private var undoStack: [[Config.Panel.Tile]] = []
+    @ViewState private var flippedID: String?
+    @ViewState private var dropTargetID: String?
+    @ViewState private var undoStack: [[Config.Panel.Tile]] = []
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var tiles: [Config.Panel.Tile] { draft.panelTiles }
@@ -755,7 +755,7 @@ private struct FlippablePreviewTileCard: View {
     let onMoveLater: () -> Void
     let onHide: () -> Void
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
