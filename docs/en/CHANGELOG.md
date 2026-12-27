@@ -4,6 +4,15 @@
 
 ## Dev
 
+### 2026-12-27
+
+#### Experience & Performance
+
+- On macOS 26 and later, Liquid Glass extends across the popover, dashboard, and mini window, including cards, buttons, sliders, switches, and text fields. Earlier systems and Macs with Reduce Transparency enabled keep the original appearance.
+- Power readings have no preset wattage limit. By default, they use up to three digits, such as 0.22W, 12.3W, 123W, or 1.23kW. You can still choose milliwatts in the menu bar.
+- Fixed CPU and memory power readings getting stuck at zero on some Macs at fast refresh rates and reduced spurious spikes in history.
+- The menu bar and dashboard use less CPU when refreshing power and frequency readings together.
+
 ### 2026-12-18
 
 #### New Features
