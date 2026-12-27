@@ -1186,8 +1186,9 @@ private struct TileContent {
         }
         if (wide || rows.count < 3), let ane = v["ane.power"] {
             let aneW = max(0, ane / 1000.0)
-            // Apple Silicon ANE typically peaks ~8-12W under heavy CoreML workloads
-            rows.append(GPUPipelineRowData(label: "ANE", metricKey: "ane.power", fraction: min(aneW / 8.0, 1), valueText: MetricFormat.compactWatts(aneW), tint: .mint))
+            // Show the ANE share of measured compute power.
+            let computeW = v["power.total"] ?? (aneW + ((v["cpu.power"] ?? 0) + (v["gpu.power"] ?? 0)) / 1000)
+            rows.append(GPUPipelineRowData(label: "ANE", metricKey: "ane.power", fraction: computeW > 0 ? aneW / computeW : 0, valueText: MetricFormat.compactWatts(aneW), tint: .mint))
         }
         return rows
     }
@@ -1706,13 +1707,13 @@ private struct TileContent {
             if isDeficit && !wide { return (L("供电不足"), .orange) }
             if let inputDetail { return (inputDetail, .green) }
             if style == .flow, !wide, let adp = adapterW, adp > 0, hasExternal {
-                return (L("适配器 %dW", Int(adp.rounded())), .green)
+                return (L("适配器 %@", MetricFormat.display("battery.adapter", adp)), .green)
             }
             if let inp = inputW, inp > 0.5 {
                 return (L("输入 %@", MetricFormat.compactWatts(inp)), .green)
             }
             if let adp = adapterW, adp > 0, batState > 0 {
-                return (L("适配器 %dW", Int(adp.rounded())), .blue)
+                return (L("适配器 %@", MetricFormat.display("battery.adapter", adp)), .blue)
             }
             return sysW != nil ? (L("整机功耗"), .yellow) : (L("计算功耗"), .orange)
         }()
@@ -1720,7 +1721,7 @@ private struct TileContent {
         let subtitle: String? = {
             guard wide else { return nil }
             if let adp = adapterW, adp > 0, batState > 0 {
-                return L("适配器 %dW", Int(adp.rounded()))
+                return L("适配器 %@", MetricFormat.display("battery.adapter", adp))
             }
             return nil
         }()
@@ -1732,7 +1733,7 @@ private struct TileContent {
             ProgressBarSegment(fraction: sysW == nil ? 0 : dramW / denom, color: .orange),
             ProgressBarSegment(fraction: (otherW ?? 0) > 0.05 ? (otherW ?? 0) / denom : 0, color: .secondary.opacity(0.65)),
         ]
-        let primaryNum = style == .flow ? "" : MetricFormat.decimal(primaryW, digits: 1)
+        let (primaryNum, primaryUnit) = style == .flow ? ("", "") : MetricFormat.wattParts(primaryW)
         let halfFooter = wide ? "" : otherW.map { L("计算 %@ · 其他 %@", MetricFormat.compactWatts(computeW), MetricFormat.compactWatts($0)) }
             ?? "CPU \(MetricFormat.compactWatts(cpuW)) · GPU \(MetricFormat.compactWatts(gpuW))"
 
@@ -1781,7 +1782,7 @@ private struct TileContent {
                 tileBody(
                     content: erasedVStack(alignment: .leading, spacing: 5.5) {
                         erasedHStack(alignment: .firstTextBaseline, spacing: 6) {
-                            heroValue(primaryNum, unit: "W")
+                            heroValue(primaryNum, unit: primaryUnit)
                             if wide {
                                 Spacer(minLength: 4)
                                 uiText(sysW != nil ? L("整机功耗") : L("计算功耗"), size: 10, style: .tertiary, lineLimit: 1)
@@ -1816,7 +1817,7 @@ private struct TileContent {
                             TileRingGauge(segments: segments, centerText: MetricFormat.compactWatts(primaryW), size: 48, lineWidth: 5)
                         }
                         erasedVStack(alignment: .leading, spacing: 2) {
-                            heroValue(primaryNum, unit: "W")
+                            heroValue(primaryNum, unit: primaryUnit)
                             uiText(sysW != nil ? L("整机功耗") : L("计算功耗"), size: 10, style: .tertiary, lineLimit: 1)
                         }
                         Spacer(minLength: 4)
@@ -1845,11 +1846,11 @@ private struct TileContent {
                     )
                 }
             } else if style == .ring {
-                ringSplitBody(number: primaryNum, unit: "W", footer: halfFooter, segments: segments, centerIcon: "bolt.fill")
+                ringSplitBody(number: primaryNum, unit: primaryUnit, footer: halfFooter, segments: segments, centerIcon: "bolt.fill")
             } else {
                 tileBody(
                     content: erasedVStack(alignment: .leading, spacing: 5.5) {
-                        heroValue(primaryNum, unit: "W")
+                        heroValue(primaryNum, unit: primaryUnit)
                         tileSegBar(segments: segments)
                     },
                     footer: tileFooter(halfFooter)

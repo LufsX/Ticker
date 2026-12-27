@@ -153,6 +153,9 @@ private func formatPercent(_ value: Double, decimalBelowTen: Bool = false, zeroA
 
 private func formatAxisTick(_ value: Double, unit: String) -> String {
     if unit == "MHz" { return formatCompactFreq(value, trimWholeGHz: true) }
+    if abs(value) >= 999.5, unit.isEmpty || unit == " W" {
+        return MetricFormat.compactWatts(value)
+    }
     let num = (value >= 10 || abs(value.rounded() - value) < 0.05)
         ? "\(Int(value.rounded()))"
         : String(format: "%.1f", value)
@@ -170,7 +173,7 @@ private func formatRelativeAgo(_ secondsAgo: Double) -> String {
 private func formatHoverReading(_ value: Double, unit: String) -> String {
     switch unit.trimmingCharacters(in: .whitespaces) {
     case "%": return formatPercent(value, decimalBelowTen: true)
-    case "W": return String(format: "%.2f W", value)
+    case "W": return MetricFormat.compactWatts(value)
     case "MHz": return "\(formatGroupedInt(value)) MHz"
     default: return String(format: "%.2f%@", value, unit)
     }
@@ -982,6 +985,7 @@ func powerChartRow(
     onHoverChange: @escaping (Bool) -> Void,
     onTap: @escaping () -> Void
 ) -> AnyView {
+    let (number, unit) = MetricFormat.wattParts(currentWatts ?? .nan)
     let stats: (avg: Double, max: Double)? = {
         guard !points.isEmpty else { return nil }
         var sum = 0.0, hi = -Double.infinity
@@ -998,13 +1002,13 @@ func powerChartRow(
                 uiText(title, size: 12, weight: .medium, style: .secondary)
                 Spacer(minLength: 8)
                 if let stats {
-                    uiText(L("平均 %.2f W   峰值 %.2f W", stats.avg, stats.max), size: 11, style: .secondary, monospacedDigit: true, lineLimit: 1)
+                    uiText(L("平均 %@   峰值 %@", MetricFormat.compactWatts(stats.avg), MetricFormat.compactWatts(stats.max)), size: 11, style: .secondary, monospacedDigit: true, lineLimit: 1)
                 }
             }
             erasedHStack(alignment: .bottom, spacing: 14) {
                 erasedHStack(alignment: .lastTextBaseline, spacing: 5) {
-                    uiText(currentWatts.map { String(format: "%.2f", $0) } ?? "—", size: 32, weight: .bold, color: valueColor, monospacedDigit: true, lineLimit: 1, minScale: 0.8)
-                    uiText("W", size: 14, style: .secondary)
+                    uiText(number, size: 32, weight: .bold, color: valueColor, monospacedDigit: true, lineLimit: 1, minScale: 0.8)
+                    uiText(unit, size: 14, style: .secondary)
                 }
                 .erasedFrame(width: 118, alignment: .leading)
                 .erasedPadding(.bottom, 6)
@@ -1042,7 +1046,7 @@ func inlinePowerRow(
         erasedHStack(alignment: .center, spacing: 10) {
             uiText(label, size: 12, weight: .medium, style: .secondary)
                 .erasedFrame(width: 36, alignment: .leading)
-            uiText(String(format: "%.2f W", watts), size: 14.5, weight: .semibold, color: tint, monospacedDigit: true)
+            uiText(MetricFormat.compactWatts(watts), size: 14.5, weight: .semibold, color: tint, monospacedDigit: true)
                 .erasedFrame(width: 72, alignment: .trailing)
 
             VectorSparkline(
@@ -1363,7 +1367,7 @@ private struct ActiveInspectorPillBody: View {
     @inline(never)
     private static func formatInputPower(_ vals: [String: Double], compact: Bool) -> String? {
         guard let inp = vals["battery.inputPower"] else { return nil }
-        let base = L("输入") + " " + fmtFixed(inp, decimals: compact ? 1 : 2) + (compact ? "W" : " W")
+        let base = L("输入") + " " + MetricFormat.compactWatts(inp)
         if let v = vals["battery.inputVoltage"], let a = vals["battery.inputCurrent"] {
             return "\(base) (\(fmtFixed(v, decimals: 1))V\(compact ? "×" : " × ")\(fmtFixed(a, decimals: 2))A)"
         }
@@ -1423,7 +1427,7 @@ private struct ActiveInspectorPillBody: View {
                 parts.append(vram)
             }
             if let f = vals["gpu.freq"] { parts.append(MetricFormat.display("gpu.freq", f)) }
-            if let w = vals["gpu.power"] { parts.append(fmtFixed(w / 1000, decimals: 2) + " W") }
+            if let w = vals["gpu.power"] { parts.append(MetricFormat.compactWatts(w / 1000)) }
             appendTemps(&parts, vals, [("", "temp.gpu")])
 
         case .memory:
@@ -1434,7 +1438,7 @@ private struct ActiveInspectorPillBody: View {
             }
 
         case .systemPower:
-            if let load = vals["battery.systemLoad"] { parts.append(L("整机功耗") + " " + fmtFixed(load, decimals: 2) + " W") }
+            if let load = vals["battery.systemLoad"] { parts.append(L("整机功耗") + " " + MetricFormat.compactWatts(load)) }
             appendMetrics(&parts, vals, [(L("电池功率"), "battery.watt")])
             if let input = formatInputPower(vals, compact: false) { parts.append(input) }
 
@@ -1443,7 +1447,7 @@ private struct ActiveInspectorPillBody: View {
             let gw = (vals["gpu.power"] ?? 0) / 1000
             let aw = (vals["ane.power"] ?? 0) / 1000
             let tot = vals["power.total"] ?? (cw + gw + aw)
-            return "\(L("计算功耗")) \(fmtFixed(tot, decimals: 2)) W   |   CPU \(fmtFixed(cw, decimals: 2)) W  ·  GPU \(fmtFixed(gw, decimals: 2)) W  ·  ANE \(fmtFixed(aw, decimals: 2)) W"
+            return "\(L("计算功耗")) \(MetricFormat.compactWatts(tot))   |   CPU \(MetricFormat.compactWatts(cw))  ·  GPU \(MetricFormat.compactWatts(gw))  ·  ANE \(MetricFormat.compactWatts(aw))"
 
         case .thermal:
             appendTemps(&parts, vals, [("CPU", "temp.cpu"), ("GPU", "temp.gpu"), ("SoC", "temp.soc"), ("ANE", "temp.ane"), (L("电池"), "battery.temp")])
@@ -1640,7 +1644,7 @@ struct DashboardCompactHUDView: View {
 
             hudCompactValueCell(
                 title: L("功耗"),
-                value: (sysPower ?? computePower).map { String(format: "%.1f W", $0) } ?? "—",
+                value: (sysPower ?? computePower).map(MetricFormat.compactWatts) ?? "—",
                 valueColor: .primary,
                 subtitle: Self.powerSubtitle(system: sysPower, compute: computePower, cpuMW: vals["cpu.power"], gpuMW: vals["gpu.power"])
             )
@@ -1738,7 +1742,7 @@ struct DashboardCompactHUDView: View {
     @inline(never)
     private static func cpuSubtitle(powerMW: Double?, freqMHz: Double?) -> String? {
         if let powerMW {
-            let w = String(format: "%.1f W", powerMW / 1000)
+            let w = MetricFormat.compactWatts(powerMW / 1000)
             if let freqMHz { return "\(w) · \(formatCompactFreq(freqMHz))" }
             return w
         }
@@ -1748,7 +1752,7 @@ struct DashboardCompactHUDView: View {
     @inline(never)
     private static func gpuSubtitle(powerMW: Double?, memInUse: Double?, freqMHz: Double?) -> String? {
         if let powerMW {
-            let w = String(format: "%.1f W", powerMW / 1000)
+            let w = MetricFormat.compactWatts(powerMW / 1000)
             if let memInUse, memInUse > 0 {
                 return "\(w) · \(MetricFormat.display("gpu.mem.inUse", memInUse))"
             }
@@ -1781,10 +1785,12 @@ struct DashboardCompactHUDView: View {
     @inline(never)
     private static func powerSubtitle(system: Double?, compute: Double?, cpuMW: Double?, gpuMW: Double?) -> String? {
         if system != nil, let compute {
-            return "\(L("计算")) \(String(format: "%.1f W", compute))"
+            return "\(L("计算")) \(MetricFormat.compactWatts(compute))"
         }
         if let cpuMW, let gpuMW {
-            return String(format: "C %.1f · G %.1f W", cpuMW / 1000, gpuMW / 1000)
+            let cpu = MetricFormat.wattParts(cpuMW / 1000)
+            let gpu = MetricFormat.wattParts(gpuMW / 1000)
+            return "C \(cpu.0)\(cpu.1 == gpu.1 ? "" : cpu.1) · G \(gpu.0)\(gpu.1)"
         }
         if system != nil { return L("整机") }
         if compute != nil { return L("计算") }

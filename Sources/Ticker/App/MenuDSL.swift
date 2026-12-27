@@ -123,9 +123,10 @@ struct MenuDSL {
             }
             let keyValues = (value, low, high)
             if !parts.isEmpty, previous.map({ $0 != keyValues }) ?? true {
-                let scale = needsRange && explicitUnit && formatKind == .netRate ? max(abs(low), abs(high)) : nil
+                let power = formatKind == .powerW || formatKind == .powerMW || formatKind == .adapterW
+                let scale = needsRange && explicitUnit && (formatKind == .netRate || power) ? max(abs(low), abs(high)) : nil
                 func format(_ n: Double) -> (String, String) {
-                    MetricFormat.parts(kind: formatKind, n, wholeDegrees: wholeDegrees, displayUnit: unit, rateScaleValue: scale)
+                    MetricFormat.parts(kind: formatKind, n, wholeDegrees: wholeDegrees, displayUnit: unit, scaleValue: scale)
                 }
                 let current = format(value)
                 text.removeAll(keepingCapacity: true)
@@ -141,6 +142,10 @@ struct MenuDSL {
                             text += String(format: "%.*f", factor == 1 ? 0 : 1, number / factor)
                         } else { text += formatted.0 }
                         if implicitRateUnit { text += " "; text += formatted.1 }
+                        // Keep the SI prefix for value-only templates and literal "W" suffixes.
+                        if power && !explicitUnit && formatted.1 != "mW" {
+                            text += formatted.1.dropLast()
+                        }
                     }
                 }
                 previous = keyValues

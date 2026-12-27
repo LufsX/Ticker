@@ -69,7 +69,7 @@ func batteryStatusStrip(state: Int, minutes: Double?, adapterWatts: Double? = ni
         }
         Spacer(minLength: 4)
         if let w = adapterWatts, w > 0 {
-            StatusPill(text: "\(Int(w.rounded()))W", color: .blue)
+            StatusPill(text: MetricFormat.display("battery.adapter", w), color: .blue)
         }
     }
     .erasedPadding(.vertical, 1)

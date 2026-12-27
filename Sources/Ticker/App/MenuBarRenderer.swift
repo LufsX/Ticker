@@ -355,7 +355,9 @@ final class MenuBarRenderer {
             let size = item.fontSize ?? config.font.size
             let limit: CGFloat = paired ? (item.fontSize == nil ? 9 : 10) : captioned ? 12 : 16
             let font = resolvedItemFont(item, size: min(size, limit))
-            let unit = MetricFormat.parts(key, 1e6, displayUnit: item.unit).1
+            let kind = MetricFormat.formatKind(for: key)
+            let power = kind == .powerW || kind == .powerMW || kind == .adapterW
+            let unit = MetricFormat.parts(kind: kind, power ? 1 : 1e6, displayUnit: item.unit).1
             let example: String
             if MetricFormat.isNetworkRate(key) { example = "88.8" }
             else if key.hasPrefix("disk.") || key.hasPrefix("mem.") && !["mem.pct", "mem.pressure", "mem.pressurePct"].contains(key) || key.hasPrefix("swap.") { example = "888.8" }
@@ -363,11 +365,10 @@ final class MenuBarRenderer {
             else if key == "battery.state" { example = L("使用电池") }
             else if key == "battery.time" { example = L10n.duration(8 * 3600 + 58 * 60) }
             else if key.hasPrefix("temp.") { example = itemStacked ? "888" : "888.8" }
-            else if unit == "W" { example = "88.88" }
+            else if unit == "W" { example = key == "battery.watt" ? "−88.8" : "88.8" }
             else if unit == "GHz" { example = "8.88" }
             else if unit == "mW" || unit == "MHz" || key.hasPrefix("fan.") { example = "8888" }
             else { example = "888" }
-            let kind = MetricFormat.formatKind(for: key)
             let rate = kind == .netRate || kind == .byteRate
             let implicit = rate && !item.displayTemplate.contains("{u}") && !item.displayTemplate.contains("/s")
             var sample = item.displayTemplate.replacingOccurrences(of: "{u}", with: unit)

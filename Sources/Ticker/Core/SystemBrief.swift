@@ -73,7 +73,7 @@ enum SystemBrief {
             disp(values, "thermal.state", L("热节流")), disp(values, "fan.rpm", L("风扇")),
         ])
 
-        let pwr: (String, String, Double) -> String? = { k, l, m in val(values, k, min: m).map { l + " " + fmtUnit(.powerMW, $0, "W", "mW") } }
+        let pwr: (String, String, Double) -> String? = { k, l, m in disp(values, k, l, min: m) }
         let sysLoad = disp(values, "battery.systemLoad", L("整机功耗"), min: 0)
         if let total = disp(values, "power.total", L("计算功耗")) {
             let bd = [pwr("cpu.power", "CPU", -.infinity), pwr("gpu.power", "GPU", -.infinity), pwr("ane.power", "ANE", 0), pwr("dram.power", "DRAM", 0)].compactMap { $0 }

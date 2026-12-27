@@ -33,6 +33,7 @@ struct ThresholdUnit {
         case "disk.io", "disk.read", "disk.write": return (.above, 50e6, 200e6)
         case "power.total", "battery.systemLoad", "battery.inputPower": return (.above, 15, 30)
         case "cpu.power", "gpu.power", "ane.power": return (.above, 5000, 12000)
+        case "dram.power": return (.above, 2000, 5000)
         case _ where key.hasPrefix("fan."): return (.above, 2500, 4500)
         case _ where key.hasPrefix("cpu.freq"): return (.above, 2000, 3200)
         case "gpu.freq": return (.above, 700, 1200)

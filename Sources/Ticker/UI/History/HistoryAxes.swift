@@ -93,7 +93,7 @@ struct AxisScale: Equatable {
         case .adapterW:
             return zeroAnchored(high: high, unitScale: 1, unit: "W", minTop: 20, hardMax: nil)
         case .powerMW:
-            return zeroAnchored(high: high, unitScale: 1, unit: "mW", minTop: 100, hardMax: nil)
+            return zeroAnchored(high: high, unitScale: 1000, unit: "W", minTop: 0.2, hardMax: nil)
         case .percent:
             if high > 75 {
                 let values = [0.0, 25.0, 50.0, 75.0, 100.0]
@@ -244,6 +244,7 @@ struct AxisScale: Equatable {
     }
 
     private static func formatTick(_ value: Double, step: Double, unit: String) -> String {
+        if unit == "W", abs(value) >= 999.5 { return MetricFormat.compactWatts(value) }
         let cleaned = abs(value) < 1e-9 ? 0.0 : value
         let digits: Int
         let s = abs(step)

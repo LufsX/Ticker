@@ -711,7 +711,7 @@ Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker -
 统一内存	統一記憶體	Unified memory
 物理已用	實體已用	Physical
 功耗		Power
-平均 %.2f W   峰值 %.2f W		Avg %.2f W   Max %.2f W
+平均 %@   峰值 %@		Avg %@   Max %@
 输入	輸入	In
 温度	溫度	Thermal
 目标	目標	Target
@@ -880,7 +880,7 @@ Ticker（%@）		Ticker (%@)
 计算 %@ · 其他 %@	計算 %@ · 其他 %@	Compute %@ · Other %@
 读 %@ · 写 %@	讀 %@ · 寫 %@	R %@ · W %@
 输入 %@	輸入 %@	In %@
-适配器 %dW	電源轉換器 %dW	%dW Adapter
+适配器 %@	電源轉換器 %@	%@ Adapter
 适配器输入	電源輸入	Adapter In
 通栏	全寬	Full
 高占用进程	高佔用行程	Top Processes

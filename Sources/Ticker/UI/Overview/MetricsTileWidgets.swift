@@ -265,9 +265,9 @@ struct PowerFlowDiagram: View, Equatable {
     let interactive: Bool
     let onInspectMetric: (String) -> Void
 
-    private static func q(_ v: Double?) -> Int {
-        guard let v, v.isFinite else { return Int.min }
-        return Int((v * 10).rounded())
+    private static func q(_ v: Double?) -> Double? {
+        guard let v, v.isFinite else { return nil }
+        return (v * 10).rounded()
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -342,7 +342,7 @@ struct PowerFlowDiagram: View, Equatable {
             let left = compactNode(icon: "powerplug.fill", title: L("输入"), value: inputWatts.map(MetricFormat.compactWatts) ?? "—", tint: .green, metric: "battery.inputPower", prominent: true)
             let right = erasedVStack(alignment: .leading, spacing: stackSpacing) {
                 compactNode(icon: "macbook", title: L("消耗"), value: MetricFormat.compactWatts(sysLoad), tint: .blue, metric: systemWatts != nil ? "battery.systemLoad" : "power.total")
-                compactNode(icon: isCharging ? "battery.100percent.bolt" : "battery.100percent", title: L("电池"), value: isCharging ? ("+" + MetricFormat.compactWatts(chargeW)) : "0.0W", tint: isCharging ? .green : .secondary, metric: "battery.watt")
+                compactNode(icon: isCharging ? "battery.100percent.bolt" : "battery.100percent", title: L("电池"), value: isCharging ? ("+" + MetricFormat.compactWatts(chargeW)) : MetricFormat.compactWatts(0), tint: isCharging ? .green : .secondary, metric: "battery.watt")
             }
             let canvas = PowerFlowBranchCanvas(
                 branches: [
@@ -398,7 +398,7 @@ struct PowerFlowDiagram: View, Equatable {
             let col1 = erasedVStack(alignment: .leading, spacing: 5) {
                 wideStackNode(
                     icon: "powerplug.fill",
-                    title: adapterWatts.map { L("适配器 %dW", Int($0.rounded())) } ?? L("适配器输入"),
+                    title: adapterWatts.map { L("适配器 %@", MetricFormat.display("battery.adapter", $0)) } ?? L("适配器输入"),
                     value: MetricFormat.compactWatts(inpW),
                     tint: .green,
                     metric: "battery.inputPower"
@@ -442,7 +442,7 @@ struct PowerFlowDiagram: View, Equatable {
 
             let col1 = wideProminentNode(
                 icon: "powerplug.fill",
-                title: adapterWatts.map { L("适配器 %dW", Int($0.rounded())) } ?? L("适配器输入"),
+                title: adapterWatts.map { L("适配器 %@", MetricFormat.display("battery.adapter", $0)) } ?? L("适配器输入"),
                 value: inputWatts.map(MetricFormat.compactWatts) ?? "—",
                 detail: nil,
                 tint: .green,
@@ -468,7 +468,7 @@ struct PowerFlowDiagram: View, Equatable {
                 wideStackNode(
                     icon: isCharging ? "battery.100percent.bolt" : "battery.100percent",
                     title: isCharging ? L("充电中") : L("待机"),
-                    value: isCharging ? ("+" + MetricFormat.compactWatts(chargeW)) : "0.0W",
+                    value: isCharging ? ("+" + MetricFormat.compactWatts(chargeW)) : MetricFormat.compactWatts(0),
                     tint: isCharging ? .green : .secondary,
                     metric: "battery.watt"
                 )

@@ -292,8 +292,8 @@ enum MenuBarRunner {
             return RunnerMetricScale(defaultMin: 5, defaultMax: 28, uiScale: 1, uiUnit: "V", step: 1)
         case "battery.inputCurrent":
             return RunnerMetricScale(defaultMin: 0, defaultMax: 5, uiScale: 1, uiUnit: "A", step: 0.5)
-        case "cpu.power", "gpu.power", "ane.power":
-            return RunnerMetricScale(defaultMin: 500, defaultMax: 15_000, uiScale: 1, uiUnit: "mW", step: 500)
+        case "cpu.power", "gpu.power", "ane.power", "dram.power":
+            return RunnerMetricScale(defaultMin: 500, defaultMax: 15_000, uiScale: 1000, uiUnit: "W", step: 0.5)
         case "gpu.freq":
             return RunnerMetricScale(defaultMin: 300, defaultMax: 1400, uiScale: 1, uiUnit: "MHz", step: 100)
         case let k where k.hasPrefix("cpu.freq"):

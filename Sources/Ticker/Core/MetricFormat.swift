@@ -116,8 +116,9 @@ enum MetricFormat {
 
     static func unitChoices(for key: String) -> [String] {
         switch key {
-        case "cpu.power", "gpu.power", "ane.power", "dram.power": return ["mW", "W"]
-        case "power.total", "battery.watt", "battery.inputPower", "battery.systemLoad": return ["W", "mW"]
+        case "cpu.power", "gpu.power", "ane.power", "dram.power",
+             "power.total", "battery.watt", "battery.inputPower", "battery.systemLoad":
+            return ["W", "mW"]
         case "battery.inputCurrent": return ["A", "mA"]
         case "cpu.freq", "cpu.freq.e", "cpu.freq.p", "cpu.freq.s", "gpu.freq": return ["MHz", "GHz"]
         default: return []
@@ -181,12 +182,12 @@ enum MetricFormat {
     }
 
     static func parts(_ key: String, _ value: Double, wholeDegrees: Bool = false,
-                      displayUnit: String? = nil, rateScaleValue: Double? = nil) -> (String, String) {
-        parts(kind: formatKind(for: key), value, wholeDegrees: wholeDegrees, displayUnit: displayUnit, rateScaleValue: rateScaleValue)
+                      displayUnit: String? = nil, scaleValue: Double? = nil) -> (String, String) {
+        parts(kind: formatKind(for: key), value, wholeDegrees: wholeDegrees, displayUnit: displayUnit, scaleValue: scaleValue)
     }
 
     static func parts(kind: FormatKind, _ value: Double, wholeDegrees: Bool = false,
-                      displayUnit: String? = nil, rateScaleValue: Double? = nil) -> (String, String) {
+                      displayUnit: String? = nil, scaleValue: Double? = nil) -> (String, String) {
         var number = value, unit = "", digits = 0
         switch kind {
         case .memPressure:
@@ -231,7 +232,7 @@ enum MetricFormat {
         case .netRate:
             var divisor = 1000.0
             var index = 0
-            let magnitude = abs(rateScaleValue ?? value)
+            let magnitude = abs(scaleValue ?? value)
             while magnitude >= 999.5 * divisor, index < 5 {
                 divisor *= 1000
                 index += 1
@@ -247,17 +248,18 @@ enum MetricFormat {
             }
             digits = abs(value) < 99.95 * divisor ? 1 : 0
         case .powerW, .powerMW:
-            let native = kind == .powerW ? "W" : "mW"
-            unit = displayUnit ?? native
-            if native != unit { number *= unit == "W" ? 0.001 : 1000 }
-            digits = unit == "W" ? 2 : 0
+            if displayUnit == "mW" {
+                return (decimal(kind == .powerW ? value * 1000 : value, digits: 0), "mW")
+            }
+            let divisor = kind == .powerMW ? 1000.0 : 1.0
+            return wattParts(value / divisor, scaleValue: (scaleValue ?? value) / divisor)
         case .voltage:
             unit = "V"; digits = 2
         case .current:
             unit = displayUnit ?? "A"
             if unit == "mA" { number *= 1000; digits = 0 }
             else { digits = 2 }
-        case .adapterW: unit = "W"; digits = 0
+        case .adapterW: return wattParts(value, scaleValue: scaleValue, wholeWatts: true)
         case .mAh: unit = "mAh"; digits = 0
         case .load: unit = ""; digits = 2
         case .percent: unit = "%"
@@ -286,9 +288,27 @@ enum MetricFormat {
         return (decimal(number, digits: digits), unit)
     }
 
+    private static let wattUnits = ["W", "kW", "MW", "GW", "TW", "PW", "EW", "ZW", "YW", "RW", "QW"]
+
+    // Promote the unit before rounding would add a fourth digit. Only the label is scaled.
+    static func wattParts(_ watts: Double, scaleValue: Double? = nil, wholeWatts: Bool = false) -> (String, String) {
+        guard watts.isFinite else { return ("—", "W") }
+        var value = watts
+        var peak = max(abs(watts), abs(scaleValue ?? watts))
+        var index = 0
+        while peak.isFinite && peak >= 999.5 {
+            value /= 1000
+            peak /= 1000
+            index += 1
+        }
+        let unit = index == 0 ? "W" : (index < wattUnits.count ? wattUnits[index] : "e\(index * 3)W")
+        let digits = wholeWatts && index == 0 ? 0 : abs(value) < 9.995 ? 2 : abs(value) < 99.95 ? 1 : 0
+        return (decimal(value, digits: digits), unit)
+    }
+
     static func compactWatts(_ watts: Double) -> String {
-        let value = max(0, watts)
-        return decimal(value, digits: value >= 100 ? 0 : 1) + "W"
+        let (number, unit) = wattParts(watts)
+        return number + unit
     }
 
     static func decimal(_ number: Double, digits: Int) -> String {
@@ -304,6 +324,6 @@ enum MetricFormat {
     }
     static func display(_ key: String, _ value: Double) -> String {
         let (text, unit) = parts(key, value)
-        return unit.isEmpty ? text : text + " " + unit
+        return unit.isEmpty || unit.hasSuffix("W") ? text + unit : text + " " + unit
     }
 }
