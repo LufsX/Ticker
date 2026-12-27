@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @MainActor private var panel: PanelController?
     @MainActor private var dashboard: DashboardWindowController?
     @MainActor private var closeMemoryRelief: DispatchWorkItem?
+    @MainActor private var pendingReopenWorkItem: DispatchWorkItem?
+    @MainActor private var pendingNotificationTarget: AlertNotifications.ActivationTarget?
     private var launchedAt: TimeInterval = 0
     private var autoCheckTick = 0
     private var startupActionPending = true
@@ -110,7 +112,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
     }
 
+    @MainActor private func cancelPendingReopen() {
+        pendingReopenWorkItem?.cancel()
+        pendingReopenWorkItem = nil
+    }
+
+    @MainActor private func showDashboardExclusive(page: DashboardPage? = nil, historyMetric: String? = nil,
+                                                   processSort: ProcessSort? = nil,
+                                                   settingsFocus: (SettingsCategory, Int?)? = nil) {
+        cancelPendingReopen()
+        let present: () -> Void = { [weak self] in
+            self?.openDashboard(page: page, historyMetric: historyMetric, processSort: processSort, settingsFocus: settingsFocus)
+        }
+        if let panel { panel.closeForDashboard(present) }
+        else { present() }
+    }
+
     @MainActor private func toggleDashboard() {
+        cancelPendingReopen()
         let closeDashboard = dashboard?.isVisible == true && dashboard?.isKeyWindow == true
         let toggle = { [weak self] in
             guard let self else { return }
@@ -164,14 +183,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ensureUpdaterConfigured()
         let focus: (SettingsCategory, Int?) = (.general, SettingsCategory.aboutCardIndex)
         if dashboard?.isVisible == true {
-            openDashboard(page: .settings, settingsFocus: focus)
+            showDashboardExclusive(page: .settings, settingsFocus: focus)
         } else if let button = statusItem?.primaryButton {
             showPanel(button, page: .settings, settingsFocus: focus)
         } else {
-            openDashboard(page: .settings, settingsFocus: focus)
+            showDashboardExclusive(page: .settings, settingsFocus: focus)
         }
         if refreshIfIdle {
             AppUpdater.shared.checkIfIdle()
+        }
+    }
+
+    @MainActor private func activateNotificationTarget(_ target: AlertNotifications.ActivationTarget) {
+        cancelPendingReopen()
+        if startupActionPending {
+            pendingNotificationTarget = target
+            return
+        }
+        switch target {
+        case .updates(let refreshIfIdle):
+            openUpdates(refreshIfIdle: refreshIfIdle)
+        case .metric(let metric) where ConfigFile.isKnownMetric(metric):
+            if dashboard?.isVisible == true {
+                showDashboardExclusive(page: .history, historyMetric: metric)
+            } else if let button = statusItem?.primaryButton {
+                showPanel(button, page: .history, historyMetric: metric)
+            } else {
+                showDashboardExclusive(page: .history, historyMetric: metric)
+            }
+        default:
+            if dashboard?.isVisible == true {
+                showDashboardExclusive(page: .dashboard)
+            } else {
+                open(.metrics)
+            }
         }
     }
 
@@ -367,30 +412,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         launchedAt = ProcessInfo.processInfo.systemUptime
         AlertNotifications.onActivate = { [weak self] target in
-            guard let self else { return }
-            switch target {
-            case .updates(let refreshIfIdle):
-                self.openUpdates(refreshIfIdle: refreshIfIdle)
-            case .metric(let metric) where ConfigFile.isKnownMetric(metric):
-                if self.dashboard?.isVisible == true {
-                    self.openDashboard(page: .history, historyMetric: metric)
-                } else if let button = self.statusItem?.primaryButton {
-                    self.showPanel(button, page: .history, historyMetric: metric)
-                } else {
-                    self.openDashboard(page: .history, historyMetric: metric)
-                }
-            default:
-                if self.dashboard?.isVisible == true {
-                    self.openDashboard(page: .dashboard)
-                } else {
-                    self.open(.metrics)
-                }
-            }
+            self?.activateNotificationTarget(target)
         }
         AlertNotifications.installDelegate()
         let item = StatusItem()
         statusItem = item
-        item.onOpenDashboard = { [weak self] in self?.openDashboard() }
+        item.onOpenDashboard = { [weak self] in self?.showDashboardExclusive() }
         item.onToggleDashboard = { [weak self] in
             MainActor.assumeIsolated {
                 self?.toggleDashboard()
@@ -612,7 +639,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let target = ((note.userInfo?["page"] as? String) ?? "").lowercased()
             MainActor.assumeIsolated {
                 switch target {
-                case "dashboard": self?.openDashboard()
+                case "dashboard": self?.showDashboardExclusive()
                 case "ports": self?.openActivity(.ports)
                 case "processes": self?.openActivity(.processes)
                 case "history": self?.open(.history)
@@ -652,14 +679,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--open-panel") {
             DispatchQueue.main.async { self.statusItem?.openPanel() }
         }
+        if let target = pendingNotificationTarget {
+            pendingNotificationTarget = nil
+            activateNotificationTarget(target)
+        }
         AppUpdater.deliverPostUpdateNotificationIfNeeded()
     }
 
+    private static func isNotificationCenterReopenEvent() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              let pid = event.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value,
+              pid > 0,
+              let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.lowercased() else {
+            return false
+        }
+        return bundleID.contains("notificationcenter") || bundleID.contains("usernoted")
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        // Protect cold launch from duplicate launcher reopen events; all subsequent opens show the Dashboard.
-        guard ProcessInfo.processInfo.systemUptime - launchedAt >= 0.8 else { return false }
+        // Protect cold launch from duplicate launcher reopen events and avoid colliding with
+        // Notification Center clicks, which deliver both a reopen AppleEvent and didReceive.
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - launchedAt >= 0.8 else { return false }
+        guard now - AlertNotifications.lastActivationUptime >= 1.2 else { return false }
+        guard !Self.isNotificationCenterReopenEvent() else { return false }
         MainActor.assumeIsolated {
-            self.openDashboard()
+            if self.dashboard?.isVisible == true {
+                self.showDashboardExclusive()
+                return
+            }
+            self.cancelPendingReopen()
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.pendingReopenWorkItem = nil
+                    guard ProcessInfo.processInfo.systemUptime - AlertNotifications.lastActivationUptime >= 1.2 else { return }
+                    self.showDashboardExclusive()
+                }
+            }
+            self.pendingReopenWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
         }
         return true
     }
@@ -759,7 +818,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @MainActor @objc private func menuOpenDashboard() { openDashboard() }
+    @MainActor @objc private func menuOpenDashboard() { showDashboardExclusive() }
     @MainActor @objc private func menuSelectTab(_ sender: NSMenuItem) {
         let isDash = dashboard?.isKeyWindow == true
         switch sender.tag {

@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import os
 @preconcurrency import UserNotifications
 
 enum AlertNotifications {
@@ -28,6 +29,7 @@ enum AlertNotifications {
                 completionHandler()
                 return
             }
+            AlertNotifications.recordActivation()
             let info = response.notification.request.content.userInfo
             let target: ActivationTarget
             if let rawTarget = info["target"] as? String {
@@ -51,7 +53,17 @@ enum AlertNotifications {
     }
 
     private static let presentationDelegate = PresentationDelegate()
+    private static let activationTimestamp = OSAllocatedUnfairLock<TimeInterval>(initialState: -.infinity)
     @MainActor static var onActivate: ((ActivationTarget) -> Void)?
+
+    nonisolated static var lastActivationUptime: TimeInterval {
+        activationTimestamp.withLock { $0 }
+    }
+
+    private nonisolated static func recordActivation() {
+        let now = ProcessInfo.processInfo.systemUptime
+        activationTimestamp.withLock { $0 = now }
+    }
     @MainActor private static var pending: [AlertEvent] = []
     @MainActor private static var checkingPermission = false
     @MainActor private static var runnerConfig: Config.Menu.Runner?
