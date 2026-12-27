@@ -81,7 +81,7 @@ bundle: build
 run: bundle
 	@-pkill -x Ticker 2>/dev/null
 	@sleep 0.3
-	@open "$(APP)"
+	@cd / && env -u TMPDIR -u CLANG_MODULE_CACHE_PATH -u SWIFTPM_MODULECACHE_OVERRIDE open "$(CURDIR)/$(APP)"
 	@printf 'launched %s\n' "$(APP)"
 
 install: bundle
@@ -90,7 +90,7 @@ install: bundle
 	@mkdir -p "$(INSTALL_DIR)"
 	@rm -rf "$(INSTALL_DIR)/$(APP)"
 	@ditto "$(APP)" "$(INSTALL_DIR)/$(APP)"
-	@open "$(INSTALL_DIR)/$(APP)"
+	@cd / && env -u TMPDIR -u CLANG_MODULE_CACHE_PATH -u SWIFTPM_MODULECACHE_OVERRIDE open "$(INSTALL_DIR)/$(APP)"
 	@printf 'installed %s/%s\n' "$(INSTALL_DIR)" "$(APP)"
 
 stop:

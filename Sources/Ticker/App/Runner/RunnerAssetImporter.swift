@@ -87,6 +87,11 @@ extension MenuBarRunner {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
         proc.arguments = ["-xk", zipURL.path, destination.path]
+        proc.currentDirectoryURL = URL(fileURLWithPath: "/")
+        proc.environment = [
+            "PATH": "/usr/bin:/bin",
+            "TMPDIR": AppUpdater.systemTemporaryDirectory.path,
+        ]
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         do {

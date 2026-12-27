@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Darwin
 import Foundation
 import os
 
@@ -54,8 +55,20 @@ extension AppUpdater {
 
     // MARK: - Staging
 
+    nonisolated static var systemTemporaryDirectory: URL {
+        var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let len = confstr(_CS_DARWIN_USER_TEMP_DIR, &buf, buf.count)
+        if len > 0, len <= buf.count {
+            let path = String(cString: buf)
+            if !path.isEmpty {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+        }
+        return FileManager.default.temporaryDirectory
+    }
+
     private nonisolated static var stagingBaseDirectory: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("com.ticker.updates", isDirectory: true)
+        systemTemporaryDirectory.appendingPathComponent("com.ticker.updates", isDirectory: true)
     }
 
     nonisolated static func makeStagingDirectory() throws -> URL {
@@ -518,6 +531,11 @@ extension AppUpdater {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: path)
                 process.arguments = arguments
+                process.currentDirectoryURL = URL(fileURLWithPath: "/")
+                process.environment = [
+                    "PATH": "/usr/bin:/bin",
+                    "TMPDIR": systemTemporaryDirectory.path,
+                ]
                 process.standardOutput = FileHandle.nullDevice
                 process.standardError = FileHandle.nullDevice
                 let alreadyCancelled = state.withLock { s -> Bool in
