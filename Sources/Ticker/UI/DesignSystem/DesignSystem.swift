@@ -6,6 +6,37 @@ import SwiftUI
 // State macro whose implementation isn't bundled with Command Line Tools.
 typealias ViewState<Value> = SwiftUI.State<Value>
 
+// Both columns always have the same width. Measure their natural heights at
+// that width, avoiding HStack's min/max width probes through each chart.
+struct EqualColumnLayout: Layout {
+    let gap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let width = proposal.width, width.isFinite else {
+            var ideal = CGSize.zero
+            for subview in subviews {
+                let size = subview.sizeThatFits(.unspecified)
+                ideal.width = max(ideal.width, size.width)
+                ideal.height = max(ideal.height, size.height)
+            }
+            return CGSize(width: ideal.width * 2 + gap, height: ideal.height)
+        }
+        let column = ProposedViewSize(width: max(0, width - gap) / 2, height: nil)
+        let height = subviews.reduce(CGFloat.zero) { max($0, $1.sizeThatFits(column).height) }
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let width = max(0, bounds.width - gap) / 2
+        let column = ProposedViewSize(width: width, height: bounds.height)
+        var origin = bounds.origin
+        for subview in subviews {
+            subview.place(at: origin, proposal: column)
+            origin.x += width + gap
+        }
+    }
+}
+
 /// Tracks active AppKit NSMenu sessions (context menus, popups, submenus) so live
 /// telemetry ticks buffer instead of re-evaluating SwiftUI trees mid-menu and
 /// dismissing an open menu.

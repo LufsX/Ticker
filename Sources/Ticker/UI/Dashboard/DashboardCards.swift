@@ -2,9 +2,23 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-// MARK: - Translucent Native Glass Background (Matches Status Bar Popover)
+struct WindowGlassBackground: View {
+    @Environment(\.usesPanelGlass) private var usesGlass
 
-struct WindowGlassBackground: NSViewRepresentable {
+    var body: some View {
+        #if compiler(>=6.2) && canImport(SwiftUICore, _version: 7.0)
+        if #available(macOS 26, *), usesGlass {
+            Color.clear.glassEffect(.regular, in: ConcentricRectangle())
+        } else {
+            LegacyWindowBackdrop()
+        }
+        #else
+        LegacyWindowBackdrop()
+        #endif
+    }
+}
+
+private struct LegacyWindowBackdrop: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = .popover
@@ -1528,6 +1542,7 @@ struct WindowDragArea: NSViewRepresentable {
 // MARK: - Compact Always-On-Top Floating HUD Mode
 
 struct DashboardCompactHUDView: View {
+    @Environment(\.usesPanelGlass) private var usesGlass
     let chip: ChipProfile
     let telemetry: DashboardTelemetry
     let isPaused: Bool
@@ -1618,7 +1633,7 @@ struct DashboardCompactHUDView: View {
             }
             .padding(horizontal: 12, vertical: 6)
             .erasedFlexFrame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            .erasedBackground(DashboardPalette.canvasTint(scheme))
+            .erasedBackground(usesGlass ? .clear : DashboardPalette.canvasTint(scheme))
         }
         .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -1669,6 +1684,8 @@ struct DashboardCompactHUDView: View {
                 action: onClose
             )
         }
+        .erasedPadding(usesGlass ? 2 : 0)
+        .glassControlGroup()
         .erasedPadding(.trailing, 7)
     }
 
@@ -1679,7 +1696,7 @@ struct DashboardCompactHUDView: View {
             hudActionButtons()
         }
         .erasedFrame(height: 26)
-        .erasedBackground(DashboardPalette.chromeTint(scheme))
+        .erasedBackground(usesGlass ? .clear : DashboardPalette.chromeTint(scheme))
     }
 
     @inline(never)
@@ -1797,7 +1814,7 @@ private struct HUDIconButton: View {
         erasedTactileButton(scale: 0.92, action: action) {
             uiIcon(icon, size: 9.5, weight: .semibold, color: tint ?? (hovered ? .primary : .secondary))
                 .erasedFrame(width: 20, height: 20)
-                .erasedRoundedFill(hovered ? primaryInk(0.09) : Color.clear, radius: 5)
+                .controlSurface(radius: 5, fill: hovered ? primaryInk(0.09) : .clear, tint: tint?.opacity(0.18))
                 .erasedMotion(.micro, reduced: reduced, value: hovered)
                 .erasedContentRect()
         }

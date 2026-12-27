@@ -15,6 +15,7 @@ struct DashboardView: View {
     let onClearHistoryCache: () async throws -> Void
     let onSaved: () -> Void
 
+    @Environment(\.usesPanelGlass) private var usesGlass
     @Namespace private var tabNamespace
     @ViewState private var hoveredTab: DashboardPage?
     @StateObject private var hoverState = DashboardHoverState()
@@ -27,6 +28,7 @@ struct DashboardView: View {
         return AnyView(erasedZStack {
             WindowGlassBackground()
                 .ignoresSafeArea()
+                .allowsHitTesting(false)
 
             if model.isCompactHUD {
                 compactHUDView()
@@ -74,7 +76,7 @@ struct DashboardView: View {
             stageContent
                 .erasedFlexFrame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .erasedClipped()
-                .erasedBackground(DashboardPalette.canvasTint(scheme))
+                .erasedBackground(usesGlass ? .clear : DashboardPalette.canvasTint(scheme))
         }
     }
 
@@ -99,6 +101,8 @@ struct DashboardView: View {
             }
         }
         .erasedFixedSize()
+        .erasedPadding(usesGlass ? 3 : 0)
+        .controlSurface(radius: 10)
     }
 
     @inline(never)
@@ -108,7 +112,7 @@ struct DashboardView: View {
         } label: {
             uiIcon("pin.fill", size: 10.5, weight: .medium, color: .accentColor)
                 .erasedFrame(width: 24, height: 24)
-                .erasedRoundedFill(accentInk(0.12), radius: 6)
+                .controlSurface(radius: 6, fill: accentInk(0.12), tint: accentInk(0.16))
                 .erasedContentRect()
         }
         .erasedHelp(L("取消窗口置顶"))
@@ -143,7 +147,7 @@ struct DashboardView: View {
             topBarTrailing()
         }
         .erasedFrame(height: DashboardWindow.topBarHeight)
-        .erasedBackground(DashboardPalette.chromeTint(scheme))
+        .erasedBackground(usesGlass ? .clear : DashboardPalette.chromeTint(scheme))
     }
 
     @inline(never)
@@ -167,8 +171,8 @@ struct DashboardView: View {
             .padding(horizontal: 12, vertical: 4)
             .background {
                 if selected {
-                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                        .fill(primaryInk(isDark ? 0.14 : 0.085))
+                    AnyView(Color.clear)
+                        .controlSurface(radius: 6.5, fill: primaryInk(isDark ? 0.14 : 0.085), tint: accentInk(0.18))
                         .matchedGeometryEffect(id: "dash-top-tab", in: tabNamespace)
                 } else if hovered {
                     RoundedRectangle(cornerRadius: 6.5, style: .continuous)
@@ -351,7 +355,19 @@ private struct DashboardPageDeck: NSViewRepresentable {
     }
 }
 
-// MARK: - Overview Page (Translucent Borderless Layout + Floating Hover Inspector)
+// MARK: - Overview Page
+
+private extension AnyView {
+    func dashboardSection(glass: Bool, equalHeight: Bool = false) -> AnyView {
+        guard glass else { return self }
+        let section = equalHeight ? erasedFlexFrame(maxHeight: .infinity, alignment: .top) : self
+        return AnyView(section.padding(horizontal: 11, vertical: 6)
+            .background(GlassCardBackground(
+                radius: 12, fill: Color(nsColor: .controlBackgroundColor).opacity(0.7),
+                stroke: primaryInk(0.08), lineWidth: 0.5
+            )))
+    }
+}
 
 private struct DashboardOverviewPage: View {
     weak var controller: DashboardWindowController?
@@ -364,6 +380,7 @@ private struct DashboardOverviewPage: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.usesPanelGlass) private var usesGlass
     @ViewState private var scrollTracker = ScrollRowHoverTracker()
 
     @inline(never)
@@ -447,14 +464,15 @@ private struct DashboardOverviewPage: View {
     @inline(never)
     var body: AnyView {
         AnyView(ScrollView {
-            erasedVStack(alignment: .leading, spacing: 11) {
-                deviceStripView()
-                uiDivider(0.38)
+            erasedVStack(alignment: .leading, spacing: usesGlass ? 8 : 11) {
+                deviceStripView().erasedPadding(.horizontal, usesGlass ? 6 : 0)
+                if !usesGlass { uiDivider(0.38) }
                 mainColumnsView()
-                uiDivider(0.38)
-                bottomSectionView()
+                if !usesGlass { uiDivider(0.38) }
+                bottomSectionView().dashboardSection(glass: usesGlass)
             }
-            .padding(horizontal: 22, top: 10, bottom: model.showProcesses ? 20 : 12)
+            .padding(horizontal: usesGlass ? 11 : 22, top: usesGlass ? 8 : 10,
+                     bottom: model.showProcesses ? 20 : (usesGlass ? 10 : 12))
             .erasedFlexFrame(maxWidth: .infinity, alignment: .topLeading)
             .trackScrollActivity(scrollTracker)
         }
@@ -515,8 +533,8 @@ private struct DashboardMiniSegmented: View {
                 .padding(horizontal: padH, vertical: padV)
                 .background {
                     if active {
-                        RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
-                            .fill(activeFill)
+                        AnyView(Color.clear)
+                            .controlSurface(radius: thumbRadius, fill: activeFill, tint: accentInk(0.18))
                             .shadow(color: shadowColor, radius: 1.8, y: 0.8)
                             .matchedGeometryEffect(id: "seg-thumb", in: thumbNamespace)
                     } else if isHovered {
@@ -541,7 +559,7 @@ private struct DashboardMiniSegmented: View {
             }
         }
         .erasedPadding(outerPadding)
-        .erasedRoundedFill(primaryInk(scheme == .dark ? 0.08 : 0.055), radius: outerRadius)
+        .controlSurface(radius: outerRadius, fill: primaryInk(scheme == .dark ? 0.08 : 0.055))
     }
 }
 
@@ -610,6 +628,7 @@ private struct DashboardDeviceStrip: View {
 
             DashboardControlButton(icon: "pip.enter", help: L("迷你悬浮窗"), action: onEnterCompactHUD)
         }
+        .glassControlGroup()
     }
 
     @inline(never)
@@ -655,11 +674,11 @@ private struct DashboardControlButton: View {
                         .erasedFrame(width: 24, height: 22)
                 }
             }
-            .cardSurface(
+            .controlSurface(
                 radius: 6.5,
                 fill: active ? tint.opacity(hovered ? 0.19 : 0.14) : primaryInk(hovered ? 0.085 : 0.045),
                 stroke: active ? tint.opacity(0.32) : primaryInk(hovered ? 0.10 : 0.05),
-                lineWidth: 0.5
+                lineWidth: 0.5, tint: active ? tint.opacity(0.18) : nil
             )
             .erasedMotion(.tactile, reduced: reduced, value: iconRotation)
             .erasedMotion(.micro, reduced: reduced, value: (active ? 2 : 0) | (hovered ? 1 : 0))
@@ -682,6 +701,7 @@ private struct DashboardMainColumns: View {
     let onInspectMetric: (String) -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.usesPanelGlass) private var usesGlass
 
     @inline(never)
     private var processorModeToggle: AnyView {
@@ -910,10 +930,18 @@ private struct DashboardMainColumns: View {
         let showFreq = processorMode == .frequency
         let axisStart = curveWindow <= 60 ? "-60s" : "-5m"
 
+        let left = leftColumn(showFreq: showFreq, axisStart: axisStart)
+        let right = rightColumn(axisStart: axisStart)
+        if usesGlass {
+            return AnyView(EqualColumnLayout(gap: 10) {
+                left.dashboardSection(glass: true, equalHeight: true)
+                right.dashboardSection(glass: true, equalHeight: true)
+            })
+        }
         return erasedHStack(alignment: .top, spacing: 22) {
-            leftColumn(showFreq: showFreq, axisStart: axisStart)
+            left
             uiDivider(0.4)
-            rightColumn(axisStart: axisStart)
+            right
         }
         .erasedFixedSize(horizontal: false, vertical: true)
     }

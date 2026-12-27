@@ -202,37 +202,6 @@ struct TileLayoutMenu: View {
     }
 }
 
-// Both columns always have the same width. Measure their natural heights at
-// that width, avoiding HStack's min/max width probes through each chart.
-private struct TilePairLayout: Layout {
-    private let gap: CGFloat = 8
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let width = proposal.width, width.isFinite else {
-            var ideal = CGSize.zero
-            for subview in subviews {
-                let size = subview.sizeThatFits(.unspecified)
-                ideal.width = max(ideal.width, size.width)
-                ideal.height = max(ideal.height, size.height)
-            }
-            return CGSize(width: ideal.width * 2 + gap, height: ideal.height)
-        }
-        let column = ProposedViewSize(width: max(0, width - gap) / 2, height: nil)
-        let height = subviews.reduce(CGFloat.zero) { max($0, $1.sizeThatFits(column).height) }
-        return CGSize(width: width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let width = max(0, bounds.width - gap) / 2
-        let column = ProposedViewSize(width: width, height: bounds.height)
-        var origin = bounds.origin
-        for subview in subviews {
-            subview.place(at: origin, proposal: column)
-            origin.x += width + gap
-        }
-    }
-}
-
 struct MetricsTilesView: View, Equatable {
     let model: PanelModel
     let bluetoothDevices: [BluetoothDeviceBattery]
@@ -281,7 +250,7 @@ struct MetricsTilesView: View, Equatable {
                     renderTile(tile, wide: true, targeted: targetID == tile.id, reduced: reduced)
                         .fixedSize(horizontal: false, vertical: true)
                 case .pair(let left, let right):
-                    TilePairLayout {
+                    EqualColumnLayout(gap: 8) {
                         renderTile(left, wide: false, targeted: targetID == left.id, reduced: reduced)
                         if let right {
                             renderTile(right, wide: false, targeted: targetID == right.id, reduced: reduced)
