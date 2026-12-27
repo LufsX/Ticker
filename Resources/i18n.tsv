@@ -655,6 +655,7 @@ CPU 占用排行入口	CPU 佔用排行入口	CPU Process Ranking Link
 解压安装包失败	解壓縮安裝包失敗	Failed to extract update archive
 安装包签名校验未通过	安裝包簽章驗證未通過	Code signature verification failed
 替换应用失败：%@	取代 App 失敗：%@	Failed to replace app: %@
+重启应用失败，请手动重新打开 Ticker：%@	重啟 App 失敗，請手動重新開啟 Ticker：%@	Failed to relaunch app; please reopen Ticker manually: %@
 更新通道须为 stable 或 nightly。	更新通道須為 stable 或 nightly。	Update channel must be stable or nightly.
 下载线路设置无效。	下載線路設定無效。	Invalid download mirror setting.
 自动检查更新	自動檢查更新	Check for Updates Automatically

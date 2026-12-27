@@ -90,11 +90,14 @@ final class AppUpdater: ObservableObject {
 
     @Published private(set) var state: State = .idle
     var canAutoRelaunch: (() -> Bool)?
+    var onWillRelaunch: (() -> Void)?
+    var onRelaunchFailed: (() -> Void)?
 
     private static let lastCheckKey = "TickerLastUpdateCheck"
     private static let retryAfterKey = "TickerUpdateRetryAfter"
     private static let lastNotifiedKey = "TickerNotifiedUpdateVersion"
     private static let skippedVersionKey = "TickerSkippedUpdateVersion"
+    private static let justInstalledVersionKey = "TickerJustAutoUpdatedVersion"
     private static let autoCheckInterval: TimeInterval = 24 * 60 * 60
     private static let autoRetryDelay: TimeInterval = 60 * 60
 
@@ -111,6 +114,7 @@ final class AppUpdater: ObservableObject {
     private var activeChannel: UpdateChannel?
     private var operationID = 0
     private var pendingInstall: PendingInstall?
+    private var isRelaunching = false
     private var cleanedOrphans = false
 
     private var configuredChannel: UpdateChannel {
@@ -217,8 +221,20 @@ final class AppUpdater: ObservableObject {
         Self.removeStagingDirectory(pending.stagingRoot)
     }
 
+    static func deliverPostUpdateNotificationIfNeeded() {
+        guard let version = UserDefaults.standard.string(forKey: justInstalledVersionKey) else { return }
+        UserDefaults.standard.removeObject(forKey: justInstalledVersionKey)
+        guard !version.isEmpty else { return }
+        AlertNotifications.post(AlertEvent(
+            title: L("Ticker 已自动更新"),
+            body: L("已更新至 %@ 并重新启动。", version),
+            sound: false,
+            target: "updates.installed"
+        ))
+    }
+
     func relaunchReadyUpdate(silent: Bool = false) {
-        guard let pending = pendingInstall else { return }
+        guard !isRelaunching, let pending = pendingInstall else { return }
         if silent && pending.channel != configuredChannel {
             clearPendingInstall()
             if case .readyToRelaunch = state { state = .idle }
@@ -229,20 +245,31 @@ final class AppUpdater: ObservableObject {
         do {
             _ = try FileManager.default.replaceItemAt(currentApp, withItemAt: pending.stagedApp, backupItemName: nil, options: [])
             Self.removeStagingDirectory(pending.stagingRoot)
-            if silent {
-                AlertNotifications.post(AlertEvent(
-                    title: L("Ticker 已自动更新"),
-                    body: L("已更新至 %@ 并重新启动。", pending.version),
-                    sound: false,
-                    target: "updates.installed"
-                ))
-            }
-            try Self.relaunchAndTerminate(appURL: currentApp)
         } catch {
             Self.removeStagingDirectory(pending.stagingRoot)
             state = silent
                 ? .idle
                 : .failed(message: UpdateError.replaceFailed(error.localizedDescription).localizedDescription, releaseURL: Self.releasesPageURL)
+            return
+        }
+
+        isRelaunching = true
+        state = .installing(version: pending.version)
+        if silent {
+            UserDefaults.standard.set(pending.version, forKey: Self.justInstalledVersionKey)
+        }
+        onWillRelaunch?()
+        Self.relaunchAndTerminate(appURL: currentApp) { [weak self] error in
+            guard let self else { return }
+            self.isRelaunching = false
+            if silent {
+                UserDefaults.standard.removeObject(forKey: Self.justInstalledVersionKey)
+            }
+            self.onRelaunchFailed?()
+            self.state = .failed(
+                message: UpdateError.relaunchFailed(error.localizedDescription).localizedDescription,
+                releaseURL: nil
+            )
         }
     }
 

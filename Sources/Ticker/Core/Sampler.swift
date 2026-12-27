@@ -771,8 +771,15 @@ final class Sampler {
         queue.async { self.hasPowerNotification = installed }
     }
 
-    func start() {
+    func start(waitForPID: pid_t? = nil) {
         queue.async {
+            if let oldPID = waitForPID, oldPID > 0, oldPID != getpid() {
+                for _ in 0..<120 {
+                    if kill(oldPID, 0) != 0 && errno == ESRCH { break }
+                    usleep(25_000)
+                }
+            }
+            guard self.timer == nil else { return }
             self.stopped = false
             self.thermalState = ProcessInfo.processInfo.thermalState
             self.lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -795,6 +802,7 @@ final class Sampler {
     }
     func stop() {
         queue.sync {
+            guard !self.stopped else { return }
             self.stopped = true
             self.fireDelivery.reset()
             self.deliveryLock.withLock {

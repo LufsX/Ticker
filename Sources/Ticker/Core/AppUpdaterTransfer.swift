@@ -37,6 +37,7 @@ extension AppUpdater {
         case extractFailed
         case signatureInvalid
         case replaceFailed(String)
+        case relaunchFailed(String)
 
         var errorDescription: String? {
             switch self {
@@ -49,6 +50,7 @@ extension AppUpdater {
             case .extractFailed: return L("解压安装包失败")
             case .signatureInvalid: return L("安装包签名校验未通过")
             case .replaceFailed(let msg): return L("替换应用失败：%@", msg)
+            case .relaunchFailed(let msg): return L("重启应用失败，请手动重新打开 Ticker：%@", msg)
             }
         }
     }
@@ -608,20 +610,25 @@ extension AppUpdater {
         return stagedApp
     }
 
-    static func relaunchAndTerminate(appURL: URL) throws {
-        let helper = Process()
-        helper.executableURL = URL(fileURLWithPath: "/bin/sh")
-        helper.arguments = [
-            "-c",
-            "pid=\"$1\"; app=\"$2\"; i=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$i\" -lt 200 ]; do sleep 0.1; i=$((i+1)); done; open -n \"$app\"",
-            "_",
-            String(ProcessInfo.processInfo.processIdentifier),
-            appURL.path
+    static func relaunchAndTerminate(appURL: URL, onFailure: @escaping @MainActor (Error) -> Void) {
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        config.activates = false
+        config.arguments = ["--allow-multiple"]
+        config.environment = [
+            "TICKER_WAIT_PID": String(ProcessInfo.processInfo.processIdentifier),
         ]
-        helper.standardOutput = FileHandle.nullDevice
-        helper.standardError = FileHandle.nullDevice
-        try helper.run()
-        NSApp.terminate(nil)
+        NSWorkspace.shared.openApplication(at: appURL, configuration: config) { app, error in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if app != nil {
+                        NSApp.terminate(nil)
+                    } else {
+                        onFailure(error ?? NSError(domain: "TickerUpdater", code: -1))
+                    }
+                }
+            }
+        }
     }
 
     nonisolated static func runInstallPipeline(

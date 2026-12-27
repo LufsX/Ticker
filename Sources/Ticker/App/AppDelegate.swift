@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 }
                 if demand.settingsVisible {
+                    self.ensureUpdaterConfigured()
                     var keys = Sampler.extractMenuTrendKeys(from: self.config.menubar.items)
                     if dash.previewSamplesModel?.isTilesPreviewActive == true {
                         for k in Sampler.tilePreviewTrendKeys where !keys.contains(k) { keys.append(k) }
@@ -133,8 +134,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showPanel(button, page: .ports, byKeyboard: false, activity: subPage)
     }
     @MainActor private func configureUpdater() {
-        AppUpdater.shared.canAutoRelaunch = { [weak self] in self?.panel == nil && self?.dashboard == nil }
-        AppUpdater.shared.configure(config.updates)
+        let updater = AppUpdater.shared
+        updater.canAutoRelaunch = { [weak self] in self?.panel == nil && self?.dashboard == nil }
+        updater.onWillRelaunch = { [weak self] in self?.sampler.stop() }
+        updater.onRelaunchFailed = { [weak self] in self?.sampler.start() }
+        updater.configure(config.updates)
+    }
+
+    @MainActor private func ensureUpdaterConfigured() {
+        if !AppUpdater.isInitialized || AppUpdater.shared.onWillRelaunch == nil {
+            configureUpdater()
+        }
     }
 
     @MainActor private func syncHotkeyState() {
@@ -144,7 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @MainActor private func openUpdates(refreshIfIdle: Bool) {
-        if !AppUpdater.isInitialized { configureUpdater() }
+        ensureUpdaterConfigured()
         let focus: (SettingsCategory, Int?) = (.general, SettingsCategory.aboutCardIndex)
         if dashboard?.isVisible == true {
             openDashboard(page: .settings, settingsFocus: focus)
@@ -204,6 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case .history:
                     self.refreshHistory(in: panel)
                 case .settings:
+                    self.ensureUpdaterConfigured()
                     var keys = Sampler.extractMenuTrendKeys(from: self.config.menubar.items)
                     if panel.previewSamples.isTilesPreviewActive {
                         for k in Sampler.tilePreviewTrendKeys where !keys.contains(k) { keys.append(k) }
@@ -613,7 +624,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
             sampler.setPowerNotificationInstalled(true)
         }
-        sampler.start()
+        let waitForPID: pid_t? = {
+            guard let raw = ProcessInfo.processInfo.environment["TICKER_WAIT_PID"] else { return nil }
+            unsetenv("TICKER_WAIT_PID")
+            guard let pid = pid_t(raw), pid > 0, pid != getpid() else { return nil }
+            return pid
+        }()
+        sampler.start(waitForPID: waitForPID)
     }
 
     @MainActor private func openStartupViews() {
@@ -628,6 +645,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--open-panel") {
             DispatchQueue.main.async { self.statusItem?.openPanel() }
         }
+        AppUpdater.deliverPostUpdateNotificationIfNeeded()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -798,7 +816,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         for (center, token) in observations { center.removeObserver(token) }
         sampler.stop()
-        AppUpdater.shared.applyPendingInstallOnQuit()
+        if AppUpdater.isInitialized {
+            AppUpdater.shared.applyPendingInstallOnQuit()
+        }
     }
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 }
