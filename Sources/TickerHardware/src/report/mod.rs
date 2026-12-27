@@ -65,7 +65,6 @@ impl PmgrGate {
 }
 
 struct ChannelSub {
-    previous: Option<(CfObject, u64)>,
     subscription: CfObject,
     channels: CfObject,
     slots: RawBuf<Slot>,
@@ -86,37 +85,88 @@ impl ChannelSub {
             .position(|s| s.driver_id == drv && s.channel_id == cid)
     }
 
-    fn take_delta(
-        &mut self,
-        api: &RuntimeApi,
-        now: u64,
-    ) -> Option<(CfObject, f64)> {
-        let current = unsafe {
+    fn sample(&self, api: &RuntimeApi) -> Option<CfObject> {
+        unsafe {
             CfObject::from_owned((api.sample)(
                 self.subscription.as_ref(),
                 self.channels.as_ref(),
                 null_mut(),
             ))
-        };
-        let previous = core::mem::replace(&mut self.previous, current.map(|s| (s, now)));
-        let (Some((previous, timestamp)), Some((current, _))) = (previous, self.previous.as_ref())
-        else {
-            return None;
-        };
+        }
+    }
+}
+
+// Power and frequency can be requested at different cadences. Only advance
+// the requested baseline, even when both groups use the same kernel sample.
+#[derive(Default)]
+struct Baseline(Option<(CfObject, u64)>);
+
+impl Baseline {
+    fn advance(
+        &mut self,
+        api: &RuntimeApi,
+        now: u64,
+        sample: Option<CfObject>,
+    ) -> Option<(CfObject, f64)> {
+        let previous = core::mem::replace(&mut self.0, sample.map(|s| (s, now)));
+        let (previous, timestamp) = previous?;
+        let (current, _) = self.0.as_ref()?;
         if now <= timestamp {
             return None;
         }
-        let inv_seconds = 1e9 / (now - timestamp) as f64;
         let delta = unsafe {
             CfObject::from_owned((api.delta)(previous.as_ref(), current.as_ref(), null_mut()))
         }?;
-        Some((delta, inv_seconds))
+        Some((delta, 1e9 / (now - timestamp) as f64))
+    }
+}
+
+enum Subscriptions {
+    Shared(ChannelSub),
+    Separate { energy: Option<ChannelSub>, frequency: Option<ChannelSub> },
+}
+
+impl Subscriptions {
+    fn sample(&self, api: &RuntimeApi, flags: u32) -> (Option<CfObject>, Option<CfObject>) {
+        let power = flags & REPORT_FLAG_ENERGY != 0;
+        let freq = flags & REPORT_FLAG_FREQ != 0;
+        match self {
+            Self::Shared(sub) => match (power, freq) {
+                (true, true) => {
+                    let sample = sub.sample(api);
+                    let copy = sample.as_ref().and_then(|s| unsafe { CfObject::retain(s.as_ref()) });
+                    (sample, copy)
+                }
+                (true, false) => (sub.sample(api), None),
+                (false, true) => (None, sub.sample(api)),
+                (false, false) => (None, None),
+            },
+            Self::Separate { energy, frequency } => (
+                energy.as_ref().filter(|_| power).and_then(|sub| sub.sample(api)),
+                frequency.as_ref().filter(|_| freq).and_then(|sub| sub.sample(api)),
+            ),
+        }
+    }
+
+    fn energy(&self) -> Option<&ChannelSub> {
+        match self {
+            Self::Shared(sub) => Some(sub),
+            Self::Separate { energy, .. } => energy.as_ref(),
+        }
+    }
+
+    fn frequency(&mut self) -> Option<&mut ChannelSub> {
+        match self {
+            Self::Shared(sub) => Some(sub),
+            Self::Separate { frequency, .. } => frequency.as_mut(),
+        }
     }
 }
 
 struct Report {
-    energy: Option<ChannelSub>,
-    frequency: Option<ChannelSub>,
+    energy_baseline: Baseline,
+    frequency_baseline: Baseline,
+    subscriptions: Subscriptions,
     pmp: Option<PmpSubscription>,
     cpu_driver_id: u64,
     pmgr_gate: PmgrGate,
@@ -193,7 +243,7 @@ impl Report {
             let (mut e_table, mut p_table, mut s_table, mut gpu_table) = (
                 FreqTable::empty(), FreqTable::empty(), FreqTable::empty(), FreqTable::empty(),
             );
-            let (energy_sub, freq_sub, pmp) = unsafe {
+            let (subscriptions, pmp) = unsafe {
                 let catalog = CfObject::from_owned(copy_all(0, 0))?;
                 let raw_channels = channel_array(&catalog, &labels.channels)?;
                 let sel_energy = CfObject::from_owned(CFArrayCreateMutable(
@@ -377,18 +427,45 @@ impl Report {
                         });
                     }
                     Some(ChannelSub {
-                        previous: None,
                         subscription: sub,
                         channels: subbed,
                         slots,
                     })
                 };
 
-                let energy_sub = build_sub(&sel_energy);
-                let freq_sub = build_sub(&sel_freq);
-                if energy_sub.is_none() && freq_sub.is_none() {
-                    return None;
-                }
+                // Both groups can trigger the same expensive driver refresh. Use one
+                // subscription where possible, retaining the split path for partial catalogs.
+                let shared = (|| {
+                    let ne = CFArrayGetCount(sel_energy.as_ref());
+                    let nf = CFArrayGetCount(sel_freq.as_ref());
+                    if ne == 0 || nf == 0 {
+                        return None;
+                    }
+                    let both = CfObject::from_owned(CFArrayCreateMutable(
+                        null(), ne + nf, &kCFTypeArrayCallBacks,
+                    ))?;
+                    for (group, count) in [(&sel_energy, ne), (&sel_freq, nf)] {
+                        for i in 0..count {
+                            CFArrayAppendValue(both.as_mut_ptr(), CFArrayGetValueAtIndex(group.as_ref(), i));
+                        }
+                    }
+                    let sub = build_sub(&both)?;
+                    for i in 0..ne + nf {
+                        let ch = CFArrayGetValueAtIndex(both.as_ref(), i);
+                        sub.find_slot_index(i as usize, driver_id(ch), channel_id(ch))?;
+                    }
+                    Some(sub)
+                })();
+                let subscriptions = if let Some(sub) = shared {
+                    Subscriptions::Shared(sub)
+                } else {
+                    let energy = build_sub(&sel_energy);
+                    let frequency = build_sub(&sel_freq);
+                    if energy.is_none() && frequency.is_none() {
+                        return None;
+                    }
+                    Subscriptions::Separate { energy, frequency }
+                };
 
                 // Subscribe to PMP ANE separately only when Energy Model lacks native ANE energy.
                 let pmp = if !has_native_ane && !pmp_channel.is_null() {
@@ -419,11 +496,10 @@ impl Report {
                     None
                 };
 
-                (energy_sub, freq_sub, pmp)
+                (subscriptions, pmp)
             };
 
-            let cpu_driver_id = energy_sub
-                .as_ref()
+            let cpu_driver_id = subscriptions.energy()
                 .and_then(|sub| {
                     sub.slots
                         .as_slice()
@@ -440,8 +516,9 @@ impl Report {
                 ..
             } = labels;
             Some(Self {
-                energy: energy_sub,
-                frequency: freq_sub,
+                energy_baseline: Baseline::default(),
+                frequency_baseline: Baseline::default(),
+                subscriptions,
                 pmp,
                 cpu_driver_id,
                 pmgr_gate: PmgrGate::default(),
@@ -472,13 +549,19 @@ impl Report {
 
     fn read(&mut self, flags: u32, out: &mut [f64; 13]) {
         let now = unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) };
-        if (flags & REPORT_FLAG_ENERGY) != 0 {
+        let wants_energy = flags & REPORT_FLAG_ENERGY != 0;
+        let wants_frequency = flags & REPORT_FLAG_FREQ != 0;
+        if !wants_energy && !wants_frequency {
+            return;
+        }
+        let (energy, frequency) = self.subscriptions.sample(&self.api, flags);
+        if wants_energy {
             let pmp_ane = self
                 .pmp
                 .as_mut()
                 .map_or(f64::NAN, |pmp| pmp.read(&self.api, &self.channels_key, now));
-            if let Some(sub) = self.energy.as_mut()
-                && let Some((delta, inv_seconds)) = sub.take_delta(&self.api, now)
+            if let Some(sub) = self.subscriptions.energy()
+                && let Some((delta, inv_seconds)) = self.energy_baseline.advance(&self.api, now, energy)
                 && let Some(channels) = channel_array(&delta, &self.channels_key)
                 && let Some(api) = &self.api.energy
             {
@@ -501,6 +584,9 @@ impl Report {
                         continue;
                     };
                     let slot = sub.slots.as_slice()[slot_idx];
+                    if !matches!(slot.kind, SlotKind::Cpu | SlotKind::Gpu | SlotKind::Ane | SlotKind::Dram) {
+                        continue;
+                    }
                     let raw = unsafe { (api.integer)(channel, 0) };
                     let mw = if raw >= 0 {
                         raw as f64 * slot.scale * inv_seconds
@@ -536,9 +622,9 @@ impl Report {
                 out[2] = pmp_ane;
             }
         }
-        if (flags & REPORT_FLAG_FREQ) != 0
-            && let Some(sub) = self.frequency.as_mut()
-            && let Some((delta, _)) = sub.take_delta(&self.api, now)
+        if wants_frequency
+            && let Some(sub) = self.subscriptions.frequency()
+            && let Some((delta, _)) = self.frequency_baseline.advance(&self.api, now, frequency)
             && let Some(channels) = channel_array(&delta, &self.channels_key)
             && let Some(api) = &self.api.frequency
         {
@@ -668,6 +754,37 @@ pub unsafe extern "C" fn ticker_report_read(handle: *mut TickerReport, out: *mut
 
 #[cfg(test)]
 #[test]
+fn mixed_cadence_keeps_independent_baselines_and_reset_clears_both() {
+    let mut handle = TickerReport { gpu: None, report: Report::open() };
+    let Some(report) = handle.report.as_mut() else { return };
+    if report.subscriptions.energy().is_none() || report.subscriptions.frequency().is_none() {
+        return;
+    }
+    let mut out = [f64::NAN; 13];
+    report.read(REPORT_FLAG_ENERGY, &mut out);
+    assert!(report.frequency_baseline.0.is_none());
+    let Some((_, first)) = report.energy_baseline.0.as_ref() else { return };
+    let first = *first;
+    report.read(REPORT_FLAG_FREQ, &mut out);
+    assert_eq!(report.energy_baseline.0.as_ref().unwrap().1, first);
+    let Some((_, second)) = report.frequency_baseline.0.as_ref() else { return };
+    let second = *second;
+    report.read(REPORT_FLAG_ENERGY, &mut out);
+    assert_eq!(report.frequency_baseline.0.as_ref().unwrap().1, second);
+    report.read(REPORT_FLAG_ALL, &mut out);
+    if let (Some((a, at)), Some((b, bt))) = (&report.energy_baseline.0, &report.frequency_baseline.0) {
+        assert_eq!(at, bt);
+        if matches!(report.subscriptions, Subscriptions::Shared(_)) {
+            assert_eq!(a.as_ref(), b.as_ref());
+        }
+    }
+    unsafe { ticker_report_reset(&mut handle) };
+    let report = handle.report.as_ref().unwrap();
+    assert!(report.energy_baseline.0.is_none() && report.frequency_baseline.0.is_none());
+}
+
+#[cfg(test)]
+#[test]
 fn masked_report_keeps_legacy_buffer_size() {
     let mut output = [0.0; 13];
     unsafe { ticker_report_read_masked(null_mut(), REPORT_FLAG_FREQ, output.as_mut_ptr()) };
@@ -718,12 +835,8 @@ fn pmgr_fast_samples_accumulate_stalls_and_require_consecutive_recovery() {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ticker_report_reset(handle: *mut TickerReport) {
     if let Some(report) = unsafe { handle.as_mut() }.and_then(|value| value.report.as_mut()) {
-        if let Some(sub) = report.energy.as_mut() {
-            sub.previous = None;
-        }
-        if let Some(sub) = report.frequency.as_mut() {
-            sub.previous = None;
-        }
+        report.energy_baseline = Baseline::default();
+        report.frequency_baseline = Baseline::default();
         if let Some(pmp) = report.pmp.as_mut() {
             pmp.reset();
         }

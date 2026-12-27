@@ -756,8 +756,24 @@ pub unsafe extern "C" fn ticker_thermal_read_masked(
     let mut fan_count = 0;
     if let Some(handle) = unsafe { handle.as_mut() } {
         if (effective & 0x0F) != 0 {
+            // On chips with only board-level PMU readings, a valid SMC die
+            // temperature always wins. Avoid polling the discarded HID group.
+            let cpu = Group::Cpu as usize;
+            let mut hid_mask = effective;
+            let mut tried_cpu = false;
+            if effective & (1 << cpu) != 0
+                && let Some(sensors) = &handle.sensors
+                && !sensors.has_cpu_mtr && sensors.lacks_mtr_groups()
+                && let (Some(smc), Some(keys)) = (&handle.smc, &handle.smc_temps)
+            {
+                tried_cpu = true;
+                values[cpu] = keys.read_group(smc, cpu);
+                if values[cpu].is_finite() {
+                    hid_mask &= !(1 << cpu);
+                }
+            }
             let needs_reopen = if let Some(sensors) = &mut handle.sensors {
-                sensors.temperatures(effective, &mut values)
+                sensors.temperatures(hid_mask, &mut values)
             } else {
                 true
             };
@@ -767,6 +783,7 @@ pub unsafe extern "C" fn ticker_thermal_read_masked(
                 if let Some(mut sensors) = Sensors::open() {
                     sensors.temperatures(effective, &mut values);
                     handle.sensors = Some(sensors);
+                    tried_cpu = false;
                 }
             }
             // Chips like M5 Pro no longer publish on-die CPU/GPU/SoC/ANE MTR sensors via IOHID,
@@ -776,7 +793,7 @@ pub unsafe extern "C" fn ticker_thermal_read_masked(
             if lacks_mtr && let Some(smc) = handle.smc.as_ref() {
                 let smc_temps = handle.smc_temps.get_or_insert_with(|| SmcTempKeys::open(smc));
                 for idx in 0..4 {
-                    if (effective & (1u32 << idx)) == 0 {
+                    if (effective & (1u32 << idx)) == 0 || (idx == cpu && tried_cpu) {
                         continue;
                     }
                     let prefer_smc = values[idx].is_nan()
