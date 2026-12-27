@@ -56,6 +56,7 @@ pub(super) struct InitLabels {
     pub(super) performance: CfObject,
     pub(super) medium: CfObject,
     pub(super) super_cluster: CfObject,
+    pub(super) down: CfObject,
     pub(super) idle: CfObject,
     pub(super) off: CfObject,
     pub(super) nanojoules: CfObject,
@@ -85,6 +86,7 @@ impl InitLabels {
             performance: CfObject::string(c"PCPU")?,
             medium: CfObject::string(c"MCPU")?,
             super_cluster: CfObject::string(c"SCPU")?,
+            down: CfObject::string(c"DOWN")?,
             idle: CfObject::string(c"IDLE")?,
             off: CfObject::string(c"OFF")?,
             nanojoules: CfObject::string(c"nJ")?,
@@ -102,6 +104,7 @@ pub(super) enum SlotKind {
     Cpu,
     Gpu,
     Ane,
+    AneIndexed,
     Dram,
     DramIndexed,
     PmpAne,
@@ -117,55 +120,62 @@ pub(super) struct Slot {
     pub(super) channel_id: u64,
     pub(super) scale: f64,
     pub(super) kind: SlotKind,
-    // 0 = unverified, 1 = verified valid state-0 label, 2 = invalid state-0 label.
+    // 0 = unverified, 0xFF = invalid, 1..=8 = first active state index.
     pub(super) verified: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DramMatch {
+enum IndexedMatch {
     None,
     Exact,
     Indexed,
 }
 
-fn dram_match_bytes(bytes: &[u8]) -> DramMatch {
-    if bytes.eq_ignore_ascii_case(b"DRAM") || bytes.eq_ignore_ascii_case(b"DRAM Energy") {
-        return DramMatch::Exact;
+fn indexed_energy_match(bytes: &[u8], prefix: &[u8]) -> IndexedMatch {
+    let plen = prefix.len();
+    if bytes.eq_ignore_ascii_case(prefix) {
+        return IndexedMatch::Exact;
     }
-    if bytes.len() > 4
-        && bytes[..4].eq_ignore_ascii_case(b"DRAM")
-        && bytes[4..].iter().all(u8::is_ascii_digit)
+    if bytes.len() == plen + 7
+        && bytes[..plen].eq_ignore_ascii_case(prefix)
+        && bytes[plen..].eq_ignore_ascii_case(b" Energy")
     {
-        return DramMatch::Indexed;
+        return IndexedMatch::Exact;
     }
-    if bytes.len() > 9
+    if bytes.len() > plen
+        && bytes[..plen].eq_ignore_ascii_case(prefix)
+        && bytes[plen..].iter().all(u8::is_ascii_digit)
+    {
+        return IndexedMatch::Indexed;
+    }
+    if bytes.len() > 5 + plen
         && bytes[..4].eq_ignore_ascii_case(b"DIE_")
-        && bytes[bytes.len() - 5..].eq_ignore_ascii_case(b"_DRAM")
-        && bytes[4..bytes.len() - 5].iter().all(u8::is_ascii_digit)
+        && bytes[bytes.len() - plen - 1] == b'_'
+        && bytes[bytes.len() - plen..].eq_ignore_ascii_case(prefix)
+        && bytes[4..bytes.len() - plen - 1].iter().all(u8::is_ascii_digit)
     {
-        return DramMatch::Indexed;
+        return IndexedMatch::Indexed;
     }
-    DramMatch::None
+    IndexedMatch::None
 }
 
-fn classify_dram(name: CfRef) -> DramMatch {
+fn copy_ascii_name(name: CfRef, buf: &mut [u8; 32]) -> Option<usize> {
     if name.is_null() {
-        return DramMatch::None;
+        return None;
     }
     let len = unsafe { CFStringGetLength(name) };
-    if !(4..=32).contains(&len) {
-        return DramMatch::None;
+    if !(3..=32).contains(&len) {
+        return None;
     }
-    let mut buf = [0u8; 32];
     let n = len as usize;
     for (i, slot) in buf[..n].iter_mut().enumerate() {
         let ch = unsafe { CFStringGetCharacterAtIndex(name, i as CfIndex) };
         if ch > 0x7f {
-            return DramMatch::None;
+            return None;
         }
         *slot = ch as u8;
     }
-    dram_match_bytes(&buf[..n])
+    Some(n)
 }
 
 pub(super) fn cluster_name(name: CfRef, prefix: &CfObject) -> bool {
@@ -204,10 +214,19 @@ pub(super) fn classify(
                 if labels.ane_energy.equals(name) || labels.ane.equals(name) {
                     return SlotKind::Ane;
                 }
-                match classify_dram(name) {
-                    DramMatch::Exact => return SlotKind::Dram,
-                    DramMatch::Indexed => return SlotKind::DramIndexed,
-                    DramMatch::None => {}
+                let mut buf = [0u8; 32];
+                if let Some(n) = copy_ascii_name(name, &mut buf) {
+                    let bytes = &buf[..n];
+                    match indexed_energy_match(bytes, b"ANE") {
+                        IndexedMatch::Exact => return SlotKind::Ane,
+                        IndexedMatch::Indexed => return SlotKind::AneIndexed,
+                        IndexedMatch::None => {}
+                    }
+                    match indexed_energy_match(bytes, b"DRAM") {
+                        IndexedMatch::Exact => return SlotKind::Dram,
+                        IndexedMatch::Indexed => return SlotKind::DramIndexed,
+                        IndexedMatch::None => {}
+                    }
                 }
                 return SlotKind::Unknown;
             }
@@ -284,16 +303,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn matches_dram_channel_names_case_insensitively() {
-        assert_eq!(dram_match_bytes(b"DRAM"), DramMatch::Exact);
-        assert_eq!(dram_match_bytes(b"dram"), DramMatch::Exact);
-        assert_eq!(dram_match_bytes(b"DRAM Energy"), DramMatch::Exact);
-        assert_eq!(dram_match_bytes(b"DRAM0"), DramMatch::Indexed);
-        assert_eq!(dram_match_bytes(b"dram12"), DramMatch::Indexed);
-        assert_eq!(dram_match_bytes(b"DIE_0_DRAM"), DramMatch::Indexed);
-        assert_eq!(dram_match_bytes(b"die_1_dram"), DramMatch::Indexed);
-        assert_eq!(dram_match_bytes(b"DRAM_OTHER"), DramMatch::None);
-        assert_eq!(dram_match_bytes(b"SRAM"), DramMatch::None);
+    fn matches_dram_and_ane_channel_names_case_insensitively() {
+        assert_eq!(indexed_energy_match(b"DRAM", b"DRAM"), IndexedMatch::Exact);
+        assert_eq!(indexed_energy_match(b"dram", b"DRAM"), IndexedMatch::Exact);
+        assert_eq!(indexed_energy_match(b"DRAM Energy", b"DRAM"), IndexedMatch::Exact);
+        assert_eq!(indexed_energy_match(b"DRAM0", b"DRAM"), IndexedMatch::Indexed);
+        assert_eq!(indexed_energy_match(b"dram12", b"DRAM"), IndexedMatch::Indexed);
+        assert_eq!(indexed_energy_match(b"DIE_0_DRAM", b"DRAM"), IndexedMatch::Indexed);
+        assert_eq!(indexed_energy_match(b"die_1_dram", b"DRAM"), IndexedMatch::Indexed);
+        assert_eq!(indexed_energy_match(b"DRAM_OTHER", b"DRAM"), IndexedMatch::None);
+        assert_eq!(indexed_energy_match(b"SRAM", b"DRAM"), IndexedMatch::None);
+
+        assert_eq!(indexed_energy_match(b"ANE", b"ANE"), IndexedMatch::Exact);
+        assert_eq!(indexed_energy_match(b"ANE Energy", b"ANE"), IndexedMatch::Exact);
+        assert_eq!(indexed_energy_match(b"ANE0", b"ANE"), IndexedMatch::Indexed);
+        assert_eq!(indexed_energy_match(b"DIE_0_ANE", b"ANE"), IndexedMatch::Indexed);
+        assert_eq!(indexed_energy_match(b"ANE_OTHER", b"ANE"), IndexedMatch::None);
     }
 }
 

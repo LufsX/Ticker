@@ -8,11 +8,13 @@ const CF_NUMBER_INT: CfIndex = 9;
 const TEMPERATURE_EVENT: i64 = 15;
 const SMC_SELECTOR: u32 = 2;
 const SMC_READ_KEY: u8 = 5;
+const SMC_READ_INDEX: u8 = 8;
 const SMC_KEY_INFO: u8 = 9;
 const SMC_UI8: u32 = u32::from_be_bytes(*b"ui8 ");
 const SMC_UI16: u32 = u32::from_be_bytes(*b"ui16");
 const SMC_SI16: u32 = u32::from_be_bytes(*b"si16");
 const SMC_FPE2: u32 = u32::from_be_bytes(*b"fpe2");
+const SMC_SP78: u32 = u32::from_be_bytes(*b"sp78");
 const SMC_FLOAT: u32 = u32::from_be_bytes(*b"flt ");
 
 #[repr(u8)]
@@ -164,6 +166,7 @@ struct Sensors {
     candidates: u32,
     group_counts: [u16; 4],
     group_phase: [u8; 4],
+    has_cpu_mtr: bool,
     client: TemperatureClient,
 }
 
@@ -173,6 +176,7 @@ impl Sensors {
         let mut sensors = RawBuf::new();
         let mut group_counts = [0u16; 4];
         let mut candidates = 0;
+        let mut has_cpu_mtr = false;
         client.visit(|service, name| {
             // Skip disconnected/invalid sensors upfront so periodic polls never waste Mach IPC.
             // Keep the valid initial reading so rolling refreshes can average all sensors immediately.
@@ -189,6 +193,9 @@ impl Sensors {
                 }) {
                     return None;
                 }
+                if name.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"CPU MTR")) {
+                    has_cpu_mtr = true;
+                }
                 let idx = group as usize;
                 group_counts[idx] = group_counts[idx].saturating_add(1);
             }
@@ -199,8 +206,14 @@ impl Sensors {
             candidates,
             group_counts,
             group_phase: [0; 4],
+            has_cpu_mtr,
             client,
         })
+    }
+
+    #[inline]
+    fn lacks_mtr_groups(&self) -> bool {
+        self.group_counts[Group::Gpu as usize] == 0 || self.group_counts[Group::Soc as usize] == 0
     }
 
     fn temperatures(&mut self, mask: u32, out: &mut [f64; 8]) -> bool {
@@ -323,7 +336,10 @@ impl SmcConnection {
     }
 
     fn lookup_key(&self, name: [u8; 4]) -> FanKey {
-        let key = u32::from_be_bytes(name);
+        self.lookup_key_u32(u32::from_be_bytes(name))
+    }
+
+    fn lookup_key_u32(&self, key: u32) -> FanKey {
         match self.call(&SmcPacket {
             key,
             command: SMC_KEY_INFO,
@@ -335,6 +351,43 @@ impl SmcConnection {
             },
             None => FanKey::default(),
         }
+    }
+
+    fn lookup_first(&self, candidates: &[[u8; 4]]) -> FanKey {
+        for &name in candidates {
+            let key = self.lookup_key(name);
+            if key.key != 0 && (1..=32).contains(&key.info.size) {
+                return key;
+            }
+        }
+        FanKey::default()
+    }
+
+    fn key_count(&self) -> u32 {
+        let key = self.lookup_key(*b"#KEY");
+        if key.key == 0 || key.info.size != 4 {
+            return 0;
+        }
+        let Some(reply) = self.call(&SmcPacket {
+            key: key.key,
+            info: key.info,
+            command: SMC_READ_KEY,
+            ..Default::default()
+        }) else {
+            return 0;
+        };
+        let [a, b, c, d, ..] = reply.bytes;
+        let count = u32::from_be_bytes([a, b, c, d]);
+        if count <= 16_384 { count } else { 0 }
+    }
+
+    fn key_at(&self, index: u32) -> Option<u32> {
+        self.call(&SmcPacket {
+            command: SMC_READ_INDEX,
+            data32: index,
+            ..Default::default()
+        })
+        .map(|reply| reply.key)
     }
 
     fn read_key(&self, key: FanKey) -> f64 {
@@ -355,6 +408,7 @@ impl SmcConnection {
             (SMC_UI16, 2) => f64::from(u16::from_le_bytes([a, b])),
             (SMC_SI16, 2) => f64::from(i16::from_le_bytes([a, b])),
             (SMC_FPE2, 2) => f64::from(u16::from_be_bytes([a, b])) * 0.25,
+            (SMC_SP78, 2) => f64::from(i16::from_be_bytes([a, b])) / 256.0,
             (SMC_FLOAT, 4) => {
                 let value = f32::from_ne_bytes([a, b, c, d]);
                 if value.is_finite() {
@@ -513,12 +567,161 @@ impl PowerKeys {
     }
 }
 
+const MAX_SMC_GROUP_KEYS: usize = 8;
+
+fn smc_temp_group(bytes: [u8; 4]) -> Option<Group> {
+    if bytes[0] != b'T' || !bytes[2].is_ascii_digit() {
+        return None;
+    }
+    match bytes[1] {
+        // CPU die clusters (`Tp0*` Super/P, `Tm0*` Medium/P, `Te0*` E); exclude MLB proximity `Tm0P`.
+        b'p' | b'e' => Some(Group::Cpu),
+        b'm' if &bytes != b"Tm0P" => Some(Group::Cpu),
+        // GPU die slices (`Tg0*..Tg4*`).
+        b'g' => Some(Group::Gpu),
+        // SoC die sensors (`Ts00..Ts0a`), excluding palmrest proximity (`Ts0P`/`Ts1P`).
+        b's' if bytes[3] != b'P' => Some(Group::Soc),
+        // ANE die sensors (`Ta00..Ta0R`); ambient/trackpad keys (`TaLP`, `TaTP`, etc.) fail `is_ascii_digit`.
+        b'a' => Some(Group::Ane),
+        _ => None,
+    }
+}
+
+struct SmcTempKeys {
+    groups: [[FanKey; MAX_SMC_GROUP_KEYS]; 4],
+    lens: [u8; 4],
+}
+
+impl SmcTempKeys {
+    fn open(smc: &SmcConnection) -> Self {
+        let mut collected = [
+            RawBuf::<FanKey>::new(),
+            RawBuf::<FanKey>::new(),
+            RawBuf::<FanKey>::new(),
+            RawBuf::<FanKey>::new(),
+        ];
+        let total = smc.key_count();
+        for i in 0..total {
+            let Some(raw_key) = smc.key_at(i) else {
+                continue;
+            };
+            let Some(group) = smc_temp_group(raw_key.to_be_bytes()) else {
+                continue;
+            };
+            let info = smc.lookup_key_u32(raw_key);
+            if info.key == 0
+                || (info.info.data_type != SMC_FLOAT && info.info.data_type != SMC_SP78)
+            {
+                continue;
+            }
+            let val = smc.read_key(info);
+            if val.is_finite() && val > 5.0 && val <= 150.0 {
+                let _ = collected[group as usize].push(info);
+            }
+        }
+        let empty = FanKey {
+            key: 0,
+            info: KeyInfo {
+                size: 0,
+                data_type: 0,
+                attributes: 0,
+                _padding: [0; 3],
+            },
+        };
+        let mut groups = [[empty; MAX_SMC_GROUP_KEYS]; 4];
+        let mut lens = [0u8; 4];
+        for g in 0..4 {
+            let src = collected[g].as_slice();
+            let n = src.len();
+            if n == 0 {
+                continue;
+            }
+            let take = n.min(MAX_SMC_GROUP_KEYS);
+            for j in 0..take {
+                // Evenly stride across clusters/slices (e.g. Tm*+Tp* for CPU, Tg0*+Tg2* for GPU).
+                let idx = if take == n { j } else { j * n / take };
+                groups[g][j] = src[idx];
+            }
+            lens[g] = take as u8;
+        }
+        Self { groups, lens }
+    }
+
+    fn read_group(&self, smc: &SmcConnection, idx: usize) -> f64 {
+        let len = usize::from(self.lens[idx]);
+        if len == 0 {
+            return f64::NAN;
+        }
+        let mut sum = 0.0;
+        let mut count = 0u32;
+        for &key in &self.groups[idx][..len] {
+            let v = smc.read_key(key);
+            if v.is_finite() && v > 0.0 && v <= 150.0 {
+                sum += v;
+                count += 1;
+            }
+        }
+        if count > 0 {
+            sum / f64::from(count)
+        } else {
+            f64::NAN
+        }
+    }
+}
+
+const SOC_POWER_MASK_CPU: u32 = 1 << 0;
+const SOC_POWER_MASK_DRAM: u32 = 1 << 1;
+const SOC_POWER_MASK_ALL: u32 = SOC_POWER_MASK_CPU | SOC_POWER_MASK_DRAM;
+
+struct SmcSocPowerKeys {
+    soc_compute: FanKey,
+    cpu_direct: FanKey,
+    dram: FanKey,
+}
+
+impl SmcSocPowerKeys {
+    fn open(smc: &SmcConnection) -> Self {
+        Self {
+            soc_compute: smc.lookup_first(&[*b"PPSM", *b"PHPC"]),
+            cpu_direct: smc.lookup_first(&[*b"PCPC", *b"PC0C", *b"PCPT"]),
+            dram: smc.lookup_first(&[*b"PZD1", *b"PM0R"]),
+        }
+    }
+
+    fn read(&self, smc: &SmcConnection, mask: u32, out: &mut [f64; 3]) -> c_int {
+        let effective = if mask == 0 { SOC_POWER_MASK_ALL } else { mask };
+        let mut count = 0;
+        if (effective & SOC_POWER_MASK_CPU) != 0 {
+            let soc = smc.read_key(self.soc_compute);
+            if soc.is_finite() && soc >= 0.0 {
+                out[0] = soc;
+                count += 1;
+            }
+            let cpu = smc.read_key(self.cpu_direct);
+            if cpu.is_finite() && cpu >= 0.0 {
+                out[1] = cpu;
+                count += 1;
+            }
+        }
+        if (effective & SOC_POWER_MASK_DRAM) != 0 {
+            let dram = smc.read_key(self.dram);
+            if dram.is_finite() && dram >= 0.0 {
+                out[2] = dram;
+                count += 1;
+            }
+        }
+        count
+    }
+}
+
 pub struct TickerThermal {
     sensors: Option<Sensors>,
     retry_in: u8,
     smc: Option<SmcConnection>,
     fans: Option<FanKeys>,
     power: Option<PowerKeys>,
+    smc_temps: Option<SmcTempKeys>,
+    soc_power: Option<SmcSocPowerKeys>,
 }
 
 #[unsafe(no_mangle)]
@@ -531,6 +734,8 @@ pub extern "C" fn ticker_thermal_create() -> *mut TickerThermal {
         smc,
         fans,
         power: None,
+        smc_temps: None,
+        soc_power: None,
     })
 }
 
@@ -562,6 +767,26 @@ pub unsafe extern "C" fn ticker_thermal_read_masked(
                 if let Some(mut sensors) = Sensors::open() {
                     sensors.temperatures(effective, &mut values);
                     handle.sensors = Some(sensors);
+                }
+            }
+            // Chips like M5 Pro no longer publish on-die CPU/GPU/SoC/ANE MTR sensors via IOHID,
+            // leaving only board-level PMU tdie; lazily fall back to AppleSMC die sensors.
+            let lacks_mtr = handle.sensors.as_ref().is_none_or(Sensors::lacks_mtr_groups);
+            let has_cpu_mtr = handle.sensors.as_ref().is_some_and(|s| s.has_cpu_mtr);
+            if lacks_mtr && let Some(smc) = handle.smc.as_ref() {
+                let smc_temps = handle.smc_temps.get_or_insert_with(|| SmcTempKeys::open(smc));
+                for idx in 0..4 {
+                    if (effective & (1u32 << idx)) == 0 {
+                        continue;
+                    }
+                    let prefer_smc = values[idx].is_nan()
+                        || (idx == Group::Cpu as usize && !has_cpu_mtr && smc_temps.lens[idx] > 0);
+                    if prefer_smc {
+                        let v = smc_temps.read_group(smc, idx);
+                        if v.is_finite() {
+                            values[idx] = v;
+                        }
+                    }
                 }
             }
         }
@@ -621,6 +846,31 @@ pub unsafe extern "C" fn ticker_power_read(
     }
     if !out.is_null() {
         unsafe { slice::from_raw_parts_mut(out, 6).copy_from_slice(&values) };
+    }
+    count
+}
+
+/// Writes real-time AppleSMC SoC power fallback telemetry (in Watts)
+/// `[soc_compute_w, cpu_direct_w, dram_w]` to `out[0..3]` for groups enabled in `mask`
+/// (`0` = all; `1` = SoC/CPU, `2` = DRAM) and returns the number of valid readings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_soc_power_read(
+    handle: *mut TickerThermal,
+    mask: u32,
+    out: *mut f64,
+) -> c_int {
+    let mut values = [f64::NAN; 3];
+    let mut count = 0;
+    if let Some(handle) = unsafe { handle.as_mut() }
+        && let Some(smc) = handle.smc.as_ref()
+    {
+        let soc = handle
+            .soc_power
+            .get_or_insert_with(|| SmcSocPowerKeys::open(smc));
+        count = soc.read(smc, mask, &mut values);
+    }
+    if !out.is_null() {
+        unsafe { slice::from_raw_parts_mut(out, 3).copy_from_slice(&values) };
     }
     count
 }
@@ -809,5 +1059,43 @@ mod tests {
         if out[0].is_finite() {
             assert!(out[0] >= 0.0);
         }
+    }
+
+    #[test]
+    fn classifies_smc_die_temperature_keys() {
+        assert!(matches!(smc_temp_group(*b"Tp00"), Some(Group::Cpu)));
+        assert!(matches!(smc_temp_group(*b"Tm2P"), Some(Group::Cpu)));
+        assert!(matches!(smc_temp_group(*b"Te05"), Some(Group::Cpu)));
+        assert!(smc_temp_group(*b"Tm0P").is_none());
+        assert!(matches!(smc_temp_group(*b"Tg08"), Some(Group::Gpu)));
+        assert!(matches!(smc_temp_group(*b"Tg43"), Some(Group::Gpu)));
+        assert!(matches!(smc_temp_group(*b"Ts00"), Some(Group::Soc)));
+        assert!(matches!(smc_temp_group(*b"Ts0a"), Some(Group::Soc)));
+        assert!(smc_temp_group(*b"Ts0P").is_none());
+        assert!(smc_temp_group(*b"Ts1P").is_none());
+        assert!(matches!(smc_temp_group(*b"Ta00"), Some(Group::Ane)));
+        assert!(matches!(smc_temp_group(*b"Ta0R"), Some(Group::Ane)));
+        assert!(smc_temp_group(*b"TaLP").is_none());
+        assert!(smc_temp_group(*b"TaTP").is_none());
+        assert!(smc_temp_group(*b"TB0T").is_none());
+    }
+
+    #[test]
+    fn soc_power_read_handles_null_and_host() {
+        let mut out = [0.0; 3];
+        let n = unsafe { ticker_soc_power_read(core::ptr::null_mut(), 0, out.as_mut_ptr()) };
+        assert_eq!(n, 0);
+        assert!(out.iter().all(|v| v.is_nan()));
+
+        let handle = ticker_thermal_create();
+        assert!(!handle.is_null());
+        let count = unsafe {
+            let n = ticker_soc_power_read(handle, 0, out.as_mut_ptr());
+            ticker_thermal_destroy(handle);
+            n
+        };
+        assert!(count >= 0);
+        let finite = out.iter().filter(|v| v.is_finite()).count() as c_int;
+        assert_eq!(count, finite);
     }
 }

@@ -55,6 +55,8 @@ final class HardwareProvider {
     private static let powerFlagCore: UInt32 = 1 << 0
     private static let powerFlagInput: UInt32 = 1 << 1
     private static let powerFlagTemp: UInt32 = 1 << 2
+    private static let socPowerMaskCpu: UInt32 = 1 << 0
+    private static let socPowerMaskDram: UInt32 = 1 << 1
 
     private let report = ticker_report_create()
     private var thermal: UnsafeMutableRawPointer?
@@ -129,6 +131,29 @@ final class HardwareProvider {
                 $0.withMemoryRebound(to: Double.self, capacity: 13) { ticker_report_read_v2(report, reportMask, $0) }
             }
             if (reportMask & Self.reportFlagEnergy) != 0 {
+                // Use AppleSMC only for missing readings after the counter baseline is ready.
+                let energyWarmed = slowReportWarmup >= 1 || r.0.isFinite || r.1.isFinite || r.2.isFinite || r.8.isFinite
+                let socMask: UInt32 = (r.0.isFinite ? 0 : Self.socPowerMaskCpu) | (r.8.isFinite ? 0 : Self.socPowerMaskDram)
+                if energyWarmed && socMask != 0 {
+                    var soc = (Double.nan, Double.nan, Double.nan)
+                    let thermalHandle = ensureThermal()
+                    let count = withUnsafeMutablePointer(to: &soc) {
+                        $0.withMemoryRebound(to: Double.self, capacity: 3) { ticker_soc_power_read(thermalHandle, socMask, $0) }
+                    }
+                    if count > 0 {
+                        if !r.0.isFinite {
+                            if soc.1.isFinite {
+                                r.0 = soc.1 * 1000.0
+                            } else if soc.0.isFinite {
+                                let gpuMW = r.1.isFinite ? r.1 : 0.0
+                                r.0 = max(0.0, soc.0 * 1000.0 - gpuMW)
+                            }
+                        }
+                        if !r.8.isFinite, soc.2.isFinite {
+                            r.8 = soc.2 * 1000.0
+                        }
+                    }
+                }
                 reportValues.0 = r.0; reportValues.1 = r.1; reportValues.2 = r.2; reportValues.8 = r.8
             }
             if (reportMask & Self.reportFlagFreq) != 0 {

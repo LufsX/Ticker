@@ -168,6 +168,10 @@ fn finds_m5_max_frequency_table_indices_by_tier() {
     assert_eq!(keys.0, [None, Some(22), Some(5)]);
 }
 
+const STATE_UNVERIFIED: u8 = 0;
+const STATE_INVALID: u8 = 0xFF;
+const MAX_INACTIVE_PREFIX: c_int = 8;
+
 #[derive(Default)]
 pub(super) struct Frequency {
     pub(super) weighted_mhz: f64,
@@ -179,13 +183,14 @@ impl Frequency {
     pub(super) fn add(
         &mut self,
         api: &FrequencyApi,
+        down: &CfObject,
         idle: &CfObject,
         gpu_off: Option<&CfObject>,
         verified: &mut u8,
         channel: CfRef,
         table: &FreqTable,
     ) {
-        if table.len == 0 || *verified == 2 {
+        if table.len == 0 || *verified == STATE_INVALID {
             return;
         }
         unsafe {
@@ -193,32 +198,56 @@ impl Frequency {
             if count <= 1 {
                 return;
             }
-            let table_end = 1 + c_int::from(table.len);
+            let first_active: c_int = if *verified == STATE_UNVERIFIED {
+                let mut offset: c_int = 0;
+                let max_prefix = count.min(MAX_INACTIVE_PREFIX);
+                while offset < max_prefix {
+                    let state = (api.state)(channel, offset);
+                    let inactive = down.equals(state)
+                        || idle.equals(state)
+                        || gpu_off.is_some_and(|off| off.equals(state));
+                    if !inactive {
+                        break;
+                    }
+                    offset += 1;
+                }
+                let valid = if gpu_off.is_none() {
+                    offset >= 1 && count == offset + c_int::from(table.len)
+                } else {
+                    offset >= 1 && offset < count
+                };
+                if !valid {
+                    *verified = STATE_INVALID;
+                    return;
+                }
+                *verified = offset as u8;
+                offset
+            } else {
+                c_int::from(*verified)
+            };
+            let table_end = first_active + c_int::from(table.len);
             if gpu_off.is_none() && count != table_end {
                 return;
             }
-            if *verified == 0 {
-                let state = (api.state)(channel, 0);
-                if !gpu_off.is_some_and(|off| off.equals(state)) && !idle.equals(state) {
-                    *verified = 2;
-                    return;
+            if gpu_off.is_some() {
+                for idx in 0..first_active {
+                    if (api.residency)(channel, idx) > 0 {
+                        self.seen_off = true;
+                        break;
+                    }
                 }
-                *verified = 1;
-            }
-            if gpu_off.is_some() && (api.residency)(channel, 0) > 0 {
-                self.seen_off = true;
             }
             let limit = count.min(table_end);
             let mut sum_ticks = 0.0;
             let mut sum_weighted = 0.0;
-            for index in 1..limit {
+            for index in first_active..limit {
                 let ticks = (api.residency)(channel, index);
                 if ticks < 0 {
                     return;
                 }
                 let t = ticks as f64;
                 sum_ticks += t;
-                sum_weighted += t * f64::from(table.mhz[(index - 1) as usize]);
+                sum_weighted += t * f64::from(table.mhz[(index - first_active) as usize]);
             }
             self.ticks += sum_ticks;
             self.weighted_mhz += sum_weighted;
@@ -387,9 +416,96 @@ impl PmpSubscription {
         let raw = unsafe { (energy.integer)(channel, 0) };
         if raw >= 0 {
             let inv_seconds = 1e9 / (now - timestamp) as f64;
-            self.last_mw = raw as f64 * self.scale * inv_seconds;
+            let mw = raw as f64 * self.scale * inv_seconds;
+            if mw.is_finite() {
+                self.last_mw = mw;
+            }
         }
         self.last_mw
+    }
+}
+
+#[cfg(test)]
+mod freq_tests {
+    use super::*;
+
+    struct MockChannel<'a> {
+        states: &'a [CfRef],
+        ticks: &'a [i64],
+    }
+
+    unsafe extern "C" fn mock_count(ch: CfRef) -> c_int {
+        let mock = unsafe { &*ch.cast::<MockChannel<'_>>() };
+        mock.states.len() as c_int
+    }
+
+    unsafe extern "C" fn mock_state(ch: CfRef, idx: c_int) -> CfRef {
+        let mock = unsafe { &*ch.cast::<MockChannel<'_>>() };
+        mock.states[idx as usize]
+    }
+
+    unsafe extern "C" fn mock_residency(ch: CfRef, idx: c_int) -> i64 {
+        let mock = unsafe { &*ch.cast::<MockChannel<'_>>() };
+        mock.ticks[idx as usize]
+    }
+
+    #[test]
+    fn frequency_skips_down_and_idle_prefix_states() {
+        let down = CfObject::string(c"DOWN").unwrap();
+        let idle = CfObject::string(c"IDLE").unwrap();
+        let off = CfObject::string(c"OFF").unwrap();
+        let v0 = CfObject::string(c"V0P1").unwrap();
+        let v1 = CfObject::string(c"V1P0").unwrap();
+        let api = FrequencyApi {
+            count: mock_count,
+            state: mock_state,
+            residency: mock_residency,
+        };
+        let mut table = FreqTable::empty();
+        table.mhz[0] = 1308.0;
+        table.mhz[1] = 4608.0;
+        table.len = 2;
+
+        // M5 Pro layout: [DOWN, IDLE, V0P1, V1P0]
+        let states = [down.as_ref(), idle.as_ref(), v0.as_ref(), v1.as_ref()];
+        let ticks = [500, 300, 100, 300];
+        let mock = MockChannel { states: &states, ticks: &ticks };
+        let mut verified = 0u8;
+        let mut freq = Frequency::default();
+        freq.add(&api, &down, &idle, None, &mut verified, (&mock as *const MockChannel<'_>).cast(), &table);
+        assert_eq!(verified, 2);
+        let expected = (100.0 * 1308.0 + 300.0 * 4608.0) / 400.0;
+        assert!((freq.mhz() - expected).abs() < 1e-6);
+
+        // Legacy layout: [IDLE, V0P1, V1P0]
+        let legacy_states = [idle.as_ref(), v0.as_ref(), v1.as_ref()];
+        let legacy_ticks = [900, 200, 200];
+        let legacy = MockChannel { states: &legacy_states, ticks: &legacy_ticks };
+        let mut legacy_verified = 0u8;
+        let mut legacy_freq = Frequency::default();
+        legacy_freq.add(&api, &down, &idle, None, &mut legacy_verified, (&legacy as *const MockChannel<'_>).cast(), &table);
+        assert_eq!(legacy_verified, 1);
+        assert!((legacy_freq.mhz() - 2958.0).abs() < 1e-6);
+
+        // GPU layout: [OFF, V0P1, V1P0] completely idle -> 0 MHz
+        let gpu_states = [off.as_ref(), v0.as_ref(), v1.as_ref()];
+        let gpu_ticks = [1000, 0, 0];
+        let gpu = MockChannel { states: &gpu_states, ticks: &gpu_ticks };
+        let mut gpu_verified = 0u8;
+        let mut gpu_freq = Frequency::default();
+        gpu_freq.add(&api, &down, &idle, Some(&off), &mut gpu_verified, (&gpu as *const MockChannel<'_>).cast(), &table);
+        assert_eq!(gpu_verified, 1);
+        assert_eq!(gpu_freq.gpu_mhz(), 0.0);
+
+        // Mismatched state count gets marked invalid
+        let bad_states = [down.as_ref(), idle.as_ref(), v0.as_ref()];
+        let bad_ticks = [100, 100, 100];
+        let bad = MockChannel { states: &bad_states, ticks: &bad_ticks };
+        let mut bad_verified = 0u8;
+        let mut bad_freq = Frequency::default();
+        bad_freq.add(&api, &down, &idle, None, &mut bad_verified, (&bad as *const MockChannel<'_>).cast(), &table);
+        assert_eq!(bad_verified, STATE_INVALID);
+        assert!(bad_freq.mhz().is_nan());
     }
 }
 

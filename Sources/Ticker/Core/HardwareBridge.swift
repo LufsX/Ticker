@@ -35,6 +35,9 @@ func ticker_thermal_read_masked(_ handle: UnsafeMutableRawPointer?, _ mask: UInt
 @_extern(c, "ticker_power_read")
 func ticker_power_read(_ handle: UnsafeMutableRawPointer?, _ flags: UInt32, _ out: UnsafeMutablePointer<Double>) -> Int32
 
+@_extern(c, "ticker_soc_power_read")
+func ticker_soc_power_read(_ handle: UnsafeMutableRawPointer?, _ mask: UInt32, _ out: UnsafeMutablePointer<Double>) -> Int32
+
 typealias TickerSensorCallback = @convention(c) (
     UnsafePointer<UInt8>?,
     Int,

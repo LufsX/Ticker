@@ -12,6 +12,58 @@ const REPORT_FLAG_ENERGY: u32 = 1 << 1;
 const REPORT_FLAG_FREQ: u32 = 1 << 2;
 const REPORT_FLAG_ALL: u32 = REPORT_FLAG_GPU_USAGE | REPORT_FLAG_ENERGY | REPORT_FLAG_FREQ;
 
+// An isolated short sample can legitimately precede a counter update.
+const PMGR_ZERO_WINDOW_SECONDS: f64 = 0.4;
+
+#[derive(Default)]
+struct PmgrGate {
+    zero_seconds: f64,
+    recovery_pending: bool,
+    gated: bool,
+}
+
+impl PmgrGate {
+    fn reset_window(&mut self) {
+        self.zero_seconds = 0.0;
+        self.recovery_pending = false;
+    }
+
+    fn mark_gated(&mut self) {
+        self.reset_window();
+        self.gated = true;
+    }
+
+    fn allow_pmgr(&mut self, cpu_advanced: Option<bool>, inv_seconds: f64) -> bool {
+        let Some(advanced) = cpu_advanced else {
+            self.reset_window();
+            return !self.gated;
+        };
+        if !advanced {
+            self.recovery_pending = false;
+            // Count elapsed time across short polls too, including cadence changes.
+            if !self.gated {
+                self.zero_seconds += inv_seconds.recip();
+                if self.zero_seconds >= PMGR_ZERO_WINDOW_SECONDS {
+                    self.mark_gated();
+                }
+            }
+            return !self.gated;
+        }
+        self.zero_seconds = 0.0;
+        if self.gated {
+            // The first delta can be accumulated energy flushed by powerlogd.
+            // Only resume after two consecutive positive samples.
+            if !self.recovery_pending {
+                self.recovery_pending = true;
+                return false;
+            }
+            self.recovery_pending = false;
+            self.gated = false;
+        }
+        true
+    }
+}
+
 struct ChannelSub {
     previous: Option<(CfObject, u64)>,
     subscription: CfObject,
@@ -66,7 +118,10 @@ struct Report {
     energy: Option<ChannelSub>,
     frequency: Option<ChannelSub>,
     pmp: Option<PmpSubscription>,
+    cpu_driver_id: u64,
+    pmgr_gate: PmgrGate,
     channels_key: CfObject,
+    down_key: CfObject,
     idle_key: CfObject,
     off_key: CfObject,
     e_table: FreqTable,
@@ -176,7 +231,8 @@ impl Report {
                         .load(pmgr, kind, has_super)
                 };
                 let mut seen_frequency = [false; 4];
-                let mut has_native_ane = false;
+                let mut has_exact_ane = false;
+                let mut ane_fallback = RawBuf::<CfRef>::new();
                 let mut has_exact_dram = false;
                 let mut dram_fallback = RawBuf::<CfRef>::new();
                 let mut pmp_channel: CfRef = null();
@@ -195,12 +251,15 @@ impl Report {
                     ) {
                         SlotKind::Unknown => {}
                         SlotKind::PmpAne => pmp_channel = ch,
+                        SlotKind::AneIndexed => {
+                            let _ = ane_fallback.push(ch);
+                        }
                         SlotKind::DramIndexed => {
                             let _ = dram_fallback.push(ch);
                         }
                         kind @ (SlotKind::Cpu | SlotKind::Gpu | SlotKind::Ane | SlotKind::Dram) => {
                             if kind == SlotKind::Ane {
-                                has_native_ane = true;
+                                has_exact_ane = true;
                             } else if kind == SlotKind::Dram {
                                 has_exact_dram = true;
                             }
@@ -222,6 +281,13 @@ impl Report {
                                 CFArrayAppendValue(sel_freq.as_mut_ptr(), ch);
                             }
                         }
+                    }
+                }
+                let mut has_native_ane = has_exact_ane;
+                if !has_exact_ane {
+                    for &ch in ane_fallback.as_slice() {
+                        CFArrayAppendValue(sel_energy.as_mut_ptr(), ch);
+                        has_native_ane = true;
                     }
                 }
                 if !has_exact_dram {
@@ -290,6 +356,7 @@ impl Report {
                             ch,
                         );
                         let kind = match raw_kind {
+                            SlotKind::AneIndexed => SlotKind::Ane,
                             SlotKind::DramIndexed => SlotKind::Dram,
                             other => other,
                         };
@@ -355,12 +422,31 @@ impl Report {
                 (energy_sub, freq_sub, pmp)
             };
 
-            let InitLabels { channels: channels_key, idle: idle_key, off: off_key, .. } = labels;
+            let cpu_driver_id = energy_sub
+                .as_ref()
+                .and_then(|sub| {
+                    sub.slots
+                        .as_slice()
+                        .iter()
+                        .find(|s| s.kind == SlotKind::Cpu)
+                        .map(|s| s.driver_id)
+                })
+                .unwrap_or(0);
+            let InitLabels {
+                channels: channels_key,
+                down: down_key,
+                idle: idle_key,
+                off: off_key,
+                ..
+            } = labels;
             Some(Self {
                 energy: energy_sub,
                 frequency: freq_sub,
                 pmp,
+                cpu_driver_id,
+                pmgr_gate: PmgrGate::default(),
                 channels_key,
+                down_key,
                 idle_key,
                 off_key,
                 e_table,
@@ -396,6 +482,16 @@ impl Report {
                 && let Some(channels) = channel_array(&delta, &self.channels_key)
                 && let Some(api) = &self.api.energy
             {
+                let mut cpu_mw = f64::NAN;
+                let mut gpu_pmgr_mw = f64::NAN;
+                let mut gpu_ext_mw = f64::NAN;
+                let mut ane_mw = f64::NAN;
+                let mut dram_mw = f64::NAN;
+                let add_power = |acc: &mut f64, val: f64| {
+                    if val.is_finite() {
+                        *acc = if acc.is_finite() { *acc + val } else { val };
+                    }
+                };
                 let count = unsafe { CFArrayGetCount(channels) } as usize;
                 for index in 0..count {
                     let channel = unsafe { CFArrayGetValueAtIndex(channels, index as CfIndex) };
@@ -411,18 +507,29 @@ impl Report {
                     } else {
                         f64::NAN
                     };
-                    let add_power = |slot: &mut f64, val: f64| {
-                        if val.is_finite() {
-                            *slot = if slot.is_finite() { *slot + val } else { val };
-                        }
-                    };
+                    let is_pmgr = self.cpu_driver_id != 0 && slot.driver_id == self.cpu_driver_id;
                     match slot.kind {
-                        SlotKind::Cpu => add_power(&mut out[0], mw),
-                        SlotKind::Gpu => add_power(&mut out[1], mw),
-                        SlotKind::Ane => add_power(&mut out[2], mw),
-                        SlotKind::Dram => add_power(&mut out[8], mw),
+                        SlotKind::Cpu => add_power(&mut cpu_mw, mw),
+                        SlotKind::Gpu => {
+                            if is_pmgr {
+                                add_power(&mut gpu_pmgr_mw, mw);
+                            } else {
+                                add_power(&mut gpu_ext_mw, mw);
+                            }
+                        }
+                        SlotKind::Ane => add_power(&mut ane_mw, mw),
+                        SlotKind::Dram => add_power(&mut dram_mw, mw),
                         _ => {}
                     }
+                }
+                // Only counter continuity determines whether the shared readings are live.
+                out[1] = gpu_ext_mw;
+                let cpu_advanced = cpu_mw.is_finite().then_some(cpu_mw > 0.0);
+                if self.pmgr_gate.allow_pmgr(cpu_advanced, inv_seconds) {
+                    out[0] = cpu_mw;
+                    add_power(&mut out[1], gpu_pmgr_mw);
+                    out[2] = ane_mw;
+                    out[8] = dram_mw;
                 }
             }
             if pmp_ane.is_finite() {
@@ -455,7 +562,15 @@ impl Report {
                     SlotKind::GpuFreq => (&mut gpu_freq, &self.gpu_table, Some(&self.off_key)),
                     _ => continue,
                 };
-                aggregate.add(api, &self.idle_key, off, &mut slot.verified, channel, table);
+                aggregate.add(
+                    api,
+                    &self.down_key,
+                    &self.idle_key,
+                    off,
+                    &mut slot.verified,
+                    channel,
+                    table,
+                );
             }
             out[3] = efficiency.mhz();
             out[4] = performance.mhz();
@@ -567,6 +682,38 @@ fn masked_report_keeps_legacy_buffer_size() {
     assert!(output.iter().all(|value| value.is_nan()));
 }
 
+#[cfg(test)]
+#[test]
+fn pmgr_gate_tracks_counter_continuity_across_reset() {
+    let mut gate = PmgrGate::default();
+    assert!(gate.allow_pmgr(Some(true), 1.0));
+    assert!(!gate.allow_pmgr(Some(false), 1.0));
+    // A single update after a stall may span more than one sample interval.
+    assert!(!gate.allow_pmgr(Some(true), 1.0));
+    assert!(!gate.allow_pmgr(Some(false), 1.0));
+    gate.reset_window();
+    assert!(!gate.allow_pmgr(Some(true), 1.0));
+    assert!(gate.allow_pmgr(Some(true), 1.0));
+}
+
+#[cfg(test)]
+#[test]
+fn pmgr_fast_samples_accumulate_stalls_and_require_consecutive_recovery() {
+    let mut gate = PmgrGate::default();
+    assert!(gate.allow_pmgr(Some(false), 4.0));
+    assert!(gate.allow_pmgr(Some(true), 4.0));
+    assert!(gate.allow_pmgr(Some(false), 4.0));
+    assert!(!gate.allow_pmgr(Some(false), 4.0));
+    assert!(!gate.allow_pmgr(Some(true), 4.0));
+    assert!(!gate.allow_pmgr(None, 4.0));
+    assert!(!gate.allow_pmgr(Some(true), 4.0));
+    assert!(gate.allow_pmgr(Some(true), 4.0));
+
+    assert!(gate.allow_pmgr(Some(false), 4.0));
+    gate.reset_window();
+    assert!(gate.allow_pmgr(Some(false), 4.0));
+    assert!(!gate.allow_pmgr(Some(false), 5.0));
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ticker_report_reset(handle: *mut TickerReport) {
@@ -580,6 +727,7 @@ pub unsafe extern "C" fn ticker_report_reset(handle: *mut TickerReport) {
         if let Some(pmp) = report.pmp.as_mut() {
             pmp.reset();
         }
+        report.pmgr_gate.reset_window();
     }
 }
 
