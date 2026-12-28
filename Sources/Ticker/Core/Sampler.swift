@@ -1478,8 +1478,11 @@ final class Sampler {
             }
             return merged
         }()
+        // The menu uses the same one-minute buckets as the short dashboard.
+        // Longer dashboard windows are coarser and may be cached across ticks.
+        let recent = snapshot?.recent ?? (dashboard.curveWindow == 60 ? dashSnapshot?.recent : nil)
         let trends = ((menuDue && menuVisible) || previewVisible)
-            ? store.menuTrends(keys: activeTrendKeys, reusing: snapshot?.recent ?? [:]) : [:]
+            ? store.menuTrends(keys: activeTrendKeys, reusing: recent ?? [:]) : [:]
         let needsSample = menuDue || panelOpen || historyOpen || portsOpen || settingsOpen || dashboard.isOpen
         if needsSample {
             delivery.sample = (values, trends, isIdle, activeRunner, menuDue, snapshot, panelHistory.history)
