@@ -5,6 +5,24 @@ struct PanelSnapshot {
     let timestamp: Double
     let values: [String: Double]
     let recent: [String: [MetricPoint]]
+    var energy: SessionEnergy? = nil
+}
+
+/// Integrate consecutive whole-system samples only. Missing data and sleep break the interval.
+struct SessionEnergy {
+    private var last: (time: Double, watts: Double, segment: Int)?
+    private(set) var wattHours = 0.0
+    private(set) var duration = 0.0
+
+    mutating func record(_ watts: Double?, at time: Double, segment: Int, interrupted: Bool) {
+        guard let watts, watts.isFinite, watts >= 0 else { last = nil; return }
+        if let last, !interrupted, segment == last.segment, time > last.time {
+            let dt = time - last.time
+            wattHours += (last.watts + watts) * 0.5 * dt / 3600
+            duration += dt
+        }
+        last = (time, watts, segment)
+    }
 }
 
 struct HistorySnapshot {
@@ -94,6 +112,7 @@ final class MetricsStore {
     let lock = NSLock()
     var series: [String: Series] = [:]
     var cachedSortedKeys: [String]?
+    private var energy = SessionEnergy()
     private var cachedHistoryKeys: (time: Double, seriesCount: Int, keys: [String])?
     var frame: UInt64 = 0
     var current: [String: Double] = [:]
@@ -225,6 +244,7 @@ final class MetricsStore {
         defer { lock.unlock() }
         guard time.isFinite, time >= timestamp else { return }
         let missedTicks = time - timestamp > 65  // Sampler cadence is at most 60 seconds.
+        energy.record(values["battery.systemLoad"], at: time, segment: segment, interrupted: missedTicks)
         frame &+= 1
         current = values
         timestamp = time
@@ -268,8 +288,9 @@ final class MetricsStore {
 
     // Only these overview rows draw sparklines. Other rows use the current reading.
     static let overviewTrendsByCard: [String: [String]] = [
-        "cpu": ["cpu.usage", "cpu.system"],
-        "gpu": ["gpu.usage", "gpu.power"],
+        // The CPU and GPU headline trends depend on the selected display mode.
+        "gpu": ["gpu.power"],
+        "power": ["battery.systemLoad", "power.total"],
         "memory": ["mem.used", "swap.used"],
         "swap": ["swap.used"],
         "network": ["net.down", "net.up"],
@@ -299,7 +320,7 @@ final class MetricsStore {
                 recent[key] = pts
             }
         }
-        return PanelSnapshot(timestamp: now, values: current, recent: recent)
+        return PanelSnapshot(timestamp: now, values: current, recent: recent, energy: energy.duration > 0 ? energy : nil)
     }
 
     private func extractSeries(for key: String, window: Int, now: Double) -> (points: [MetricPoint], bucketSeconds: Double) {

@@ -102,11 +102,34 @@ extension SettingsView {
                         if isTiles {
                             PanelTilesEditor(draft: draft, previewSamples: previewSamples, expandedRows: expanded)
                         } else {
-                            PanelCardsEditor(
-                                cardsValue: draft.anyBinding("panel.cards", fallback: Config.Panel().cards),
-                                hiddenValue: draft.anyBinding("panel.hiddenCards", fallback: [String]()),
-                                hiddenMetricsValue: draft.anyBinding("panel.hiddenMetrics", fallback: [String]())
-                            )
+                            erasedVStack(alignment: .leading, spacing: 10) {
+                                SwitchRow(title: L("精简列表"), detail: L("并排显示相关读数"), isOn: draft.boolBinding("panel.compactList"))
+                                FlowChipRow(spacing: 5) {
+                                    uiText(L("单核负载"), size: 11.5, style: .secondary)
+                                    ForEach(CoreDisplay.allCases, id: \.self) { choice in
+                                        FilterChipButton(title: choice.title, active: choice.rawValue == (draft.string(forKey: "panel.coreDisplay") ?? "detailed"), compact: true) {
+                                            draft.setValue(choice.rawValue, forKey: "panel.coreDisplay")
+                                        }
+                                    }
+                                }
+                                ForEach(draft.panelTiles.filter(\.isProcessor)) { tile in
+                                    erasedHStack(spacing: 8) {
+                                        uiText(tile.id.uppercased(), size: 11.5, weight: .semibold)
+                                        ProcessorOptions(tile: tile) { edited in
+                                            var next = draft.panelTiles
+                                            guard let index = next.firstIndex(where: { $0.id == edited.id }) else { return }
+                                            next[index] = edited
+                                            draft.setValue(Config.Panel.Tile.encodeList(next), forKey: "panel.tiles")
+                                        }
+                                    }
+                                }
+                                SettingsDivider()
+                                PanelCardsEditor(
+                                    cardsValue: draft.anyBinding("panel.cards", fallback: Config.Panel().cards),
+                                    hiddenValue: draft.anyBinding("panel.hiddenCards", fallback: [String]()),
+                                    hiddenMetricsValue: draft.anyBinding("panel.hiddenMetrics", fallback: [String]())
+                                )
+                            }
                         }
                     }
                 }

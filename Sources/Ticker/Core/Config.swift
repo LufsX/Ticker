@@ -252,6 +252,7 @@ enum PanelTileStyle: String, CaseIterable, Identifiable, Sendable {
     case flow
     case pulse
     case duplex
+    case combined
 
     var id: Self { self }
 
@@ -267,6 +268,7 @@ enum PanelTileStyle: String, CaseIterable, Identifiable, Sendable {
         case .flow: return L("流向")
         case .pulse: return L("脉冲")
         case .duplex: return L("镜像")
+        case .combined: return L("综合")
         }
     }
 
@@ -282,13 +284,14 @@ enum PanelTileStyle: String, CaseIterable, Identifiable, Sendable {
         case .flow: return "arrow.triangle.branch"
         case .pulse: return "chart.bar.doc.horizontal"
         case .duplex: return "arrow.up.arrow.down"
+        case .combined: return "chart.bar.xaxis"
         }
     }
 
     static func supported(for tileID: String) -> [PanelTileStyle] {
         switch tileID {
-        case "cpu": return [.cores, .matrix, .ring, .gauge, .sparkline, .bar]
-        case "gpu": return [.sparkline, .matrix, .ring, .gauge, .bar]
+        case "cpu": return [.cores, .combined, .matrix, .ring, .gauge, .sparkline, .bar]
+        case "gpu": return [.sparkline, .combined, .matrix, .ring, .gauge, .bar]
         case "memory": return [.ring, .pressure, .bar, .gauge]
         case "disk": return [.bar, .pulse, .ring, .gauge]
         case "network": return [.sparkline, .duplex, .bar]
@@ -973,6 +976,36 @@ struct Config: Sendable {
             var span: Int
             var hidden: Bool = false
             var style: PanelTileStyle? = nil
+            var primary: ProcessorDisplayMode = .loadM
+            var secondary: ProcessorDisplayMode? = .mPercent
+            var metrics: [String] = []
+
+            var summaryKeys: [String] {
+                switch id {
+                case "load": ["cpu.mPct", "gpu.mPct", "mem.pressure", "battery.systemLoad"]
+                case "cooling": ["temp.cpu", "temp.gpu", "fan.rpm", "thermal.state"]
+                case "pressure": ["mem.pressure", "swap.used", "mem.compressed", "thermal.state"]
+                case "energy": ["battery.systemLoad"]
+                default: metrics
+                }
+            }
+
+            var isProcessor: Bool { id == "cpu" || id == "gpu" }
+            var isCustom: Bool { id.hasPrefix("custom.") }
+            static let customDefaults = ["cpu.mPct", "gpu.mPct", "battery.systemLoad", "mem.pressure"]
+
+            static func isCustomID(_ id: String) -> Bool {
+                id.hasPrefix("custom.") && UUID(uuidString: String(id.dropFirst(7))) != nil
+            }
+
+            mutating func choose(_ mode: ProcessorDisplayMode?, primary isPrimary: Bool) {
+                if isPrimary, let mode {
+                    if secondary == mode { secondary = primary }
+                    primary = mode
+                } else {
+                    secondary = mode == primary ? nil : mode
+                }
+            }
 
             var resolvedStyle: PanelTileStyle {
                 style ?? PanelTileStyle.supported(for: id).first ?? .bar
@@ -1010,6 +1043,10 @@ struct Config: Sendable {
                 Tile(id: "battery", span: 2),
                 Tile(id: "processes", span: 2),
                 Tile(id: "fan", span: 2),
+                Tile(id: "load", span: 2, hidden: true),
+                Tile(id: "cooling", span: 1, hidden: true),
+                Tile(id: "pressure", span: 1, hidden: true),
+                Tile(id: "energy", span: 2, hidden: true),
                 Tile(id: "ports", span: 2, hidden: true),
                 Tile(id: "swap", span: 1, hidden: true),
                 Tile(id: "bluetooth", span: 2, hidden: true),
@@ -1034,13 +1071,30 @@ struct Config: Sendable {
                 var tiles: [Tile] = []
                 tiles.reserveCapacity(defaults.count)
                 for case let entry as [String: Any] in entries {
-                    guard let id = entry.string("id"), let fallback = defaultByID[id],
-                          seen.insert(id).inserted else { continue }
+                    guard let id = entry.string("id"), !seen.contains(id) else { continue }
+                    if isCustomID(id) {
+                        var keys: [String] = []
+                        for key in entry["metrics"] as? [String] ?? [] where ConfigFile.isKnownMetric(key) && !keys.contains(key) {
+                            keys.append(key)
+                            if keys.count == 4 { break }
+                        }
+                        guard keys.count >= 2 else { continue }
+                        seen.insert(id)
+                        tiles.append(Tile(id: id, span: clampedSpan(entry.integer("span") ?? 2, for: id),
+                                          hidden: JSONValue.bool(entry["hidden"]) ?? false, metrics: keys))
+                        continue
+                    }
+                    guard let fallback = defaultByID[id] else { continue }
+                    seen.insert(id)
+                    let primary = entry.string("primary").flatMap(ProcessorDisplayMode.init(rawValue:)) ?? .loadM
+                    let secondary: ProcessorDisplayMode? = entry.string("secondary") == "none" ? nil :
+                        (entry.string("secondary").flatMap(ProcessorDisplayMode.init(rawValue:)) ?? (primary == .mPercent ? .loadM : .mPercent))
                     tiles.append(Tile(
                         id: id,
                         span: clampedSpan(entry.integer("span") ?? fallback.span, for: id),
                         hidden: JSONValue.bool(entry["hidden"]) ?? false,
-                        style: cleanStyle(entry.string("style"), for: id)
+                        style: cleanStyle(entry.string("style"), for: id),
+                        primary: primary, secondary: secondary == primary ? nil : secondary
                     ))
                 }
                 for fallback in defaults where !seen.contains(fallback.id) {
@@ -1054,14 +1108,19 @@ struct Config: Sendable {
                     ("id", id),
                     ("span", span),
                     ("hidden", hidden ? true : nil),
-                    ("style", style?.rawValue)
+                    ("style", style?.rawValue),
+                    ("primary", isProcessor ? primary.rawValue : nil),
+                    ("secondary", isProcessor ? secondary?.rawValue ?? "none" : nil),
+                    ("metrics", isCustom ? metrics : nil)
                 )
             }
         }
 
         var width = 320.0, height = 540.0
         var layout = "list"
-        var cards = ["cpu", "gpu", "memory", "network", "thermal", "disk", "battery", "bluetooth", "fan"]
+        var compactList = false
+        var coreDisplay: CoreDisplay = .detailed
+        var cards = ["cpu", "gpu", "memory", "power", "network", "thermal", "disk", "battery", "bluetooth", "fan"]
         var hiddenCards: [String] = []
         var hiddenMetrics: [String] = []
         var tiles: [Tile] = Tile.defaults
@@ -1140,7 +1199,7 @@ extension Config {
     "items":[{"metric":"cpu.usage"},{"metric":"mem.pct"},{"metric":"temp.cpu"},{"metric":"net.up"},{"metric":"net.down"}],\
     "thresholds":{"cpu.usage":{"warn":60.0,"crit":85.0,"colors":[null,"#FF9F0A","#FF453A"]}},\
     "runner":{"enabled":false,"style":"cat","metric":"cpu.usage","position":"leading"}},\
-    "panel":{"width":320.0,"height":540.0,"layout":"list","cards":["cpu","gpu","memory","network","thermal","disk","battery","bluetooth","fan"],"hiddenCards":[],"hiddenMetrics":[],"curveWindow":[60,300,3600],"persistHistory":false,"closeOnClickOutside":true,"autoCloseIdleSeconds":60.0},\
+    "panel":{"width":320.0,"height":540.0,"layout":"list","compactList":false,"coreDisplay":"detailed","cards":["cpu","gpu","memory","power","network","thermal","disk","battery","bluetooth","fan"],"hiddenCards":[],"hiddenMetrics":[],"curveWindow":[60,300,3600],"persistHistory":false,"closeOnClickOutside":true,"autoCloseIdleSeconds":60.0},\
     "ports":{"defaultSubPage":"ports","processSort":"cpu","groupProcesses":false,"processLimit":40,"refresh":2.0,"showEstablished":false,"showListening":true,"devOnly":false,"transport":"all","excludePorts":[22],"confirmBeforeKill":true,"gracefulFirst":true},\
     "updates":{"autoCheck":false,"autoInstall":false,"channel":"stable","mirror":"direct"},\
     "alerts":[{"metric":"cpu.usage","op":">","value":90.0,"for":30.0,"action":"notify"},{"metric":"mem.pressure","op":"==","value":"critical","action":"notify"}]}
@@ -1555,6 +1614,8 @@ extension Config {
             width: try pnd.reqDouble("width"),
             height: try pnd.reqDouble("height"),
             layout: PanelOverviewLayout(configValue: pnd.dict.string("layout")).rawValue,
+            compactList: JSONValue.bool(pnd.dict["compactList"]) ?? false,
+            coreDisplay: pnd.dict.string("coreDisplay").flatMap(CoreDisplay.init(rawValue:)) ?? .detailed,
             cards: try pnd.strArray("cards"),
             hiddenCards: try pnd.strArray("hiddenCards"),
             hiddenMetrics: try pnd.strArray("hiddenMetrics"),

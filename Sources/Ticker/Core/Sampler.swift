@@ -1327,6 +1327,10 @@ final class Sampler {
                 // history demands are additive and keep their own sampling cadence.
                 for tile in panel.tiles where !tile.hidden {
                     switch tile.id {
+                    case "load", "pressure", "cooling", "energy":
+                        for key in tile.summaryKeys { demand.include(key) }
+                    case _ where tile.isCustom:
+                        for key in tile.metrics { demand.include(key) }
                     case "system":
                         demand.include("mem.pressure")
                         demand.include("battery.watt")
@@ -1335,8 +1339,12 @@ final class Sampler {
                         demand.include("cpu.power")
                         demand.include("temp.cpu")
                         demand.include("cpu.load1")
-                        let cpuStyle = tile.resolvedStyle
-                        if cpuStyle == .cores || cpuStyle == .matrix { demand.options |= FastSamplingDemand.cores }
+                        demand.include(tile.primary.key("cpu"))
+                        demand.include(tile.secondary?.key("cpu"))
+                        let style = tile.resolvedStyle
+                        if style == .cores || style == .matrix || (style == .combined && tile.span == 2) {
+                            demand.options |= FastSamplingDemand.cores
+                        }
                     case "gpu":
                         demand.include("gpu.usage")
                         demand.include("gpu.freq")

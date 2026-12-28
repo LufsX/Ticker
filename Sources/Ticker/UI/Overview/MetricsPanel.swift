@@ -10,8 +10,9 @@ struct PanelCardParam: Identifiable {
 
 enum PanelCardCatalog {
     private static let spec = """
-    cpu:cpu.summary=系统/用户占比与运行时间|cpu.usage=总占用率|cpu.load=平均负载|cpu.freq.s=超级核频率|cpu.freq.p=性能核频率|cpu.freq.e=能效核频率|cpu.power=功耗|cpu.cores=单核负载网格|cpu.processes=CPU 占用排行入口
-    gpu:gpu.bar=占用进度条|gpu.usage=总占用率|gpu.renderer=渲染占用|gpu.tiler=分块占用|gpu.mem.inUse=已用显存|gpu.mem.alloc=分配显存|gpu.freq=频率|gpu.power=功耗|ane.power=神经引擎功耗
+    cpu:cpu.freq=频率|cpu.busyMHz=CPU M|cpu.mPct=CPU 综合占用率|cpu.summary=系统/用户占比与运行时间|cpu.usage=总占用率|cpu.load=平均负载|cpu.freq.s=超级核频率|cpu.freq.p=性能核频率|cpu.freq.e=能效核频率|cpu.power=功耗|cpu.cores=单核负载网格|cpu.processes=CPU 占用排行入口
+    gpu:gpu.busyMHz=GPU M|gpu.mPct=GPU 综合占用率|gpu.bar=占用进度条|gpu.usage=总占用率|gpu.renderer=渲染占用|gpu.tiler=分块占用|gpu.mem.inUse=已用显存|gpu.mem.alloc=分配显存|gpu.freq=频率|gpu.power=功耗|ane.power=神经引擎功耗
+    power:watts.system=整机功耗|watts.compute=计算功耗|watts.cpu=CPU 功耗|watts.gpu=GPU 功耗|watts.ane=神经引擎功耗|watts.dram=内存功耗|watts.other=其他（估算）|watts.stats=一分钟平均与峰值
     memory:mem.bar=内存分布条|mem.used=已用内存|mem.app=应用内存|mem.wired=固定内存|mem.compressed=压缩内存|mem.pressure=内存压力|swap.used=交换空间|mem.processes=内存占用排行入口
     swap:swap.used=已用|swap.total=总量
     network:net.down=下载速率|net.up=上传速率|net.sessionDown=本次下载|net.sessionUp=本次上传|net.interface=网卡与本机 IP
@@ -340,7 +341,7 @@ final class PanelModel {
                     patched = true
                 }
             }
-            return patched ? PanelSnapshot(timestamp: target.timestamp, values: target.values, recent: recent) : nil
+            return patched ? PanelSnapshot(timestamp: target.timestamp, values: target.values, recent: recent, energy: target.energy) : nil
         }
         if scrollBuffer.isLocked {
             if scrollBuffer.pending != nil {
@@ -366,7 +367,7 @@ final class PanelModel {
                 patched = true
             }
         }
-        return patched ? PanelSnapshot(timestamp: next.timestamp, values: next.values, recent: recent) : next
+        return patched ? PanelSnapshot(timestamp: next.timestamp, values: next.values, recent: recent, energy: next.energy) : next
     }
 
     init() {
@@ -398,7 +399,8 @@ final class PanelModel {
         for cards: [String],
         hiddenMetrics: Set<String> = [],
         layout: PanelOverviewLayout = .list,
-        tiles: [Config.Panel.Tile] = Config.Panel.Tile.defaults
+        tiles: [Config.Panel.Tile] = Config.Panel.Tile.defaults,
+        compact: Bool = false
     ) -> [String] {
         if layout == .tiles {
             var keys: [String] = []
@@ -406,11 +408,9 @@ final class PanelModel {
             for tile in tiles where !tile.hidden {
                 let style = tile.resolvedStyle
                 switch (tile.id, style) {
-                case ("cpu", .sparkline):
-                    keys.append("cpu.usage")
-                    keys.append("cpu.system")
-                case ("gpu", .sparkline):
-                    keys.append("gpu.usage")
+                case ("cpu", .sparkline), ("gpu", .sparkline), ("cpu", .combined), ("gpu", .combined):
+                    keys.append(tile.primary.key(tile.id))
+                    if tile.id == "cpu", tile.primary == .usage { keys.append("cpu.system") }
                 case ("memory", .pressure):
                     keys.append("mem.pressure")
                 case ("disk", .pulse):
@@ -438,16 +438,52 @@ final class PanelModel {
         let hasDedicatedSwap = cards.contains("swap")
         var keys: [String] = []
         keys.reserveCapacity(13)
-        for card in cards where !collapsedCards.contains(card) {
+        for card in cards {
+            if collapsedCards.contains(card) {
+                if let key = Self.headlineKey(card, tiles: tiles, hidden: hiddenMetrics) { keys.append(key) }
+                if card == "power", !hiddenMetrics.contains("watts.compute"), !hiddenMetrics.contains("watts.system") {
+                    keys.append("power.total")
+                }
+                continue
+            }
+            if card == "cpu" || card == "gpu" {
+                if let key = Self.headlineKey(card, tiles: tiles, hidden: hiddenMetrics) {
+                    keys.append(key)
+                    if key == "cpu.usage" { keys.append("cpu.system") }
+                }
+            }
             guard let cardTrends = MetricsStore.overviewTrendsByCard[card] else { continue }
             for k in cardTrends {
+                if compact && k == "gpu.power" { continue }
                 if card == "memory" && k == "swap.used" && hasDedicatedSwap { continue }
-                if k == "cpu.system" && hiddenMetrics.contains("cpu.usage") { continue }
-                if hiddenMetrics.contains(k) { continue }
+                if card == "power" {
+                    if hiddenMetrics.contains(k == "power.total" ? "watts.compute" : "watts.system") { continue }
+                } else if hiddenMetrics.contains(k) { continue }
                 keys.append(k)
             }
         }
         return keys
+    }
+
+    static func headlineKey(_ card: String, tiles: [Config.Panel.Tile], hidden: Set<String>) -> String? {
+        switch card {
+        case "cpu", "gpu":
+            let mode = tiles.first { $0.id == card }?.primary ?? .loadM
+            let key = mode.key(card)
+            if !hidden.contains(key) { return key }
+            return ProcessorDisplayMode.allCases.lazy.map { $0.key(card) }.first { !hidden.contains($0) }
+        case "power":
+            if !hidden.contains("watts.system") { return "battery.systemLoad" }
+            return hidden.contains("watts.compute") ? nil : "power.total"
+        case "memory": return "mem.pct"
+        case "swap": return "swap.used"
+        case "network": return "net.down"
+        case "thermal": return "temp.cpu"
+        case "fan": return "fan.rpm"
+        case "disk": return "disk.free"
+        case "battery": return "battery.pct"
+        default: return nil
+        }
     }
 }
 
@@ -578,7 +614,7 @@ struct MetricsPanel: View {
             onExtrasTick: { refreshBluetoothIfNeeded(demand) },
             onVolumesTick: { refreshVolumesIfNeeded(demand) }
         ))
-        .onAppear {
+        .onAppear { [model] in
             scrollTracker.onScrollingChanged = { [weak model] scrolling in
                 guard let model else { return }
                 model.setScrolling(scrolling)
@@ -770,7 +806,9 @@ struct MetricsPanel: View {
         let collapsed = model.collapsedCards.contains(id)
         return SurfaceCard(padding: 8, cornerRadius: 10) {
             erasedVStack(alignment: .leading, spacing: collapsed ? 0 : 6) {
-                metricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed, badge: badge, reduced: reduced) {
+                let key = collapsed ? headlineMetric(id) : nil
+                metricCardHeader(meta: meta, hero: hero, heroColor: heroColor, collapsed: collapsed, badge: badge,
+                                 trendKey: key, snapshot: collapsed ? snapshot : nil, reduced: reduced) {
                     withAnimation(PanelMotion.snappy(reduced: reduced)) { model.toggleCollapsed(id, reduced: reduced) }
                 }
                 StagedDisclosure(isExpanded: !collapsed, content: content)
@@ -817,25 +855,33 @@ struct MetricsPanel: View {
         }
     }
 
-    private func headline(for card: String) -> (value: Double?, text: String?, tint: Color)? {
-        let key: String
-        switch card {
-        case "cpu": key = "cpu.usage"
-        case "gpu": key = "gpu.usage"
-        case "memory": key = "mem.pct"
-        case "swap": key = "swap.used"
-        case "network": key = "net.down"
-        case "thermal": key = "temp.cpu"
-        case "fan": key = "fan.rpm"
-        case "disk": key = "disk.free"
-        case "battery": key = "battery.pct"
-        default: return nil
+    private func headlineMetric(_ card: String) -> String? {
+        if card == "power", snapshot?.values["battery.systemLoad"] == nil {
+            return show("watts.compute") ? "power.total" : nil
         }
-        let value = snapshot?.values[key]
+        return PanelModel.headlineKey(card, tiles: tiles, hidden: hiddenMetrics)
+    }
+
+    private func headline(for card: String) -> (value: Double?, text: String?, tint: Color)? {
+        let key = headlineMetric(card)
+        let value = key.flatMap { snapshot?.values[$0] }
         if value == nil && (card == "fan" || card == "battery") { return nil }
+        if card == "cpu" || card == "gpu" {
+            let base = TickerMeta.card(card).tint
+            let values = snapshot?.values ?? [:]
+            let tile = tiles.first { $0.id == card }
+            let secondary = tile?.secondary
+            let mode = ProcessorDisplayMode.allCases.first { $0.key(card) == key }
+            var text = mode.map { ($0 == .mPercent ? "M " : "") + ProcessorReading.text($0, value) }
+            if let secondary, secondary != mode, show(secondary.key(card)), let v = values[secondary.key(card)] {
+                text = (text ?? "—") + " · " + (secondary == .mPercent && mode != .loadM ? "M " : "") + ProcessorReading.text(secondary, v)
+            }
+            let percent = values[card + (mode == .usage ? ".usage" : ".mPct")]
+            return (values[card + ".usage"], text, percent.map { TickerMeta.loadColor(percent: $0, base: base) } ?? base)
+        }
         let tint: Color
         switch card {
-        case "cpu", "gpu", "memory":
+        case "memory":
             tint = value.map { TickerMeta.loadColor(percent: $0, base: TickerMeta.card(card).tint) } ?? .secondary
         case "thermal": tint = value.map(TickerMeta.temperatureColor) ?? .orange
         case "battery": tint = TickerMeta.batteryColor(percent: value ?? 0)
@@ -847,7 +893,7 @@ struct MetricsPanel: View {
             }
         default: tint = TickerMeta.card(card).tint
         }
-        let text = value.map { (card == "network" ? "↓ " : "") + MetricFormat.display(key, $0) }
+        let text = key.flatMap { k in value.map { (card == "network" ? "↓ " : "") + MetricFormat.display(k, $0) } }
         return (value, text, tint)
     }
 
@@ -871,13 +917,13 @@ struct MetricsPanel: View {
     @inline(never)
     private func metricCardRows(_ card: String, value: Double?, heroColor: Color) -> AnyView {
         switch card {
+        case "power": return powerCardRows()
         case "cpu": return cpuCardRows(value: value, heroColor: heroColor)
         case "gpu":
             return erasedGroup {
                 if show("gpu.bar"), let usage = value { miniCardBar(fraction: usage / 100, tint: heroColor) }
-                if show("gpu.usage") { metricRow("gpu.usage", label: L("总占用率"), percent: true, tint: heroColor) }
-                if show("gpu.renderer") { detailRow("gpu.renderer", label: L("渲染占用")) }
-                if show("gpu.tiler") { detailRow("gpu.tiler", label: L("分块占用")) }
+                processorRows("gpu", color: .purple)
+                detailRows("gpu.renderer=渲染占用|gpu.tiler=分块占用")
                 if show("gpu.mem.inUse"), let inUse = snapshot?.values["gpu.mem.inUse"] {
                     if show("gpu.mem.alloc"), let alloc = snapshot?.values["gpu.mem.alloc"], alloc > 0 {
                         summaryMetricRow(
@@ -893,9 +939,12 @@ struct MetricsPanel: View {
                 } else if show("gpu.mem.alloc") {
                     detailRow("gpu.mem.alloc", label: L("分配显存"))
                 }
-                if show("gpu.freq") { detailRow("gpu.freq", label: L("频率")) }
-                if show("gpu.power") { metricRow("gpu.power", label: L("功耗"), tint: .purple, subtle: true) }
-                if show("ane.power") { detailRow("ane.power", label: L("神经引擎功耗")) }
+                if overview.compactList {
+                    detailRows("gpu.power=功耗|ane.power=神经引擎功耗")
+                } else {
+                    if show("gpu.power") { metricRow("gpu.power", label: L("功耗"), tint: .purple, subtle: true) }
+                    if show("ane.power") { detailRow("ane.power", label: L("神经引擎功耗")) }
+                }
             }
         case "memory": return memoryCardRows(value: value, heroColor: heroColor)
         case "swap":
@@ -942,6 +991,70 @@ struct MetricsPanel: View {
         }
     }
 
+    private var valuesHaveGroupFrequencies: Bool {
+        let v = snapshot?.values
+        return v?["cpu.freq.s"] != nil || v?["cpu.freq.p"] != nil || v?["cpu.freq.e"] != nil
+    }
+
+    private func processorRows(_ card: String, color: Color) -> AnyView {
+        let primary = headlineMetric(card)
+        let secondary = tiles.first(where: { $0.id == card })?.secondary?.key(card)
+        let others = ProcessorDisplayMode.allCases.compactMap { mode -> (key: String, label: String)? in
+            let key = mode.key(card)
+            guard key != primary, show(key), snapshot?.values[key] != nil else { return nil }
+            if overview.compactList, key == secondary { return nil }
+            if card == "cpu", mode == .frequency, valuesHaveGroupFrequencies { return nil }
+            return (key, mode == .usage ? L("总占用率") : MetricFormat.label(key).name)
+        }
+        return erasedGroup {
+            if let primary {
+                let split = primary == "cpu.usage"
+                metricRow(primary, label: MetricFormat.label(primary).name,
+                          percent: MetricFormat.formatKind(for: primary) == .percent,
+                          tint: color, overlayKey: split ? "cpu.system" : nil)
+            }
+            if overview.compactList, card == "cpu", show("cpu.power") {
+                pairedDetails(others + [(key: "cpu.power", label: L("功耗"))])
+            } else { pairedDetails(others) }
+        }
+    }
+
+    @inline(never)
+    private func powerCardRows() -> AnyView {
+        let v = snapshot?.values ?? [:]
+        let key = headlineMetric("power")
+        let components = [("cpu.power", "watts.cpu"), ("gpu.power", "watts.gpu"),
+                          ("ane.power", "watts.ane"), ("dram.power", "watts.dram")]
+        let details = components.compactMap { metric, toggle -> (key: String, label: String)? in
+            show(toggle) ? (metric, MetricFormat.label(metric).name) : nil
+        }
+        return erasedGroup {
+            if show("watts.system") { metricRow("battery.systemLoad", label: L("整机功耗"), tint: .orange) }
+            if show("watts.compute") { metricRow("power.total", label: L("计算功耗"), tint: .blue) }
+            if let key, let total = v[key], total > 0, !details.isEmpty {
+                let segments = details.compactMap { item -> ProgressBarSegment? in
+                    guard let power = v[item.key], item.key != "dram.power" || key != "power.total" else { return nil }
+                    let tint: Color = switch item.key {
+                    case "cpu.power": .blue
+                    case "gpu.power": .purple
+                    case "ane.power": .mint
+                    default: .orange
+                    }
+                    return ProgressBarSegment(fraction: power / 1000 / total, color: tint)
+                }
+                SegmentedProgressBar(segments: segments, height: 4.5).padding(horizontal: 6, vertical: 4)
+            }
+            if show("watts.stats"), let key, let stats = snapshot?.powerSummary(key) {
+                overviewPair(MetricFormat.label(key).name + " · " + L("最近一分钟"), stats).padding(horizontal: 6, vertical: 3)
+            }
+            pairedDetails(details, missing: true)
+            if show("watts.other") {
+                overviewPair(L("其他（估算）"), powerRemainder(v).map { MetricFormat.compactWatts($0) } ?? "—")
+                    .padding(horizontal: 6, vertical: 3)
+            }
+        }
+    }
+
     @inline(never)
     private func cpuCardRows(value: Double?, heroColor: Color) -> AnyView {
         let coreKeys = model.coreKeys
@@ -962,11 +1075,7 @@ struct MetricsPanel: View {
                     miniCardBar(fraction: usage / 100, tint: heroColor)
                 }
             }
-            if show("cpu.usage") {
-                metricRow("cpu.usage", label: L("总占用率"), percent: true,
-                          tint: snapshot?.recent["cpu.system"]?.isEmpty == false ? .blue : heroColor,
-                          overlayKey: "cpu.system", overlayTint: .red)
-            }
+            processorRows("cpu", color: .blue)
             if show("cpu.load"),
                let l1 = snapshot?.values["cpu.load1"],
                let l5 = snapshot?.values["cpu.load5"],
@@ -979,11 +1088,14 @@ struct MetricsPanel: View {
                     onInspectMetric("cpu.load1")
                 }
             }
-            detailRows("cpu.freq.s=超级核频率|cpu.freq.p=性能核频率|cpu.freq.e=能效核频率|cpu.power=功耗")
+            if !show("cpu.cores") || coreKeys.isEmpty {
+                detailRows("cpu.freq.s=超级核频率|cpu.freq.p=性能核频率|cpu.freq.e=能效核频率")
+            }
+            if !overview.compactList && show("cpu.power") { detailRow("cpu.power", label: L("功耗")) }
             if show("cpu.cores"), !coreKeys.isEmpty {
-                let percents = coreKeys.map { Int((snapshot?.values[$0] ?? 0).rounded()) }
-                CoreGridCanvas(percents: percents)
-                    .equatable()
+                CoreGroups(keys: coreKeys, values: snapshot?.values ?? [:], display: overview.coreDisplay,
+                           mode: tiles.first(where: { $0.id == "cpu" })?.primary ?? .loadM,
+                           wide: true, interactive: true, inspect: onInspectMetric, hidden: hiddenMetrics)
                     .padding(horizontal: 6, top: 4)
             }
             if show("cpu.processes") {
@@ -1083,7 +1195,7 @@ struct MetricsPanel: View {
         AnyView(InteractiveMetricRow(
             metricKey: key,
             label: label,
-            value: snapshot?.values[key].map { MetricFormat.display(key, $0) },
+            value: snapshot?.values[key].map { ProcessorReading.display(key, $0) },
             points: snapshot?.recent[key],
             overlayPoints: overlayKey.flatMap { snapshot?.recent[$0] },
             overlayTint: overlayTint,
@@ -1119,8 +1231,30 @@ struct MetricsPanel: View {
             guard show(entry.key) else { return nil }
             return (entry.key, L10n.string(entry.labelKey))
         }
-        return AnyView(ForEach(pairs, id: \.key) { metric in
-            detailRow(metric.key, label: metric.label)
+        return pairedDetails(pairs.filter { snapshot?.values[$0.key] != nil })
+    }
+
+    private func pairedDetails(_ pairs: [(key: String, label: String)], missing: Bool = false) -> AnyView {
+        if !overview.compactList {
+            return AnyView(ForEach(pairs, id: \.key) { metric in
+                if missing && snapshot?.values[metric.key] == nil {
+                    overviewPair(metric.label, "—").padding(horizontal: 6, vertical: 3)
+                } else { detailRow(metric.key, label: metric.label) }
+            })
+        }
+        return AnyView(ForEach(0..<((pairs.count + 1) / 2), id: \.self) { row in
+            erasedHStack(spacing: 16) {
+                ForEach(0..<2, id: \.self) { col in
+                    let index = row * 2 + col
+                    if index < pairs.count {
+                        let pair = pairs[index]
+                        let value = snapshot?.values[pair.key].map { ProcessorReading.display(pair.key, $0) }
+                        tileMetricLink(overviewPair(pair.label, value ?? "—"), metric: pair.key,
+                                       interactive: value != nil && !MetricsStore.isStaticMetadataKey(pair.key), inspect: onInspectMetric)
+                            .erasedFlexFrame(maxWidth: .infinity)
+                    } else { Color.clear.frame(maxWidth: .infinity) }
+                }
+            }.padding(horizontal: 6, vertical: 3)
         })
     }
 
@@ -1140,7 +1274,7 @@ struct MetricsPanel: View {
         return AnyView(InteractiveMetricRow(
             metricKey: key,
             label: label,
-            value: MetricFormat.display(key, value),
+            value: ProcessorReading.display(key, value),
             points: nil,
             end: 0,
             percent: false,

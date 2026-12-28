@@ -65,6 +65,8 @@ final class SettingsDraft {
     n:panel.width:面板宽度
     n:panel.height:面板高度
     t:panel.layout
+    b:panel.compactList
+    t:panel.coreDisplay
     b:panel.closeOnClickOutside
     n:panel.autoCloseIdleSeconds:闲置自动关闭时间
     c:panel.cards

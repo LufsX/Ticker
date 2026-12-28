@@ -10,48 +10,116 @@ func tileMetricLink(_ content: AnyView, metric: String, interactive: Bool, inspe
 
 // MARK: - 1. CPU Apple Silicon Cluster Matrix (S / P / E)
 
-struct CPUClusterRowData: Equatable {
-    let label: String
-    let metricKey: String
-    let tint: Color
-    let percents: [Int]
-    let freqText: String?
-    let usagePct: Int?
-}
+struct ProcessorReading {
+    let key: String
+    let number: String
+    let unit: String
+    let secondaryText: String?
+    let fraction: Double
 
-struct CPUClusterMatrixView: View, Equatable {
-    let rows: [CPUClusterRowData]
-    let wide: Bool
-    let interactive: Bool
-    let onInspectMetric: (String) -> Void
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.rows == rhs.rows && lhs.wide == rhs.wide && lhs.interactive == rhs.interactive
+    init(tile: Config.Panel.Tile, values v: [String: Double]) {
+        let device = tile.id
+        let mode = tile.primary
+        key = mode.key(device)
+        number = v[key].map { Self.number(mode, $0) } ?? "—"
+        unit = v[key] == nil ? "" : mode.unit
+        secondaryText = tile.secondary.map { Self.text($0, v[$0.key(device)]) }
+        let ratio: Double?
+        switch mode {
+        case .loadM, .mPercent: ratio = v[device + ".mPct"].map { $0 / 100 }
+        case .usage: ratio = v[key].map { $0 / 100 }
+        case .frequency:
+            let peak = device == "gpu" ? v["gpu.maxMHz"] :
+                [v["cpu.maxMHz.s"], v["cpu.maxMHz.p"], v["cpu.maxMHz.e"]].compactMap { $0 }.max()
+            ratio = peak.flatMap { top in top > 0 ? v[mode.key(device)].map { $0 / top } : nil }
+        }
+        fraction = min(1, max(0, ratio ?? 0))
     }
 
-    @inline(never)
+    static func text(_ mode: ProcessorDisplayMode, _ value: Double?) -> String {
+        guard let value else { return "—" }
+        return number(mode, value) + (mode.isPercent ? "" : " ") + mode.unit
+    }
+
+    static func number(_ mode: ProcessorDisplayMode, _ value: Double) -> String {
+        MetricFormat.decimal(value, digits: mode.isPercent && value != value.rounded() && value < 99.95 ? 1 : 0)
+    }
+
+    static func display(_ key: String, _ value: Double) -> String {
+        if key.hasPrefix("cpu.mPct") || key == "gpu.mPct" { return text(.mPercent, value) }
+        if MetricFormat.formatKind(for: key) == .percent { return text(.usage, value) }
+        return MetricFormat.display(key, value)
+    }
+}
+
+@MainActor
+func overviewPair(_ label: String, _ reading: String) -> AnyView {
+    erasedHStack(spacing: 4) {
+        uiText(label, size: 11, style: .secondary, lineLimit: 1, minScale: 0.8)
+        Spacer(minLength: 0)
+        uiText(reading, size: 11.5, weight: .semibold, monospacedDigit: true, lineLimit: 1, minScale: 0.75)
+            .layoutPriority(1)
+    }
+    .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+    .erasedContentRect()
+}
+
+struct CoreGroups: View {
+    let keys: [String]
+    let values: [String: Double]
+    let display: CoreDisplay
+    let mode: ProcessorDisplayMode
+    let wide: Bool
+    let interactive: Bool
+    let inspect: (String) -> Void
+    var hidden: Set<String> = []
+
+    private struct GroupInfo {
+        let prefix: String
+        let suffix: String
+        let color: Color
+        let indices: [Int]
+    }
+
+    private static let topology: [GroupInfo] = {
+        let kinds = CPUProvider.clusterKinds
+        let types: [(UInt8, String, Color)] = [(3, "S", .red), (2, "P", .blue), (1, "E", .green)]
+        return types.compactMap { kind, prefix, color in
+            let indices = kinds.indices.filter { kinds[$0] == kind }
+            return indices.isEmpty ? nil : GroupInfo(prefix: prefix, suffix: "." + prefix.lowercased(), color: color, indices: indices)
+        }
+    }()
+
     var body: AnyView {
-        erasedVStack(alignment: .leading, spacing: 5) {
-            ForEach(rows, id: \.metricKey) { row in
-                let content = erasedHStack(spacing: 6) {
-                    uiText(row.label, size: 9.5, weight: .bold, design: .rounded, color: row.tint)
+        let grouped = keys.count == CPUProvider.clusterKinds.count && Self.topology.reduce(0, { $0 + $1.indices.count }) == keys.count
+            && keys.indices.allSatisfy { Int(keys[$0].dropFirst(9)) == $0 }
+        let groups = grouped ? Self.topology : [GroupInfo(prefix: "C", suffix: "", color: .blue, indices: Array(keys.indices))]
+        return erasedVStack(alignment: .leading, spacing: 5) {
+            ForEach(groups, id: \.prefix) { group in
+                let percents = group.indices.map { index in values[keys[index]].map { Int($0.rounded()) } ?? -1 }
+                let metric = mode.key("cpu") + group.suffix
+                let row = erasedHStack(spacing: 6) {
+                    uiText(group.prefix, size: 10, weight: .bold, color: group.color)
                         .erasedFrame(width: 15, height: 15)
-                        .erasedRoundedFill(row.tint.opacity(0.14), radius: 4)
-
-                    CoreMatrixRowCanvas(percents: row.percents, tint: row.tint)
-                        .equatable()
-                        .erasedFrame(height: 15)
-
-                    if wide, let pct = row.usagePct {
-                        uiText("\(pct)%", size: 10, weight: .semibold, design: .rounded, color: primaryInk(0.85), monospacedDigit: true)
-                            .erasedFrame(width: 28, alignment: .trailing)
+                        .erasedRoundedFill(group.color.opacity(0.14), radius: 4)
+                    if display == .compact {
+                        TileCoreBarsCanvas(percents: percents).equatable().erasedFrame(height: 16)
+                    } else if display == .matrix {
+                        CoreMatrixRowCanvas(percents: percents, tint: group.color).equatable().erasedFrame(height: 15)
+                    } else {
+                        uiText("×\(percents.count)", size: 10.5, style: .secondary)
+                        Spacer(minLength: 0)
                     }
-                    if let freq = row.freqText {
-                        uiText(freq, size: 9.5, weight: .medium, style: .secondary, monospacedDigit: true, lineLimit: 1)
-                            .erasedFixedSize(horizontal: true, vertical: false)
+                    if wide, mode != .frequency, !hidden.contains("cpu.freq" + group.suffix), let freq = values["cpu.freq" + group.suffix] {
+                        uiText("\(Int(freq.rounded())) MHz", size: 10, style: .secondary, monospacedDigit: true, lineLimit: 1)
                     }
+                    uiText(ProcessorReading.text(mode, values[metric]), size: 10.5, weight: .semibold, monospacedDigit: true, lineLimit: 1, minScale: 0.8)
+                        .erasedFrame(width: mode == .frequency ? 61 : 49, alignment: .trailing)
                 }
-                tileMetricLink(content, metric: row.metricKey, interactive: interactive, inspect: onInspectMetric)
+                tileMetricLink(row, metric: metric, interactive: interactive, inspect: inspect)
+                if display == .detailed {
+                    CoreGridCanvas(percents: percents, prefix: group.prefix).equatable()
+                }
             }
         }
     }
@@ -1337,4 +1405,24 @@ struct PortsTile: View, Equatable {
             }
         })
     }
+}
+
+
+extension PanelSnapshot {
+    func powerSummary(_ key: String) -> String? {
+        guard let points = recent[key], !points.isEmpty else { return nil }
+        var sum = 0.0, peak = 0.0
+        for point in points {
+            sum += point.value
+            peak = max(peak, point.max)
+        }
+        return L("平均 %@ · 峰值 %@", MetricFormat.compactWatts(sum / Double(points.count)), MetricFormat.compactWatts(peak))
+    }
+}
+
+func powerRemainder(_ values: [String: Double]) -> Double? {
+    guard let system = values["battery.systemLoad"], let compute = values["power.total"],
+          let dram = values["dram.power"] else { return nil }
+    let remaining = system - compute - dram / 1000
+    return remaining >= 0 ? remaining : nil
 }

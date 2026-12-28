@@ -493,9 +493,9 @@ final class ConfigFile {
         check(object, "", "version sampling menubar panel ports updates alerts hotkey theme liquidGlass language")
         check(object["updates"], "updates.", "autoCheck autoInstall channel mirror")
         check(object["sampling"], "sampling.", "active onBattery panelOpen idle processes recordWhileLockedOnAC recordWhileLockedOnBattery throttleBackgroundMetrics")
-        check(object["panel"], "panel.", "width height layout cards hiddenCards hiddenMetrics tiles curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
+        check(object["panel"], "panel.", "width height layout compactList coreDisplay cards hiddenCards hiddenMetrics tiles curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
         if let panel = object.object("panel"), let tiles = panel["tiles"] as? [Any] {
-            for tile in tiles { check(tile, "panel.tiles.", "id span hidden style") }
+            for tile in tiles { check(tile, "panel.tiles.", "id span hidden style primary secondary metrics") }
         }
         check(object["ports"], "ports.", "defaultSubPage processSort groupProcesses processLimit refresh showEstablished showListening devOnly transport excludePorts confirmBeforeKill gracefulFirst")
         let menu = object.object("menubar")

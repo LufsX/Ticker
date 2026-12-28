@@ -167,6 +167,8 @@ struct TileLayoutMenu: View {
     let tile: Config.Panel.Tile
     let canMoveEarlier: Bool
     let canMoveLater: Bool
+    var onInspect: ((String) -> Void)? = nil
+    let onEdit: (Config.Panel.Tile) -> Void
     let onSelectStyle: (PanelTileStyle) -> Void
     let onSelectSpan: (Int) -> Void
     let onMoveEarlier: () -> Void
@@ -177,6 +179,35 @@ struct TileLayoutMenu: View {
     var body: AnyView {
         let styles = PanelTileStyle.supported(for: tile.id)
         return AnyView(Group {
+            if tile.isProcessor {
+                let detailKey = tile.id == "cpu" ? "temp.cpu" : "gpu.mem.inUse"
+                if let onInspect {
+                    Button(L("查看%@历史", MetricFormat.label(detailKey).name)) { onInspect(detailKey) }
+                }
+                ForEach([true, false], id: \.self) { primary in
+                    Menu(primary ? L("主指标") : L("副指标")) {
+                        ForEach(ProcessorDisplayMode.allCases, id: \.self) { mode in
+                            if primary || mode != tile.primary {
+                                Button {
+                                    var next = tile
+                                    next.choose(mode, primary: primary)
+                                    onEdit(next)
+                                } label: {
+                                    if (primary ? tile.primary : tile.secondary) == mode { Label(mode.title, systemImage: "checkmark") }
+                                    else { Text(mode.title) }
+                                }
+                            }
+                        }
+                        if !primary {
+                            Button(L("无")) {
+                                var next = tile
+                                next.secondary = nil
+                                onEdit(next)
+                            }
+                        }
+                    }
+                }
+            }
             if styles.count > 1 {
                 Menu(L("切换图表样式")) {
                     ForEach(styles) { candidate in
@@ -270,6 +301,7 @@ struct MetricsTilesView: View, Equatable {
         let wide: Bool
         @ViewState private var frame: OverviewTileViewport.Tile
         @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+        @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
         private static let empty = PanelSnapshot(timestamp: 0, values: [:], recent: [:])
 
@@ -283,6 +315,7 @@ struct MetricsTilesView: View, Equatable {
         var body: some View {
             let snapshot = frame.usesSnapshot ? frame.snapshot ?? grid.model.snapshot : nil
             return content(snapshot ?? Self.empty)
+                .animation(PanelMotion.standard(reduced: reducedMotion), value: tile)
                 .onGeometryChange(for: CGRect.self) { geometry in
                     voiceOver ? .infinite : geometry.frame(in: .named(OverviewTileViewport.space))
                 } action: { rect in
@@ -422,6 +455,8 @@ struct MetricsTilesView: View, Equatable {
                 tile: tile,
                 canMoveEarlier: rows.first?.id != tile.id,
                 canMoveLater: rows.last?.lastID != tile.id,
+                onInspect: onInspectMetric,
+                onEdit: { edited in change { $0 = edited } },
                 onSelectStyle: { style in
                     change { $0.style = style == PanelTileStyle.supported(for: tile.id).first ? nil : style }
                 },
@@ -460,13 +495,24 @@ private struct TileContent {
         let view: AnyView
         switch tile.id {
         case "system": view = systemTile()
-        case "cpu": view = cpuTile(wide: wide, style: style)
-        case "gpu": view = gpuTile(wide: wide, style: style)
+        case "cpu", "gpu": view = processorTile(tile, wide: wide)
+        case "load", "pressure", "cooling", "energy": view = summaryTile(tile, wide: wide)
+        case _ where tile.isCustom: view = summaryTile(tile, wide: wide)
         case "memory": view = memoryTile(wide: wide, style: style)
         case "disk": view = diskTile(wide: wide, style: style)
         case "network": view = networkTile(wide: wide, style: style)
         case "thermal": view = thermalTile(wide: wide, style: style)
-        case "power": view = powerTile(wide: wide, style: style)
+        case "power":
+            if snapshot.values["power.total"] == nil {
+                view = tileCard(id: tile.id, icon: "bolt.fill", iconTint: .yellow, title: L("功耗"),
+                                metric: snapshot.values["battery.systemLoad"] == nil ? nil : "battery.systemLoad") {
+                    ForEach(["battery.systemLoad", "cpu.power", "gpu.power", "ane.power", "dram.power"], id: \.self) { key in
+                        let reading = snapshot.values[key].map { MetricFormat.display(key, $0) }
+                        tileMetricLink(overviewPair(MetricFormat.label(key).name, reading ?? "—"), metric: key,
+                                       interactive: interactive && reading != nil, inspect: onInspectMetric)
+                    }
+                }
+            } else { view = powerTile(wide: wide, style: style) }
         case "battery": view = batteryTile(wide: wide, style: style)
         case "processes":
             view = AnyView(ProcessesTile(model: topProcesses, interactive: interactive, onInspectProcesses: onInspectProcesses).equatable())
@@ -654,6 +700,7 @@ private struct TileContent {
 
     @inline(never)
     private func tileSparkline(
+        key: String,
         points: [MetricPoint],
         overlayPoints: [MetricPoint]? = nil,
         overlayTint: Color = .red,
@@ -662,6 +709,7 @@ private struct TileContent {
         tint: Color
     ) -> AnyView {
         AreaSparkline(
+            metricKey: interactive ? key : nil,
             points: points,
             overlayPoints: overlayPoints,
             overlayTint: overlayTint,
@@ -856,10 +904,10 @@ private struct TileContent {
             content: erasedVStack(alignment: .leading, spacing: 5.5) {
                 heroValue(number, unit: unit)
                 if let trend, let points = snapshot.recent[trend], !points.isEmpty {
-                    let isPercent = trend == "cpu.usage" || trend == "gpu.usage" || trend == "battery.pct"
+                    let isPercent = MetricFormat.formatKind(for: trend) == .percent
                     let isBanded = trend == "temp.cpu" || trend == "swap.used"
                     tileSparkline(
-                        points: points,
+                        key: trend, points: points,
                         overlayPoints: trend == "cpu.usage" ? snapshot.recent["cpu.system"] : nil,
                         percentage: isPercent,
                         banded: isBanded,
@@ -873,264 +921,117 @@ private struct TileContent {
         )
     }
 
-    // MARK: - 2. CPU Tile
+    // MARK: - Processor tiles
 
     @inline(never)
-    private func cpuTile(wide: Bool, style: PanelTileStyle) -> AnyView {
+    private func processorTile(_ tile: Config.Panel.Tile, wide: Bool) -> AnyView {
         let v = snapshot.values
-        let rawUsage = v["cpu.usage"]
-        let usage = rawUsage ?? 0
-        let temp = v["temp.cpu"]
-        let badge: (String, Color)? = temp.map { ("\(Int($0.rounded()))°C", TickerMeta.temperatureColor($0)) }
-        var footerParts: [String] = []
-        footerParts.reserveCapacity(3)
-        if style == .matrix, let badge {
-            footerParts.append(badge.0)
-        } else if let pf = v["cpu.freq.p"] ?? v["cpu.freq.s"] ?? v["cpu.freq"], pf > 0 {
-            footerParts.append(compactFreq(pf))
-        } else if let l1 = v["cpu.load1"] {
-            footerParts.append(L("负载 %.2f", l1))
+        let cpu = tile.id == "cpu"
+        let style = tile.resolvedStyle
+        let color: Color = cpu ? .blue : .purple
+        let reading = ProcessorReading(tile: tile, values: v)
+        let tint = TickerMeta.loadColor(percent: reading.fraction * 100, base: color)
+        let meta = TickerMeta.card(tile.id)
+        let secondary = tile.secondary?.key(tile.id)
+        let badge = reading.secondaryText.map { ((tile.secondary == .mPercent && tile.primary != .loadM ? "M " : "") + $0, color) }
+        var footer: [String] = []
+        if tile.primary != .usage && tile.secondary != .usage, let usage = v[tile.id + ".usage"] {
+            footer.append("\(Int(usage.rounded()))%")
         }
-        if let pwr = v["cpu.power"] { footerParts.append(MetricFormat.compactWatts(pwr / 1000.0)) }
-        if wide, let l1 = v["cpu.load1"], let l5 = v["cpu.load5"], let l15 = v["cpu.load15"] {
-            footerParts.append("\(L("平均负载")) \(MetricFormat.decimal(l1, digits: 2)) · \(MetricFormat.decimal(l5, digits: 2)) · \(MetricFormat.decimal(l15, digits: 2))")
-        } else if wide, let user = v["cpu.user"], let sys = v["cpu.system"] {
-            footerParts.append(L("用户 %d%% · 系统 %d%%", Int(user.rounded()), Int(sys.rounded())))
+        let showFrequency = style == .combined && (!wide || !cpu) && tile.primary != .frequency && tile.secondary != .frequency && v[tile.id + ".freq"] != nil
+        if showFrequency, let frequency = v[tile.id + ".freq"] {
+            let prefix: String
+            if !cpu { prefix = "" }
+            else if v["cpu.freq.s"] != nil { prefix = "S " }
+            else if v["cpu.freq.p"] != nil { prefix = "P " }
+            else if v["cpu.freq.e"] != nil { prefix = "E " }
+            else { prefix = "" }
+            footer.append(prefix + compactFreq(frequency))
         }
-        let footer = footerParts.isEmpty ? "—" : footerParts.joined(separator: " · ")
-        let numText = rawUsage.map { "\(Int($0.rounded()))" } ?? "—"
-        let unitText = rawUsage != nil ? "%" : ""
-        let loadTint = TickerMeta.loadColor(percent: usage, base: .blue)
-        func ringSegments() -> [ProgressBarSegment] {
-            if let user = v["cpu.user"], let sys = v["cpu.system"] {
-                return [
-                    ProgressBarSegment(fraction: sys / 100, color: .red),
-                    ProgressBarSegment(fraction: user / 100, color: .blue),
-                ]
+        if wide || !showFrequency, let temp = v["temp." + tile.id] { footer.append("\(Int(temp.rounded()))°C") }
+        if let power = v[tile.id + ".power"] { footer.append(MetricFormat.compactWatts(power / 1000)) }
+        if wide, cpu, let l1 = v["cpu.load1"], let l5 = v["cpu.load5"], let l15 = v["cpu.load15"] {
+            footer.append(L("平均负载") + " " + [l1, l5, l15].map { MetricFormat.decimal($0, digits: 2) }.joined(separator: " · "))
+        } else if wide, !cpu, style != .matrix, style != .combined, let r = v["gpu.renderer"], let t = v["gpu.tiler"] {
+            footer.append(L("渲染 %d%% · 分块 %d%%", Int(r.rounded()), Int(t.rounded())))
+        }
+        let footerText = footer.isEmpty ? "—" : footer.joined(separator: " · ")
+        let userSplit = cpu && tile.primary == .usage
+        func segments() -> [ProgressBarSegment] {
+            if userSplit, let user = v["cpu.user"], let sys = v["cpu.system"] {
+                return [ProgressBarSegment(fraction: sys / 100, color: .red),
+                        ProgressBarSegment(fraction: user / 100, color: .blue)]
             }
-            return [ProgressBarSegment(fraction: usage / 100, color: loadTint)]
+            return [ProgressBarSegment(fraction: reading.fraction, color: tint)]
         }
-
         return tileCard(
-            id: "cpu",
-            icon: "cpu",
-            iconTint: .blue,
-            title: "CPU",
-            badge: style == .matrix && rawUsage != nil ? ("\(numText)%", loadTint) : badge,
-            badgeHelp: style == .matrix ? nil : L("查看 CPU 温度历史"),
-            badgeMetric: style != .matrix && temp != nil ? "temp.cpu" : nil,
-            metric: "cpu.usage"
+            id: tile.id, icon: meta.icon, iconTint: color, title: meta.title, subtitle: tile.primary == .mPercent ? "M%" : nil,
+            badge: badge, badgeHelp: secondary.map { MetricFormat.label($0).name },
+            badgeMetric: secondary, metric: reading.key
         ) {
             switch style {
-            case .matrix:
-                let rows = buildCPUClusterRows(values: v)
-                let matrixBody: AnyView = !rows.isEmpty
-                    ? AnyView(CPUClusterMatrixView(
-                        rows: rows,
-                        wide: wide,
-                        interactive: interactive,
-                        onInspectMetric: onInspectMetric
-                    ).equatable())
-                    : erasedVStack(alignment: .leading, spacing: 5.5) {
-                        heroValue(numText, unit: unitText)
-                        tileMiniBar(fraction: usage / 100, tint: loadTint, vPad: 6)
-                    }
-                let matrixFooter = temp != nil
-                    ? tileMetricLink(tileFooter(footer), metric: "temp.cpu", interactive: interactive, inspect: onInspectMetric)
-                    : tileFooter(footer)
-                tileBody(center: !rows.isEmpty, content: matrixBody, footer: matrixFooter)
             case .ring:
-                if wide {
-                    erasedHStack(alignment: .center, spacing: 10) {
-                        erasedVStack(alignment: .leading, spacing: 5) {
-                            heroValue(numText, unit: unitText)
-                            if let user = v["cpu.user"], let sys = v["cpu.system"] {
-                                FlowChipRow(spacing: 8) {
-                                    legendItem(color: .blue, label: L("用户"), value: "\(Int(user.rounded()))%")
-                                    legendItem(color: .red, label: L("系统"), value: "\(Int(sys.rounded()))%")
-                                }
-                            }
-                            tileFooter(footer)
-                        }
-                        Spacer(minLength: 4)
-                        TileRingGauge(segments: ringSegments(), centerIcon: "cpu", size: 54)
-                    }
-                } else {
-                    ringSplitBody(number: numText, unit: unitText, footer: footer, segments: ringSegments(), centerIcon: "cpu")
-                }
+                ringSplitBody(number: reading.number, unit: reading.unit, footer: footerText,
+                              segments: segments(), centerIcon: meta.icon)
             case .gauge:
-                arcGaugeBody(fraction: usage / 100, tint: loadTint, number: numText, unit: unitText, footer: footer)
+                arcGaugeBody(fraction: reading.fraction, tint: tint, number: reading.number, unit: reading.unit, footer: footerText)
             case .sparkline:
-                chartBody(number: numText, unit: unitText, footer: footer, fraction: usage / 100,
-                          tint: .blue, trend: "cpu.usage")
-            case .bar:
-                tileBody(
-                    content: erasedVStack(alignment: .leading, spacing: 5.5) {
-                        heroValue(numText, unit: unitText)
-                        tileSegBar(segments: ringSegments())
-                    },
-                    footer: tileFooter(footer)
-                )
+                chartBody(number: reading.number, unit: reading.unit, footer: footerText,
+                          fraction: reading.fraction, tint: color, trend: reading.key)
             default:
                 tileBody(
-                    content: erasedVStack(alignment: .leading, spacing: 5.5) {
-                        if wide {
-                            erasedHStack(alignment: .firstTextBaseline, spacing: 6) {
-                                heroValue(numText, unit: unitText)
-                                Spacer(minLength: 4)
-                                FlowChipRow(spacing: 8) {
-                                    if let s = v["cpu.usage.s"] {
-                                        legendItem(color: .red, label: "S", value: "\(Int(s.rounded()))%")
-                                    }
-                                    if let p = v["cpu.usage.p"] {
-                                        let pf = v["cpu.freq.p"].flatMap { $0 > 0 ? " " + compactFreq($0) : nil } ?? ""
-                                        legendItem(color: .blue, label: "P", value: "\(Int(p.rounded()))%\(pf)")
-                                    }
-                                    if let e = v["cpu.usage.e"] {
-                                        let ef = v["cpu.freq.e"].flatMap { $0 > 0 ? " " + compactFreq($0) : nil } ?? ""
-                                        legendItem(color: .green, label: "E", value: "\(Int(e.rounded()))%\(ef)")
-                                    }
-                                }
-                            }
-                        } else {
-                            heroValue(numText, unit: unitText)
+                    content: erasedVStack(alignment: .leading, spacing: 5) {
+                        heroValue(reading.number, unit: reading.unit)
+                        if style == .bar {
+                            tileSegBar(segments: segments())
+                        } else if cpu && !coreKeys.isEmpty && (style != .combined || wide) {
+                            CoreGroups(keys: coreKeys, values: v, display: style == .matrix ? .matrix : .compact,
+                                       mode: tile.primary, wide: wide, interactive: interactive, inspect: onInspectMetric)
+                        } else if !cpu && (style == .matrix || (style == .combined && wide)) {
+                            GPUPipelineMatrixView(rows: buildGPUPipelineRows(values: v, wide: wide),
+                                                  wide: wide, interactive: interactive, onInspectMetric: onInspectMetric).equatable()
+                        } else if style != .combined {
+                            tileMiniBar(fraction: reading.fraction, tint: tint)
                         }
-                        if !coreKeys.isEmpty {
-                            let percents = coreKeys.map { Int((v[$0] ?? 0).rounded()) }
-                            TileCoreBarsCanvas(percents: percents)
-                                .equatable()
-                                .erasedFrame(height: 22)
-                        } else {
-                            tileMiniBar(fraction: usage / 100, tint: loadTint)
+                        if style == .combined {
+                            tileSparkline(key: reading.key, points: snapshot.recent[reading.key] ?? [],
+                                          overlayPoints: userSplit ? snapshot.recent["cpu.system"] : nil,
+                                          percentage: tile.primary.isPercent, tint: color)
                         }
-                    },
-                    footer: tileFooter(footer)
+                    }, footer: tileFooter(footerText)
                 )
             }
         }
     }
-
-    private static let previewClusterKinds: [UInt8] = [2, 2, 2, 2, 2, 2, 1, 1, 1, 1]
-
-    private func buildCPUClusterRows(values v: [String: Double]) -> [CPUClusterRowData] {
-        guard !coreKeys.isEmpty else { return [] }
-        let kinds = CPUProvider.clusterKinds.count == coreKeys.count
-            ? CPUProvider.clusterKinds
-            : (interactive ? CPUProvider.clusterKinds : Self.previewClusterKinds)
-        guard kinds.count == coreKeys.count else {
-            let all = coreKeys.map { Int((v[$0] ?? 0).rounded()) }
-            return [CPUClusterRowData(
-                label: "C",
-                metricKey: "cpu.usage",
-                tint: .blue,
-                percents: all,
-                freqText: (v["cpu.freq.p"] ?? v["cpu.freq"]).flatMap { $0 > 0 ? compactFreq($0) : nil },
-                usagePct: v["cpu.usage"].map { Int($0.rounded()) }
-            )]
-        }
-
-        let specs: [(kind: UInt8, label: String, key: String, freqKey: String, tint: Color)] = [
-            (3, "S", "cpu.usage.s", "cpu.freq.s", .red),
-            (2, "P", "cpu.usage.p", "cpu.freq.p", .blue),
-            (1, "E", "cpu.usage.e", "cpu.freq.e", .green),
-        ]
-        var rows: [CPUClusterRowData] = []
-        rows.reserveCapacity(3)
-        for spec in specs {
-            var percents: [Int] = []
-            percents.reserveCapacity(coreKeys.count)
-            for (idx, k) in coreKeys.enumerated() where kinds[idx] == spec.kind {
-                percents.append(Int((v[k] ?? 0).rounded()))
-            }
-            guard !percents.isEmpty else { continue }
-            let freqText = v[spec.freqKey].flatMap { $0 > 0 ? compactFreq($0) : nil }
-            let usagePct = v[spec.key].map { Int($0.rounded()) }
-            rows.append(CPUClusterRowData(
-                label: spec.label,
-                metricKey: spec.key,
-                tint: spec.tint,
-                percents: percents,
-                freqText: freqText,
-                usagePct: usagePct
-            ))
-        }
-        return rows
-    }
-
-    // MARK: - 3. GPU Tile
 
     @inline(never)
-    private func gpuTile(wide: Bool, style: PanelTileStyle) -> AnyView {
-        let v = snapshot.values
-        let rawUsage = v["gpu.usage"]
-        let usage = rawUsage ?? 0
-        let hasVram = (v["gpu.mem.inUse"] ?? 0) > 0
-        let badge: (String, Color)? = {
-            if let vram = v["gpu.mem.inUse"], vram > 0 {
-                return (MetricFormat.display("gpu.mem.inUse", vram), .purple)
-            }
-            if let t = v["temp.gpu"] {
-                return ("\(Int(t.rounded()))°C", TickerMeta.temperatureColor(t))
-            }
-            return nil
-        }()
-        let badgeMetric: String? = hasVram ? "gpu.mem.inUse" : (v["temp.gpu"] != nil ? "temp.gpu" : nil)
-        var footerParts: [String] = []
-        footerParts.reserveCapacity(4)
-        if let freq = v["gpu.freq"], freq > 0 {
-            footerParts.append(compactFreq(freq))
-        }
-        if let pwr = v["gpu.power"] {
-            footerParts.append(MetricFormat.compactWatts(pwr / 1000.0))
-        }
-        if wide, style != .matrix, let r = v["gpu.renderer"], let t = v["gpu.tiler"] {
-            footerParts.append(L("渲染 %d%% · 分块 %d%%", Int(r.rounded()), Int(t.rounded())))
-        }
-        if wide, style != .matrix, let ane = v["ane.power"], ane > 50 {
-            footerParts.append("ANE " + MetricFormat.compactWatts(ane / 1000.0))
-        }
-        let footer = footerParts.isEmpty ? "—" : footerParts.joined(separator: " · ")
-        let numText = rawUsage.map { "\(Int($0.rounded()))" } ?? "—"
-        let unitText = rawUsage != nil ? "%" : ""
-        let tint = TickerMeta.loadColor(percent: usage, base: .purple)
-
-        return tileCard(
-            id: "gpu",
-            icon: "square.grid.3x3.topleft.filled",
-            iconTint: .purple,
-            title: "GPU",
-            badge: style == .matrix && rawUsage != nil ? ("\(numText)%", tint) : badge,
-            badgeMetric: style == .matrix ? nil : badgeMetric,
-            metric: "gpu.usage"
-        ) {
-            switch style {
-            case .matrix:
-                let rows = buildGPUPipelineRows(values: v, wide: wide)
-                let gpuMatrixBody: AnyView = !rows.isEmpty
-                    ? AnyView(GPUPipelineMatrixView(
-                        rows: rows,
-                        wide: wide,
-                        interactive: interactive,
-                        onInspectMetric: onInspectMetric
-                    ).equatable())
-                    : erasedVStack(alignment: .leading, spacing: 5.5) {
-                        heroValue(numText, unit: unitText)
-                        tileMiniBar(fraction: usage / 100, tint: tint, vPad: 6)
+    private func summaryTile(_ tile: Config.Panel.Tile, wide: Bool) -> AnyView {
+        let meta = TickerMeta.card(tile.id)
+        return tileCard(id: tile.id, icon: meta.icon, iconTint: meta.tint, title: meta.title) {
+            if tile.id == "energy" {
+                let energy = snapshot.energy
+                heroValue(energy.map { MetricFormat.decimal($0.wattHours, digits: 2) } ?? "—", unit: energy == nil ? "" : "Wh")
+                if let energy {
+                    tileFooter(L("本次运行 · 已测 %@", L10n.duration(Int(energy.duration))))
+                    tileFooter(L("平均功耗 %@", MetricFormat.compactWatts(energy.wattHours * 3600 / energy.duration)))
+                } else { tileFooter(interactive ? L("等待整机功耗数据") : L("本次运行的整机耗电量")) }
+            } else {
+                let keys = tile.summaryKeys
+                let columns = wide ? 2 : 1
+                ForEach(0..<((keys.count + columns - 1) / columns), id: \.self) { index in
+                    erasedHStack(spacing: 10) {
+                        ForEach(0..<columns, id: \.self) { col in
+                            let offset = index * columns + col
+                            if offset < keys.count {
+                                let key = keys[offset]
+                                let label = key.contains(".mPct") ? MetricFormat.label(key).caption : MetricFormat.label(key).name
+                                let cell = overviewPair(label, snapshot.values[key].map { ProcessorReading.display(key, $0) } ?? "—")
+                                tileMetricLink(cell, metric: key, interactive: interactive && !MetricsStore.isStaticMetadataKey(key),
+                                               inspect: onInspectMetric)
+                            } else { Color.clear.frame(maxWidth: .infinity) }
+                        }
                     }
-                tileBody(center: !rows.isEmpty, content: gpuMatrixBody, footer: tileFooter(footer))
-            case .ring:
-                ringSplitBody(
-                    number: numText,
-                    unit: unitText,
-                    footer: footer,
-                    segments: [ProgressBarSegment(fraction: usage / 100, color: tint)],
-                    centerIcon: "square.grid.3x3.topleft.filled"
-                )
-            case .gauge:
-                arcGaugeBody(fraction: usage / 100, tint: tint, number: numText, unit: unitText, footer: footer)
-            default:
-                chartBody(number: numText, unit: unitText, footer: footer, fraction: usage / 100,
-                          tint: style == .bar ? tint : .purple, trend: style == .sparkline ? "gpu.usage" : nil)
+                }
             }
         }
     }
@@ -1529,9 +1430,15 @@ private struct TileContent {
                         )
                             .equatable()
                             .erasedFrame(height: 24)
+                            .overlay {
+                                if interactive {
+                                    OverviewPlotCursor(key: "net.down", points: snapshot.recent["net.down"] ?? [],
+                                                       end: snapshot.timestamp, lower: snapshot.recent["net.up"] ?? [])
+                                }
+                            }
                     } else if style == .sparkline, let downPts = snapshot.recent["net.down"], !downPts.isEmpty {
                         tileSparkline(
-                            points: downPts,
+                            key: "net.down", points: downPts,
                             overlayPoints: snapshot.recent["net.up"],
                             overlayTint: .blue,
                             percentage: false,
@@ -1658,7 +1565,7 @@ private struct TileContent {
         let aneW = max(0, (v["ane.power"] ?? 0) / 1000.0)
         let dramW = max(0, (v["dram.power"] ?? 0) / 1000.0)
         let computeW = max(0, v["power.total"] ?? (cpuW + gpuW + aneW))
-        let otherW: Double? = sysW.map { max(0, $0 - computeW - dramW) }
+        let otherW = powerRemainder(v)
         let primaryW = sysW ?? computeW
         let denom = max(primaryW, computeW, 0.1)
 
@@ -1746,7 +1653,7 @@ private struct TileContent {
                 }
             } else if style == .sparkline {
                 let primaryKey = sysW != nil ? "battery.systemLoad" : "power.total"
-                let mainPts = snapshot.recent[primaryKey] ?? snapshot.recent["power.total"] ?? []
+                let mainPts = snapshot.recent[primaryKey] ?? []
                 let overlayPts = sysW != nil ? snapshot.recent["power.total"] : nil
                 tileBody(
                     content: erasedVStack(alignment: .leading, spacing: 5.5) {
@@ -1759,7 +1666,7 @@ private struct TileContent {
                         }
                         if !mainPts.isEmpty {
                             tileSparkline(
-                                points: mainPts,
+                                key: primaryKey, points: mainPts,
                                 overlayPoints: overlayPts,
                                 overlayTint: .blue,
                                 percentage: false,
@@ -1836,13 +1743,12 @@ private struct TileContent {
         dramW: Double?,
         otherW: Double?
     ) -> AnyView {
-        var entries: [(color: Color, label: String, watts: Double, metric: String)] = [
-            (.blue, "CPU", cpuW, "cpu.power"),
-            (.purple, "GPU", gpuW, "gpu.power"),
-        ]
+        var entries: [(color: Color, label: String, watts: Double, metric: String)] = []
+        if snapshot.values["cpu.power"] != nil { entries.append((.blue, "CPU", cpuW, "cpu.power")) }
+        if snapshot.values["gpu.power"] != nil { entries.append((.purple, "GPU", gpuW, "gpu.power")) }
         if let aneW { entries.append((.mint, "ANE", aneW, "ane.power")) }
         if let dramW { entries.append((.orange, "DRAM", dramW, "dram.power")) }
-        if let otherW { entries.append((.secondary.opacity(0.65), L("其他"), otherW, "battery.systemLoad")) }
+        if let otherW { entries.append((.secondary.opacity(0.65), L("其他（估算）"), otherW, "battery.systemLoad")) }
 
         return AnyView(FlowChipRow(spacing: 7) {
             ForEach(entries.indices, id: \.self) { idx in
@@ -1946,7 +1852,7 @@ private struct TileContent {
                             tileFooter(statusText)
                         }
                         if let pts = snapshot.recent["battery.pct"], !pts.isEmpty {
-                            tileSparkline(points: pts, percentage: true, tint: tint)
+                            tileSparkline(key: "battery.pct", points: pts, percentage: true, tint: tint)
                         } else {
                             tileMiniBar(fraction: pct / 100, tint: tint)
                         }
@@ -2415,7 +2321,7 @@ private struct TileTapWrapper: View {
 }
 
 /// Compact per-core vertical bar visualizer for the CPU tile.
-private struct TileCoreBarsCanvas: View, Equatable {
+struct TileCoreBarsCanvas: View, Equatable {
     let percents: [Int]
 
     var body: some View {
@@ -2447,6 +2353,7 @@ private struct TileCoreBarsCanvas: View, Equatable {
                     Path(roundedRect: trackRect, cornerRadius: radius),
                     with: .color(primaryInk(0.055))
                 )
+                if raw < 0 { continue }
                 context.fill(
                     Path(roundedRect: rect, cornerRadius: radius),
                     with: .color(color.opacity(pct > 2 ? 0.9 : 0.45))
@@ -2591,8 +2498,8 @@ final class TilePreviewFixture {
     }
 
     private static let sampleSpec = """
-        cpu.usage=48 cpu.usage.p=62 cpu.usage.e=22 cpu.user=35 cpu.system=13 cpu.power=6400 cpu.freq.p=3480 cpu.freq.e=1840 cpu.load1=2.41 cpu.load5=2.18 cpu.load15=1.95
-        gpu.usage=19 gpu.renderer=18 gpu.tiler=12 gpu.freq=1398 gpu.mem.inUse=1.8g gpu.mem.alloc=2.6g gpu.power=2100 ane.power=400 dram.power=1300 power.total=8.9
+        cpu.busyMHz=1456 cpu.mPct=35 cpu.busyMHz.p=2158 cpu.busyMHz.e=405 cpu.mPct.p=53 cpu.mPct.e=17 cpu.freq=3480 cpu.usage=48 cpu.usage.p=62 cpu.usage.e=22 cpu.user=35 cpu.system=13 cpu.power=6400 cpu.freq.p=3480 cpu.freq.e=1840 cpu.load1=2.41 cpu.load5=2.18 cpu.load15=1.95
+        gpu.busyMHz=266 gpu.mPct=18 gpu.usage=19 gpu.renderer=18 gpu.tiler=12 gpu.freq=1398 gpu.mem.inUse=1.8g gpu.mem.alloc=2.6g gpu.power=2100 ane.power=400 dram.power=1300 power.total=8.9
         mem.pct=68 mem.used=16.4g mem.total=24g mem.app=9.8g mem.wired=3.4g mem.compressed=3.2g mem.pressure=1 mem.pressurePct=46
         disk.free=372g disk.physicalFree=343.6g disk.total=994g disk.purgeable=28.4g disk.read=85200000 disk.write=12400000
         net.down=3840000 net.up=642000 net.sessionDown=1.42g net.sessionUp=268000000
@@ -2602,6 +2509,8 @@ final class TilePreviewFixture {
         """
 
     private static let recentSpec = """
+        cpu.busyMHz=900,880,1380,1900,1760,1200,1440,1840,1560,1380,1280,1456
+        gpu.busyMHz=100,130,250,270,400,360,240,200,277,220,190,266
         cpu.usage=28,34,42,56,52,46,58,62,54,49,45,48
         cpu.system=8,10,11,14,13,12,16,15,13,12,12,13
         gpu.usage=8,12,10,18,25,22,16,20,29,24,18,19

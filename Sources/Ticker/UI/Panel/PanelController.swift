@@ -100,7 +100,9 @@ final class PanelController: NSObject, NSPopoverDelegate {
         shell.height = config.panel.height
         let hidden = Set(config.panel.hiddenMetrics)
         let layout = config.panel.resolvedLayout
-        if shell.layout != layout || shell.tiles != config.panel.tiles || shell.cards != selection || shell.hiddenMetrics != hidden {
+        shell.overviewState.coreDisplay = config.panel.coreDisplay
+        if shell.overviewState.compactList != config.panel.compactList || shell.layout != layout || shell.tiles != config.panel.tiles || shell.cards != selection || shell.hiddenMetrics != hidden {
+            shell.overviewState.compactList = config.panel.compactList
             shell.layout = layout
             shell.tiles = config.panel.tiles
             shell.cards = selection
@@ -595,7 +597,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
             for: shell.cards,
             hiddenMetrics: shell.hiddenMetrics,
             layout: shell.layout,
-            tiles: shell.tiles
+            tiles: shell.tiles,
+            compact: shell.overviewState.compactList
         )
     }
 

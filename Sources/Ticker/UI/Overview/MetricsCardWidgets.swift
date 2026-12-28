@@ -5,13 +5,16 @@ let overviewExtrasQueue = DispatchQueue(label: "com.ticker.overview-extras", qos
 
 struct CoreGridCanvas: View, Equatable {
     let percents: [Int]
+    let prefix: String
+    @ViewState private var columns = 6
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.percents == rhs.percents && lhs.prefix == rhs.prefix }
 
-    private var rowCount: Int { (percents.count + 3) / 4 }
+    private var rowCount: Int { (percents.count + columns - 1) / columns }
     private var canvasHeight: CGFloat { CGFloat(rowCount) * 20 + CGFloat(max(0, rowCount - 1)) * 6 }
 
     var body: some View {
         Canvas { context, size in
-            let cols = 4
+            let cols = columns
             let colGap: CGFloat = 8
             let rowGap: CGFloat = 6
             let cellW = (size.width - colGap * CGFloat(cols - 1)) / CGFloat(cols)
@@ -26,12 +29,12 @@ struct CoreGridCanvas: View, Equatable {
                 let clamped = min(max(pct, 0), 100)
                 let tint = TickerMeta.loadColor(percent: Double(clamped), base: .blue)
 
-                let labelText = Text("C\(idx)")
+                let labelText = Text("\(prefix)\(idx)")
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.secondary)
                 context.draw(labelText, at: CGPoint(x: x, y: y + 6), anchor: .leading)
 
-                let valText = Text("\(clamped)%")
+                let valText = Text(pct < 0 ? "—" : "\(clamped)%")
                     .font(.system(size: 9.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.primary)
                 context.draw(valText, at: CGPoint(x: x + cellW, y: y + 6), anchor: .trailing)
@@ -47,12 +50,17 @@ struct CoreGridCanvas: View, Equatable {
             }
         }
         .frame(height: canvasHeight)
+        .onGeometryChange(for: Int.self) { geometry in
+            let capacity = max(1, Int((geometry.size.width + 8) / 59))
+            let rows = max(1, (percents.count + capacity - 1) / capacity)
+            return max(1, (percents.count + rows - 1) / rows)
+        } action: { columns = $0 }
         .padding(7)
         .cardSurface(radius: 7, fill: primaryInk(0.03), stroke: primaryInk(0.06), lineWidth: 0.5)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             NSWorkspace.shared.isVoiceOverEnabled
-                ? percents.enumerated().map { L("核心 %d %d%%", $0.offset, $0.element) }.joined(separator: ", ")
+                ? percents.enumerated().map { "\(prefix)\($0.offset) " + ($0.element < 0 ? "—" : "\($0.element)%") }.joined(separator: ", ")
                 : ""
         )
     }
@@ -254,6 +262,8 @@ func metricCardHeader(
     heroColor: Color,
     collapsed: Bool,
     badge: ThermalThrottleBadge? = nil,
+    trendKey: String? = nil,
+    snapshot: PanelSnapshot? = nil,
     reduced: Bool,
     toggle: @escaping () -> Void
 ) -> AnyView {
@@ -266,8 +276,14 @@ func metricCardHeader(
                     .erasedTransition(.badge, reduced: reduced)
             }
             Spacer(minLength: 4)
+            if let key = trendKey, let points = snapshot?.recent[key], !points.isEmpty {
+                AreaSparkline(metricKey: key, points: points, end: snapshot?.timestamp ?? 0,
+                              percentage: MetricFormat.formatKind(for: key) == .percent,
+                              banded: key.hasPrefix("temp.") || key == "disk.free", tint: heroColor)
+                    .equatable().erasedFrame(width: 48, height: 15)
+            }
             if let hero {
-                uiText(hero, size: 13.5, weight: .semibold, design: .rounded, color: heroColor, monospacedDigit: true)
+                uiText(hero, size: 13.5, weight: .semibold, design: .rounded, color: heroColor, monospacedDigit: true, lineLimit: 1, minScale: 0.75)
             }
             uiIcon("chevron.down", size: 9.5, weight: .semibold, style: hovered ? .secondary : .tertiary)
                 .rotationEffect(.degrees(collapsed ? -90 : 0))
@@ -336,7 +352,7 @@ struct InteractiveMetricRow: View, Equatable {
                     erasedZStack {
                         if let points, !points.isEmpty {
                             let banded = metricKey.hasPrefix("temp.") || metricKey == "mem.used" || metricKey == "disk.free"
-                            AreaSparkline(points: points, overlayPoints: overlayPoints, overlayTint: overlayTint,
+                            AreaSparkline(metricKey: metricKey, points: points, overlayPoints: overlayPoints, overlayTint: overlayTint,
                                           end: end, percentage: percent, banded: banded, tint: tint)
                                 .equatable()
                                 .optionalMatchedGeometry(id: "metric-plot-\(metricKey)", in: metricNamespace, active: matchActive)
@@ -373,6 +389,7 @@ private extension View {
 }
 
 struct AreaSparkline: View, Equatable {
+    var metricKey: String? = nil
     let points: [MetricPoint]
     var overlayPoints: [MetricPoint]? = nil
     var overlayTint: Color = .red
@@ -382,7 +399,7 @@ struct AreaSparkline: View, Equatable {
     let tint: Color
 
     static func == (lhs: AreaSparkline, rhs: AreaSparkline) -> Bool {
-        Int(lhs.end) == Int(rhs.end)
+        lhs.metricKey == rhs.metricKey && Int(lhs.end) == Int(rhs.end)
             && lhs.percentage == rhs.percentage
             && lhs.banded == rhs.banded
             && lhs.tint == rhs.tint
@@ -460,5 +477,67 @@ struct AreaSparkline: View, Equatable {
                 drawSeries(overlayPoints, color: overlayTint, lineWidth: 1.15, fillAlpha: 0.26, showHalo: false)
             }
         }
+        .overlay {
+            if let metricKey {
+                OverviewPlotCursor(key: metricKey, points: points, end: end)
+            }
+        }
+    }
+}
+
+/// A cursor for one-minute plots. Never interpolate over a sampling break.
+struct OverviewPlotCursor: View {
+    let key: String
+    let points: [MetricPoint]
+    let end: Double
+    var lower: [MetricPoint]? = nil
+    @ViewState private var pointer: CGPoint?
+    @Environment(\.scrollRowHoverTracker) private var tracker
+
+    static func nearest(in series: [MetricPoint], at time: Double) -> MetricPoint? {
+        guard let first = series.first, let last = series.last,
+              time >= first.timestamp - 0.6, time <= last.timestamp + 0.6 else { return nil }
+        var lo = 0, hi = series.count - 1
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if series[mid].timestamp < time { lo = mid + 1 } else { hi = mid }
+        }
+        if lo == 0 { return first }
+        let a = series[lo - 1], b = series[lo]
+        let nearest = time - a.timestamp < b.timestamp - time ? a : b
+        return a.segment == b.segment || abs(nearest.timestamp - time) <= 0.6 ? nearest : nil
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(1, proxy.size.width - 3)
+            Color.clear.contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let p): pointer = tracker?.isScrolling == true ? nil : p
+                    case .ended: pointer = nil
+                    }
+                }
+            if let pointer {
+                let up = lower != nil && pointer.y > proxy.size.height / 2
+                let time = end - 60 * (1 - min(1, max(0, (pointer.x - 1.5) / width)))
+                if let sample = Self.nearest(in: up ? lower ?? [] : points, at: time) {
+                    let x = 1.5 + width * (1 - (end - sample.timestamp) / 60)
+                    let value = ProcessorReading.display(up ? "net.up" : key, sample.value)
+                    let arrow = key == "net.down" ? (up ? "↑ " : "↓ ") : ""
+                    Rectangle().fill(primaryInk(0.55)).frame(width: 1).offset(x: x)
+                        .allowsHitTesting(false)
+                    Text(arrow + value + " · −\(max(0, Int((end - sample.timestamp).rounded())))s")
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .fixedSize()
+                        .padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(primaryInk(0.15), lineWidth: 0.5))
+                        .position(x: min(max(x, min(56, width / 2)), max(width / 2, width - 56)), y: -9)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .onDisappear { pointer = nil }
     }
 }

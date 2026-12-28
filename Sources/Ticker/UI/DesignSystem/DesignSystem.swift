@@ -867,7 +867,7 @@ struct CardMeta: Identifiable {
 }
 
 enum TickerMeta {
-    static let cardIDs = ["cpu", "gpu", "memory", "swap", "network", "thermal", "fan", "disk", "battery", "bluetooth"]
+    static let cardIDs = ["cpu", "gpu", "memory", "power", "swap", "network", "thermal", "fan", "disk", "battery", "bluetooth"]
 
     static func card(_ id: String) -> CardMeta {
         switch id {
@@ -884,6 +884,11 @@ enum TickerMeta {
         case "system": return CardMeta(id: id, title: L("系统摘要"), subtitle: L("芯片、内存、系统版本与运行时间"), icon: "desktopcomputer", tint: .accentColor)
         case "processes": return CardMeta(id: id, title: L("高占用进程"), subtitle: L("占用最高的前 5 个进程"), icon: "list.bullet.rectangle.portrait", tint: .indigo)
         case "ports": return CardMeta(id: id, title: L("本地服务"), subtitle: L("开发监听端口"), icon: "point.3.connected.trianglepath.dotted", tint: .green)
+        case "load": return CardMeta(id: id, title: L("负载概览"), subtitle: "", icon: "gauge.with.dots.needle.50percent", tint: .blue)
+        case "cooling": return CardMeta(id: id, title: L("散热状态"), subtitle: "", icon: "fan", tint: .mint)
+        case "pressure": return CardMeta(id: id, title: L("系统压力"), subtitle: "", icon: "waveform.path.ecg", tint: .orange)
+        case "energy": return CardMeta(id: id, title: L("累计耗电"), subtitle: "", icon: "bolt.circle", tint: .green)
+        case _ where Config.Panel.Tile.isCustomID(id): return CardMeta(id: id, title: L("自定义指标"), subtitle: "", icon: "square.grid.2x2", tint: .accentColor)
         case "power": return CardMeta(id: id, title: L("功耗"), subtitle: L("适配器输入、整机与计算功耗"), icon: "bolt.fill", tint: .yellow)
         default: return CardMeta(id: id, title: id, subtitle: "", icon: "square.grid.2x2", tint: .accentColor)
         }

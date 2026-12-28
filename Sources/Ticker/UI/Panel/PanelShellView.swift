@@ -218,6 +218,8 @@ final class PreviewSampleModel {
 
 @MainActor @Observable
 final class PanelOverviewState {
+    var compactList = false
+    var coreDisplay: CoreDisplay = .detailed
     var cards: [String] = Config.Panel().cards
     var hiddenMetrics: Set<String> = []
     var layout: PanelOverviewLayout = .list

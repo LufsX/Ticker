@@ -1146,3 +1146,27 @@ Ticker（%@）		Ticker (%@)
 需要授权	需要授權	Permission Needed
 需要蓝牙权限	需要藍牙權限	Bluetooth permission needed
 需要蓝牙权限以读取设备电量	需要藍牙權限以讀取裝置電量	Bluetooth permission is needed to read device battery
+主指标	主指標	Primary
+副指标	副指標	Secondary
+单核负载	單核負載	Per-core load
+紧凑	緊湊	Compact
+详细	詳細	Detailed
+其他（估算）		Other (estimated)
+一分钟平均与峰值	一分鐘平均與峰值	One-minute average and peak
+平均 %@ · 峰值 %@		Avg %@ · Peak %@
+平均功耗 %@		Average power %@
+最近一分钟	最近一分鐘	Last minute
+精简列表	精簡列表	Compact list
+并排显示相关读数	並排顯示相關讀數	Show related readings side by side
+自定义指标	自訂指標	Custom metrics
+添加指标	新增指標	Add metric
+移除指标	移除指標	Remove metric
+删除磁贴	刪除磁貼	Delete tile
+负载概览	負載概覽	Load overview
+系统压力	系統壓力	System pressure
+散热状态	散熱狀態	Cooling
+累计耗电	累計耗電	Session energy
+本次运行 · 已测 %@	本次執行 · 已測 %@	Measured for %@ this session
+等待整机功耗数据	等待整機功耗資料	Waiting for system power
+本次运行的整机耗电量	本次執行的整機耗電量	System energy used this session
+查看%@历史	查看%@歷史	View %@ history
