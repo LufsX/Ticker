@@ -33,7 +33,7 @@ private struct LegacyWindowBackdrop: NSViewRepresentable {
 
 // MARK: - Hover Inspector State (Isolated — Never Rebuilds Charts)
 
-enum DashboardHoverTarget: Equatable {
+enum DashboardHoverTarget: Hashable {
     case superCores
     case perfCores
     case effCores
@@ -50,37 +50,61 @@ enum DashboardHoverTarget: Equatable {
     case disk
     case storage
     case battery
+
+    // These rows share the same power breakdown. Moving between them keeps it visible.
+    fileprivate var inspectorID: Self {
+        switch self {
+        case .cpuPower, .gpuPower, .anePower: .computePower
+        default: self
+        }
+    }
 }
 
 @MainActor
 final class DashboardHoverState: ObservableObject {
-    @Published var target: DashboardHoverTarget?
+    @Published private(set) var target: DashboardHoverTarget?
+    private var hovered: DashboardHoverTarget?
     private var isScrolling = false
-    private var pendingTarget: DashboardHoverTarget?
+    private var pending: DispatchWorkItem?
+
+    func reset() {
+        hovered = nil
+        isScrolling = false
+        cancelPending()
+        if target != nil { target = nil }
+    }
 
     func setScrolling(_ scrolling: Bool) {
         guard isScrolling != scrolling else { return }
         isScrolling = scrolling
-        if scrolling {
-            pendingTarget = target
-            if target != nil { target = nil }
-        } else if target != pendingTarget {
-            target = pendingTarget
-            pendingTarget = nil
-        }
+        cancelPending()
+        let next = scrolling ? nil : hovered
+        if target != next { target = next }
     }
 
     func set(_ next: DashboardHoverTarget, hovering: Bool) {
-        if isScrolling {
-            if hovering { pendingTarget = next }
-            else if pendingTarget == next { pendingTarget = nil }
+        // Exits may arrive after the next row has already received its enter.
+        guard hovering ? hovered != next : hovered == next else { return }
+        hovered = hovering ? next : nil
+        cancelPending()
+        guard !isScrolling, target != hovered else { return }
+        if target == nil {
+            target = hovered
             return
         }
-        if hovering {
-            if target != next { target = next }
-        } else if target == next {
-            target = nil
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pending = nil
+            self.target = self.hovered
         }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (hovering ? 0.2 : 1.3), execute: work)
+    }
+
+    private func cancelPending() {
+        pending?.cancel()
+        pending = nil
     }
 }
 
@@ -764,8 +788,8 @@ struct MicroCoreBarsView: NSViewRepresentable {
         private func layoutLayers() {
             let n = tracks.count
             guard n > 0, bounds.width > 8 else { return }
-            let gap: CGFloat = n > 8 ? 2 : 3
-            let barW = max(3, (bounds.width - gap * CGFloat(n - 1)) / CGFloat(n))
+            let gap = min(n > 8 ? 2 : 3, bounds.width / (3 * CGFloat(n)))
+            let barW = (bounds.width - gap * CGFloat(n - 1)) / CGFloat(n)
             let h = bounds.height
 
             CATransaction.withoutActions {
@@ -1308,19 +1332,47 @@ struct DashboardFloatingInspectorPill: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
-    var body: AnyView {
-        erasedGroup {
-            if let target = hover.target {
-                ActiveInspectorPillBody(target: target, telemetry: telemetry, scheme: scheme)
-                    .erasedTransition(
-                        reduced
-                            ? .opacity
-                            : .opacity.combined(with: .offset(y: 4))
-                    )
+    var body: some View {
+        let target = hover.target
+        ZStack(alignment: .bottom) {
+            Color.clear
+            if let target {
+                GeometryReader { proxy in
+                    inspector(target, availableWidth: max(1, proxy.size.width - 68))
+                        .padding(.horizontal, 22)
+                        .padding(.bottom, 10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                }
+                .id(reduced ? target.inspectorID : nil)
+                .transition(reduced ? .opacity : .opacity.combined(with: .offset(y: 10)))
             }
         }
-        .erasedMotion(.micro, reduced: reduced, value: hover.target != nil)
-        .erasedAllowsHitTesting(false)
+        .animation(PanelMotion.standard(reduced: reduced), value: target != nil)
+        .animation(PanelMotion.micro(reduced: reduced), value: reduced ? target?.inspectorID : nil)
+        .allowsHitTesting(false)
+    }
+
+    private func inspector(_ target: DashboardHoverTarget, availableWidth: CGFloat) -> some View {
+        let fade = PanelMotion.micro(reduced: reduced)
+        // Only the content changes identity. Keep one bottom-anchored surface across sizes.
+        return ZStack(alignment: .bottom) {
+            ActiveInspectorPillBody(target: target, telemetry: telemetry, scheme: scheme, availableWidth: availableWidth)
+                .id(target.inspectorID)
+                // Stagger the fades so the two sets of digits don't compete.
+                .transition(.asymmetric(
+                    insertion: .opacity.animation(fade.delay(PanelMotion.microDuration / 2)),
+                    removal: .opacity.animation(fade)
+                ))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .background {
+            AnyView(Color.clear)
+                .controlSurface(radius: 13, fill: Color(nsColor: .windowBackgroundColor),
+                                stroke: primaryInk(0.12), lineWidth: 0.6,
+                                tint: Color(nsColor: .windowBackgroundColor).opacity(0.65), interactive: false)
+                .shadow(color: Color.black.opacity(scheme == .dark ? 0.34 : 0.12), radius: 10, y: 3)
+        }
+        .animation(PanelMotion.tactile(reduced: reduced), value: target)
     }
 }
 
@@ -1328,21 +1380,48 @@ private struct ActiveInspectorPillBody: View {
     let target: DashboardHoverTarget
     let telemetry: DashboardTelemetry
     let scheme: ColorScheme
+    let availableWidth: CGFloat
 
     @inline(never)
     var body: AnyView {
+        switch target {
+        case .superCores:
+            return coreCard(L("超级核"), "S", telemetry.superCoreKeys, DashboardPalette.superCoral(scheme))
+        case .perfCores:
+            return coreCard(L("性能核"), "P", telemetry.perfCoreKeys, DashboardPalette.perfBlue(scheme))
+        case .effCores:
+            return coreCard(L("能效核"), "E", telemetry.effCoreKeys, DashboardPalette.effMint(scheme))
+        case .cpu:
+            return coreCard("CPU", "C", telemetry.coreKeys, DashboardPalette.perfBlue(scheme))
+        case .computePower, .cpuPower, .gpuPower, .anePower:
+            guard let values = telemetry.snapshot?.values else { return AnyView(EmptyView()) }
+            return powerBreakdown(values)
+        default: break
+        }
         guard let line = Self.detailText(for: target, telemetry: telemetry), !line.isEmpty else {
             return AnyView(EmptyView())
         }
         return uiText(line, size: 11, weight: .medium, color: primaryInk(0.92), monospacedDigit: true, lineLimit: 1, truncation: .tail)
             .padding(horizontal: 12, vertical: 5)
-            .erasedCapsuleSurface(
-                fill: scheme == .dark ? Color(white: 0.16).opacity(0.92) : Color.white.opacity(0.92),
-                stroke: primaryInk(scheme == .dark ? 0.16 : 0.12),
-                lineWidth: 0.6
-            )
-            .shadow(color: Color.black.opacity(scheme == .dark ? 0.34 : 0.10), radius: 10, x: 0, y: 4)
-            .padding(horizontal: 22, bottom: 10)
+    }
+
+    private func powerBreakdown(_ values: [String: Double]) -> AnyView {
+        let cpu = (values["cpu.power"] ?? 0) / 1000
+        let gpu = (values["gpu.power"] ?? 0) / 1000
+        let ane = (values["ane.power"] ?? 0) / 1000
+        let total = values["power.total"] ?? (cpu + gpu + ane)
+        func reading(_ label: String, _ watts: Double, _ row: DashboardHoverTarget, _ tint: Color) -> AnyView {
+            uiText(label + " " + MetricFormat.compactWatts(watts), size: 11, weight: .medium,
+                   color: target == row ? tint : primaryInk(0.92), monospacedDigit: true, lineLimit: 1)
+        }
+        return erasedHStack(spacing: 8) {
+            reading(L("计算功耗"), total, .computePower, DashboardPalette.perfBlue(scheme))
+            uiDivider(0.5).erasedFrame(width: 1, height: 11)
+            reading("CPU", cpu, .cpuPower, DashboardPalette.perfBlue(scheme))
+            reading("GPU", gpu, .gpuPower, DashboardPalette.gpuLavender(scheme))
+            reading("ANE", ane, .anePower, DashboardPalette.effMint(scheme))
+        }
+        .padding(horizontal: 12, vertical: 5)
     }
 
     @inline(never)
@@ -1358,8 +1437,48 @@ private struct ActiveInspectorPillBody: View {
     }
 
     @inline(never)
-    private static func coreSummary(_ prefix: String, _ keys: ArraySlice<String>, vals: [String: Double]) -> String {
-        keys.enumerated().map { "\(prefix)\($0.offset) \(Int((vals[$0.element] ?? 0).rounded()))%" }.joined(separator: "  ")
+    private func coreCard(_ title: String, _ prefix: String, _ keys: [String], _ tint: Color) -> AnyView {
+        guard !keys.isEmpty, let values = telemetry.snapshot?.values else { return AnyView(EmptyView()) }
+        var summary = ""
+        if let user = values["cpu.user"], let system = values["cpu.system"] {
+            summary = "CPU  \(L("用户")) \(formatPercent(user)) · \(L("系统")) \(formatPercent(system))"
+        }
+        if target == .superCores || (target == .perfCores && telemetry.superCoreKeys.isEmpty) || target == .cpu,
+           let one = values["cpu.load1"], let five = values["cpu.load5"], let fifteen = values["cpu.load15"] {
+            summary += "    \(L("平均负载")) \(Self.fmtFixed(one, decimals: 2)) / \(Self.fmtFixed(five, decimals: 2)) / \(Self.fmtFixed(fifteen, decimals: 2))"
+        }
+        let header = erasedHStack(spacing: 7) {
+            uiText(title, size: 11.5, weight: .semibold, color: tint)
+            uiText(L("%d 个核心", keys.count), size: 10.5, style: .secondary)
+            Spacer(minLength: 6)
+            uiText(summary, size: 10.5, style: .secondary, monospacedDigit: true, lineLimit: 1, minScale: 0.8)
+        }
+        // Balance rows instead of leaving only a few cores on the final line.
+        let capacity = max(1, Int(availableWidth / 86))
+        let rows = (keys.count + capacity - 1) / capacity
+        let columns = (keys.count + rows - 1) / rows
+        let width = min(availableWidth, max(440, CGFloat(columns) * 80))
+        return erasedVStack(spacing: 7) {
+            header
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns), spacing: 6) {
+                ForEach(keys.indices, id: \.self) { i in
+                    coreReading(prefix + String(i), usage: values[keys[i]], tint: tint)
+                }
+            }
+        }
+        .erasedFrame(width: width)
+        .padding(horizontal: 12, vertical: 9)
+    }
+
+    private func coreReading(_ label: String, usage: Double?, tint: Color) -> AnyView {
+        erasedVStack(spacing: 3) {
+            erasedHStack(spacing: 2) {
+                uiText(label, size: 10.5, weight: .medium, style: .secondary, monospacedDigit: true)
+                Spacer(minLength: 0)
+                uiText(usage.map { formatPercent($0) } ?? "—", size: 11, weight: .semibold, style: .primary, monospacedDigit: true)
+            }
+            MiniProgressBar(fraction: (usage ?? 0) / 100, tint: tint, height: 3)
+        }
     }
 
     @inline(never)
@@ -1396,41 +1515,8 @@ private struct ActiveInspectorPillBody: View {
         guard let vals = telemetry.snapshot?.values else { return nil }
         var parts: [String] = []
         switch target {
-        case .superCores, .perfCores, .effCores:
-            let keys: ArraySlice<String>
-            let prefix: String
-            let title: String
-            let showLoad: Bool
-            switch target {
-            case .superCores:
-                keys = telemetry.superCoreKeys[...]
-                prefix = "S"
-                title = L("超级核")
-                showLoad = true
-            case .perfCores:
-                keys = telemetry.perfCoreKeys[...]
-                prefix = "P"
-                title = L("性能核")
-                showLoad = telemetry.superCoreKeys.isEmpty
-            default:
-                keys = telemetry.effCoreKeys[...]
-                prefix = "E"
-                title = L("能效核")
-                showLoad = false
-            }
-            let cores = coreSummary(prefix, keys, vals: vals)
-            if !cores.isEmpty { parts.append(title + "：" + cores) }
-            if let u = vals["cpu.user"], let s = vals["cpu.system"] {
-                parts.append("\(L("用户")) \(Int(u.rounded()))% · \(L("系统")) \(Int(s.rounded()))%")
-            }
-            if showLoad, let l1 = vals["cpu.load1"], let l5 = vals["cpu.load5"], let l15 = vals["cpu.load15"] {
-                parts.append("Load \(fmtFixed(l1, decimals: 2)) / \(fmtFixed(l5, decimals: 2)) / \(fmtFixed(l15, decimals: 2))")
-            }
-            return parts.joined(separator: "   |   ")
-
-        case .cpu:
-            let cores = coreSummary("C", telemetry.coreKeys.prefix(8), vals: vals)
-            return cores.isEmpty ? nil : "CPU：" + cores
+        case .superCores, .perfCores, .effCores, .cpu, .computePower, .cpuPower, .gpuPower, .anePower:
+            return nil
 
         case .gpu:
             if let u = vals["gpu.usage"] { parts.append("GPU \(fmtFixed(u, decimals: 1))%") }
@@ -1458,13 +1544,6 @@ private struct ActiveInspectorPillBody: View {
             if let load = vals["battery.systemLoad"] { parts.append(L("整机功耗") + " " + MetricFormat.compactWatts(load)) }
             appendMetrics(&parts, vals, [(L("电池功率"), "battery.watt")])
             if let input = formatInputPower(vals, compact: false) { parts.append(input) }
-
-        case .computePower, .cpuPower, .gpuPower, .anePower:
-            let cw = (vals["cpu.power"] ?? 0) / 1000
-            let gw = (vals["gpu.power"] ?? 0) / 1000
-            let aw = (vals["ane.power"] ?? 0) / 1000
-            let tot = vals["power.total"] ?? (cw + gw + aw)
-            return "\(L("计算功耗")) \(MetricFormat.compactWatts(tot))   |   CPU \(MetricFormat.compactWatts(cw))  ·  GPU \(MetricFormat.compactWatts(gw))  ·  ANE \(MetricFormat.compactWatts(aw))"
 
         case .thermal:
             appendTemps(&parts, vals, [("CPU", "temp.cpu"), ("GPU", "temp.gpu"), ("SoC", "temp.soc"), ("ANE", "temp.ane"), (L("电池"), "battery.temp")])

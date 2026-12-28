@@ -18,7 +18,7 @@ struct DashboardView: View {
     @Environment(\.usesPanelGlass) private var usesGlass
     @Namespace private var tabNamespace
     @ViewState private var hoveredTab: DashboardPage?
-    @StateObject private var hoverState = DashboardHoverState()
+    @ViewState private var hoverState = DashboardHoverState()
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -477,7 +477,7 @@ private struct DashboardOverviewPage: View {
             .trackScrollActivity(scrollTracker)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .onAppear {
+        .onAppear { [hoverState, telemetry] in
             scrollTracker.onScrollingChanged = { [weak hoverState, weak telemetry] scrolling in
                 hoverState?.setScrolling(scrolling)
                 telemetry?.setScrolling(scrolling)
@@ -493,9 +493,8 @@ private struct DashboardOverviewPage: View {
         .onDisappear {
             scrollTracker.reset()
             scrollTracker.onScrollingChanged = nil
-            hoverState.setScrolling(false)
+            hoverState.reset()
             telemetry.setScrolling(false)
-            hoverState.target = nil
         })
     }
 }
