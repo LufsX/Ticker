@@ -772,7 +772,7 @@ final class Sampler {
     }
 
     func start(waitForPID: pid_t? = nil) {
-        queue.async {
+        queue.async { [self] in
             if let oldPID = waitForPID, oldPID > 0, oldPID != getpid() {
                 for _ in 0..<120 {
                     if kill(oldPID, 0) != 0 && errno == ESRCH { break }

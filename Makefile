@@ -11,9 +11,10 @@ RUST_OUT   := .build/hardware
 SCRIPT_OUT := .build/scripts
 RUST_LIB   := $(RUST_OUT)/release/libticker_hardware.a
 SCRIPT_BIN := $(SCRIPT_OUT)/release/ticker-scripts
-# Swift Build filters some release linker flags. Keep full LTO with the native
-# backend while SwiftPM still offers it, otherwise use the toolchain default.
-SWIFT_BUILD_FLAGS ?= $(shell swift build --help | grep -q '^[[:space:]]*native[[:space:]]' && echo --build-system native)
+# Swift Build adds Xcode-only search paths on CLT and omits full LTO at link time.
+# Use the Swift driver on these toolchains. Keep SwiftPM for older toolchains and explicit overrides.
+SWIFT_BUILD_FLAGS ?=
+USE_SWIFTC = $(if $(strip $(SWIFT_BUILD_FLAGS)),,$(shell swift build --help | grep -q 'default: swiftbuild' && echo yes))
 RUSTFLAGS_HW := -C force-unwind-tables=no -C symbol-mangling-version=v0
 export TMPDIR := $(CURDIR)/.build/tmp
 export CLANG_MODULE_CACHE_PATH := $(CURDIR)/.build/ModuleCache
@@ -34,6 +35,23 @@ scripts:
 		--manifest-path "$(SCRIPTS)/Cargo.toml" --target-dir "$(SCRIPT_OUT)"
 
 build: hardware scripts
+ifeq ($(USE_SWIFTC),yes)
+	@set -e; out=.build/swiftc/release; mkdir -p "$$out"; \
+		find Sources/Ticker -name '*.swift' -print | LC_ALL=C sort | sed 's/.*/"&"/' > "$$out/sources"; \
+		swift -D TICKER_RELEASE_FLAGS Package.swift > "$$out/flags"; \
+		{ swiftc --version 2>&1; xcrun --show-sdk-path; xcrun --show-sdk-build-version; cat "$$out/flags"; \
+		  cksum Makefile "$(RUST_LIB)"; xargs cksum < "$$out/sources"; } > "$$out/inputs"; \
+		if [ ! -x "$$out/Ticker" ] || ! cmp -s "$$out/inputs" "$$out/last-build"; then \
+			rm -f "$$out/last-build"; \
+			swiftc -emit-executable -emit-module-path "$$out/Ticker.swiftmodule" \
+				-target arm64-apple-macos14.0 -module-name Ticker -swift-version 5 \
+				-enable-experimental-feature Extern -D SWIFT_PACKAGE -g -lto=llvm-full \
+				@"$$out/flags" @"$$out/sources" "$(RUST_LIB)" -framework IOKit -framework CoreFoundation \
+				-Xlinker -object_path_lto -Xlinker "$(TMPDIR)/Ticker-lto.o" -o "$$out/Ticker"; \
+			mv "$$out/inputs" "$$out/last-build"; \
+		fi; \
+		ln -sfn swiftc/release .build/release
+else
 	@# Retain the LTO object until SwiftPM has generated the release dSYM.
 	@# SwiftPM tracks changes to linker arguments, so include the archive digest in the symlink name.
 	@digest=$$("$(SCRIPT_BIN)" sha256 "$(RUST_LIB)") && \
@@ -42,6 +60,7 @@ build: hardware scripts
 		swift build $(SWIFT_BUILD_FLAGS) -c release --experimental-lto-mode full -Xlinker "$$archive" \
 			-Xlinker -object_path_lto -Xlinker "$(TMPDIR)/Ticker-lto.o" \
 			--cache-path .build/cache --config-path .build/config --security-path .build/security --manifest-cache local
+endif
 	@printf 'built %s\n' "$(BIN)"
 
 hardware-check: hardware scripts
@@ -79,13 +98,13 @@ bundle: build
 		printf 'bundled %s %s (%s)\n' "$(APP)" "$$ver" "$$(du -sh $(APP) | cut -f1)"
 
 run: bundle
-	@-pkill -x Ticker 2>/dev/null
+	@pkill -x Ticker || test $$? -eq 1
 	@sleep 0.3
 	@cd / && env -u TMPDIR -u CLANG_MODULE_CACHE_PATH -u SWIFTPM_MODULECACHE_OVERRIDE open "$(CURDIR)/$(APP)"
 	@printf 'launched %s\n' "$(APP)"
 
 install: bundle
-	@-pkill -x Ticker 2>/dev/null
+	@pkill -x Ticker || test $$? -eq 1
 	@sleep 0.3
 	@mkdir -p "$(INSTALL_DIR)"
 	@rm -rf "$(INSTALL_DIR)/$(APP)"
@@ -94,7 +113,7 @@ install: bundle
 	@printf 'installed %s/%s\n' "$(INSTALL_DIR)" "$(APP)"
 
 stop:
-	@-pkill -x Ticker 2>/dev/null
+	@pkill -x Ticker || test $$? -eq 1
 	@echo stopped
 
 bench: bundle scripts
