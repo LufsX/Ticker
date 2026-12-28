@@ -117,6 +117,10 @@ struct SegmentedProgressBar: NSViewRepresentable {
     let segments: [ProgressBarSegment]
     var height: CGFloat = 4.5
 
+    static func displayFraction(_ fraction: Double) -> CGFloat {
+        CGFloat((min(max(fraction, 0), 1) * 200).rounded() / 200)
+    }
+
     final class Track: NonInteractiveLayerView {
         private var layers: [CALayer] = []
         private var fractions: [CGFloat] = []
@@ -195,7 +199,7 @@ struct SegmentedProgressBar: NSViewRepresentable {
             var colorsChanged = colors.count != count
             var fractionsChanged = !hasBaseline || fractions.count != count
             for i in 0..<count {
-                let q = CGFloat((min(max(segments[i].fraction, 0), 1) * 200).rounded() / 200)
+                let q = SegmentedProgressBar.displayFraction(segments[i].fraction)
                 if !fractionsChanged && fractions[i] != q { fractionsChanged = true }
                 let nsColor = NSColor(segments[i].color)
                 if !colorsChanged && colors[i] != nsColor { colorsChanged = true }
@@ -217,7 +221,7 @@ struct SegmentedProgressBar: NSViewRepresentable {
             fractions.removeAll(keepingCapacity: true)
             fractions.reserveCapacity(count)
             for seg in segments {
-                fractions.append(CGFloat((min(max(seg.fraction, 0), 1) * 200).rounded() / 200))
+                fractions.append(SegmentedProgressBar.displayFraction(seg.fraction))
             }
             hasBaseline = true
             CATransaction.animateBar(animated: animate) {

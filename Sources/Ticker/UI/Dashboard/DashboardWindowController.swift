@@ -115,8 +115,18 @@ final class DashboardTelemetry {
     private(set) var hasSystemPower = false
     private(set) var hasClusterUsage = false
 
+    // Chart layers consume the same buffered frame as the labels, without
+    // invalidating SwiftUI layout for each new point.
+    typealias Trends = CurrentValueSubject<[String: [MetricPoint]], Never>
+    let trends = Trends([:])
+
     var snapshot: PanelSnapshot? {
         didSet {
+            if let recent = snapshot?.recent, !recent.isEmpty {
+                trends.send(recent)
+            } else if !trends.value.isEmpty {
+                trends.send([:])
+            }
             guard !isCompactHUD else { return }
             let values = snapshot?.values ?? [:]
             let nextSummary = Summary(values)

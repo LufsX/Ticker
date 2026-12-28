@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import QuartzCore
 import SwiftUI
 
@@ -199,7 +200,8 @@ private func formatHoverReading(_ value: Double, unit: String) -> String {
 // MARK: - Zero-Bitmap GPU Vector Line Chart with 120Hz AppKit Hover Scrub
 
 struct VectorSparkline: NSViewRepresentable {
-    let points: [MetricPoint]
+    let telemetry: DashboardTelemetry
+    let key: String
     let stroke: Color
     var valueScale: Double = 1.0
     var fixedMax: Double? = nil
@@ -229,6 +231,9 @@ struct VectorSparkline: NSViewRepresentable {
         private let bottomLabelLayer = CATextLayer()
 
         private var lastSize: CGSize = .zero
+        private weak var trends: DashboardTelemetry.Trends?
+        private var trendKey = ""
+        private var subscription: AnyCancellable?
         private var lastPoints: [MetricPoint] = []
         private var topLabelText = ""
         private var midLabelText = ""
@@ -329,7 +334,8 @@ struct VectorSparkline: NSViewRepresentable {
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
-            if let existing = tracking { removeTrackingArea(existing) }
+            // AppKit maintains an inVisibleRect area as the view scrolls or resizes.
+            guard tracking == nil else { return }
             let area = NSTrackingArea(
                 rect: bounds,
                 options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
@@ -392,12 +398,10 @@ struct VectorSparkline: NSViewRepresentable {
             let axisChanged = lastShowMid != chart.showMidAxis || lastShowBottom != chart.showBottomAxis
                 || lastAxisWidth != chart.axisWidth || lastAxisUnit != chart.axisUnit
             let hoverUnit = chart.hoverUnit.isEmpty ? chart.axisUnit : chart.hoverUnit
-            let sameSeries = lastPoints.count == chart.points.count
-                && lastPoints.first == chart.points.first
-                && lastPoints.last == chart.points.last
+            let rebind = trends !== chart.telemetry.trends || trendKey != chart.key
             let curveChanged = axisChanged || lastScale != chart.valueScale || lastFixedMax != chart.fixedMax
                 || lastMinCeiling != chart.minCeiling || lastFilled != chart.filled
-                || lastHoverUnit != hoverUnit || lastWindowSeconds != chart.windowSeconds || !sameSeries
+                || lastHoverUnit != hoverUnit || lastWindowSeconds != chart.windowSeconds || rebind
             if colorChanged {
                 lastColor = color
                 lastFilled = chart.filled
@@ -419,7 +423,6 @@ struct VectorSparkline: NSViewRepresentable {
                 root.add(fade, forKey: "chartSwitch")
             }
 
-            lastPoints = chart.points
             lastScale = chart.valueScale
             lastFixedMax = chart.fixedMax
             lastMinCeiling = chart.minCeiling
@@ -429,7 +432,24 @@ struct VectorSparkline: NSViewRepresentable {
             lastAxisUnit = chart.axisUnit
             lastHoverUnit = hoverUnit
             lastWindowSeconds = chart.windowSeconds
+            if rebind {
+                trends = chart.telemetry.trends
+                trendKey = chart.key
+                subscription = chart.telemetry.trends.dropFirst().sink { [weak self] series in
+                    guard let self else { return }
+                    let points = series[self.trendKey] ?? []
+                    guard self.lastPoints.last != points.last || self.lastPoints != points else { return }
+                    self.lastPoints = points
+                    self.rebuildPaths(axisChanged: false)
+                }
+                lastPoints = chart.telemetry.trends.value[trendKey] ?? []
+            }
             rebuildPaths(axisChanged: axisChanged)
+        }
+
+        func unbind() {
+            subscription = nil
+            trends = nil
         }
 
         private func applyChartColors() {
@@ -642,6 +662,10 @@ struct VectorSparkline: NSViewRepresentable {
             hoverIndex = nil
             if hoverX != nil { updateHoverOverlay() }
         }
+    }
+
+    static func dismantleNSView(_ view: SparkView, coordinator: ()) {
+        view.unbind()
     }
 
     func makeNSView(context: Context) -> SparkView {
@@ -872,15 +896,14 @@ func processorClusterRow(
     onTap: @escaping () -> Void
 ) -> AnyView {
     AnyView(DashboardHoverButton(vPad: 7, onTap: onTap, onHover: onHoverChange) {
-        DashboardReadout(telemetry: telemetry) { snapshot in
-            let values = snapshot?.values ?? [:]
-            let percent = values[usageKey] ?? (usageKey == "gpu.usage" || usageKey == "cpu.usage" ? 0 : nil)
-            let freqMHz = values[freqKey]
-            let points = snapshot?.recent[showFrequency ? freqKey : usageKey] ?? []
-            let pctStr = percent.map { formatPercent($0, decimalBelowTen: true, zeroAsWhole: true) } ?? "—"
-            let freqText = freqMHz.map(formatGroupedInt) ?? "—"
-            return erasedHStack(alignment: .center, spacing: 14) {
-                erasedVStack(alignment: .leading, spacing: 2.5) {
+        erasedHStack(alignment: .center, spacing: 14) {
+            DashboardReadout(telemetry: telemetry) { snapshot in
+                let values = snapshot?.values ?? [:]
+                let percent = values[usageKey] ?? (usageKey == "gpu.usage" || usageKey == "cpu.usage" ? 0 : nil)
+                let freqMHz = values[freqKey]
+                let pctStr = percent.map { formatPercent($0, decimalBelowTen: true, zeroAsWhole: true) } ?? "—"
+                let freqText = freqMHz.map(formatGroupedInt) ?? "—"
+                return erasedVStack(alignment: .leading, spacing: 2.5) {
                     uiText(title, size: 11.5, weight: .medium, style: .secondary, lineLimit: 1)
 
                     erasedGroup {
@@ -911,23 +934,105 @@ func processorClusterRow(
                 }
                 .erasedMotion(.tactile, reduced: reduced, value: showFrequency)
                 .erasedFrame(width: 96, alignment: .leading)
-
-                VectorSparkline(
-                    points: points,
-                    stroke: accent,
-                    fixedMax: showFrequency ? nil : 100,
-                    minCeiling: showFrequency ? freqMinCeiling : 100,
-                    showMidAxis: false,
-                    showBottomAxis: true,
-                    axisWidth: 32,
-                    axisUnit: showFrequency ? "MHz" : "%",
-                    hoverUnit: showFrequency ? "MHz" : "%",
-                    windowSeconds: windowSeconds
-                )
-                .erasedFrame(height: 54)
             }
+            VectorSparkline(
+                telemetry: telemetry, key: showFrequency ? freqKey : usageKey,
+                stroke: accent,
+                fixedMax: showFrequency ? nil : 100,
+                minCeiling: showFrequency ? freqMinCeiling : 100,
+                showMidAxis: false,
+                showBottomAxis: true,
+                axisWidth: 32,
+                axisUnit: showFrequency ? "MHz" : "%",
+                hoverUnit: showFrequency ? "MHz" : "%",
+                windowSeconds: windowSeconds
+            )
+            .erasedFrame(height: 54)
         }
     })
+}
+
+// A change in the underlying byte count need not invalidate this entire card.
+// Compare the rendered labels and the same fractions the progress bar draws.
+private struct DashboardMemoryReadings: View, Equatable {
+    let scheme: ColorScheme
+    let usedText, percentText, appText, wiredText, compressedText, swapText: String
+    let totalGB: Int
+    let pressure: Double?
+    let pressurePct: Int?
+    let swapHigh: Bool
+    let appFraction, wiredFraction, compressedFraction: Double
+
+    init(_ values: [String: Double], scheme: ColorScheme) {
+        self.scheme = scheme
+        let used = values["mem.used"] ?? 0
+        let total = max(1, values["mem.total"] ?? 1)
+        let app = values["mem.app"] ?? 0
+        let wired = values["mem.wired"] ?? 0
+        let compressed = values["mem.compressed"] ?? 0
+        let swap = values["swap.used"] ?? 0
+        usedText = MetricFormat.decimal(used / bytesPerGiB, digits: 1)
+        totalGB = Int((total / bytesPerGiB).rounded())
+        percentText = formatPercent(values["mem.pct"] ?? (used / total * 100))
+        appText = MetricFormat.display("mem.app", app)
+        wiredText = MetricFormat.display("mem.wired", wired)
+        compressedText = MetricFormat.display("mem.compressed", compressed)
+        swapText = MetricFormat.display("swap.used", swap)
+        pressure = values["mem.pressure"]
+        pressurePct = values["mem.pressurePct"].map { Int($0.rounded()) }
+        swapHigh = swap >= 1_000_000_000
+        appFraction = SegmentedProgressBar.displayFraction(app / total)
+        wiredFraction = SegmentedProgressBar.displayFraction(wired / total)
+        compressedFraction = SegmentedProgressBar.displayFraction(compressed / total)
+    }
+
+    var body: AnyView {
+        let pressureDisplay: (text: String, color: Color) = {
+            guard let pressure else { return (L("压力：%@", L("未知")), .secondary) }
+            let info = TickerMeta.pressureInfo(pressure)
+            return (L("压力：%@", info.label), info.color)
+        }()
+        return erasedVStack(alignment: .leading, spacing: 8) {
+            erasedHStack(alignment: .center, spacing: 6) {
+                uiText(L("统一内存"), size: 13, weight: .semibold, style: .primary)
+                Spacer(minLength: 6)
+                erasedHStack(spacing: 4) {
+                    StatusPill(text: pressureDisplay.text, color: pressureDisplay.color)
+                    if let pressurePct {
+                        StatusPill(text: "\(pressurePct)%", color: pressureDisplay.color)
+                    }
+                }
+            }
+            erasedHStack(alignment: .lastTextBaseline, spacing: 5) {
+                uiText(usedText, size: 24, weight: .semibold, style: .primary, monospacedDigit: true)
+                uiText("/ \(totalGB) GB", size: 13, style: .secondary, monospacedDigit: true)
+                Spacer(minLength: 6)
+                uiText(percentText, size: 14, weight: .medium, style: .secondary, monospacedDigit: true)
+            }
+            SegmentedProgressBar(
+                segments: [
+                    ProgressBarSegment(fraction: appFraction, color: DashboardPalette.perfBlue(scheme)),
+                    ProgressBarSegment(fraction: wiredFraction, color: DashboardPalette.gpuLavender(scheme)),
+                    ProgressBarSegment(fraction: compressedFraction, color: DashboardPalette.warmAmber(scheme))
+                ],
+                height: 8.5
+            )
+            uiText(
+                "\(L("应用")) \(appText)   \(L("固定")) \(wiredText)   \(L("压缩")) \(compressedText)",
+                size: 11,
+                style: .secondary,
+                monospacedDigit: true,
+                lineLimit: 1,
+                truncation: .tail
+            )
+            erasedHStack(alignment: .firstTextBaseline) {
+                uiText(L("交换空间"), size: 12, weight: .medium, style: .secondary)
+                Spacer(minLength: 6)
+                uiText(swapText, size: 14.5, weight: .semibold, color: swapHigh ? DashboardPalette.warmAmber(scheme) : .primary, monospacedDigit: true)
+            }
+            .erasedPadding(.top, 2)
+        }
+    }
 }
 
 @inline(never)
@@ -939,65 +1044,7 @@ func dashboardMemorySection(
 ) -> AnyView {
     AnyView(DashboardHoverButton(vPad: 4, hoverAlpha: 0.03, onTap: { onInspect("mem.used") }, onHover: onHoverChange) {
         DashboardReadout(telemetry: telemetry) { snapshot in
-            let vals = snapshot?.values ?? [:]
-            let used = vals["mem.used"] ?? 0
-            let total = max(1, vals["mem.total"] ?? 1)
-            let pct = vals["mem.pct"] ?? (used / total * 100)
-            let app = vals["mem.app"] ?? 0
-            let wired = vals["mem.wired"] ?? 0
-            let compressed = vals["mem.compressed"] ?? 0
-            let swapUsed = vals["swap.used"] ?? 0
-            let pressure = vals["mem.pressure"]
-            let pressurePct = vals["mem.pressurePct"]
-
-            let usedGB = used / bytesPerGiB
-            let totalGB = Int((total / bytesPerGiB).rounded())
-            let pressureDisplay: (text: String, color: Color) = {
-                guard let pressure else { return (L("压力：%@", L("未知")), .secondary) }
-                let info = TickerMeta.pressureInfo(pressure)
-                return (L("压力：%@", info.label), info.color)
-            }()
-            let swapHigh = swapUsed >= 1_000_000_000
-            return erasedVStack(alignment: .leading, spacing: 8) {
-                erasedHStack(alignment: .center, spacing: 6) {
-                    uiText(L("统一内存"), size: 13, weight: .semibold, style: .primary)
-                    Spacer(minLength: 6)
-                    erasedHStack(spacing: 4) {
-                        StatusPill(text: pressureDisplay.text, color: pressureDisplay.color)
-                        if let pressurePct {
-                            StatusPill(text: "\(Int(pressurePct.rounded()))%", color: pressureDisplay.color)
-                        }
-                    }
-                }
-                erasedHStack(alignment: .lastTextBaseline, spacing: 5) {
-                    uiText(MetricFormat.decimal(usedGB, digits: 1), size: 24, weight: .semibold, style: .primary, monospacedDigit: true)
-                    uiText("/ \(totalGB) GB", size: 13, style: .secondary, monospacedDigit: true)
-                    Spacer(minLength: 6)
-                    uiText(formatPercent(pct), size: 14, weight: .medium, style: .secondary, monospacedDigit: true)
-                }
-                SegmentedProgressBar(
-                    segments: [
-                        ProgressBarSegment(fraction: app / total, color: DashboardPalette.perfBlue(scheme)),
-                        ProgressBarSegment(fraction: wired / total, color: DashboardPalette.gpuLavender(scheme)),
-                        ProgressBarSegment(fraction: compressed / total, color: DashboardPalette.warmAmber(scheme))
-                    ],
-                    height: 8.5
-                )
-                uiText(
-                    "\(L("应用")) \(MetricFormat.display("mem.app", app))   \(L("固定")) \(MetricFormat.display("mem.wired", wired))   \(L("压缩")) \(MetricFormat.display("mem.compressed", compressed))",
-                    size: 11,
-                    style: .secondary,
-                    monospacedDigit: true,
-                    lineLimit: 1,
-                    truncation: .tail
-                )
-                erasedHStack(alignment: .firstTextBaseline) {
-                    uiText(L("交换空间"), size: 12, weight: .medium, style: .secondary)
-                    Spacer(minLength: 6)
-                    uiText(MetricFormat.display("swap.used", swapUsed), size: 14.5, weight: .semibold, color: swapHigh ? DashboardPalette.warmAmber(scheme) : .primary, monospacedDigit: true)
-                }
-                .erasedPadding(.top, 2)
-            }
+            AnyView(DashboardMemoryReadings(snapshot?.values ?? [:], scheme: scheme).equatable())
         }
     })
 }
@@ -1017,48 +1064,45 @@ func powerChartRow(
     onTap: @escaping () -> Void
 ) -> AnyView {
     AnyView(DashboardHoverButton(vPad: 7, onTap: onTap, onHover: onHoverChange) {
-        DashboardReadout(telemetry: telemetry) { snapshot in
-            let (number, unit) = MetricFormat.wattParts(snapshot?.values[key] ?? .nan)
-            let points = snapshot?.recent[key] ?? []
-            let stats: (avg: Double, max: Double)? = {
-                guard !points.isEmpty else { return nil }
-                var sum = 0.0, hi = -Double.infinity
-                for p in points {
-                    sum += p.value
-                    if p.value > hi { hi = p.value }
-                }
-                return (sum / Double(points.count), hi)
-            }()
-            return erasedVStack(alignment: .leading, spacing: 6) {
-                erasedHStack(alignment: .firstTextBaseline, spacing: 8) {
-                    uiText(title, size: 12, weight: .medium, style: .secondary)
-                    Spacer(minLength: 8)
-                    if let stats {
-                        uiText(L("平均 %@   峰值 %@", MetricFormat.compactWatts(stats.avg), MetricFormat.compactWatts(stats.max)), size: 11, style: .secondary, monospacedDigit: true, lineLimit: 1)
+        erasedVStack(alignment: .leading, spacing: 6) {
+            erasedHStack(alignment: .firstTextBaseline, spacing: 8) {
+                uiText(title, size: 12, weight: .medium, style: .secondary)
+                Spacer(minLength: 8)
+                DashboardReadout(telemetry: telemetry) { snapshot in
+                    let points = snapshot?.recent[key] ?? []
+                    guard !points.isEmpty else { return AnyView(EmptyView()) }
+                    var sum = 0.0, peak = -Double.infinity
+                    for point in points {
+                        sum += point.value
+                        peak = max(peak, point.value)
                     }
+                    let avg = MetricFormat.compactWatts(sum / Double(points.count))
+                    return uiText(L("平均 %@   峰值 %@", avg, MetricFormat.compactWatts(peak)), size: 11, style: .secondary, monospacedDigit: true, lineLimit: 1)
                 }
-                erasedHStack(alignment: .bottom, spacing: 14) {
-                    erasedHStack(alignment: .lastTextBaseline, spacing: 5) {
+            }
+            erasedHStack(alignment: .bottom, spacing: 14) {
+                DashboardReadout(telemetry: telemetry) { snapshot in
+                    let (number, unit) = MetricFormat.wattParts(snapshot?.values[key] ?? .nan)
+                    return erasedHStack(alignment: .lastTextBaseline, spacing: 5) {
                         uiText(number, size: 32, weight: .bold, color: valueColor, monospacedDigit: true, lineLimit: 1, minScale: 0.8)
                         uiText(unit, size: 14, style: .secondary)
                     }
                     .erasedFrame(width: 118, alignment: .leading)
                     .erasedPadding(.bottom, 6)
-
-                    VectorSparkline(
-                        points: points,
-                        stroke: stroke,
-                        minCeiling: minCeiling,
-                        showMidAxis: true,
-                        showBottomAxis: true,
-                        axisWidth: 30,
-                        axisUnit: "",
-                        hoverUnit: "W",
-                        filled: true,
-                        windowSeconds: windowSeconds
-                    )
-                    .erasedFrame(height: 70)
                 }
+                VectorSparkline(
+                    telemetry: telemetry, key: key,
+                    stroke: stroke,
+                    minCeiling: minCeiling,
+                    showMidAxis: true,
+                    showBottomAxis: true,
+                    axisWidth: 30,
+                    axisUnit: "",
+                    hoverUnit: "W",
+                    filled: true,
+                    windowSeconds: windowSeconds
+                )
+                .erasedFrame(height: 70)
             }
         }
     })
@@ -1076,29 +1120,30 @@ func inlinePowerRow(
     onTap: @escaping () -> Void
 ) -> AnyView {
     AnyView(DashboardHoverButton(vPad: 3, radius: 5, onTap: onTap, onHover: onHoverChange) {
-        DashboardReadout(telemetry: telemetry) { snapshot in
-            let watts = (snapshot?.values[key] ?? 0) / 1000
-            let points = snapshot?.recent[key] ?? []
-            return erasedHStack(alignment: .center, spacing: 10) {
+        VectorSparkline(
+            telemetry: telemetry, key: key,
+            stroke: tint,
+            valueScale: 0.001,
+            minCeiling: minCeiling,
+            showMidAxis: false,
+            showBottomAxis: false,
+            axisWidth: 30,
+            axisUnit: " W",
+            hoverUnit: "W",
+            filled: false,
+            windowSeconds: windowSeconds
+        )
+        .erasedFrame(height: 25)
+        .erasedPadding(.leading, 128)
+        .overlay(alignment: .leading) {
+            erasedHStack(alignment: .center, spacing: 10) {
                 uiText(label, size: 12, weight: .medium, style: .secondary)
                     .erasedFrame(width: 36, alignment: .leading)
-                uiText(MetricFormat.compactWatts(watts), size: 14.5, weight: .semibold, color: tint, monospacedDigit: true)
-                    .erasedFrame(width: 72, alignment: .trailing)
-
-                VectorSparkline(
-                    points: points,
-                    stroke: tint,
-                    valueScale: 0.001,
-                    minCeiling: minCeiling,
-                    showMidAxis: false,
-                    showBottomAxis: false,
-                    axisWidth: 30,
-                    axisUnit: " W",
-                    hoverUnit: "W",
-                    filled: false,
-                    windowSeconds: windowSeconds
-                )
-                .erasedFrame(height: 25)
+                DashboardReadout(telemetry: telemetry) { snapshot in
+                    let watts = (snapshot?.values[key] ?? 0) / 1000
+                    return uiText(MetricFormat.compactWatts(watts), size: 14.5, weight: .semibold, color: tint, monospacedDigit: true)
+                        .erasedFrame(width: 72, alignment: .trailing)
+                }
             }
         }
     })
