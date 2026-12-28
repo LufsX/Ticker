@@ -520,14 +520,16 @@ struct OverviewPlotCursor: View {
                 }
             if let pointer {
                 let up = lower != nil && pointer.y > proxy.size.height / 2
-                let time = end - 60 * (1 - min(1, max(0, (pointer.x - 1.5) / width)))
+                let fraction: CGFloat = min(1, max(0, (pointer.x - 1.5) / width))
+                let time = end - 60 * (1 - Double(fraction))
                 if let sample = Self.nearest(in: up ? lower ?? [] : points, at: time) {
-                    let x = 1.5 + width * (1 - (end - sample.timestamp) / 60)
+                    let age = end - sample.timestamp
+                    let x = 1.5 + width * CGFloat(1 - age / 60)
                     let value = ProcessorReading.display(up ? "net.up" : key, sample.value)
                     let arrow = key == "net.down" ? (up ? "↑ " : "↓ ") : ""
                     Rectangle().fill(primaryInk(0.55)).frame(width: 1).offset(x: x)
                         .allowsHitTesting(false)
-                    Text(arrow + value + " · −\(max(0, Int((end - sample.timestamp).rounded())))s")
+                    Text(arrow + value + " · −\(max(0, Int(age.rounded())))s")
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
                         .fixedSize()
                         .padding(.horizontal, 5).padding(.vertical, 2)
