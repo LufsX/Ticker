@@ -17,6 +17,9 @@ typealias TickerProcessCallback = @convention(c) (
 @_extern(c, "ticker_report_create")
 func ticker_report_create() -> UnsafeMutableRawPointer?
 
+@_extern(c, "ticker_report_peak_mhz")
+func ticker_report_peak_mhz(_ handle: UnsafeRawPointer?, _ out: UnsafeMutablePointer<Double>)
+
 @_extern(c, "ticker_report_read_v2")
 func ticker_report_read_v2(_ handle: UnsafeMutableRawPointer?, _ flags: UInt32, _ out: UnsafeMutablePointer<Double>)
 

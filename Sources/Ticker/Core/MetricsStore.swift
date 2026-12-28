@@ -102,7 +102,8 @@ final class MetricsStore {
     /// Fixed hardware specs that never change during a session and do not belong in History charts.
     static func isStaticMetadataKey(_ key: String) -> Bool {
         switch key {
-        case "mem.total", "disk.total", "battery.designCap", "fan.min", "fan.max":
+        case "mem.total", "disk.total", "battery.designCap", "fan.min", "fan.max",
+             "cpu.maxMHz.e", "cpu.maxMHz.p", "cpu.maxMHz.s", "gpu.maxMHz":
             return true
         default:
             return false

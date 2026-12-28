@@ -72,7 +72,14 @@ final class ConfigFile {
             if menu["items"] == nil && (enabled || standalone) {
                 menu["items"] = preset ? [] : Config.Menu().items.map { $0.toDict() }
             }
-            if let rows = menu["items"] as? [[String: Any]] {
+            if var rows = menu["items"] as? [[String: Any]] {
+                // Older versions offered clock units for M in both items and saved presets.
+                for i in rows.indices {
+                    if let unit = rows[i].string("unit"), unit == "MHz" || unit == "GHz",
+                       let key = rows[i].string("metric"), MetricFormat.formatKind(for: key) == .loadM {
+                        rows[i].removeValue(forKey: "unit")
+                    }
+                }
                 menu["items"] = MenuBarGrouping.normalizedRows(rows, enabled: enabled, standalone: standalone,
                                                              trailing: runner?["position"] as? String == "trailing")
                 if runner?["standalone"] is Bool {

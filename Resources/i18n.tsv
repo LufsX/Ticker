@@ -701,7 +701,19 @@ Ticker --set-state <状态名|auto>	Ticker --set-state <狀態名|auto>	Ticker -
 放弃并关闭	放棄並關閉	Discard & Close
 继续	繼續	Resume
 处理器	處理器	Processors
-切换占用率与频率视图	切換佔用率與頻率檢視	Switch between usage and frequency
+M = 频率 × 占用率。M% = M ÷ 最高频率。CPU 综合占用率按各组核心数和最高频率加权。	M = 頻率 × 佔用率。M% = M ÷ 最高頻率。CPU 綜合佔用率按各組核心數和最高頻率加權。	M = frequency × utilization. M% = M ÷ maximum frequency. Overall CPU utilization is weighted by core count and maximum frequency for each group.
+综合	綜合	Overall
+CPU 综合占用率	CPU 綜合佔用率	CPU M%
+能效核综合占用率	節能核心綜合佔用率	E-Core M%
+性能核综合占用率	效能核心綜合佔用率	P-Core M%
+超级核综合占用率	超級核心綜合佔用率	S-Core M%
+GPU 综合占用率	GPU 綜合佔用率	GPU M%
+CPU M		CPU M
+能效核 M	節能核心 M	E-Core M
+性能核 M	效能核心 M	P-Core M
+超级核 M	超級核心 M	S-Core M
+GPU M		GPU M
+%d 个核心	%d 個核心	%d cores
 超级核	超級核心	Super cores
 性能核	效能核心	Performance cores
 能效核	節能核心	Efficiency cores

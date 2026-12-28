@@ -922,6 +922,16 @@ private struct HistoryOverlayPickerControl: View, Equatable {
     fan.*:temp.cpu temp.soc power.total thermal.state
     power.total|cpu.power|dram.power|battery.systemLoad:cpu.freq temp.cpu cpu.usage gpu.power
     gpu.power|ane.power:gpu.freq gpu.usage temp.gpu power.total
+    cpu.mPct.s:cpu.usage.s cpu.busyMHz.s cpu.freq.s cpu.mPct
+    cpu.mPct.p:cpu.usage.p cpu.busyMHz.p cpu.freq.p cpu.mPct
+    cpu.mPct.e:cpu.usage.e cpu.busyMHz.e cpu.freq.e cpu.mPct
+    cpu.mPct:cpu.usage cpu.busyMHz cpu.power temp.cpu
+    gpu.mPct:gpu.usage gpu.busyMHz gpu.freq gpu.power
+    cpu.busyMHz.s:cpu.usage.s cpu.freq.s cpu.mPct.s cpu.power
+    cpu.busyMHz.p:cpu.usage.p cpu.freq.p cpu.mPct.p cpu.power
+    cpu.busyMHz.e:cpu.usage.e cpu.freq.e cpu.mPct.e cpu.power
+    cpu.busyMHz:cpu.usage cpu.mPct cpu.power temp.cpu
+    gpu.busyMHz:gpu.usage gpu.freq gpu.mPct gpu.power
     cpu.freq*:cpu.power power.total temp.cpu cpu.usage
     gpu.freq:gpu.power gpu.usage temp.gpu power.total
     cpu.*:cpu.freq cpu.power temp.cpu mem.pct

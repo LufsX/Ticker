@@ -1,6 +1,66 @@
 import AppKit
 import IOKit.ps
 
+/// Multiply before history bucketing so changes in clock speed and load stay paired.
+enum ProcessorLoadM {
+    private static let clusters = CPUProvider.activeClusterKinds.map { kind in
+        let suffix = ["", ".e", ".p", ".s"][Int(kind)]
+        let count = CPUProvider.clusterKinds.filter { $0 == kind }.count
+        return (usage: "cpu.usage" + suffix, frequency: "cpu.freq" + suffix,
+                result: "cpu.busyMHz" + suffix, peak: "cpu.maxMHz" + suffix,
+                percent: "cpu.mPct" + suffix, count: count)
+    }
+
+    static var singlePeakKey: String? {
+        guard clusters.count == 1, clusters[0].count == CPUProvider.clusterKinds.count else { return nil }
+        return clusters[0].peak
+    }
+
+    static func calculate(usage: Double?, frequency: Double?) -> Double? {
+        guard let usage, let frequency, usage.isFinite, frequency.isFinite,
+              usage >= 0, frequency >= 0 else { return nil }
+        return frequency * usage / 100
+    }
+
+    static func percent(_ load: Double?, peak: Double?) -> Double? {
+        guard let load, load.isFinite, let peak, peak.isFinite, peak > 0 else { return nil }
+        return load / peak * 100
+    }
+
+    static func add(to values: inout [String: Double]) {
+        let gpu = calculate(usage: values["gpu.usage"], frequency: values["gpu.freq"])
+        values["gpu.busyMHz"] = gpu
+        values["gpu.mPct"] = percent(gpu, peak: values["gpu.maxMHz"])
+
+        // Compare total busy cycles to the capacity of the same set of cores.
+        // Never substitute the fastest tier's clock for a missing tier.
+        var weighted = 0.0, capacity = 0.0
+        var count = 0
+        for cluster in clusters {
+            let load = calculate(usage: values[cluster.usage], frequency: values[cluster.frequency])
+            let peak = values[cluster.peak]
+            values[cluster.result] = load
+            values[cluster.percent] = percent(load, peak: peak)
+            guard let load else { continue }
+            weighted += load * Double(cluster.count)
+            count += cluster.count
+            if let peak, peak > 0 { capacity += peak * Double(cluster.count) }
+            else { capacity = .nan }
+        }
+        if count > 0, count == CPUProvider.clusterKinds.count {
+            values["cpu.busyMHz"] = weighted / Double(count)
+            values["cpu.mPct"] = percent(weighted, peak: capacity)
+        } else if clusters.count <= 1 {
+            let load = calculate(usage: values["cpu.usage"], frequency: values["cpu.freq"])
+            values["cpu.busyMHz"] = load
+            values["cpu.mPct"] = percent(load, peak: singlePeakKey.flatMap { values[$0] })
+        } else {
+            values["cpu.busyMHz"] = nil
+            values["cpu.mPct"] = nil
+        }
+    }
+}
+
 /// Assemble each immutable frame in one dictionary, sized from the last sample.
 final class MetricProviders {
     private let hardware = HardwareProvider()
@@ -49,6 +109,7 @@ final class MetricProviders {
             fastBatteryTemp: fastBatteryTemp
         )
         network.sample(into: &values, at: now, cadence: cadence, fastNetwork: fastNetwork)
+        ProcessorLoadM.add(to: &values)
         lastCount = values.count
         return values
     }
@@ -286,7 +347,7 @@ final class Sampler {
                 options |= Self.load
             } else if metric.hasPrefix("net.") {
                 options |= Self.network
-            } else if metric.hasPrefix("cpu.core.") || metric.hasPrefix("cpu.usage.") {
+            } else if metric.hasPrefix("cpu.core.") || metric.hasPrefix("cpu.usage.") || metric.hasPrefix("cpu.busyMHz") || metric.hasPrefix("cpu.mPct") {
                 options |= Self.cores
             }
         }
@@ -490,6 +551,7 @@ final class Sampler {
 
     static let tilePreviewTrendKeys: [String] = [
         "cpu.usage", "cpu.system", "gpu.usage", "mem.pressure",
+        "cpu.busyMHz", "cpu.mPct", "cpu.freq", "gpu.busyMHz", "gpu.mPct", "gpu.freq",
         "disk.read", "disk.write", "net.down", "net.up",
         "temp.cpu", "battery.systemLoad", "power.total",
         "battery.pct", "fan.rpm", "swap.used",
@@ -1189,7 +1251,8 @@ final class Sampler {
             || metric == "ane.power" || metric == "dram.power" {
             return HardwareProvider.reportFlagEnergy
         }
-        if metric.hasPrefix("cpu.freq") || metric == "gpu.freq" { return HardwareProvider.reportFlagFreq }
+        if metric == "gpu.busyMHz" || metric == "gpu.mPct" { return HardwareProvider.reportFlagGpuUsage | HardwareProvider.reportFlagFreq }
+        if metric.hasPrefix("cpu.freq") || metric.hasPrefix("cpu.busyMHz") || metric.hasPrefix("cpu.mPct") || metric == "gpu.freq" { return HardwareProvider.reportFlagFreq }
         return 0
     }
 
@@ -1430,11 +1493,11 @@ final class Sampler {
         if dashboard.overview {
             var keys = dashboard.trendKeys
             if let first = keys.first,
-               first.hasPrefix("cpu.usage.") || first.hasPrefix("cpu.freq."),
+               first.hasPrefix("cpu.usage.") || first.hasPrefix("cpu.freq.") || first.hasPrefix("cpu.busyMHz.") || first.hasPrefix("cpu.mPct."),
                !CPUProvider.hasClusterUsage(in: values) {
                 // Use the aggregate curve while the sampled core count differs from the topology.
                 let end = keys.firstIndex { !$0.hasPrefix("cpu.") } ?? keys.endIndex
-                let aggregate = first.hasPrefix("cpu.freq.") ? "cpu.freq" : "cpu.usage"
+                let aggregate = String(first.dropLast(2))
                 keys.replaceSubrange(..<end, with: [aggregate])
             }
             let win = dashboard.curveWindow

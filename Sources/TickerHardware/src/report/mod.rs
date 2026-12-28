@@ -702,6 +702,25 @@ pub extern "C" fn ticker_report_create() -> *mut TickerReport {
     })
 }
 
+/// Maximum MHz from the same state tables as the live clocks, in E/P/S/GPU order.
+/// Missing tables return NaN. No sampling or subscription changes are needed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_report_peak_mhz(handle: *const TickerReport, out: *mut f64) {
+    if out.is_null() {
+        return;
+    }
+    let peaks = match unsafe { handle.as_ref() }.and_then(|h| h.report.as_ref()) {
+        Some(r) => [
+            r.e_table.peak_mhz(),
+            r.p_table.peak_mhz(),
+            r.s_table.peak_mhz(),
+            r.gpu_table.peak_mhz(),
+        ],
+        None => [f64::NAN; 4],
+    };
+    unsafe { out.cast::<[f64; 4]>().write(peaks) };
+}
+
 /// Writes 13 metrics:
 /// - `[0..8]`: `[cpu_mw, gpu_mw, ane_mw, e_mhz, p_mhz, gpu_percent, gpu_mhz, s_mhz]`
 /// - `[8..13]`: `[dram_mw, gpu_mem_in_use, gpu_mem_alloc, gpu_renderer_pct, gpu_tiler_pct]`

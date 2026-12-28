@@ -58,7 +58,19 @@ final class HardwareProvider {
     private static let socPowerMaskCpu: UInt32 = 1 << 0
     private static let socPowerMaskDram: UInt32 = 1 << 1
 
-    private let report = ticker_report_create()
+    private let report: UnsafeMutableRawPointer?
+    private let peakMHz: (efficiency: Double, performance: Double, superCore: Double, gpu: Double)
+
+    init() {
+        let handle = ticker_report_create()
+        report = handle
+        var peaks = (Double.nan, Double.nan, Double.nan, Double.nan)
+        withUnsafeMutablePointer(to: &peaks) {
+            $0.withMemoryRebound(to: Double.self, capacity: 4) { ticker_report_peak_mhz(handle, $0) }
+        }
+        peakMHz = peaks
+    }
+
     private var thermal: UnsafeMutableRawPointer?
     private var storage = StoragePowerProvider()
     private var recordedBatteryCapability = false
@@ -167,6 +179,10 @@ final class HardwareProvider {
                 if slowReportWarmup < 2 { slowReportWarmup += 1 }
             }
         }
+        if peakMHz.efficiency.isFinite { values["cpu.maxMHz.e"] = peakMHz.efficiency }
+        if peakMHz.performance.isFinite { values["cpu.maxMHz.p"] = peakMHz.performance }
+        if peakMHz.superCore.isFinite { values["cpu.maxMHz.s"] = peakMHz.superCore }
+        if peakMHz.gpu.isFinite { values["gpu.maxMHz"] = peakMHz.gpu }
         let r = reportValues
         if r.0.isFinite { values["cpu.power"] = r.0 }
         if r.1.isFinite { values["gpu.power"] = r.1 }

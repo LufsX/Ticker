@@ -914,14 +914,14 @@ enum TickerMeta {
         }
         groupCacheLock.unlock()
 
-        var cpuKeys = keys("cpu.usage cpu.usage.s cpu.usage.p cpu.usage.e cpu.user cpu.system cpu.load1 cpu.load5 cpu.load15 cpu.freq cpu.freq.s cpu.freq.p cpu.freq.e cpu.power")
+        var cpuKeys = keys("cpu.usage cpu.usage.s cpu.usage.p cpu.usage.e cpu.user cpu.system cpu.load1 cpu.load5 cpu.load15 cpu.freq cpu.freq.s cpu.freq.p cpu.freq.e cpu.busyMHz cpu.busyMHz.s cpu.busyMHz.p cpu.busyMHz.e cpu.mPct cpu.mPct.s cpu.mPct.p cpu.mPct.e cpu.power")
         if includeCores {
             cpuKeys += (0..<ProcessInfo.processInfo.processorCount).map { "cpu.core.\($0)" }
         }
         let built = [
             MetricGroup(id: "cpu", title: "CPU", icon: "cpu", keys: cpuKeys),
             MetricGroup(id: "gpu", title: L("GPU 与神经引擎"), icon: "square.grid.3x3.topleft.filled",
-                        keys: keys("gpu.usage gpu.renderer gpu.tiler gpu.freq gpu.mem.inUse gpu.mem.alloc gpu.power ane.power")),
+                        keys: keys("gpu.usage gpu.renderer gpu.tiler gpu.freq gpu.busyMHz gpu.mPct gpu.mem.inUse gpu.mem.alloc gpu.power ane.power")),
             MetricGroup(id: "memory", title: L("内存与交换"), icon: "memorychip",
                         keys: keys("mem.pct mem.used mem.app mem.physicalUsed mem.wired mem.compressed mem.total mem.pressure mem.pressurePct swap.used swap.total")),
             MetricGroup(id: "network", title: L("网络"), icon: "network",

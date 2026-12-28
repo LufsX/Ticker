@@ -313,9 +313,9 @@ struct MenuDSL {
         } else if key == "battery.inputPower" {
             let cap = max(15.0, values["battery.adapter"] ?? 65.0)
             fraction = abs(value) / cap
-        } else if key == "gpu.freq" {
+        } else if key == "gpu.freq" || key == "gpu.busyMHz" {
             fraction = value / 1500
-        } else if key.hasPrefix("cpu.freq") {
+        } else if kind == .freq || kind == .loadM {
             fraction = value / 4500
         } else {
             let scale = MenuBarRunner.metricScale(for: key)
@@ -345,9 +345,9 @@ struct MenuDSL {
             return (0, max(1, values["disk.total"] ?? 500_000_000_000))
         } else if key.hasPrefix("fan.") {
             return (0, max(3000, values["fan.max"] ?? 6000))
-        } else if key == "gpu.freq" {
+        } else if key == "gpu.freq" || key == "gpu.busyMHz" {
             return (0, 1500)
-        } else if key.hasPrefix("cpu.freq") {
+        } else if kind == .freq || kind == .loadM {
             return (0, 4500)
         } else if key == "battery.watt" {
             return (-25, 25)

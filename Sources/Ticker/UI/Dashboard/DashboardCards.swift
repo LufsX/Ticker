@@ -155,14 +155,14 @@ private func formatGroupedInt(_ value: Double) -> String {
 }
 
 private func formatCompactFreq(_ mhz: Double, trimWholeGHz: Bool = false) -> String {
-    guard mhz >= 1000 else { return "\(Int(mhz.rounded()))M" }
+    guard mhz >= 1000 else { return "\(Int(mhz.rounded()))MHz" }
     let ghz = mhz / 1000
     return trimWholeGHz && abs(ghz.rounded() - ghz) < 0.05
-        ? String(format: "%.0fG", ghz)
-        : String(format: "%.1fG", ghz)
+        ? String(format: "%.0fGHz", ghz)
+        : String(format: "%.1fGHz", ghz)
 }
 
-private func formatPercent(_ value: Double, decimalBelowTen: Bool = false, zeroAsWhole: Bool = false) -> String {
+func formatPercent(_ value: Double, decimalBelowTen: Bool = false, zeroAsWhole: Bool = false) -> String {
     if decimalBelowTen && value < 9.95 && (!zeroAsWhole || value > 0.05) {
         return MetricFormat.decimal(value, digits: 1) + "%"
     }
@@ -192,7 +192,7 @@ private func formatHoverReading(_ value: Double, unit: String) -> String {
     switch unit.trimmingCharacters(in: .whitespaces) {
     case "%": return formatPercent(value, decimalBelowTen: true)
     case "W": return MetricFormat.compactWatts(value)
-    case "MHz": return "\(formatGroupedInt(value)) MHz"
+    case "MHz", "M": return "\(formatGroupedInt(value)) \(unit)"
     default: return String(format: "%.2f%@", value, unit)
     }
 }
@@ -411,7 +411,7 @@ struct VectorSparkline: NSViewRepresentable {
             guard curveChanged else { return }
 
             let modeSwitched = !lastPoints.isEmpty && (
-                lastAxisUnit != chart.axisUnit
+                trendKey != chart.key || lastAxisUnit != chart.axisUnit
                     || lastFixedMax != chart.fixedMax
                     || lastWindowSeconds != chart.windowSeconds
             )
@@ -886,7 +886,9 @@ func processorClusterRow(
     telemetry: DashboardTelemetry,
     usageKey: String,
     freqKey: String,
-    showFrequency: Bool,
+    peakKey: String?,
+    mode: ProcessorDisplayMode,
+    metricKey: String,
     freqMinCeiling: Double,
     coreKeys: [String],
     accent: Color,
@@ -895,23 +897,37 @@ func processorClusterRow(
     onHoverChange: @escaping (Bool) -> Void,
     onTap: @escaping () -> Void
 ) -> AnyView {
-    AnyView(DashboardHoverButton(vPad: 7, onTap: onTap, onHover: onHoverChange) {
+    let showPercent = mode.isPercent
+    return AnyView(DashboardHoverButton(vPad: 7, onTap: onTap, onHover: onHoverChange) {
         erasedHStack(alignment: .center, spacing: 14) {
             DashboardReadout(telemetry: telemetry) { snapshot in
                 let values = snapshot?.values ?? [:]
-                let percent = values[usageKey] ?? (usageKey == "gpu.usage" || usageKey == "cpu.usage" ? 0 : nil)
-                let freqMHz = values[freqKey]
-                let pctStr = percent.map { formatPercent($0, decimalBelowTen: true, zeroAsWhole: true) } ?? "—"
-                let freqText = freqMHz.map(formatGroupedInt) ?? "—"
+                let pctStr = values[mode == .mPercent ? metricKey : usageKey].map { formatPercent($0, decimalBelowTen: true, zeroAsWhole: true) } ?? "—"
+                let reading = values[metricKey]
+                let subtitle: String
+                switch mode {
+                case .usage:
+                    subtitle = values[freqKey].map { "\(formatGroupedInt($0)) MHz" } ?? "—"
+                case .frequency:
+                    subtitle = pctStr
+                case .mPercent:
+                    subtitle = peakKey.flatMap { values[$0] }.map { "\(L("最高")) \(formatGroupedInt($0)) MHz" } ?? "—"
+                case .loadM:
+                    if reading != nil, let frequency = values[freqKey] {
+                        subtitle = "\(Int(frequency.rounded())) MHz × \(pctStr)"
+                    } else {
+                        subtitle = pctStr
+                    }
+                }
                 return erasedVStack(alignment: .leading, spacing: 2.5) {
-                    uiText(title, size: 11.5, weight: .medium, style: .secondary, lineLimit: 1)
+                    uiText(title, size: 11.5, weight: .medium, style: .secondary, lineLimit: 1, minScale: 0.82)
 
                     erasedGroup {
-                        if showFrequency {
+                        if !showPercent {
                             erasedHStack(alignment: .lastTextBaseline, spacing: 2.5) {
-                                uiText(freqText, size: 19.5, weight: .semibold, style: .primary, monospacedDigit: true, lineLimit: 1, minScale: 0.85)
-                                if freqMHz != nil {
-                                    uiText("MHz", size: 10.5, weight: .medium, style: .secondary, lineLimit: 1)
+                                uiText(reading.map(formatGroupedInt) ?? "—", size: 19.5, weight: .semibold, style: .primary, monospacedDigit: true, lineLimit: 1, minScale: 0.85)
+                                if reading != nil {
+                                    uiText(mode.unit, size: 10.5, weight: .medium, style: .secondary, lineLimit: 1)
                                 }
                             }
                             .erasedFrame(height: 26, alignment: .leading)
@@ -923,7 +939,7 @@ func processorClusterRow(
                         }
                     }
 
-                    uiText(showFrequency ? pctStr : (freqMHz == nil ? freqText : "\(freqText) MHz"), size: 11.5, style: .secondary, monospacedDigit: true, lineLimit: 1)
+                    uiText(subtitle, size: mode == .loadM || mode == .mPercent ? 10.5 : 11.5, style: .secondary, monospacedDigit: true, lineLimit: 1, minScale: 0.85)
                         .contentTransition(reduced ? .identity : .numericText())
 
                     if !coreKeys.isEmpty {
@@ -932,19 +948,18 @@ func processorClusterRow(
                             .erasedPadding(.top, 3)
                     }
                 }
-                .erasedMotion(.tactile, reduced: reduced, value: showFrequency)
-                .erasedFrame(width: 96, alignment: .leading)
+                .erasedMotion(.tactile, reduced: reduced, value: mode)
+                .erasedFrame(width: 108, alignment: .leading)
             }
             VectorSparkline(
-                telemetry: telemetry, key: showFrequency ? freqKey : usageKey,
+                telemetry: telemetry, key: metricKey,
                 stroke: accent,
-                fixedMax: showFrequency ? nil : 100,
-                minCeiling: showFrequency ? freqMinCeiling : 100,
+                fixedMax: showPercent ? 100 : nil,
+                minCeiling: mode == .frequency ? freqMinCeiling : 100,
                 showMidAxis: false,
                 showBottomAxis: true,
-                axisWidth: 32,
-                axisUnit: showFrequency ? "MHz" : "%",
-                hoverUnit: showFrequency ? "MHz" : "%",
+                axisWidth: showPercent ? 32 : 42,
+                axisUnit: mode.unit,
                 windowSeconds: windowSeconds
             )
             .erasedFrame(height: 54)

@@ -15,11 +15,21 @@ enum MetricFormat {
     cpu.freq.e\tE-FREQ\t能效核频率\t1380
     cpu.freq.p\tP-FREQ\t性能核频率\t2840
     cpu.freq.s\tS-FREQ\t超级核频率\t4200
+    cpu.busyMHz\tCPU M\tCPU M\t580
+    cpu.busyMHz.e\tE-M\t能效核 M\t304
+    cpu.busyMHz.p\tP-M\t性能核 M\t795
+    cpu.busyMHz.s\tS-M\t超级核 M\t1344
+    cpu.mPct\tCPU M%\tCPU 综合占用率\t14
+    cpu.mPct.e\tE-M%\t能效核综合占用率\t13
+    cpu.mPct.p\tP-M%\t性能核综合占用率\t19
+    cpu.mPct.s\tS-M%\t超级核综合占用率\t29
     cpu.power\tCPU PWR\tCPU 功耗\t3850
     gpu.usage\tGPU\tGPU 使用率\t18
     gpu.renderer\tGPU RND\tGPU 渲染占用\t16
     gpu.tiler\tGPU TIL\tGPU 分块占用\t12
     gpu.freq\tGPU FQ\tGPU 频率\t528
+    gpu.busyMHz\tGPU M\tGPU M\t95
+    gpu.mPct\tGPU M%\tGPU 综合占用率\t6
     gpu.power\tGPU PWR\tGPU 功耗\t1420
     gpu.mem.inUse\tVRAM\tGPU 显存\t1.8e9
     gpu.mem.alloc\tVRAM AL\tGPU 分配显存\t2.4e9
@@ -120,7 +130,7 @@ enum MetricFormat {
              "power.total", "battery.watt", "battery.inputPower", "battery.systemLoad":
             return ["W", "mW"]
         case "battery.inputCurrent": return ["A", "mA"]
-        case "cpu.freq", "cpu.freq.e", "cpu.freq.p", "cpu.freq.s", "gpu.freq": return ["MHz", "GHz"]
+        case _ where formatKind(for: key) == .freq: return ["MHz", "GHz"]
         default: return []
         }
     }
@@ -150,7 +160,7 @@ enum MetricFormat {
 
     enum FormatKind: UInt8 {
         case memPressure, thermalState, batteryState, batteryTime, batteryCycles, batteryHealth, batteryTemp
-        case netRate, powerW, powerMW, voltage, current, adapterW, mAh, load, percent, temp, freq, fan
+        case netRate, powerW, powerMW, voltage, current, adapterW, mAh, load, percent, temp, freq, loadM, fan
         case bytes, byteRate
     }
 
@@ -172,10 +182,14 @@ enum MetricFormat {
         case "battery.maxCap", "battery.designCap": return .mAh
         case "cpu.load1", "cpu.load5", "cpu.load15": return .load
         case "mem.pct", "mem.pressurePct", "battery.pct", "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage", "gpu.renderer", "gpu.tiler": return .percent
+        case "cpu.mPct", "cpu.mPct.s", "cpu.mPct.p", "cpu.mPct.e", "gpu.mPct": return .percent
+        case "cpu.maxMHz.e", "cpu.maxMHz.p", "cpu.maxMHz.s", "gpu.maxMHz": return .freq
         case "disk.io", "disk.read", "disk.write": return .byteRate
         case let id where id.hasPrefix("cpu.core."): return .percent
         case let id where id.hasPrefix("temp."): return .temp
         case let id where id.hasPrefix("cpu.freq") || id == "gpu.freq": return .freq
+        // Preserve the original keys so saved configurations and history still match.
+        case let id where id.hasPrefix("cpu.busyMHz") || id == "gpu.busyMHz": return .loadM
         case let id where id.hasPrefix("fan."): return .fan
         default: return .bytes
         }
@@ -263,6 +277,7 @@ enum MetricFormat {
         case .mAh: unit = "mAh"; digits = 0
         case .load: unit = ""; digits = 2
         case .percent: unit = "%"
+        case .loadM: unit = "M"
         case .freq:
             unit = displayUnit ?? "MHz"
             if unit == "GHz" { number /= 1000; digits = 2 }

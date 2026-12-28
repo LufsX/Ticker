@@ -216,11 +216,6 @@ final class DashboardTelemetry {
     }
 }
 
-enum ProcessorDisplayMode: String, CaseIterable {
-    case usage
-    case frequency
-}
-
 @MainActor
 final class DashboardModel: ObservableObject {
     private static let showProcessesKey = "ticker.dashboard.showProcesses"
@@ -233,6 +228,8 @@ final class DashboardModel: ObservableObject {
     static let clusterKinds = CPUProvider.activeClusterKinds
     private static let usageTrendKeys = processorTrendKeys("cpu.usage", gpu: "gpu.usage")
     private static let frequencyTrendKeys = processorTrendKeys("cpu.freq", gpu: "gpu.freq")
+    private static let busyTrendKeys = processorTrendKeys("cpu.busyMHz", gpu: "gpu.busyMHz")
+    private static let mPercentTrendKeys = processorTrendKeys("cpu.mPct", gpu: "gpu.mPct")
 
     private static func processorTrendKeys(_ cpu: String, gpu: String) -> [String] {
         let suffixes = ["", ".e", ".p", ".s"]
@@ -241,7 +238,12 @@ final class DashboardModel: ObservableObject {
     }
 
     var activeTrendKeys: [String] {
-        processorMode == .frequency ? Self.frequencyTrendKeys : Self.usageTrendKeys
+        switch processorMode {
+        case .usage: Self.usageTrendKeys
+        case .frequency: Self.frequencyTrendKeys
+        case .loadM: Self.busyTrendKeys
+        case .mPercent: Self.mPercentTrendKeys
+        }
     }
 
     @Published var page: DashboardPage = .dashboard
@@ -303,7 +305,7 @@ final class DashboardModel: ObservableObject {
         let savedWindow = defaults.integer(forKey: Self.curveWindowKey)
         self.curveWindow = (savedWindow == 300) ? 300 : 60
         let savedMode = defaults.string(forKey: Self.processorModeKey)
-        self.processorMode = savedMode.flatMap(ProcessorDisplayMode.init(rawValue:)) ?? .usage
+        self.processorMode = savedMode.flatMap(ProcessorDisplayMode.init(rawValue:)) ?? .loadM
     }
 }
 

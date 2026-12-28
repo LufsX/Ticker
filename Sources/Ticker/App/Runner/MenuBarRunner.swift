@@ -272,7 +272,8 @@ enum MenuBarRunner {
 
     static func metricScale(for metric: String) -> RunnerMetricScale {
         switch metric {
-        case "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage", "gpu.renderer", "gpu.tiler", "mem.pct", "mem.pressurePct", "battery.pct", "battery.health":
+        case "cpu.mPct", "cpu.mPct.s", "cpu.mPct.p", "cpu.mPct.e", "gpu.mPct",
+             "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage", "gpu.renderer", "gpu.tiler", "mem.pct", "mem.pressurePct", "battery.pct", "battery.health":
             return RunnerMetricScale(defaultMin: 0, defaultMax: 100, uiScale: 1, uiUnit: "%", step: 5)
         case let k where k.hasPrefix("cpu.core."):
             return RunnerMetricScale(defaultMin: 0, defaultMax: 100, uiScale: 1, uiUnit: "%", step: 5)
@@ -294,10 +295,10 @@ enum MenuBarRunner {
             return RunnerMetricScale(defaultMin: 0, defaultMax: 5, uiScale: 1, uiUnit: "A", step: 0.5)
         case "cpu.power", "gpu.power", "ane.power", "dram.power":
             return RunnerMetricScale(defaultMin: 500, defaultMax: 15_000, uiScale: 1000, uiUnit: "W", step: 0.5)
-        case "gpu.freq":
-            return RunnerMetricScale(defaultMin: 300, defaultMax: 1400, uiScale: 1, uiUnit: "MHz", step: 100)
-        case let k where k.hasPrefix("cpu.freq"):
-            return RunnerMetricScale(defaultMin: 600, defaultMax: 3500, uiScale: 1, uiUnit: "MHz", step: 100)
+        case "gpu.freq", "gpu.busyMHz":
+            return RunnerMetricScale(defaultMin: 300, defaultMax: 1400, uiScale: 1, uiUnit: MetricFormat.formatKind(for: metric) == .loadM ? "M" : "MHz", step: 100)
+        case let k where k.hasPrefix("cpu.freq") || k.hasPrefix("cpu.busyMHz"):
+            return RunnerMetricScale(defaultMin: 600, defaultMax: 3500, uiScale: 1, uiUnit: MetricFormat.formatKind(for: metric) == .loadM ? "M" : "MHz", step: 100)
         case let k where k.hasPrefix("fan."):
             return RunnerMetricScale(defaultMin: 1200, defaultMax: 5500, uiScale: 1, uiUnit: "RPM", step: 200)
         case "net.up", "net.down":

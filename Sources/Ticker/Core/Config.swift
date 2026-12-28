@@ -201,6 +201,46 @@ enum PanelOverviewLayout: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum ProcessorDisplayMode: String, CaseIterable, Sendable {
+    case loadM = "busyMHz" // Keep the saved selection.
+    case mPercent
+    case frequency
+    case usage
+
+    var title: String { self == .mPercent ? "M%" : unit }
+
+    func key(_ device: String) -> String {
+        switch self {
+        case .usage: device + ".usage"
+        case .frequency: device + ".freq"
+        case .loadM: device + ".busyMHz"
+        case .mPercent: device + ".mPct"
+        }
+    }
+
+    var isPercent: Bool { self == .usage || self == .mPercent }
+
+    var unit: String {
+        switch self {
+        case .usage, .mPercent: "%"
+        case .frequency: "MHz"
+        case .loadM: "M"
+        }
+    }
+}
+
+enum CoreDisplay: String, CaseIterable, Sendable {
+    case compact, matrix, detailed
+
+    var title: String {
+        switch self {
+        case .compact: L("紧凑")
+        case .matrix: L("矩阵")
+        case .detailed: L("详细")
+        }
+    }
+}
+
 enum PanelTileStyle: String, CaseIterable, Identifiable, Sendable {
     case cores
     case matrix

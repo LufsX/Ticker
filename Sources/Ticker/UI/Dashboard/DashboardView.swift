@@ -706,23 +706,26 @@ private struct DashboardMainColumns: View {
     @inline(never)
     private var processorModeToggle: AnyView {
         DashboardMiniSegmented(
-            titles: ["%", "MHz"],
-            selectedIndex: processorMode == .usage ? 0 : 1,
+            titles: ProcessorDisplayMode.allCases.map(\.title),
+            selectedIndex: ProcessorDisplayMode.allCases.firstIndex(of: processorMode) ?? 0,
             fontSize: 10,
             padH: 6,
             padV: 2,
             outerPadding: 1.5,
             outerRadius: 5.5,
             thumbRadius: 4.5,
-            onSelect: { onSelectProcessorMode($0 == 0 ? .usage : .frequency) }
+            onSelect: { onSelectProcessorMode(ProcessorDisplayMode.allCases[$0]) }
         )
-        .erasedHelp(L("切换占用率与频率视图"))
+        .erasedHelp(L("M = 频率 × 占用率。M% = M ÷ 最高频率。CPU 综合占用率按各组核心数和最高频率加权。"))
     }
 
     private struct ClusterRowSpec: Identifiable {
         let title: String
         let usageKey: String
         let freqKey: String
+        let busyKey: String
+        let mPercentKey: String
+        let peakKey: String?
         let freqMinCeiling: Double
         let coreKeys: [String]
         let accent: Color
@@ -739,6 +742,11 @@ private struct DashboardMainColumns: View {
             processorModeToggle
             Spacer(minLength: 6)
             DashboardReadout(telemetry: telemetry) { snapshot in
+                if processorMode == .loadM || processorMode == .mPercent {
+                    let mean = snapshot?.values["cpu.busyMHz"].map { MetricFormat.display("cpu.busyMHz", $0) } ?? "—"
+                    let percent = snapshot?.values["cpu.mPct"].map { formatPercent($0, decimalBelowTen: true, zeroAsWhole: true) } ?? "—"
+                    return uiText("CPU \(L("均值")) \(mean) · \(L("综合")) \(percent)", size: 12, weight: .medium, style: .secondary, monospacedDigit: true, lineLimit: 1, minScale: 0.8)
+                }
                 let total = snapshot?.values["cpu.usage"] ?? 0
                 return uiText("CPU \(Int(total.rounded()))%", size: 12, weight: .medium, style: .secondary, monospacedDigit: true)
             }
@@ -747,17 +755,22 @@ private struct DashboardMainColumns: View {
     }
 
     @inline(never)
-    private func clusterRow(
-        spec: ClusterRowSpec,
-        showFreq: Bool
-    ) -> AnyView {
-        let metricKey = showFreq ? spec.freqKey : spec.usageKey
+    private func clusterRow(spec: ClusterRowSpec) -> AnyView {
+        let metricKey: String
+        switch processorMode {
+        case .usage: metricKey = spec.usageKey
+        case .frequency: metricKey = spec.freqKey
+        case .loadM: metricKey = spec.busyKey
+        case .mPercent: metricKey = spec.mPercentKey
+        }
         return processorClusterRow(
             title: spec.title,
             telemetry: telemetry,
             usageKey: spec.usageKey,
             freqKey: spec.freqKey,
-            showFrequency: showFreq,
+            peakKey: spec.peakKey,
+            mode: processorMode,
+            metricKey: metricKey,
             freqMinCeiling: spec.freqMinCeiling,
             coreKeys: spec.coreKeys,
             accent: spec.accent,
@@ -775,6 +788,9 @@ private struct DashboardMainColumns: View {
                 title: "CPU",
                 usageKey: "cpu.usage",
                 freqKey: "cpu.freq",
+                busyKey: "cpu.busyMHz",
+                mPercentKey: "cpu.mPct",
+                peakKey: ProcessorLoadM.singlePeakKey,
                 freqMinCeiling: 2000,
                 coreKeys: telemetry.coreKeys,
                 accent: DashboardPalette.perfBlue(scheme),
@@ -789,6 +805,9 @@ private struct DashboardMainColumns: View {
                 title: L("超级核"),
                 usageKey: "cpu.usage.s",
                 freqKey: "cpu.freq.s",
+                busyKey: "cpu.busyMHz.s",
+                mPercentKey: "cpu.mPct.s",
+                peakKey: "cpu.maxMHz.s",
                 freqMinCeiling: 2400,
                 coreKeys: telemetry.superCoreKeys,
                 accent: DashboardPalette.superCoral(scheme),
@@ -801,6 +820,9 @@ private struct DashboardMainColumns: View {
                 title: L("性能核"),
                 usageKey: "cpu.usage.p",
                 freqKey: "cpu.freq.p",
+                busyKey: "cpu.busyMHz.p",
+                mPercentKey: "cpu.mPct.p",
+                peakKey: "cpu.maxMHz.p",
                 freqMinCeiling: 2000,
                 coreKeys: telemetry.perfCoreKeys,
                 accent: DashboardPalette.perfBlue(scheme),
@@ -813,6 +835,9 @@ private struct DashboardMainColumns: View {
                 title: L("能效核"),
                 usageKey: "cpu.usage.e",
                 freqKey: "cpu.freq.e",
+                busyKey: "cpu.busyMHz.e",
+                mPercentKey: "cpu.mPct.e",
+                peakKey: "cpu.maxMHz.e",
                 freqMinCeiling: 1500,
                 coreKeys: telemetry.effCoreKeys,
                 accent: DashboardPalette.effMint(scheme),
@@ -834,15 +859,15 @@ private struct DashboardMainColumns: View {
     }
 
     @inline(never)
-    private func leftColumn(
-        showFreq: Bool,
-        axisStart: String
-    ) -> AnyView {
+    private func leftColumn(axisStart: String) -> AnyView {
         let specs = cpuClusterSpecs()
         let gpuSpec = ClusterRowSpec(
             title: "GPU",
             usageKey: "gpu.usage",
             freqKey: "gpu.freq",
+            busyKey: "gpu.busyMHz",
+            mPercentKey: "gpu.mPct",
+            peakKey: "gpu.maxMHz",
             freqMinCeiling: 1000,
             coreKeys: [],
             accent: DashboardPalette.gpuLavender(scheme),
@@ -853,10 +878,10 @@ private struct DashboardMainColumns: View {
             processorHeader()
             ForEach(specs) { spec in
                 if spec.showDivider { uiDivider(0.32) }
-                clusterRow(spec: spec, showFreq: showFreq)
+                clusterRow(spec: spec)
             }
             uiDivider(0.32)
-            clusterRow(spec: gpuSpec, showFreq: showFreq)
+            clusterRow(spec: gpuSpec)
             timeAxisRow(start: axisStart, leading: 114, trailing: 42, bottom: 12)
             dashboardMemorySection(
                 telemetry: telemetry,
@@ -927,10 +952,9 @@ private struct DashboardMainColumns: View {
 
     @inline(never)
     var body: AnyView {
-        let showFreq = processorMode == .frequency
         let axisStart = curveWindow <= 60 ? "-60s" : "-5m"
 
-        let left = leftColumn(showFreq: showFreq, axisStart: axisStart)
+        let left = leftColumn(axisStart: axisStart)
         let right = rightColumn(axisStart: axisStart)
         if usesGlass {
             return AnyView(EqualColumnLayout(gap: 10) {

@@ -30,6 +30,7 @@ struct AxisScale: Equatable {
         case powerMW
         case powerW
         case frequency
+        case loadM
         case fan
         case netRate
         case diskRate
@@ -45,6 +46,7 @@ struct AxisScale: Equatable {
         case .powerW: return key == "battery.watt" ? .other(key) : .powerW
         case .adapterW: return .powerW
         case .freq: return .frequency
+        case .loadM: return .loadM
         case .fan: return .fan
         case .netRate: return .netRate
         case .byteRate: return .diskRate
@@ -124,6 +126,8 @@ struct AxisScale: Equatable {
             return zeroAnchored(high: high, unitScale: 1, unit: "RPM", minTop: 1000, hardMax: nil)
         case .temp, .batteryTemp:
             return banded(low: low, high: high, unitScale: 1, unit: "°C", minSpan: 4, hardMin: 0, hardMax: nil)
+        case .loadM:
+            return zeroAnchored(high: high, unitScale: 1, unit: "M", minTop: 100, hardMax: nil)
         case .freq:
             return low <= high * 0.25
                 ? zeroAnchored(high: high, unitScale: 1, unit: "MHz", minTop: 500, hardMax: nil)

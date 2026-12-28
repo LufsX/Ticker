@@ -367,7 +367,7 @@ final class MenuBarRenderer {
             else if key.hasPrefix("temp.") { example = itemStacked ? "888" : "888.8" }
             else if unit == "W" { example = key == "battery.watt" ? "−88.8" : "88.8" }
             else if unit == "GHz" { example = "8.88" }
-            else if unit == "mW" || unit == "MHz" || key.hasPrefix("fan.") { example = "8888" }
+            else if unit == "mW" || unit == "MHz" || kind == .loadM || key.hasPrefix("fan.") { example = "8888" }
             else { example = "888" }
             let rate = kind == .netRate || kind == .byteRate
             let implicit = rate && !item.displayTemplate.contains("{u}") && !item.displayTemplate.contains("/s")

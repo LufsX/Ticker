@@ -87,13 +87,24 @@ impl CpuFrequencyKeys {
 pub(super) struct FreqTable {
     pub(super) mhz: [f32; MAX_PSTATES],
     pub(super) len: u8,
+    truncated: bool,
 }
 
 impl FreqTable {
+    pub(super) fn peak_mhz(&self) -> f64 {
+        if self.truncated { return f64::NAN; }
+        self.mhz[..usize::from(self.len)]
+            .iter()
+            .copied()
+            .reduce(f32::max)
+            .map_or(f64::NAN, f64::from)
+    }
+
     pub(super) const fn empty() -> Self {
         Self {
             mhz: [0.0; MAX_PSTATES],
             len: 0,
+            truncated: false,
         }
     }
 
@@ -132,6 +143,8 @@ impl FreqTable {
                     return Self::empty();
                 }
                 if len >= MAX_PSTATES {
+                    // Keep the usable GPU states, but do not infer a peak from a prefix.
+                    out.truncated = true;
                     break;
                 }
                 out.mhz[len] = mhz;
@@ -428,6 +441,17 @@ impl PmpSubscription {
 #[cfg(test)]
 mod freq_tests {
     use super::*;
+
+    #[test]
+    fn peak_uses_only_populated_states_and_requires_a_table() {
+        let mut table = FreqTable::empty();
+        assert!(table.peak_mhz().is_nan());
+        table.mhz[..4].copy_from_slice(&[1000.0, 3024.5, 2300.0, 4100.0]);
+        table.len = 3;
+        assert_eq!(table.peak_mhz(), 3024.5);
+        table.truncated = true;
+        assert!(table.peak_mhz().is_nan());
+    }
 
     struct MockChannel<'a> {
         states: &'a [CfRef],
