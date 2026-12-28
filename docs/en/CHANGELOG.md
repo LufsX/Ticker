@@ -4,6 +4,16 @@
 
 ## Dev
 
+### 2026-12-29
+
+- Switching between half-width and full-width tiles keeps them inside the editor and prevents the switch from flashing black.
+- Choose primary and secondary readings for each CPU and GPU tile. Try the new combined view or move along a chart to inspect a sample.
+- The list now offers a compact two-column view, groups cores by type, and keeps trends visible when cards are collapsed. The power card shows component readings and the last minute’s average and peak.
+- Create multiple custom tiles with two to four metrics each. New tiles show load, cooling, system pressure, and estimated energy use for this session.
+- The dashboard lets less background color through. The menu bar preview and footer use a simple translucent fill. You can turn off Liquid Glass in Settings → General → Appearance.
+- The dashboard defaults to M (frequency × utilization). Switch to M% to see the maximum frequency of each CPU core group and the GPU, along with their load relative to that maximum.
+- In the standalone window, hover details appear immediately, stay put as you pass over other items, and linger briefly when you move away. Per-core readings wrap into rows to keep every core visible.
+
 ### 2026-12-27
 
 #### Experience & Performance
