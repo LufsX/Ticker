@@ -328,12 +328,68 @@ private struct PanelParamToggleTile: View {
 
 // MARK: - Panel Tiles Layout Editor (Interactive Flip-to-Configure Bento Canvas)
 
+// Keep each tile in one ForEach across row changes. Moving a live glass card
+// between two stacks would animate both the departing and arriving surfaces.
+private struct TileEditorGrid: Layout {
+    let idealWidth: CGFloat
+
+    struct Slot: Identifiable {
+        let tile: Config.Panel.Tile
+        var empty = false
+        var id: String { empty ? "empty:" + tile.id : tile.id }
+        var wide: Bool { tile.span == 2 }
+    }
+
+    static func slots(_ row: TileRow) -> [Slot] {
+        switch row {
+        case .full(let tile): return [Slot(tile: tile)]
+        case .pair(let left, let right):
+            return [Slot(tile: left), Slot(tile: right ?? left, empty: right == nil)]
+        }
+    }
+
+    struct FullWidth: LayoutValueKey {
+        static let defaultValue = false
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? idealWidth
+        return layout(width: width.isFinite ? width : idealWidth, subviews: subviews)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        _ = layout(width: bounds.width, subviews: subviews, origin: bounds.origin)
+    }
+
+    private func layout(width: CGFloat, subviews: Subviews, origin: CGPoint? = nil) -> CGSize {
+        let gap: CGFloat = 8
+        var y: CGFloat = 0
+        var i = 0
+        while i < subviews.count {
+            if i > 0 { y += gap }
+            let pair = !subviews[i][FullWidth.self] && i + 1 < subviews.count
+            let w = pair ? max(0, width - gap) / 2 : width
+            let proposal = ProposedViewSize(width: w, height: nil)
+            var height = subviews[i].sizeThatFits(proposal).height
+            if pair { height = max(height, subviews[i + 1].sizeThatFits(proposal).height) }
+            if let origin {
+                let size = ProposedViewSize(width: w, height: height)
+                subviews[i].place(at: CGPoint(x: origin.x, y: origin.y + y), anchor: .topLeading, proposal: size)
+                if pair {
+                    subviews[i + 1].place(at: CGPoint(x: origin.x + w + gap, y: origin.y + y), anchor: .topLeading, proposal: size)
+                }
+            }
+            y += height
+            i += pair ? 2 : 1
+        }
+        return CGSize(width: width, height: y)
+    }
+}
+
 struct PanelTilesEditor: View {
     let draft: SettingsDraft
     let previewSamples: PreviewSampleModel
     var expandedRows: Bool = true
-    // A span change can move either half to a different row.
-    @Namespace private var tileNamespace
     @ViewState private var flippedID: String?
     @ViewState private var dropTargetID: String?
     @ViewState private var undoStack: [[Config.Panel.Tile]] = []
@@ -423,7 +479,7 @@ struct PanelTilesEditor: View {
         let clamped = Config.Panel.Tile.clampedSpan(span, for: id)
         guard list[idx].span != clamped else { return }
         list[idx].span = clamped
-        withAnimation(reduced ? nil : PanelMotion.tactile(reduced: reduced)) {
+        withAnimation(reduced ? nil : PanelMotion.standard(reduced: reduced)) {
             write(list)
         }
     }
@@ -436,6 +492,17 @@ struct PanelTilesEditor: View {
         withAnimation(PanelMotion.quick(reduced: reduced)) {
             write(list)
         }
+    }
+
+    // Applying a layout should never discard personal metrics.
+    private func applying(_ preset: TileLayoutPreset) -> [Config.Panel.Tile] {
+        var result = preset.tiles
+        for index in result.indices where result[index].isProcessor {
+            guard let previous = tiles.first(where: { $0.id == result[index].id }) else { continue }
+            result[index].primary = previous.primary
+            result[index].secondary = previous.secondary
+        }
+        return result + tiles.filter(\.isCustom)
     }
 
     private func setFlipped(_ id: String?) {
@@ -473,12 +540,19 @@ struct PanelTilesEditor: View {
                 }
                 .erasedFrame(height: 19)
                 FlowChipRow(spacing: 5) {
+                    ActionButton(title: L("自定义指标"), icon: "plus", mini: true) {
+                        let custom = Config.Panel.Tile(id: "custom." + UUID().uuidString, span: 2, metrics: Config.Panel.Tile.customDefaults)
+                        withAnimation(PanelMotion.standard(reduced: reduced)) {
+                            write([custom] + tiles)
+                            flippedID = custom.id
+                        }
+                    }
                     ForEach(TileLayoutPreset.allCases) { preset in
-                        let active = supported == preset.tiles.filter { HardwareCapabilities.supports($0.id) }
+                        let active = supported == applying(preset).filter { HardwareCapabilities.supports($0.id) }
                         FilterChipButton(title: preset.title, icon: preset.icon, active: active, compact: true) {
                             withAnimation(PanelMotion.standard(reduced: reduced)) {
                                 flippedID = nil
-                                write(preset.tiles)
+                                write(applying(preset))
                             }
                         }
                     }
@@ -499,30 +573,20 @@ struct PanelTilesEditor: View {
                         )
                 } else {
                     let renderedRows = expandedRows ? rows : Array(rows.prefix(1))
-                    // The category mounts one row first. Measure the remaining rows
-                    // together so the card animates to its actual height.
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(renderedRows) { row in
-                            switch row {
-                            case .full(let tile):
-                                flippableTileSlot(tile, wide: true, visible: visible)
-                            case .pair(let left, let right):
-                                erasedHStack(alignment: .top, spacing: 8) {
-                                    flippableTileSlot(left, wide: false, visible: visible)
-                                        .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
-                                    if let right {
-                                        flippableTileSlot(right, wide: false, visible: visible)
-                                            .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
-                                    } else {
-                                        emptyHalfSlot(after: left, hidden: hidden)
-                                            .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
-                                    }
+                    TileEditorGrid(idealWidth: previewMaxWidth) {
+                        ForEach(renderedRows.flatMap(TileEditorGrid.slots)) { slot in
+                            Group {
+                                if slot.empty {
+                                    emptyHalfSlot(after: slot.tile, hidden: hidden)
+                                } else {
+                                    flippableTileSlot(slot.tile, wide: slot.wide, visible: visible)
                                 }
-                                .erasedFixedSize(horizontal: false, vertical: true)
                             }
+                            .layoutValue(key: TileEditorGrid.FullWidth.self, value: slot.wide)
                         }
                     }
                     .erasedPadding(7)
+                    .erasedClipped()
                     .erasedFlexFrame(maxWidth: previewMaxWidth)
                     .cardSurface(
                         radius: 13,
@@ -625,7 +689,6 @@ struct PanelTilesEditor: View {
 
         return AnyView(
             FlippablePreviewTileCard(
-                tileNamespace: tileNamespace,
                 tile: tile,
                 meta: meta,
                 wide: wide,
@@ -635,6 +698,16 @@ struct PanelTilesEditor: View {
                 canMoveEarlier: visible.first?.id != tile.id,
                 canMoveLater: visible.last?.id != tile.id,
                 onFlip: { setFlipped(isFlipped ? nil : tile.id) },
+                onEdit: { updated in
+                    var next = tiles
+                    guard let index = next.firstIndex(where: { $0.id == tile.id }) else { return }
+                    next[index] = updated
+                    write(next)
+                },
+                onRemove: {
+                    setFlipped(nil)
+                    write(tiles.filter { $0.id != tile.id })
+                },
                 onSelectStyle: { setStyle(tile.id, $0) },
                 onSelectSpan: { setSpan(tile.id, $0) },
                 onMoveEarlier: { moveVisibleTile(tile.id, delta: -1) },
@@ -647,12 +720,11 @@ struct PanelTilesEditor: View {
                 dragTitle: meta.title,
                 dragIcon: meta.icon,
                 elevated: isFlipped,
-                fixVertical: wide,
+                fixVertical: false,
                 dropTarget: $dropTargetID,
                 allPayloads: { tiles.map(\.id) },
                 onMove: { moveTile(from: $0, to: $1, in: tiles) }
             )
-            .matchedGeometryEffect(id: tile.id, in: tileNamespace)
         )
     }
 
@@ -739,7 +811,6 @@ private struct TilePreviewFace: View, Equatable {
 }
 
 private struct FlippablePreviewTileCard: View {
-    let tileNamespace: Namespace.ID
     let tile: Config.Panel.Tile
     let meta: CardMeta
     let wide: Bool
@@ -749,6 +820,8 @@ private struct FlippablePreviewTileCard: View {
     let canMoveEarlier: Bool
     let canMoveLater: Bool
     let onFlip: () -> Void
+    let onEdit: (Config.Panel.Tile) -> Void
+    let onRemove: () -> Void
     let onSelectStyle: (PanelTileStyle) -> Void
     let onSelectSpan: (Int) -> Void
     let onMoveEarlier: () -> Void
@@ -882,6 +955,7 @@ private struct FlippablePreviewTileCard: View {
                     tile: tile,
                     canMoveEarlier: canMoveEarlier,
                     canMoveLater: canMoveLater,
+                    onEdit: onEdit,
                     onSelectStyle: onSelectStyle,
                     onSelectSpan: onSelectSpan,
                     onMoveEarlier: onMoveEarlier,
@@ -889,6 +963,42 @@ private struct FlippablePreviewTileCard: View {
                     onHide: onHide
                 )
             })
+    }
+
+    private var customEditor: AnyView {
+        erasedVStack(alignment: .leading, spacing: 4) {
+            ForEach(tile.metrics.indices, id: \.self) { index in
+                erasedHStack(spacing: 4) {
+                    CategorizedMetricPicker(label: L("自定义指标"), selection: Binding(
+                        get: { tile.metrics[index] }, set: { key in
+                            var next = tile
+                            if let existing = next.metrics.firstIndex(of: key) { next.metrics.swapAt(existing, index) }
+                            else { next.metrics[index] = key }
+                            onEdit(next)
+                        }
+                    ))
+                    if tile.metrics.count > 2 {
+                        EditorIconButton(systemName: "minus.circle", help: L("移除指标")) {
+                            var next = tile
+                            next.metrics.remove(at: index)
+                            onEdit(next)
+                        }
+                    }
+                }
+            }
+            erasedHStack(spacing: 6) {
+                if tile.metrics.count < 4 {
+                    ActionButton(title: L("添加指标"), icon: "plus", mini: true) {
+                        guard let key = Config.Panel.Tile.customDefaults.first(where: { !tile.metrics.contains($0) }) else { return }
+                        var next = tile
+                        next.metrics.append(key)
+                        onEdit(next)
+                    }
+                }
+                Spacer(minLength: 0)
+                EditorIconButton(systemName: "trash", help: L("删除磁贴"), destructive: true, action: onRemove)
+            }
+        }
     }
 
     @inline(never)
@@ -930,6 +1040,10 @@ private struct FlippablePreviewTileCard: View {
                             }
                         }
                     }
+                    .animation(nil, value: wide)
+                    .geometryGroup()
+                } else if tile.isCustom {
+                    customEditor
                 } else if bluetoothNeedsAuth {
                     let isDenied = previewSamples.bluetoothAuthState == .denied || previewSamples.bluetoothAuthState == .restricted
                     ActionButton(
@@ -940,6 +1054,12 @@ private struct FlippablePreviewTileCard: View {
                     )
                 } else if !fixed {
                     uiText(L("固定布局"), size: 10.5, style: .secondary)
+                }
+
+                if tile.isProcessor {
+                    ProcessorOptions(tile: tile, onEdit: onEdit)
+                        .animation(nil, value: wide)
+                        .geometryGroup()
                 }
 
                 if !fixed {
@@ -957,6 +1077,9 @@ private struct FlippablePreviewTileCard: View {
             }
             .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        // Keep neighboring readings from showing through the controls during reflow.
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .clipped()
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(accentInk(0.48), lineWidth: 1.1)
@@ -973,8 +1096,16 @@ private struct FlippablePreviewTileCard: View {
                 onSelectSpan(2)
             }
         }
+        .background {
+            SlidingTrackHighlight(
+                count: 2, selectedIndex: wide ? 1 : 0, spacing: 1,
+                surface: RoundedCardSurface(radius: 4.5, fill: accentInk(0.16), stroke: accentInk(0.24), lineWidth: 0.5)
+            )
+            .allowsHitTesting(false)
+        }
         .erasedPadding(1.5)
-        .background(SegmentSurface(radius: 6))
+        .background(RoundedCardSurface(radius: 6, fill: primaryInk(0.05), stroke: primaryInk(0.10), lineWidth: 0.5))
+        .geometryGroup()
         .erasedFixedSize(horizontal: true, vertical: false)
     }
 
@@ -982,15 +1113,7 @@ private struct FlippablePreviewTileCard: View {
     private func spanOption(title: String, active: Bool, action: @escaping () -> Void) -> some View {
         erasedPlainButton(action: action) {
             uiText(title, size: 10, weight: active ? .semibold : .medium, color: active ? .accentColor : .secondary)
-                .animation(nil, value: wide)
                 .erasedFrame(width: 33, height: 17)
-                .background {
-                    if active {
-                        SegmentSurface(radius: 4.5, selected: true)
-                            .shadow(color: .black.opacity(0.07), radius: 1, y: 0.5)
-                            .matchedGeometryEffect(id: "span:\(tile.id)", in: tileNamespace)
-                    }
-                }
                 .erasedContentRect()
         }
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -1033,5 +1156,41 @@ private struct TileFlipFaceModifier: ViewModifier, Animatable {
         content
             .opacity(abs(angle) < 90 ? 1 : 0)
             .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.42)
+    }
+}
+
+
+struct ProcessorOptions: View {
+    let tile: Config.Panel.Tile
+    let onEdit: (Config.Panel.Tile) -> Void
+
+    var body: AnyView {
+        erasedVStack(alignment: .leading, spacing: 4) {
+            row(true)
+            row(false)
+        }
+    }
+
+    private func row(_ primary: Bool) -> AnyView {
+        let current = primary ? tile.primary : tile.secondary
+        return FlowChipRow(spacing: 3, constrainWidth: true) {
+            uiText(primary ? L("主指标") : L("副指标"), size: 10.5, style: .secondary)
+            ForEach(ProcessorDisplayMode.allCases, id: \.self) { mode in
+                if primary || mode != tile.primary {
+                    FilterChipButton(title: mode.title, active: current == mode, compact: true) {
+                        var next = tile
+                        next.choose(mode, primary: primary)
+                        onEdit(next)
+                    }
+                }
+            }
+            if !primary {
+                FilterChipButton(title: L("无"), active: current == nil, compact: true) {
+                    var next = tile
+                    next.secondary = nil
+                    onEdit(next)
+                }
+            }
+        }.erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
     }
 }
