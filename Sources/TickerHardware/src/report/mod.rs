@@ -102,6 +102,11 @@ impl ChannelSub {
 struct Baseline(Option<(CfObject, u64)>);
 
 impl Baseline {
+    fn matches(&self, other: &Self) -> bool {
+        matches!((&self.0, &other.0), (Some((a, ta)), Some((b, tb)))
+            if ta == tb && a.as_ref() == b.as_ref())
+    }
+
     fn advance(
         &mut self,
         api: &RuntimeApi,
@@ -555,14 +560,32 @@ impl Report {
             return;
         }
         let (energy, frequency) = self.subscriptions.sample(&self.api, flags);
+        // A shared sample only has a common delta if the previous samples also
+        // coincide. After a single-group poll, advance both independently once.
+        let shared_delta = wants_energy && wants_frequency
+            && matches!(self.subscriptions, Subscriptions::Shared(_))
+            && self.energy_baseline.matches(&self.frequency_baseline);
+        let energy_delta = if wants_energy {
+            self.energy_baseline.advance(&self.api, now, energy)
+        } else {
+            None
+        };
+        let frequency_delta = if shared_delta {
+            self.frequency_baseline.0 = frequency.map(|s| (s, now));
+            None
+        } else if wants_frequency {
+            self.frequency_baseline.advance(&self.api, now, frequency)
+        } else {
+            None
+        };
         if wants_energy {
             let pmp_ane = self
                 .pmp
                 .as_mut()
                 .map_or(f64::NAN, |pmp| pmp.read(&self.api, &self.channels_key, now));
             if let Some(sub) = self.subscriptions.energy()
-                && let Some((delta, inv_seconds)) = self.energy_baseline.advance(&self.api, now, energy)
-                && let Some(channels) = channel_array(&delta, &self.channels_key)
+                && let Some((ref delta, inv_seconds)) = energy_delta
+                && let Some(channels) = channel_array(delta, &self.channels_key)
                 && let Some(api) = &self.api.energy
             {
                 let mut cpu_mw = f64::NAN;
@@ -624,8 +647,8 @@ impl Report {
         }
         if wants_frequency
             && let Some(sub) = self.subscriptions.frequency()
-            && let Some((delta, _)) = self.frequency_baseline.advance(&self.api, now, frequency)
-            && let Some(channels) = channel_array(&delta, &self.channels_key)
+            && let Some((delta, _)) = if shared_delta { &energy_delta } else { &frequency_delta }
+            && let Some(channels) = channel_array(delta, &self.channels_key)
             && let Some(api) = &self.api.frequency
         {
             let mut efficiency = Frequency::default();
@@ -771,11 +794,28 @@ fn mixed_cadence_keeps_independent_baselines_and_reset_clears_both() {
     let second = *second;
     report.read(REPORT_FLAG_ENERGY, &mut out);
     assert_eq!(report.frequency_baseline.0.as_ref().unwrap().1, second);
+    assert!(!report.energy_baseline.matches(&report.frequency_baseline));
     report.read(REPORT_FLAG_ALL, &mut out);
     if let (Some((a, at)), Some((b, bt))) = (&report.energy_baseline.0, &report.frequency_baseline.0) {
         assert_eq!(at, bt);
         if matches!(report.subscriptions, Subscriptions::Shared(_)) {
             assert_eq!(a.as_ref(), b.as_ref());
+            assert!(report.energy_baseline.matches(&report.frequency_baseline));
+        }
+    }
+    if report.energy_baseline.matches(&report.frequency_baseline) {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static DELTAS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn count_delta(_: CfRef, _: CfRef, _: *mut core::ffi::c_void) -> CfRef {
+            DELTAS.fetch_add(1, Ordering::Relaxed);
+            null()
+        }
+        report.pmp = None;
+        report.api.delta = count_delta;
+        report.read(REPORT_FLAG_ALL, &mut out);
+        if report.energy_baseline.0.is_some() {
+            assert!(report.energy_baseline.matches(&report.frequency_baseline));
+            assert_eq!(DELTAS.load(Ordering::Relaxed), 1);
         }
     }
     unsafe { ticker_report_reset(&mut handle) };
