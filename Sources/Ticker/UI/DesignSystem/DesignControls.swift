@@ -708,10 +708,10 @@ final class LayerSlotDeckView: NSView {
             nextSlot = existing
             if existing.lastKey != key {
                 existing.lastKey = key
-                existing.hostingView.rootView = makeContent()
+                existing.hostingView.rootView = AnyView(PanelGlassRoot(content: makeContent()))
             }
         } else {
-            let host = NSHostingView<AnyView?>(rootView: makeContent())
+            let host = NSHostingView<AnyView?>(rootView: AnyView(PanelGlassRoot(content: makeContent())))
             host.sizingOptions = []
             let created = SlotView(frame: bounds, hostingView: host)
             created.lastKey = key

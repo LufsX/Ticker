@@ -15,6 +15,10 @@ extension SettingsView {
                     themeOption("light", title: L("浅色"), icon: "sun.max.fill", reduced: reduced)
                     themeOption("dark", title: L("深色"), icon: "moon.stars.fill", reduced: reduced)
                 }
+                if PanelGlass.supported {
+                    SettingsDivider()
+                    toggleRow(L("液态玻璃"), detail: L("保存后生效。系统开启「减少透明度」时自动停用。"), key: "liquidGlass")
+                }
             }
         case 1:
             return sectionCard(title: L("语言"), icon: "globe", subtitle: L("保存后立即生效")) {

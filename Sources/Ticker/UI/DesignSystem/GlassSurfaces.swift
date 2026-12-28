@@ -1,12 +1,39 @@
 import SwiftUI
 
-// The window and its controls share the same availability and accessibility gate.
-extension EnvironmentValues {
-    var usesPanelGlass: Bool {
+@MainActor @Observable
+final class PanelGlass {
+    static let shared = PanelGlass()
+    var enabled = true
+
+    nonisolated static var supported: Bool {
         #if compiler(>=6.2) && canImport(SwiftUICore, _version: 7.0)
-        if #available(macOS 26, *) { return !accessibilityReduceTransparency }
+        if #available(macOS 26, *) { return true }
         #endif
         return false
+    }
+}
+
+private enum PanelGlassKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var panelGlassEnabled: Bool {
+        get { self[PanelGlassKey.self] }
+        set { self[PanelGlassKey.self] = newValue }
+    }
+
+    var usesPanelGlass: Bool {
+        PanelGlass.supported && panelGlassEnabled && !accessibilityReduceTransparency
+    }
+}
+
+// Each AppKit hosting view starts a separate SwiftUI environment, including cached pages.
+struct PanelGlassRoot<Content: View>: View {
+    let content: Content
+
+    var body: some View {
+        content.environment(\.panelGlassEnabled, PanelGlass.shared.enabled)
     }
 }
 

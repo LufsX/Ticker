@@ -72,7 +72,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     private var workspaceActivateObserver: NSObjectProtocol?
 
     private var popover: NSPopover?
-    private var host: NSHostingController<PanelShellView?>?
+    private var host: NSHostingController<PanelGlassRoot<PanelShellView>?>?
 
     private func ensurePopover() -> NSPopover {
         if let popover { return popover }
@@ -515,7 +515,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
             onClearHistoryCache: onClearHistoryCache,
             onSaved: { [weak self] in self?.onSaved?() }
         )
-        let controller = NSHostingController(rootView: Optional(root))
+        let controller = NSHostingController(rootView: Optional(PanelGlassRoot(content: root)))
         controller.sizingOptions = []
         controller.preferredContentSize = shell.preferredSize
         controller.view.focusRingType = .none

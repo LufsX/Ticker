@@ -378,6 +378,17 @@ struct SettingsView: View {
     }
 }
 
+// Keep the fixed bars readable over scrolling content without another material pass.
+private struct SettingsBarBackground: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let base = scheme == .dark ? Color(white: 0.15) : Color(white: 0.96)
+        base.opacity(reduceTransparency ? 1 : 0.9)
+    }
+}
+
 private struct SettingsFooterBar: View {
     let draft: SettingsDraft
     @Binding var confirmReload: Bool
@@ -413,7 +424,8 @@ private struct SettingsFooterBar: View {
             .erasedDisabled(!isSettingsVisible || (!draft.dirty && !draft.repair))
         }
         .padding(horizontal: horizontalPadding, vertical: 9)
-        .erasedBackground(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+        .background(SettingsBarBackground())
+        .environment(\.panelGlassEnabled, false)
         .erasedMotion(.micro, reduced: reduced, value: statusKey)
     }
 
@@ -786,10 +798,8 @@ private struct MenuBarPreviewOverlay: View, Equatable {
             .frame(maxWidth: .infinity, alignment: .center)
             SettingsDivider()
         }
-        .background(
-            Color(nsColor: .windowBackgroundColor)
-                .opacity(colorScheme == .light ? 0.88 : 0.78)
-        )
+        .background(SettingsBarBackground())
+        .environment(\.panelGlassEnabled, false)
         .onGeometryChange(for: CGFloat.self) { geometry in
             geometry.size.height
         } action: { next in

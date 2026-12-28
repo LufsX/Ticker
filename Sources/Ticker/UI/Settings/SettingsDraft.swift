@@ -14,6 +14,7 @@ private struct ManagedField {
 final class SettingsDraft {
     private static let fieldSpecs = """
     t:theme
+    b:liquidGlass
     t:language
     t:hotkey
     b:updates.autoCheck

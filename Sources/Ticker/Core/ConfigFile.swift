@@ -490,7 +490,7 @@ final class ConfigFile {
             guard let fields = value as? [String: Any] else { return }
             for key in fields.keys where !tickerInDelimitedSet(key, keys) { NSLog("Ticker: ignoring unknown field %@%@", path, key) }
         }
-        check(object, "", "version sampling menubar panel ports updates alerts hotkey theme language")
+        check(object, "", "version sampling menubar panel ports updates alerts hotkey theme liquidGlass language")
         check(object["updates"], "updates.", "autoCheck autoInstall channel mirror")
         check(object["sampling"], "sampling.", "active onBattery panelOpen idle processes recordWhileLockedOnAC recordWhileLockedOnBattery throttleBackgroundMetrics")
         check(object["panel"], "panel.", "width height layout cards hiddenCards hiddenMetrics tiles curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")

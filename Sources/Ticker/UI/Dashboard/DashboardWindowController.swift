@@ -441,7 +441,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
 
     private let onClearHistoryCache: () async throws -> Void
     private var window: DashboardWindow?
-    private var host: NSHostingController<DashboardView?>?
+    private var host: NSHostingController<PanelGlassRoot<DashboardView>?>?
     private var lastConfig = Config()
     private var activeTheme = "system"
     private var isClosingConfirmed = false
@@ -936,7 +936,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             onSaved: { [weak self] in self?.onSaved?() }
         )
 
-        let controller = NSHostingController(rootView: Optional(root))
+        let controller = NSHostingController(rootView: Optional(PanelGlassRoot(content: root)))
         controller.sizingOptions = []
         controller.safeAreaRegions = []
         controller.view.focusRingType = .none

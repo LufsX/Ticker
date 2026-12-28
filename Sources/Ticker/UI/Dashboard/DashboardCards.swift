@@ -4,12 +4,17 @@ import QuartzCore
 import SwiftUI
 
 struct WindowGlassBackground: View {
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.usesPanelGlass) private var usesGlass
 
     var body: some View {
         #if compiler(>=6.2) && canImport(SwiftUICore, _version: 7.0)
         if #available(macOS 26, *), usesGlass {
             Color.clear.glassEffect(.regular, in: ConcentricRectangle())
+                .overlay {
+                    ConcentricRectangle().fill(Color(nsColor: .windowBackgroundColor)
+                        .opacity(scheme == .light ? 0.72 : 0.78))
+                }
         } else {
             LegacyWindowBackdrop()
         }

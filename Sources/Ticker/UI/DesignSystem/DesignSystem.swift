@@ -818,7 +818,7 @@ struct NativeDocumentScrollView: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let document = scroll.documentView as? NSHostingView<AnyView?> else { return }
-        document.rootView = AnyView(content.onGeometryChange(for: CGSize.self) { $0.size } action: { [weak document] size in
+        document.rootView = AnyView(PanelGlassRoot(content: content).onGeometryChange(for: CGSize.self) { $0.size } action: { [weak document] size in
             guard let document, document.frame.size != size else { return }
             document.setFrameSize(size)
         })

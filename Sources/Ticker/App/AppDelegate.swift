@@ -525,6 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             self.config = config
             self.configIssue = issue
+            PanelGlass.shared.enabled = config.liquidGlass
             let langChanged = L10n.shared.setLanguage(config.language)
             if langChanged {
                 if self.viewMenu != nil { self.installMainMenu() }

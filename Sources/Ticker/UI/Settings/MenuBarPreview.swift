@@ -421,18 +421,19 @@ struct MenuBarPreviewCard: View, Equatable {
             totalWidth > max(0, min(available - 180, available * 0.55))
         } ?? false
         let activeAssetRequest = samples.isMenuPaneVisible ? preview.assetRequest : nil
-        return AnyView(SurfaceCard(padding: 10, cornerRadius: 10, highlighted: true) {
-            erasedVStack(alignment: .leading, spacing: 8) {
-                previewHeaderBar(
-                    totalWidth: totalWidth, widest: widest,
-                    previewRunnerState: previewRunnerState,
-                    hasThresholds: !config.thresholds.isEmpty,
-                    notchAvailable: notchAvailable,
-                    exceedsNotchSafeWidth: exceedsNotchSafeWidth
-                )
-                previewBarStrip(preview)
-            }
+        return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
+            previewHeaderBar(
+                totalWidth: totalWidth, widest: widest,
+                previewRunnerState: previewRunnerState,
+                hasThresholds: !config.thresholds.isEmpty,
+                notchAvailable: notchAvailable,
+                exceedsNotchSafeWidth: exceedsNotchSafeWidth
+            )
+            previewBarStrip(preview)
         }
+        .erasedPadding(10)
+        .cardSurface(radius: 10, fill: Color(nsColor: .controlBackgroundColor).opacity(0.55),
+                     stroke: primaryInk(0.11), lineWidth: 0.75)
         .onChange(of: widths, initial: true) { _, measured in
             if samples.slotWidths != measured { samples.slotWidths = measured }
             if let id = samples.selectedSlotID, measured[id] == nil { samples.selectedSlotID = nil }
@@ -635,13 +636,10 @@ struct MenuBarPreviewCard: View, Equatable {
 
     @inline(never)
     private var previewStripBackdrop: AnyView {
-        erasedZStack {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(LinearGradient(colors: [Color(red: 0.89, green: 0.91, blue: 0.95), Color(red: 0.94, green: 0.95, blue: 0.97)], startPoint: .leading, endPoint: .trailing))
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(LinearGradient(colors: [Color(red: 0.13, green: 0.15, blue: 0.20), Color(red: 0.17, green: 0.19, blue: 0.24)], startPoint: .leading, endPoint: .trailing))
-                .erasedOpacity(darkBackdrop ? 1 : 0)
-        }
+        let color = darkBackdrop
+            ? Color(red: 0.14, green: 0.16, blue: 0.20)
+            : Color(red: 0.90, green: 0.92, blue: 0.95)
+        return AnyView(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(color))
     }
 
     @inline(never)

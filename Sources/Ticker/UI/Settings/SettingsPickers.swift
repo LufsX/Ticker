@@ -45,7 +45,7 @@ private final class DetachedPopover: NSObject, NSPopoverDelegate {
         next.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         next.delegate = self
         next.appearance = view.effectiveAppearance
-        let controller = NSHostingController(rootView: body)
+        let controller = NSHostingController(rootView: PanelGlassRoot(content: body))
         controller.sizingOptions = [.preferredContentSize]
         next.contentViewController = controller
         popover = next

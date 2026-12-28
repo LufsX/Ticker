@@ -127,6 +127,8 @@ SoC 温度	SoC 溫度	SoC Temp
 低于均值	低於均值	Below avg
 范围 %@ – %@	範圍 %@ – %@	Range %@ – %@
 外观	外觀	Appearance
+液态玻璃	液態玻璃	Liquid Glass
+保存后生效。系统开启「减少透明度」时自动停用。	儲存後生效。系統開啟「減少透明度」時自動停用。	Applies on save. Disabled automatically when Reduce Transparency is on.
 跟随系统	跟隨系統	System
 浅色	淺色	Light
 深色		Dark
