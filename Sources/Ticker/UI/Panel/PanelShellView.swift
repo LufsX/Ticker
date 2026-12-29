@@ -38,9 +38,16 @@ final class PreviewSampleModel {
     var frame: (values: [String: Double], trends: [String: [MetricPoint]]) = ([:], [:]) {
         didSet { frameRevision &+= 1 }
     }
+    var tileTrendKeys: [String] { tileDemand?.trends ?? [] }
+    @ObservationIgnored private(set) var tileCoreKeys: [String] = []
     @ObservationIgnored var mergedTileFrame: (PanelSnapshot, [String])?
     var tileFrame: (values: [String: Double], trends: [String: [MetricPoint]]) = ([:], [:]) {
-        didSet { mergedTileFrame = nil }
+        didSet {
+            mergedTileFrame = nil
+            if tileCoreKeys.isEmpty, !tileFrame.values.isEmpty {
+                tileCoreKeys = CoreKeyExtractor.sortedCoreIDs(from: tileFrame.values).map { "cpu.core.\($0)" }
+            }
+        }
     }
     var previewAllAnimations = false {
         didSet {
@@ -89,18 +96,19 @@ final class PreviewSampleModel {
     var tileVolumes: [MountedVolumeInfo] = []
     var tileBluetooth: [BluetoothDeviceBattery] = []
     var bluetoothAuthState: OverviewExtras.BluetoothAuthState = OverviewExtras.bluetoothAuthState
-    @ObservationIgnored var tileExtrasFetchedAt = -TimeInterval.infinity
+    @ObservationIgnored var lastExtras: (demand: TilePreviewDemand.Extras, time: TimeInterval)?
     let tileProcesses = OverviewProcesses()
     let tilePorts = OverviewPorts()
     var isMenuTabActive: Bool { menuTabActiveSubject.value }
-    @ObservationIgnored private(set) var isTilesPreviewActive = false
+    @ObservationIgnored private(set) var tileDemand: TilePreviewDemand?
+    var isTilesPreviewActive: Bool { tileDemand != nil }
     @ObservationIgnored private var pauseUpdatesUntil: TimeInterval = 0
     @ObservationIgnored private var menuResumeCooldownUntil: TimeInterval = 0
     @ObservationIgnored private var pauseFlushWork: DispatchWorkItem?
     @ObservationIgnored private var pendingFrame: (values: [String: Double], trends: [String: [MetricPoint]])?
     @ObservationIgnored private var menuTrackingCancellable: AnyCancellable?
     @ObservationIgnored var setRunnerPreview: ((RunnerPreviewPlayback?, ObjectIdentifier, Bool, @escaping (Int) -> Void) -> Void)?
-    @ObservationIgnored var onTilesPreviewActive: ((Bool) -> Void)?
+    @ObservationIgnored var onTileDemandChange: ((TilePreviewDemand?) -> Void)?
 
     init() {
         menuTrackingCancellable = MenuTrackingMonitor.shared.isTrackingSubject
@@ -133,11 +141,19 @@ final class PreviewSampleModel {
         if isMenuTabActive != active { menuTabActiveSubject.send(active) }
     }
 
-    func setTilesPreviewActive(_ active: Bool) {
-        guard isTilesPreviewActive != active else { return }
-        isTilesPreviewActive = active
-        if active, tileFrame.values.isEmpty, !frame.values.isEmpty { tileFrame = frame }
-        onTilesPreviewActive?(active)
+    func setTileDemand(_ demand: TilePreviewDemand?) {
+        guard tileDemand != demand else { return }
+        let previous = tileDemand
+        tileDemand = demand
+        mergedTileFrame = nil
+        if previous?.processes == true && demand?.processes != true { tileProcesses.clear() }
+        if previous?.ports == true && demand?.ports != true { tilePorts.clear() }
+        if demand == nil {
+            tileFrame = ([:], [:])
+        } else if tileFrame.values.isEmpty, !frame.values.isEmpty {
+            tileFrame = frame
+        }
+        onTileDemandChange?(demand)
     }
 
     func pauseLiveUpdates(for duration: TimeInterval = 0.30) {
@@ -201,13 +217,14 @@ final class PreviewSampleModel {
         if isGeneralTabActive { isGeneralTabActive = false }
         if !isSettingsVisible { isSettingsVisible = true }
         setMenuTabActive(false)
-        setTilesPreviewActive(false)
+        setTileDemand(nil)
         if !slotWidths.isEmpty { slotWidths = [:] }
         pauseUpdatesUntil = 0
         menuResumeCooldownUntil = 0
-        tileExtrasFetchedAt = -.infinity
         if !frame.values.isEmpty || !frame.trends.isEmpty { frame = ([:], [:]) }
         if !tileFrame.values.isEmpty || !tileFrame.trends.isEmpty { tileFrame = ([:], [:]) }
+        lastExtras = nil
+        tileCoreKeys = []
         tileNetwork = nil
         tileVolumes = []
         tileBluetooth = []

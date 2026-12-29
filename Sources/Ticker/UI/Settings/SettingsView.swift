@@ -587,7 +587,14 @@ private struct SettingsCategoryLabel: View, Equatable {
 /// The previous language's hierarchy can disappear after its replacement appears.
 /// Only the current coordinator may stop playback and release the shared previews.
 private struct SettingsPreviewCoordinator: View {
-    private enum Preview { case menu, tiles, general, inactive }
+    private enum Preview: Equatable {
+        case menu, tiles(TilePreviewDemand), general, inactive
+
+        var tileDemand: TilePreviewDemand? {
+            if case .tiles(let demand) = self { return demand }
+            return nil
+        }
+    }
     let category: SettingsCategory
     let draft: SettingsDraft
     let previewSamples: PreviewSampleModel
@@ -600,7 +607,7 @@ private struct SettingsPreviewCoordinator: View {
         if category == .menu { return .menu }
         if category == .general { return .general }
         if category == .panel, PanelOverviewLayout(configValue: draft.string(forKey: "panel.layout")) == .tiles {
-            return .tiles
+            return .tiles(TilePreviewDemand(draft.panelTiles))
         }
         return .inactive
     }
@@ -608,17 +615,17 @@ private struct SettingsPreviewCoordinator: View {
     var body: some View {
         Color.clear
             .onChange(of: preview, initial: true) { _, next in
+                let newOwner = previewSamples.settingsOwner != owner
                 previewSamples.settingsOwner = owner
                 previewSamples.isGeneralTabActive = next == .general
                 previewSamples.setMenuTabActive(next == .menu)
-                syncTiles(next == .tiles)
+                syncTiles(next.tileDemand, force: newOwner)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                guard preview == .tiles else { return }
+                guard let demand = preview.tileDemand else { return }
                 let auth = OverviewExtras.bluetoothAuthState
                 if previewSamples.bluetoothAuthState != auth { previewSamples.bluetoothAuthState = auth }
-                previewSamples.tileExtrasFetchedAt = -.infinity
-                syncTiles(true)
+                syncTiles(demand, force: true)
             }
             .onDisappear {
                 extrasWork?.cancel()
@@ -628,21 +635,25 @@ private struct SettingsPreviewCoordinator: View {
             }
     }
 
-    private func syncTiles(_ active: Bool) {
-        previewSamples.setTilesPreviewActive(active)
+    private func syncTiles(_ demand: TilePreviewDemand?, force: Bool = false) {
+        let previous = previewSamples.tileDemand?.extras
+        previewSamples.setTileDemand(demand)
+        guard force || previous != demand?.extras else { return }
         extrasWork?.cancel()
         extrasWork = nil
-        guard active, ProcessInfo.processInfo.systemUptime - previewSamples.tileExtrasFetchedAt >= 15 else { return }
+        guard let extras = demand?.extras, extras != .init() else { return }
+        if !force, let cached = previewSamples.lastExtras, cached.demand == extras,
+           ProcessInfo.processInfo.systemUptime - cached.time < 15 { return }
         let work = DispatchWorkItem { [weak previewSamples, owner] in
-            let net = NetworkProvider.activeInterfaceInfo()
-            let vols = OverviewExtras.mountedSecondaryVolumes()
+            let net = extras.network ? NetworkProvider.activeInterfaceInfo() : nil
+            let vols = extras.volumes ? OverviewExtras.mountedSecondaryVolumes() : []
             let auth = OverviewExtras.bluetoothAuthState
-            var bt = OverviewExtras.scanBluetoothBatteries()
+            var bt = extras.bluetooth ? OverviewExtras.scanBluetoothBatteries() : []
             bt.sort { ($0.minPercent, $0.name) < ($1.minPercent, $1.name) }
             DispatchQueue.main.async {
                 MenuTrackingMonitor.shared.performAfterTracking(key: "settings.tiles") {
-                    guard let previewSamples, previewSamples.settingsOwner == owner, previewSamples.isTilesPreviewActive else { return }
-                    previewSamples.tileExtrasFetchedAt = ProcessInfo.processInfo.systemUptime
+                    guard let previewSamples, previewSamples.settingsOwner == owner, previewSamples.tileDemand?.extras == extras else { return }
+                    previewSamples.lastExtras = (extras, ProcessInfo.processInfo.systemUptime)
                     if previewSamples.bluetoothAuthState != auth { previewSamples.bluetoothAuthState = auth }
                     if previewSamples.tileNetwork != net { previewSamples.tileNetwork = net }
                     if previewSamples.tileVolumes != vols { previewSamples.tileVolumes = vols }

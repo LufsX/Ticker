@@ -301,7 +301,7 @@ final class MetricsStore {
     ]
     private static let overviewTrends = ["cpu.usage", "cpu.system", "mem.used", "swap.used", "net.down", "net.up", "gpu.usage", "gpu.power", "temp.cpu", "temp.gpu", "fan.rpm", "disk.free", "battery.pct"]
 
-    func snapshot(trendKeys: [String]? = nil, window: Int = 60) -> PanelSnapshot {
+    func snapshot(trendKeys: [String]? = nil, window: Int = 60, reusingMinute minute: PanelSnapshot? = nil) -> PanelSnapshot {
         lock.lock()
         if window > 60 && diskHistoryDeferred {
             lock.unlock()
@@ -312,9 +312,12 @@ final class MetricsStore {
         let requested = trendKeys ?? Self.overviewTrends
         var recent = [String: [MetricPoint]](minimumCapacity: requested.count)
         let now = timestamp.isFinite ? timestamp : 0
+        // Only share one-minute arrays from the same sampler tick. Long windows
+        // have different bucket widths even when their end timestamps match.
+        let shared = window == 60 && minute?.timestamp == now ? minute?.recent : nil
         for key in requested where current[key] != nil {
             let pts = window <= 60
-                ? (series[key]?.recent.points(at: now) ?? [])
+                ? (shared?[key] ?? series[key]?.recent.points(at: now) ?? [])
                 : extractSeries(for: key, window: window, now: now).points
             if !pts.isEmpty {
                 recent[key] = pts

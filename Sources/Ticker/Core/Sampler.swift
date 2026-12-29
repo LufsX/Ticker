@@ -115,6 +115,93 @@ final class MetricProviders {
     }
 }
 
+// Both settings surfaces can be open with different unsaved tile configurations.
+struct TilePreviewDemand: Equatable {
+    struct Extras: Equatable {
+        var network = false
+        var volumes = false
+        var bluetooth = false
+    }
+
+    private(set) var trends: [String]
+    fileprivate var fast = Sampler.FastSamplingDemand()
+    private(set) var processes = false
+    private(set) var ports = false
+    private(set) var extras = Extras()
+
+    init(_ draft: [Config.Panel.Tile]) {
+        let tiles = draft.filter { !$0.hidden && HardwareCapabilities.supports($0.id) }
+        trends = Self.trendKeys(for: tiles)
+        Sampler.includeTiles(tiles, in: &fast)
+        for tile in tiles {
+            switch tile.id {
+            case "ports": ports = true
+            case "processes": processes = true
+            case "network": extras.network = true
+            case "bluetooth": extras.bluetooth = true
+            case "disk" where tile.span == 2:
+                if tile.resolvedStyle == .ring || tile.resolvedStyle == .bar { extras.volumes = true }
+            case "battery" where tile.span == 2 && tile.resolvedStyle == .ring:
+                extras.bluetooth = true
+            default: break
+            }
+        }
+    }
+
+    static func combined(_ panel: Self?, _ dashboard: Self?) -> Self? {
+        guard let panel, let dashboard else { return panel ?? dashboard }
+        var result = panel
+        result.trends = dashboard.addingTrends(to: panel.trends)
+        result.fast.formUnion(dashboard.fast)
+        result.processes = panel.processes || dashboard.processes
+        result.ports = panel.ports || dashboard.ports
+        result.extras.network = panel.extras.network || dashboard.extras.network
+        result.extras.volumes = panel.extras.volumes || dashboard.extras.volumes
+        result.extras.bluetooth = panel.extras.bluetooth || dashboard.extras.bluetooth
+        return result
+    }
+
+    func addingTrends(to menu: [String]) -> [String] {
+        var result = menu
+        for key in trends where !result.contains(key) { result.append(key) }
+        return result
+    }
+
+    static func trendKeys(for tiles: [Config.Panel.Tile]) -> [String] {
+        var keys: [String] = []
+        keys.reserveCapacity(8)
+        for tile in tiles where !tile.hidden {
+            let style = tile.resolvedStyle
+            switch (tile.id, style) {
+            case ("cpu", .sparkline), ("gpu", .sparkline), ("cpu", .combined), ("gpu", .combined):
+                keys.append(tile.primary.key(tile.id))
+                if tile.id == "cpu", tile.primary == .usage { keys.append("cpu.system") }
+            case ("memory", .pressure):
+                keys.append("mem.pressure")
+            case ("disk", .pulse):
+                keys.append("disk.read")
+                keys.append("disk.write")
+            case ("network", .sparkline), ("network", .duplex):
+                keys.append("net.down")
+                keys.append("net.up")
+            case ("thermal", .sparkline):
+                keys.append("temp.cpu")
+            case ("power", .sparkline):
+                keys.append("battery.systemLoad")
+                keys.append("power.total")
+            case ("battery", .sparkline):
+                keys.append("battery.pct")
+            case ("fan", .sparkline):
+                keys.append("fan.rpm")
+            case ("swap", .sparkline):
+                keys.append("swap.used")
+            default: break
+            }
+        }
+        return keys
+    }
+}
+
 /// All mutable provider and history state belongs to this queue.
 final class Sampler {
     let queue = DispatchQueue(label: "com.ticker.sampler", qos: .utility, autoreleaseFrequency: .workItem)
@@ -308,7 +395,7 @@ final class Sampler {
     private var nextIdleCheck = -Double.infinity
     private var rules = Rules()
     private var trendKeys: [String] = []
-    private struct FastSamplingDemand {
+    fileprivate struct FastSamplingDemand: Equatable {
         static let power: UInt16 = 1 << 0
         static let storage: UInt16 = 1 << 1
         static let batteryTemp: UInt16 = 1 << 2
@@ -322,6 +409,12 @@ final class Sampler {
         var report: UInt32 = 0
         var thermal: UInt32 = 0
         var options: UInt16 = 0
+
+        mutating func formUnion(_ other: Self) {
+            report |= other.report
+            thermal |= other.thermal
+            options |= other.options
+        }
 
         @inline(never)
         mutating func include(_ metric: String?, history: Bool = false) {
@@ -549,26 +642,21 @@ final class Sampler {
     var onPorts: (([PortRow]?, Bool) -> Void)?
     var onProcesses: (([ProcessRow]?, Bool) -> Void)?
 
-    static let tilePreviewTrendKeys: [String] = [
-        "cpu.usage", "cpu.system", "gpu.usage", "mem.pressure",
-        "cpu.busyMHz", "cpu.mPct", "cpu.freq", "gpu.busyMHz", "gpu.mPct", "gpu.freq",
-        "disk.read", "disk.write", "net.down", "net.up",
-        "temp.cpu", "battery.systemLoad", "power.total",
-        "battery.pct", "fan.rpm", "swap.used",
-    ]
-
     private var overviewWantsProcesses = false
     private var overviewWantsPorts = false
-    private var settingsTilePreview = false
+    private var settingsTilePreview: TilePreviewDemand?
+    private var previewTrendKeys: [String] = []
 
     private var previewActive: Bool {
-        settingsTilePreview && (settingsOpen || dashboard.settingsVisible)
+        settingsTilePreview != nil && (settingsOpen || dashboard.settingsVisible)
     }
     private var panelWantsPorts: Bool {
-        (portsOpen && activitySubPage == .ports) || (panelOpen && overviewWantsPorts) || previewActive
+        (portsOpen && activitySubPage == .ports) || (panelOpen && overviewWantsPorts)
+            || (previewActive && settingsTilePreview?.ports == true)
     }
     private var panelWantsProcesses: Bool {
-        (portsOpen && activitySubPage == .processes) || (panelOpen && overviewWantsProcesses) || previewActive
+        (portsOpen && activitySubPage == .processes) || (panelOpen && overviewWantsProcesses)
+            || (previewActive && settingsTilePreview?.processes == true)
     }
     private var wantsPorts: Bool { panelWantsPorts || dashboard.ports }
     private var wantsProcesses: Bool { panelWantsProcesses || dashboard.processes }
@@ -583,21 +671,30 @@ final class Sampler {
         return lastProcessScan + (needsProcessDelta ? min(1, refresh) : refresh)
     }
 
-    private func reconcileActivityScanners(hadProcesses: Bool, wasScanningPorts: Bool, wasScanningProcesses: Bool) {
+    private struct ActivityState: Equatable {
+        let wantsProcesses, wantsPorts, scanningProcesses, scanningPorts: Bool
+    }
+
+    private var activityState: ActivityState {
+        ActivityState(wantsProcesses: wantsProcesses, wantsPorts: wantsPorts,
+                      scanningProcesses: processesScanActive, scanningPorts: portsScanActive)
+    }
+
+    private func reconcileActivityScanners(from previous: ActivityState) {
         if !wantsPorts {
             rescanUntil = 0
             portScanner = nil
         }
-        if hadProcesses && !wantsProcesses {
+        if previous.wantsProcesses && !wantsProcesses {
             lastProcessScan = -.infinity
             processScanner.reset()
         }
         guard !effectivelyPaused else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if !wasScanningPorts && portsScanActive {
+        if !previous.scanningPorts && portsScanActive {
             scanPorts(now: now)
         }
-        if !wasScanningProcesses && processesScanActive {
+        if !previous.scanningProcesses && processesScanActive {
             processScanner.reset()
             scanProcesses(now: now)
         }
@@ -606,9 +703,7 @@ final class Sampler {
     func setDashboardDemand(_ next: DashboardDemand) {
         queue.async {
             guard next != self.dashboard else { return }
-            let hadProcesses = self.wantsProcesses
-            let wasScanningPorts = self.portsScanActive
-            let wasScanningProcesses = self.processesScanActive
+            let oldActivity = self.activityState
             let previousOverlay = self.dashboard.historyOverlayMetric
             let refreshHistory = next.history && (!self.dashboard.history
                 || self.dashboard.historyMetric != next.historyMetric
@@ -636,11 +731,7 @@ final class Sampler {
             if self.previewInDashboard && !next.settings {
                 self.clearRunnerPreview()
             }
-            self.reconcileActivityScanners(
-                hadProcesses: hadProcesses,
-                wasScanningPorts: wasScanningPorts,
-                wasScanningProcesses: wasScanningProcesses
-            )
+            self.reconcileActivityScanners(from: oldActivity)
             self.evictColdHistoryIfIdle()
             if !self.effectivelyPaused, self.interval > 0 { self.scheduleNextTick() }
             if refreshHistory {
@@ -665,54 +756,42 @@ final class Sampler {
         }
     }
 
+    // Editing a chart must not disturb another surface's scanner or timer.
+    private func syncTileScanners(from previous: ActivityState) {
+        guard previous != activityState else { return }
+        deliveryLock.withLock {
+            if !wantsProcesses { pendingDelivery.processes = nil }
+            if !wantsPorts { pendingDelivery.ports = nil }
+        }
+        reconcileActivityScanners(from: previous)
+        if interval > 0, !effectivelyPaused { scheduleNextTick() }
+    }
+
     func setOverviewDemand(trendKeys: [String]?, processes: Bool, ports: Bool) {
         queue.async {
             self.overviewTrendKeys = trendKeys
             guard self.overviewWantsProcesses != processes || self.overviewWantsPorts != ports else { return }
-            let hadProcesses = self.wantsProcesses
-            let wasScanningPorts = self.portsScanActive
-            let wasScanningProcesses = self.processesScanActive
+            let oldActivity = self.activityState
             self.overviewWantsProcesses = processes
             self.overviewWantsPorts = ports
-            self.deliveryLock.withLock {
-                if !self.wantsProcesses { self.pendingDelivery.processes = nil }
-                if !self.wantsPorts { self.pendingDelivery.ports = nil }
-            }
-            self.reconcileActivityScanners(
-                hadProcesses: hadProcesses,
-                wasScanningPorts: wasScanningPorts,
-                wasScanningProcesses: wasScanningProcesses
-            )
-            if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
+            self.syncTileScanners(from: oldActivity)
         }
     }
 
-    func setSettingsTilePreview(_ active: Bool) {
+    func setSettingsTilePreview(_ demand: TilePreviewDemand?) {
         queue.async {
-            guard self.settingsTilePreview != active else { return }
-            let hadProcesses = self.wantsProcesses
-            let wasScanningPorts = self.portsScanActive
-            let wasScanningProcesses = self.processesScanActive
-            self.settingsTilePreview = active
+            guard self.settingsTilePreview != demand else { return }
+            let oldActivity = self.activityState
+            self.settingsTilePreview = demand
+            self.previewTrendKeys = demand?.addingTrends(to: self.trendKeys) ?? []
             self.refreshFastSamplingDemand()
-            self.deliveryLock.withLock {
-                if !self.wantsProcesses { self.pendingDelivery.processes = nil }
-                if !self.wantsPorts { self.pendingDelivery.ports = nil }
-            }
-            self.reconcileActivityScanners(
-                hadProcesses: hadProcesses,
-                wasScanningPorts: wasScanningPorts,
-                wasScanningProcesses: wasScanningProcesses
-            )
-            if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
+            self.syncTileScanners(from: oldActivity)
         }
     }
 
     func setPage(_ page: PanelPage?, activity subPage: ActivitySubPage) {
         queue.async {
-            let hadProcesses = self.wantsProcesses
-            let wasScanningPorts = self.portsScanActive
-            let wasScanningProcesses = self.processesScanActive
+            let oldActivity = self.activityState
             let previous = self.portsOpen ? self.activitySubPage : nil
             let next = page == .ports ? subPage : nil
             self.panelOpen = page == .metrics
@@ -744,11 +823,7 @@ final class Sampler {
                 self.portsRefreshPaused = false
                 self.processesRefreshPaused = false
             }
-            self.reconcileActivityScanners(
-                hadProcesses: hadProcesses,
-                wasScanningPorts: wasScanningPorts,
-                wasScanningProcesses: wasScanningProcesses
-            )
+            self.reconcileActivityScanners(from: oldActivity)
             if self.interval > 0, !self.effectivelyPaused { self.scheduleNextTick() }
             self.evictColdHistoryIfIdle()
         }
@@ -973,6 +1048,7 @@ final class Sampler {
         }
         runnerFrame %= max(1, runnerTiming.count)
         trendKeys = Self.extractMenuTrendKeys(from: config.menubar.items)
+        previewTrendKeys = settingsTilePreview?.addingTrends(to: trendKeys) ?? []
         var alertDemand = FastSamplingDemand()
         for alert in config.alerts { alertDemand.include(alert.metric) }
         alertsFastSampling = alertDemand
@@ -1271,6 +1347,61 @@ final class Sampler {
         return 5.0
     }
 
+    // Menu, alerts, histories and each open surface contribute independently.
+    fileprivate static func includeTiles(_ tiles: [Config.Panel.Tile], in demand: inout FastSamplingDemand) {
+        for tile in tiles where !tile.hidden {
+            switch tile.id {
+            case "load", "pressure", "cooling", "energy":
+                for key in tile.summaryKeys { demand.include(key) }
+            case _ where tile.isCustom:
+                for key in tile.metrics { demand.include(key) }
+            case "system":
+                demand.include("mem.pressure")
+                demand.include("battery.watt")
+            case "cpu":
+                demand.include("cpu.freq")
+                demand.include("cpu.power")
+                demand.include("temp.cpu")
+                demand.include("cpu.load1")
+                demand.include(tile.primary.key("cpu"))
+                demand.include(tile.secondary?.key("cpu"))
+                let style = tile.resolvedStyle
+                if style == .cores || style == .matrix || (style == .combined && tile.span == 2) {
+                    demand.options |= FastSamplingDemand.cores
+                }
+            case "gpu":
+                demand.include("gpu.usage")
+                demand.include("gpu.freq")
+                demand.include("gpu.power")
+                demand.include("temp.gpu")
+            case "memory":
+                demand.include("mem.pressure")
+                let memStyle = tile.resolvedStyle
+                if memStyle == .pressure || (tile.span == 2 && memStyle == .bar) { demand.include("swap.used") }
+            case "disk":
+                demand.include("disk.free")
+            case "network": demand.include("net.down")
+            case "thermal":
+                demand.include("temp.cpu")
+                demand.include("temp.gpu")
+                demand.include("temp.soc")
+                if tile.span == 2 || tile.resolvedStyle == .matrix {
+                    demand.include("temp.ane")
+                }
+                if tile.span == 2 && tile.resolvedStyle == .matrix { demand.include("battery.temp") }
+            case "power":
+                demand.include("power.total")
+                demand.include("battery.systemLoad")
+            case "battery":
+                demand.include("battery.watt")
+                if tile.span == 2 { demand.include("battery.temp") }
+            case "swap": demand.include("swap.used")
+            case "fan": demand.include("fan.rpm")
+            default: break
+            }
+        }
+    }
+
     @inline(never)
     private func refreshFastSamplingDemand() {
         if isScreenInactive {
@@ -1278,7 +1409,7 @@ final class Sampler {
             return
         }
         let panel = file.config.panel
-        if previewActive || (dashboard.overview && !dashboard.compactHUD) || !file.config.sampling.throttleBackgroundMetrics {
+        if (dashboard.overview && !dashboard.compactHUD) || !file.config.sampling.throttleBackgroundMetrics {
             fastSampling = FastSamplingDemand(report: HardwareProvider.reportFlagAll, thermal: HardwareProvider.thermalMaskAll, options: .max)
             return
         }
@@ -1323,58 +1454,11 @@ final class Sampler {
                     }
                 }
             } else {
-                // Only accelerate metrics displayed by the active tiles. Menu, alert and
-                // history demands are additive and keep their own sampling cadence.
-                for tile in panel.tiles where !tile.hidden {
-                    switch tile.id {
-                    case "load", "pressure", "cooling", "energy":
-                        for key in tile.summaryKeys { demand.include(key) }
-                    case _ where tile.isCustom:
-                        for key in tile.metrics { demand.include(key) }
-                    case "system":
-                        demand.include("mem.pressure")
-                        demand.include("battery.watt")
-                    case "cpu":
-                        demand.include("cpu.freq")
-                        demand.include("cpu.power")
-                        demand.include("temp.cpu")
-                        demand.include("cpu.load1")
-                        demand.include(tile.primary.key("cpu"))
-                        demand.include(tile.secondary?.key("cpu"))
-                        let style = tile.resolvedStyle
-                        if style == .cores || style == .matrix || (style == .combined && tile.span == 2) {
-                            demand.options |= FastSamplingDemand.cores
-                        }
-                    case "gpu":
-                        demand.include("gpu.usage")
-                        demand.include("gpu.freq")
-                        demand.include("gpu.power")
-                        demand.include("temp.gpu")
-                    case "memory":
-                        demand.include("mem.pressure")
-                        let memStyle = tile.resolvedStyle
-                        if memStyle == .pressure || (tile.span == 2 && memStyle == .bar) { demand.include("swap.used") }
-                    case "disk":
-                        demand.include("disk.free")
-                    case "network": demand.include("net.down")
-                    case "thermal":
-                        demand.include("temp.cpu")
-                        demand.include("temp.gpu")
-                        demand.include("temp.soc")
-                        if tile.span == 2 || tile.resolvedStyle == .matrix {
-                            demand.include("temp.ane")
-                        }
-                        if tile.span == 2 && tile.resolvedStyle == .matrix { demand.include("battery.temp") }
-                    case "power":
-                        demand.include("power.total")
-                        demand.include("battery.systemLoad")
-                    case "battery": demand.include("battery.watt")
-                    case "swap": demand.include("swap.used")
-                    case "fan": demand.include("fan.rpm")
-                    default: break
-                    }
-                }
+                Self.includeTiles(panel.tiles, in: &demand)
             }
+        }
+        if previewActive, let preview = settingsTilePreview {
+            demand.formUnion(preview.fast)
         }
         if historyOpen && !historyPaused {
             demand.include(historyMetric, history: true)
@@ -1516,7 +1600,7 @@ final class Sampler {
                now - cached.at < Self.historyRefreshCadence(for: win) - 0.05 {
                 dashSnapshot = PanelSnapshot(timestamp: now, values: values, recent: cached.recent)
             } else {
-                let fresh = store.snapshot(trendKeys: keys, window: win)
+                let fresh = store.snapshot(trendKeys: keys, window: win, reusingMinute: snapshot)
                 cachedDashTrends = win > 60 ? (win, keys, now, fresh.recent) : nil
                 dashSnapshot = fresh
             }
@@ -1540,15 +1624,7 @@ final class Sampler {
             lastMenuRunner = activeRunner
         }
         let previewVisible = settingsOpen || dashboard.settingsVisible
-        let activeTrendKeys: [String] = {
-            guard previewActive else { return trendKeys }
-            var merged = trendKeys
-            merged.reserveCapacity(trendKeys.count + Self.tilePreviewTrendKeys.count)
-            for key in Self.tilePreviewTrendKeys where !merged.contains(key) {
-                merged.append(key)
-            }
-            return merged
-        }()
+        let activeTrendKeys = previewActive ? previewTrendKeys : trendKeys
         // The menu uses the same one-minute buckets as the short dashboard.
         // Longer dashboard windows are coarser and may be cached across ticks.
         let recent = snapshot?.recent ?? (dashboard.curveWindow == 60 ? dashSnapshot?.recent : nil)

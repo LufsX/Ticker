@@ -51,9 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.onSetRunnerPreview = { [sampler] playback, owner, restart, deliver in
                 sampler.setRunnerPreview(playback, owner: owner, restart: restart, inDashboard: true, deliver: deliver)
             }
-            controller.onTilesPreviewActive = { [weak self, weak controller] active in
+            controller.onTileDemandChange = { [weak self, weak controller] demand in
                 guard let self else { return }
-                self.syncSettingsTilePreview(active: active, targetPanel: nil, targetDashboard: controller)
+                self.syncSettingsTilePreview(demand, targetPanel: nil, targetDashboard: controller)
             }
             controller.onDemandChange = { [weak self] demand in
                 guard let self, let dash = self.dashboard else { return }
@@ -67,10 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 if demand.settingsVisible {
                     self.ensureUpdaterConfigured()
-                    var keys = Sampler.extractMenuTrendKeys(from: self.config.menubar.items)
-                    if dash.previewSamplesModel?.isTilesPreviewActive == true {
-                        for k in Sampler.tilePreviewTrendKeys where !keys.contains(k) { keys.append(k) }
-                    }
+                    let keys = self.previewKeys(dash.previewSamplesModel?.tileDemand)
                     let gen = dash.previewSamplesModel?.activationGeneration
                     let needsImmediate = (dash.previewSamplesModel?.frame.values.isEmpty ?? true)
                         || (dash.previewSamplesModel?.isTilesPreviewActive == true && (dash.previewSamplesModel?.tileFrame.values.isEmpty ?? true))
@@ -89,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.onDidClose = { [weak self] in
                 guard let self else { return }
                 self.dashboard = nil
-                self.syncSettingsTilePreview(active: false, targetPanel: nil, targetDashboard: nil)
+                self.syncSettingsTilePreview(nil, targetPanel: nil, targetDashboard: nil)
                 self.syncActivationPolicy()
                 if self.panel == nil, AppUpdater.isInitialized {
                     AppUpdater.shared.applyPendingInstallIfReady()
@@ -237,9 +234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.previewSamples.setRunnerPreview = { [sampler] playback, owner, restart, deliver in
                 sampler.setRunnerPreview(playback, owner: owner, restart: restart, deliver: deliver)
             }
-            controller.previewSamples.onTilesPreviewActive = { [weak self, weak controller] active in
+            controller.previewSamples.onTileDemandChange = { [weak self, weak controller] demand in
                 guard let self else { return }
-                self.syncSettingsTilePreview(active: active, targetPanel: controller, targetDashboard: nil)
+                self.syncSettingsTilePreview(demand, targetPanel: controller, targetDashboard: nil)
             }
             controller.onPage = { [weak self] page in
                 guard let self, let panel = self.panel else { return }
@@ -267,10 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.refreshHistory(in: panel)
                 case .settings:
                     self.ensureUpdaterConfigured()
-                    var keys = Sampler.extractMenuTrendKeys(from: self.config.menubar.items)
-                    if panel.previewSamples.isTilesPreviewActive {
-                        for k in Sampler.tilePreviewTrendKeys where !keys.contains(k) { keys.append(k) }
-                    }
+                    let keys = self.previewKeys(panel.previewSamples.tileDemand)
                     let needsImmediate = panel.previewSamples.frame.values.isEmpty
                         || (panel.previewSamples.isTilesPreviewActive && panel.previewSamples.tileFrame.values.isEmpty)
                     if needsImmediate {
@@ -341,7 +335,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.onDidClose = { [weak self] hasUnsavedDraft in
                 guard let self else { return }
                 self.sampler.setOverviewDemand(trendKeys: nil, processes: false, ports: false)
-                self.syncSettingsTilePreview(active: false, targetPanel: nil, targetDashboard: nil)
+                self.syncSettingsTilePreview(nil, targetPanel: nil, targetDashboard: nil)
                 if !hasUnsavedDraft {
                     self.panel = nil
                     if self.dashboard == nil, AppUpdater.isInitialized {
@@ -359,12 +353,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel?.show(relativeTo: button, page: page, byKeyboard: byKeyboard, activity: activity, historyMetric: historyMetric)
     }
 
-    @MainActor private func syncSettingsTilePreview(active: Bool, targetPanel: PanelController?, targetDashboard: DashboardWindowController?) {
-        let panelActive = panel?.showing(.settings) == true && panel?.previewSamples.isTilesPreviewActive == true
-        let dashActive = dashboard?.showing(.settings) == true && dashboard?.previewSamplesModel?.isTilesPreviewActive == true
-        sampler.setSettingsTilePreview(active || panelActive || dashActive)
-        guard active else { return }
-        if let targetPanel {
+    @MainActor private func previewKeys(_ demand: TilePreviewDemand?) -> [String] {
+        let menu = Sampler.extractMenuTrendKeys(from: config.menubar.items)
+        return demand?.addingTrends(to: menu) ?? menu
+    }
+
+    @MainActor private func syncSettingsTilePreview(_ demand: TilePreviewDemand?, targetPanel: PanelController?, targetDashboard: DashboardWindowController?) {
+        let panelDemand = targetPanel != nil ? demand : (panel?.showing(.settings) == true ? panel?.previewSamples.tileDemand : nil)
+        let dashDemand = targetDashboard != nil ? demand : (dashboard?.showing(.settings) == true ? dashboard?.previewSamplesModel?.tileDemand : nil)
+        sampler.setSettingsTilePreview(.combined(panelDemand, dashDemand))
+        guard let demand else { return }
+        if demand.processes, let targetPanel {
             let warmProcs = targetPanel.metrics.topProcesses.sample
             if !warmProcs.isEmpty, targetPanel.previewSamples.tileProcesses.rows.isEmpty {
                 targetPanel.previewSamples.tileProcesses.update(warmProcs)
@@ -372,16 +371,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let panelGen = targetPanel?.previewSamples.activationGeneration
         let dashGen = targetDashboard?.previewSamplesModel?.activationGeneration
-        var keys = Sampler.extractMenuTrendKeys(from: config.menubar.items)
-        for k in Sampler.tilePreviewTrendKeys where !keys.contains(k) { keys.append(k) }
+        let keys = previewKeys(demand)
         sampler.requestSnapshot(trendKeys: keys) { [weak targetPanel, weak targetDashboard] snap in
-            if let targetPanel, targetPanel.showing(.settings), targetPanel.previewSamples.isTilesPreviewActive,
+            if let targetPanel, targetPanel.showing(.settings), targetPanel.previewSamples.tileDemand == demand,
                panelGen == nil || targetPanel.previewSamples.activationGeneration == panelGen {
                 let needsImmediate = targetPanel.previewSamples.tileFrame.values.isEmpty
                 targetPanel.updateLivePreview(values: snap.values, trends: snap.recent, force: needsImmediate)
             }
             if let targetDashboard, targetDashboard.showing(.settings),
-               let preview = targetDashboard.previewSamplesModel, preview.isTilesPreviewActive,
+               let preview = targetDashboard.previewSamplesModel, preview.tileDemand == demand,
                dashGen == nil || preview.activationGeneration == dashGen {
                 let needsImmediate = preview.tileFrame.values.isEmpty
                 targetDashboard.updateLivePreview(values: snap.values, trends: snap.recent, force: needsImmediate)
@@ -488,7 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if panel.showing(.metrics), panel.wantsOverviewPorts, let rows {
                     panel.metrics.topPorts.update(rows)
                 }
-                if panel.showing(.settings), panel.previewSamples.isTilesPreviewActive, let rows {
+                if panel.showing(.settings), panel.previewSamples.tileDemand?.ports == true, let rows {
                     panel.previewSamples.tilePorts.update(rows)
                 }
             }
@@ -497,7 +495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if let rows, forced || !ports.isPaused { ports.update(rows) }
                     ports.tick()
                 }
-                if dash.showing(.settings), let preview = dash.previewSamplesModel, preview.isTilesPreviewActive, let rows {
+                if dash.showing(.settings), let preview = dash.previewSamplesModel, preview.tileDemand?.ports == true, let rows {
                     preview.tilePorts.update(rows)
                 }
             }
@@ -511,13 +509,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if panel.showing(.metrics), panel.wantsOverviewProcesses, let rows {
                     panel.metrics.topProcesses.update(rows)
                 }
-                if panel.showing(.settings), panel.previewSamples.isTilesPreviewActive, let rows {
+                if panel.showing(.settings), panel.previewSamples.tileDemand?.processes == true, let rows {
                     panel.previewSamples.tileProcesses.update(rows)
                 }
             }
             self?.dashboard?.deliverProcesses(rows, forced: forced)
             if let dash = self?.dashboard, dash.showing(.settings),
-               let preview = dash.previewSamplesModel, preview.isTilesPreviewActive, let rows {
+               let preview = dash.previewSamplesModel, preview.tileDemand?.processes == true, let rows {
                 preview.tileProcesses.update(rows)
             }
         }

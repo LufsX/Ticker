@@ -433,7 +433,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     var onRescanPorts: (() -> Void)?
     var onRescanProcesses: (() -> Void)?
     var onSetRunnerPreview: ((RunnerPreviewPlayback?, ObjectIdentifier, Bool, @escaping (Int) -> Void) -> Void)?
-    var onTilesPreviewActive: ((Bool) -> Void)?
+    var onTileDemandChange: ((TilePreviewDemand?) -> Void)?
     var onSaved: (() -> Void)?
     var onRecordingHotkey: ((Bool) -> Void)?
     var onDidClose: (() -> Void)?
@@ -589,7 +589,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         } else {
             preview = PreviewSampleModel()
             preview.setRunnerPreview = onSetRunnerPreview
-            preview.onTilesPreviewActive = onTilesPreviewActive
+            preview.onTileDemandChange = onTileDemandChange
             previewSamplesModel = preview
         }
         return (draft, preview)

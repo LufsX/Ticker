@@ -2584,12 +2584,12 @@ final class TilePreviewFixture {
         guard !values.isEmpty else { return nil }
         if let cached = live.mergedTileFrame { return cached }
         let trends = frame.trends
-        let liveCoreIDs = CoreKeyExtractor.sortedCoreIDs(from: values)
-        let resolvedCores = liveCoreIDs.isEmpty ? coreKeys : liveCoreIDs.map { "cpu.core.\($0)" }
-        let liveEnd = trends.values.compactMap(\.last?.timestamp).max() ?? Date().timeIntervalSince1970
+        let resolvedCores = live.tileCoreKeys.isEmpty ? coreKeys : live.tileCoreKeys
+        let liveEnd = trends.values.lazy.compactMap(\.last?.timestamp).max() ?? Date().timeIntervalSince1970
         var mergedRecent = trends
         // Keep realistic curve fallback only for metrics that have not accumulated points yet.
-        for (k, pts) in snapshot.recent where mergedRecent[k]?.isEmpty ?? true {
+        for k in live.tileTrendKeys where mergedRecent[k]?.isEmpty ?? true {
+            guard let pts = snapshot.recent[k] else { continue }
             let shift = liveEnd - snapshot.timestamp
             mergedRecent[k] = pts.map { MetricPoint(timestamp: $0.timestamp + shift, value: $0.value) }
         }
