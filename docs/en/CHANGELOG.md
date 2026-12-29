@@ -6,6 +6,7 @@
 
 ### 2026-12-29
 
+- The overview list uses less CPU by refreshing only visible cards. Hidden process and port tiles no longer trigger scans in the editor.
 - Switching between half-width and full-width tiles keeps them inside the editor and prevents the switch from flashing black.
 - Choose primary and secondary readings for each CPU and GPU tile. Try the new combined view or move along a chart to inspect a sample.
 - The list now offers a compact two-column view, groups cores by type, and keeps trends visible when cards are collapsed. The power card shows component readings and the last minute’s average and peak.
