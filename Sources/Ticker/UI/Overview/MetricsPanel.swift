@@ -157,70 +157,73 @@ final class OverviewPorts {
     }
 }
 
-// Measure tiles in document coordinates. Scrolling moves only the clip.
-// Keep each tile's last sample for stable layout while it is offscreen.
+// Measure items in document coordinates. Scrolling moves only the clip.
+// Keep each item's last sample for stable layout while it is offscreen.
 @MainActor
-final class OverviewTileViewport {
-    nonisolated static let space = "overview.tiles"
+final class OverviewViewport {
+    nonisolated static let space = "overview.document"
 
     @MainActor @Observable
-    final class Tile {
+    final class Item {
         let id: String
         let usesSnapshot: Bool
         @ObservationIgnored var rect = CGRect.null
         @ObservationIgnored var needsRefresh = false
+        @ObservationIgnored var valueKeys: [String]?
         var snapshot: PanelSnapshot?
 
-        init(id: String) {
+        init(id: String, valueKeys: [String]?) {
             self.id = id
+            self.valueKeys = valueKeys
             usesSnapshot = id != "processes" && id != "ports" && id != "bluetooth"
         }
     }
 
     private var bounds = CGRect.null
-    private var tiles: [Tile] = []
+    private var items: [Item] = []
     private var scrolling = false
 
-    func add(_ tile: Tile, model: PanelModel) {
-        tiles.append(tile)
-        if tile.usesSnapshot {
-            tile.snapshot = model.snapshot
-            tile.needsRefresh = false
+    func add(_ item: Item, model: PanelModel) {
+        guard !items.contains(where: { $0 === item }) else { return }
+        items.append(item)
+        if item.usesSnapshot {
+            item.snapshot = model.snapshot
+            item.needsRefresh = false
         }
-        update(tile, model: model)
+        update(item, model: model)
     }
 
-    func remove(_ tile: Tile) {
-        tiles.removeAll { $0 === tile }
+    func remove(_ item: Item) {
+        items.removeAll { $0 === item }
     }
 
-    func place(_ tile: Tile, at rect: CGRect, model: PanelModel) {
-        tile.rect = rect
-        update(tile, model: model)
+    func place(_ item: Item, at rect: CGRect, model: PanelModel) {
+        item.rect = rect
+        update(item, model: model)
     }
 
     func move(to rect: CGRect, model: PanelModel) {
         guard rect != bounds else { return }
         bounds = rect
-        for tile in tiles where tile.needsRefresh || !tile.usesSnapshot {
-            update(tile, model: model)
+        for item in items where item.needsRefresh || !item.usesSnapshot {
+            update(item, model: model)
         }
     }
 
     func setScrolling(_ value: Bool, model: PanelModel) {
         scrolling = value
         if !value {
-            for tile in tiles where !tile.usesSnapshot { update(tile, model: model) }
+            for item in items where !item.usesSnapshot { update(item, model: model) }
         }
     }
 
-    private func update(_ tile: Tile, model: PanelModel) {
-        guard !bounds.isNull, !tile.rect.isNull else { return }
-        let visible = bounds.intersects(tile.rect)
-        if tile.usesSnapshot {
-            if visible && tile.needsRefresh {
-                tile.needsRefresh = false
-                tile.snapshot = model.snapshot
+    private func update(_ item: Item, model: PanelModel) {
+        guard !bounds.isNull, !item.rect.isNull else { return }
+        let visible = bounds.intersects(item.rect)
+        if item.usesSnapshot {
+            if visible && item.needsRefresh {
+                item.needsRefresh = false
+                item.snapshot = model.snapshot
             }
             return
         }
@@ -228,7 +231,7 @@ final class OverviewTileViewport {
         // Start immediately on entry. Keep the scanner's delta baseline if
         // the user crosses the same edge again during this gesture.
         guard visible || !scrolling else { return }
-        switch tile.id {
+        switch item.id {
         case "processes":
             guard model.topProcesses.inViewport != visible else { return }
             model.topProcesses.inViewport = visible
@@ -242,10 +245,46 @@ final class OverviewTileViewport {
     }
 
     func publish(_ snapshot: PanelSnapshot) {
-        for tile in tiles where tile.usesSnapshot {
-            tile.needsRefresh = !bounds.intersects(tile.rect)
-            if !tile.needsRefresh { tile.snapshot = snapshot }
+        for item in items where item.usesSnapshot {
+            item.needsRefresh = !bounds.isNull && !item.rect.isNull && !bounds.intersects(item.rect)
+            guard !item.needsRefresh else { continue }
+            if let keys = item.valueKeys, let last = item.snapshot,
+               keys.allSatisfy({ last.values[$0] == snapshot.values[$0] }) { continue }
+            item.snapshot = snapshot
         }
+    }
+}
+
+// Keep observation inside each cell, including closures used by expandable rows.
+struct OverviewItem: View {
+    let model: PanelModel
+    let content: (PanelSnapshot) -> AnyView
+    let valueKeys: [String]?
+    @ViewState private var item: OverviewViewport.Item
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    private static let empty = PanelSnapshot(timestamp: 0, values: [:], recent: [:])
+
+    init(id: String, model: PanelModel, valueKeys: [String]? = nil, content: @escaping (PanelSnapshot) -> AnyView) {
+        self.model = model
+        self.content = content
+        self.valueKeys = valueKeys
+        _item = State(initialValue: OverviewViewport.Item(id: id, valueKeys: valueKeys))
+    }
+
+    var body: some View {
+        let snapshot = item.usesSnapshot ? item.snapshot ?? model.snapshot : nil
+        return content(snapshot ?? Self.empty)
+            .onGeometryChange(for: CGRect.self) { geometry in
+                voiceOver ? .infinite : geometry.frame(in: .named(OverviewViewport.space))
+            } action: { rect in
+                model.viewport.place(item, at: rect, model: model)
+            }
+            .onChange(of: valueKeys) { _, keys in
+                item.valueKeys = keys
+                item.snapshot = model.snapshot
+            }
+            .onAppear { model.viewport.add(item, model: model) }
+            .onDisappear { model.viewport.remove(item) }
     }
 }
 
@@ -253,11 +292,11 @@ final class OverviewTileViewport {
 final class PanelModel {
     private static let collapsedKey = "ticker.panel.collapsedCards"
     @ObservationIgnored var onDemandChange: (() -> Void)?
-    // The grid depends on available hardware and the five-second clock for
-    // peripheral refreshes. Only individual tiles need the full sample.
+    // The overview depends on available hardware and the five-second clock for
+    // peripheral refreshes. Only individual cells need the full sample.
     private(set) var availability = TileRow.Availability([:])
     private(set) var networkTick = 0
-    let tileViewport = OverviewTileViewport()
+    let viewport = OverviewViewport()
     var snapshot: PanelSnapshot? {
         didSet {
             let next = TileRow.Availability(snapshot?.values ?? [:])
@@ -268,7 +307,7 @@ final class PanelModel {
                 let ids = CoreKeyExtractor.sortedCoreIDs(from: values)
                 if !ids.isEmpty { coreKeys = ids.map { "cpu.core.\($0)" } }
             }
-            if let snapshot { tileViewport.publish(snapshot) }
+            if let snapshot { viewport.publish(snapshot) }
         }
     }
     var collapsedCards: Set<String>
@@ -403,37 +442,7 @@ final class PanelModel {
         compact: Bool = false
     ) -> [String] {
         if layout == .tiles {
-            var keys: [String] = []
-            keys.reserveCapacity(8)
-            for tile in tiles where !tile.hidden {
-                let style = tile.resolvedStyle
-                switch (tile.id, style) {
-                case ("cpu", .sparkline), ("gpu", .sparkline), ("cpu", .combined), ("gpu", .combined):
-                    keys.append(tile.primary.key(tile.id))
-                    if tile.id == "cpu", tile.primary == .usage { keys.append("cpu.system") }
-                case ("memory", .pressure):
-                    keys.append("mem.pressure")
-                case ("disk", .pulse):
-                    keys.append("disk.read")
-                    keys.append("disk.write")
-                case ("network", .sparkline), ("network", .duplex):
-                    keys.append("net.down")
-                    keys.append("net.up")
-                case ("thermal", .sparkline):
-                    keys.append("temp.cpu")
-                case ("power", .sparkline):
-                    keys.append("battery.systemLoad")
-                    keys.append("power.total")
-                case ("battery", .sparkline):
-                    keys.append("battery.pct")
-                case ("fan", .sparkline):
-                    keys.append("fan.rpm")
-                case ("swap", .sparkline):
-                    keys.append("swap.used")
-                default: break
-                }
-            }
-            return keys
+            return TilePreviewDemand.trendKeys(for: tiles)
         }
         let hasDedicatedSwap = cards.contains("swap")
         var keys: [String] = []
@@ -520,16 +529,15 @@ struct MetricsPanel: View {
     private var hiddenMetrics: Set<String> { overview.hiddenMetrics }
     private var layout: PanelOverviewLayout { overview.layout }
     private var tiles: [Config.Panel.Tile] { overview.tiles }
-    private var matchedMetric: String? { overview.matchedMetric }
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityReduceMotion) fileprivate var reduced
     @ViewState private var extrasGeneration: OSAllocatedUnfairLock<Bool>?
     private struct ExtrasDemand: Equatable {
         let network: Bool, volumes: Bool, bluetooth: Bool
         var sortByCharge = false
     }
-    private var bluetoothNeedsAuth: Bool {
+    fileprivate var bluetoothNeedsAuth: Bool {
         OverviewExtras.needsBluetoothAuthorization(for: bluetoothAuthState)
     }
     private var tileRows: [TileRow] {
@@ -561,12 +569,10 @@ struct MetricsPanel: View {
                            bluetooth: visible && cards.contains("bluetooth"))
     }
     @ViewState private var bluetoothDevices: [BluetoothDeviceBattery] = []
-    @ViewState private var bluetoothAuthState: OverviewExtras.BluetoothAuthState = OverviewExtras.bluetoothAuthState
+    @ViewState fileprivate var bluetoothAuthState: OverviewExtras.BluetoothAuthState = OverviewExtras.bluetoothAuthState
     @ViewState private var scrollTracker = ScrollRowHoverTracker()
-    private var snapshot: PanelSnapshot? { model.snapshot }
-    private var networkTick: Int { model.networkTick }
 
-    private func scrollContent(rows: [TileRow], viewport: CGSize? = nil) -> AnyView {
+    private func scrollContent(rows: [TileRow], viewport: CGSize) -> AnyView {
         let content = contentView(rows: rows)
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -577,10 +583,8 @@ struct MetricsPanel: View {
             onOffsetChanged: { [weak model] offset in
                 guard let model else { return }
                 model.scrollOffset = offset
-                if let viewport {
-                    let bounds = CGRect(origin: CGPoint(x: 0, y: offset), size: viewport)
-                    model.tileViewport.move(to: bounds, model: model)
-                }
+                let bounds = CGRect(origin: CGPoint(x: 0, y: offset), size: viewport)
+                model.viewport.move(to: bounds, model: model)
             }
         )
     }
@@ -588,24 +592,25 @@ struct MetricsPanel: View {
     var body: some View {
         let rows = tileRows
         let demand = extrasDemand(for: rows)
-        Group {
-            if layout == .tiles {
-                GeometryReader { geometry in
-                    let size = geometry.size
-                    NativeDocumentScrollView(content: AnyView(scrollContent(rows: rows, viewport: size)
+        GeometryReader { geometry in
+            let size = geometry.size
+            let document = scrollContent(rows: rows, viewport: size)
+                .coordinateSpace(name: OverviewViewport.space)
+            Group {
+                if layout == .tiles {
+                    NativeDocumentScrollView(content: AnyView(document
                         .frame(width: size.width)
                         .fixedSize(horizontal: false, vertical: true)
-                        .coordinateSpace(name: OverviewTileViewport.space)
                         .environment(\.colorScheme, colorScheme)
                         .focusEffectDisabled()
                     ))
-                    .onChange(of: size, initial: true) { _, size in
-                        let bounds = CGRect(origin: CGPoint(x: 0, y: model.scrollOffset), size: size)
-                        model.tileViewport.move(to: bounds, model: model)
-                    }
+                } else {
+                    ScrollView { document }
                 }
-            } else {
-                ScrollView { scrollContent(rows: rows) }
+            }
+            .onChange(of: size, initial: true) { _, size in
+                let bounds = CGRect(origin: CGPoint(x: 0, y: model.scrollOffset), size: size)
+                model.viewport.move(to: bounds, model: model)
             }
         }
         .background(MetricsExtrasTickObserver(
@@ -618,7 +623,7 @@ struct MetricsPanel: View {
             scrollTracker.onScrollingChanged = { [weak model] scrolling in
                 guard let model else { return }
                 model.setScrolling(scrolling)
-                model.tileViewport.setScrolling(scrolling, model: model)
+                model.viewport.setScrolling(scrolling, model: model)
             }
             if model.pageVisibleSubject.value {
                 restartExtras(demand)
@@ -723,7 +728,7 @@ struct MetricsPanel: View {
         )
     }
 
-    private func requestBluetoothAuthorization() {
+    fileprivate func requestBluetoothAuthorization() {
         let current = OverviewExtras.bluetoothAuthState
         bluetoothAuthState = current
         if current == .notDetermined {
@@ -779,20 +784,38 @@ struct MetricsPanel: View {
             } else {
                 erasedVStack(alignment: .leading, spacing: 8) {
                     ForEach(cards, id: \.self) { card in
-                        if let view = cardView(card) { view }
+                        if card == "bluetooth" {
+                            if !bluetoothDevices.isEmpty || bluetoothNeedsAuth {
+                                ListCard(panel: self, snapshot: nil).bluetoothCard(devices: bluetoothDevices)
+                            }
+                        } else if (card != "fan" && card != "battery") || model.availability.contains(card, hasBluetooth: false) {
+                            OverviewItem(id: card, model: model) { sample in
+                                ListCard(panel: self, snapshot: sample).render(card)
+                            }
+                        }
                     }
                 }
             }
         })
     }
 
+    private func show(_ key: String) -> Bool { !hiddenMetrics.contains(key) }
+}
+
+@MainActor
+private struct ListCard {
+    let panel: MetricsPanel
+    let snapshot: PanelSnapshot?
+    private var model: PanelModel { panel.model }
+    private var overview: PanelOverviewState { panel.overview }
+    private var hiddenMetrics: Set<String> { overview.hiddenMetrics }
+    private var tiles: [Config.Panel.Tile] { overview.tiles }
+    private var reduced: Bool { panel.reduced }
+
     @inline(never)
-    private func cardView(_ card: String) -> SurfaceCard? {
-        if card == "bluetooth" {
-            return (bluetoothDevices.isEmpty && !bluetoothNeedsAuth) ? nil : bluetoothCard(devices: bluetoothDevices)
-        }
-        guard let reading = headline(for: card) else { return nil }
-        return metricCard(card, value: reading.value, hero: reading.text, heroColor: reading.tint)
+    func render(_ card: String) -> AnyView {
+        guard let reading = headline(for: card) else { return AnyView(EmptyView()) }
+        return AnyView(metricCard(card, value: reading.value, hero: reading.text, heroColor: reading.tint))
     }
 
     private func collapsibleCard(
@@ -816,9 +839,9 @@ struct MetricsPanel: View {
         }
     }
 
-    private func bluetoothCard(devices: [BluetoothDeviceBattery]) -> SurfaceCard {
-        let needsAuth = bluetoothNeedsAuth
-        let isDenied = bluetoothAuthState == .denied || bluetoothAuthState == .restricted
+    func bluetoothCard(devices: [BluetoothDeviceBattery]) -> SurfaceCard {
+        let needsAuth = panel.bluetoothNeedsAuth
+        let isDenied = panel.bluetoothAuthState == .denied || panel.bluetoothAuthState == .restricted
         let heroText: String
         let heroColor: Color
         if let minPct = devices.map(\.minPercent).min() {
@@ -846,7 +869,7 @@ struct MetricsPanel: View {
                             title: isDenied ? L("前往系统设置") : L("授权蓝牙"),
                             icon: isDenied ? "gearshape" : "dot.radiowaves.left.and.right",
                             mini: true,
-                            action: requestBluetoothAuthorization
+                            action: panel.requestBluetoothAuthorization
                         )
                     }
                 }
@@ -931,7 +954,7 @@ struct MetricsPanel: View {
                             trailingText: "\(MetricFormat.display("gpu.mem.inUse", inUse)) / \(MetricFormat.display("gpu.mem.alloc", alloc))",
                             helpText: L("点击查看「%@」历史曲线", L("GPU 显存"))
                         ) {
-                            onInspectMetric("gpu.mem.inUse")
+                            panel.onInspectMetric("gpu.mem.inUse")
                         }
                     } else {
                         detailRow("gpu.mem.inUse", label: L("已用显存"))
@@ -957,7 +980,7 @@ struct MetricsPanel: View {
                 if show("net.down") { metricRow("net.down", label: L("下载速率"), tint: .cyan) }
                 if show("net.up") { metricRow("net.up", label: L("上传速率"), tint: .blue) }
                 detailRows("net.sessionDown=本次下载|net.sessionUp=本次上传")
-                if show("net.interface") { ActiveNetworkRow(info: model.activeNetwork, tick: networkTick) }
+                if show("net.interface") { ActiveNetworkRow(info: model.activeNetwork, tick: model.networkTick) }
             }
         case "thermal":
             return erasedGroup {
@@ -1085,7 +1108,7 @@ struct MetricsPanel: View {
                     trailingText: String(format: "%.2f · %.2f · %.2f", l1, l5, l15),
                     helpText: L("点击查看「%@」历史曲线", L("1 分钟负载"))
                 ) {
-                    onInspectMetric("cpu.load1")
+                    panel.onInspectMetric("cpu.load1")
                 }
             }
             if !show("cpu.cores") || coreKeys.isEmpty {
@@ -1095,13 +1118,13 @@ struct MetricsPanel: View {
             if show("cpu.cores"), !coreKeys.isEmpty {
                 CoreGroups(keys: coreKeys, values: snapshot?.values ?? [:], display: overview.coreDisplay,
                            mode: tiles.first(where: { $0.id == "cpu" })?.primary ?? .loadM,
-                           wide: true, interactive: true, inspect: onInspectMetric, hidden: hiddenMetrics)
+                           wide: true, interactive: true, inspect: panel.onInspectMetric, hidden: hiddenMetrics)
                     .padding(horizontal: 6, top: 4)
             }
             if show("cpu.processes") {
                 overviewDivider().erasedPadding(.top, 4)
                 cardFooterActionRow(title: L("查看 CPU 占用排行"), icon: "list.bullet.indent", reduced: reduced) {
-                    onInspectProcesses(.cpu, nil)
+                    panel.onInspectProcesses(.cpu, nil)
                 }
             }
         }
@@ -1145,16 +1168,16 @@ struct MetricsPanel: View {
                     secondaryPillText: pctText,
                     helpText: L("点击查看「内存压力」历史曲线")
                 ) {
-                    onInspectMetric(pressurePct != nil ? "mem.pressurePct" : "mem.pressure")
+                    panel.onInspectMetric(pressurePct != nil ? "mem.pressurePct" : "mem.pressure")
                 }
             }
-            if !cards.contains("swap"), show("swap.used") {
+            if !overview.cards.contains("swap"), show("swap.used") {
                 metricRow("swap.used", label: L("交换空间"), tint: .indigo)
             }
             if show("mem.processes") {
                 overviewDivider().erasedPadding(.top, 2)
                 cardFooterActionRow(title: L("查看内存占用排行"), icon: "list.bullet.indent", reduced: reduced) {
-                    onInspectProcesses(.memory, nil)
+                    panel.onInspectProcesses(.memory, nil)
                 }
             }
         }
@@ -1202,11 +1225,11 @@ struct MetricsPanel: View {
             end: snapshot?.timestamp ?? 0,
             percent: percent,
             tint: tint,
-            isMatched: matchedMetric == key,
-            metricNamespace: metricNamespace,
+            isMatched: overview.matchedMetric == key,
+            metricNamespace: panel.metricNamespace,
             subtle: subtle,
             expectsSparkline: true,
-            onTap: { onInspectMetric(key) }
+            onTap: { panel.onInspectMetric(key) }
         )
         .equatable())
     }
@@ -1250,7 +1273,7 @@ struct MetricsPanel: View {
                         let pair = pairs[index]
                         let value = snapshot?.values[pair.key].map { ProcessorReading.display(pair.key, $0) }
                         tileMetricLink(overviewPair(pair.label, value ?? "—"), metric: pair.key,
-                                       interactive: value != nil && !MetricsStore.isStaticMetadataKey(pair.key), inspect: onInspectMetric)
+                                       interactive: value != nil && !MetricsStore.isStaticMetadataKey(pair.key), inspect: panel.onInspectMetric)
                             .erasedFlexFrame(maxWidth: .infinity)
                     } else { Color.clear.frame(maxWidth: .infinity) }
                 }
@@ -1279,10 +1302,10 @@ struct MetricsPanel: View {
             end: 0,
             percent: false,
             tint: TickerMeta.metricColor(for: key),
-            isMatched: matchedMetric == key,
-            metricNamespace: metricNamespace,
+            isMatched: overview.matchedMetric == key,
+            metricNamespace: panel.metricNamespace,
             subtle: true,
-            onTap: { onInspectMetric(key) }
+            onTap: { panel.onInspectMetric(key) }
         )
         .equatable())
     }

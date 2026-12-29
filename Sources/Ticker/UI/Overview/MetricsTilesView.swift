@@ -299,30 +299,33 @@ struct MetricsTilesView: View, Equatable {
         let grid: MetricsTilesView
         let tile: Config.Panel.Tile
         let wide: Bool
-        @ViewState private var frame: OverviewTileViewport.Tile
-        @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
         @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
-        private static let empty = PanelSnapshot(timestamp: 0, values: [:], recent: [:])
-
-        init(grid: MetricsTilesView, tile: Config.Panel.Tile, wide: Bool) {
-            self.grid = grid
-            self.tile = tile
-            self.wide = wide
-            _frame = State(initialValue: OverviewTileViewport.Tile(id: tile.id))
+        // A chart, clock or running total can change even if its latest reading
+        // is identical. Only plain value tiles can skip a frame on equality.
+        private var valueKeys: [String]? {
+            switch (tile.id, tile.resolvedStyle) {
+            case (_, .sparkline), (_, .pressure), (_, .pulse), (_, .duplex): return nil
+            case ("disk", _):
+                return ["disk.free", "disk.total", "disk.purgeable", "disk.physicalFree", "disk.read", "disk.write"]
+            case ("memory", _):
+                return ["mem.pct", "mem.pressure", "mem.pressurePct", "mem.used", "mem.total",
+                        "mem.app", "mem.wired", "mem.compressed", "swap.used"]
+            case ("thermal", _):
+                return ["thermal.state", "temp.cpu", "temp.gpu", "temp.soc", "temp.ane", "battery.temp"]
+            case ("fan", _): return ["fan.rpm", "fan.min", "fan.max", "fan.target"]
+            case ("battery", _):
+                return ["battery.pct", "battery.state", "battery.cycles", "battery.health", "battery.watt",
+                        "battery.inputPower", "battery.time", "battery.temp"]
+            case ("swap", _): return ["swap.used", "swap.total"]
+            case ("load", _), ("pressure", _), ("cooling", _): return tile.summaryKeys
+            default: return tile.isCustom ? tile.metrics : nil
+            }
         }
 
         var body: some View {
-            let snapshot = frame.usesSnapshot ? frame.snapshot ?? grid.model.snapshot : nil
-            return content(snapshot ?? Self.empty)
+            OverviewItem(id: tile.id, model: grid.model, valueKeys: valueKeys, content: content)
                 .animation(PanelMotion.standard(reduced: reducedMotion), value: tile)
-                .onGeometryChange(for: CGRect.self) { geometry in
-                    voiceOver ? .infinite : geometry.frame(in: .named(OverviewTileViewport.space))
-                } action: { rect in
-                    grid.model.tileViewport.place(frame, at: rect, model: grid.model)
-                }
-                .onAppear { grid.model.tileViewport.add(frame, model: grid.model) }
-                .onDisappear { grid.model.tileViewport.remove(frame) }
         }
 
         @inline(never)
