@@ -46,7 +46,7 @@ pub struct BsdInfo {
     _pjobc: u32,
     _tty_device: u32,
     _tty_pgid: u32,
-    _nice: i32,
+    pub nice: i32,
     pub start_seconds: u64,
     pub start_microseconds: u64,
 }
@@ -148,6 +148,7 @@ const _: () = {
     assert!(offset_of!(BsdInfo, saved_uid) == 36);
     assert!(offset_of!(BsdInfo, comm) == 48);
     assert!(offset_of!(BsdInfo, name) == 64);
+    assert!(offset_of!(BsdInfo, nice) == 116);
     assert!(offset_of!(BsdInfo, start_seconds) == 120);
     assert!(offset_of!(BsdInfo, start_microseconds) == 128);
     assert!(size_of::<FdInfo>() == 8);

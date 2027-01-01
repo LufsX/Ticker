@@ -6,6 +6,7 @@
 
 ### 2027-01-02
 
+- Process details now include Pause/Resume, Lower Priority, and Awake Until Exit controls, with inline badges for paused and low-priority processes.
 - Added built-in rootless Keep Awake controls in the menu bar menu, popover banner, standalone window, and CLI (--awake), with timers, keep-display-on, and low-battery auto-stop.
 - Multi-fan Macs now show per-fan speeds in Overview, System Brief, and the standalone window. History plots all fans together on Fan Speed and Target Fan Speed charts with per-fan hover readings and CSV export.
 

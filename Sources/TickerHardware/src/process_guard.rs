@@ -7,8 +7,11 @@ use core::ptr::from_mut;
 const SZOMB: u32 = 5;
 const TASK_AUDIT_TOKEN: u32 = 15;
 const TASK_AUDIT_TOKEN_COUNT: u32 = 8;
-const SIGTERM: c_int = 15;
 const SIGKILL: c_int = 9;
+const SIGTERM: c_int = 15;
+const SIGSTOP: c_int = 17;
+const SIGCONT: c_int = 19;
+const PRIO_PROCESS: c_int = 0;
 
 unsafe extern "C" {
     fn getppid() -> Pid;
@@ -17,6 +20,7 @@ unsafe extern "C" {
     fn mach_port_deallocate(task: IoHandle, name: IoHandle) -> c_int;
     fn os_unfair_lock_lock(lock: *mut u32);
     fn os_unfair_lock_unlock(lock: *mut u32);
+    fn setpriority(which: c_int, who: u32, prio: c_int) -> c_int;
 }
 
 #[repr(transparent)]
@@ -161,7 +165,7 @@ fn is_unowned_or_protected(info: &BsdInfo) -> bool {
         || protected_name(&info.comm)
 }
 
-fn validate(pid: Pid, start: u64) -> Result<(SignalFn, AuditToken), c_int> {
+fn validate(pid: Pid, start: u64) -> Result<(SignalFn, AuditToken, BsdInfo), c_int> {
     let this_pid = unsafe { getpid() };
     if pid <= 1 || pid == this_pid {
         return Err(EPERM);
@@ -175,7 +179,7 @@ fn validate(pid: Pid, start: u64) -> Result<(SignalFn, AuditToken), c_int> {
     if is_unowned_or_protected(&info) {
         return Err(EPERM);
     }
-    Ok((signal, token))
+    Ok((signal, token, info))
 }
 
 fn is_protected_fast(pid: Pid, start: u64) -> bool {
@@ -225,10 +229,119 @@ pub extern "C" fn ticker_process_protected(pid: Pid, start: u64) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ticker_process_signal(pid: Pid, start: u64, force: bool) -> c_int {
-    let (signal, mut token) = match validate(pid, start) {
+    let (signal, mut token, _) = match validate(pid, start) {
         Ok(target) => target,
         Err(error) => return error,
     };
     let result = unsafe { signal(&mut token, if force { SIGKILL } else { SIGTERM }) };
     if result == -1 { errno_or(EIO) } else { result }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ticker_process_suspend(pid: Pid, start: u64, suspend: bool) -> c_int {
+    let (signal, mut token, _) = match validate(pid, start) {
+        Ok(target) => target,
+        Err(error) => return error,
+    };
+    let result = unsafe { signal(&mut token, if suspend { SIGSTOP } else { SIGCONT }) };
+    if result == -1 { errno_or(EIO) } else { result }
+}
+
+/// Lowers a validated user-owned process's scheduling priority by raising its nice value (`0..=20`).
+/// Note: Darwin does not provide an audit-token variant of `setpriority`, so identity is
+/// re-verified immediately before and after the syscall to minimize the PID-reuse window.
+#[unsafe(no_mangle)]
+pub extern "C" fn ticker_process_renice(pid: Pid, start: u64, nice: c_int) -> c_int {
+    if !(0..=20).contains(&nice) {
+        return EINVAL;
+    }
+    let (_, _, info) = match validate(pid, start) {
+        Ok(target) => target,
+        Err(error) => return error,
+    };
+    if info.nice >= nice {
+        return 0;
+    }
+    let fresh = match identity(pid, start) {
+        Ok(i) => i,
+        Err(err) => return err,
+    };
+    if is_unowned_or_protected(&fresh) {
+        return EPERM;
+    }
+    if fresh.nice >= nice {
+        return 0;
+    }
+    crate::darwin::clear_errno();
+    let result = unsafe { setpriority(PRIO_PROCESS, pid as u32, nice) };
+    if result == -1 {
+        return errno_or(EPERM);
+    }
+    match identity(pid, start) {
+        Ok(_) => 0,
+        Err(_) => ESRCH,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Child, Command};
+
+    struct ChildGuard(Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let pid = self.0.id() as Pid;
+            unsafe {
+                unsafe extern "C" {
+                    fn kill(pid: Pid, sig: c_int) -> c_int;
+                }
+                let _ = kill(pid, SIGCONT);
+                let _ = kill(pid, SIGKILL);
+            }
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_targets_for_suspend_and_renice() {
+        let me = unsafe { getpid() };
+        let my_start = bsd_info(me).unwrap().start_time();
+        assert_eq!(ticker_process_suspend(1, 1, true), EPERM);
+        assert_eq!(ticker_process_suspend(me, my_start, true), EPERM);
+        assert_eq!(ticker_process_renice(me, my_start, 10), EPERM);
+        assert_eq!(ticker_process_renice(me, my_start, -1), EINVAL);
+        assert_eq!(ticker_process_renice(me, my_start, 21), EINVAL);
+    }
+
+    #[test]
+    fn suspend_resume_and_renice_child_process() {
+        let mut guard = ChildGuard(Command::new("/bin/sleep").arg("5").spawn().unwrap());
+        let pid = guard.0.id() as Pid;
+        let start = bsd_info(pid).unwrap().start_time();
+
+        assert_eq!(ticker_process_suspend(pid, start + 1, true), ESRCH);
+        assert_eq!(ticker_process_renice(pid, start + 1, 10), ESRCH);
+
+        assert_eq!(ticker_process_suspend(pid, start, true), 0);
+        let mut stopped = false;
+        for _ in 0..20 {
+            if bsd_info(pid).is_ok_and(|info| info.status == 4) {
+                stopped = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(stopped);
+
+        assert_eq!(ticker_process_suspend(pid, start, false), 0);
+        assert_eq!(ticker_process_renice(pid, start, 10), 0);
+        assert!(bsd_info(pid).unwrap().nice >= 10);
+        // Idempotent when already at or above requested nice value.
+        assert_eq!(ticker_process_renice(pid, start, 5), 0);
+
+        assert_eq!(ticker_process_signal(pid, start, true), 0);
+        let _ = guard.0.wait();
+    }
 }

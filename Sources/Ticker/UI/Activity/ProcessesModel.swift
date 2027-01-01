@@ -94,14 +94,16 @@ struct ProcessDisplayItem: Identifiable, Equatable {
     var name: String { primary.name }
     var isGroup: Bool { memberCount > 1 }
     var metaSummary: String {
-        isGroup ? L("%d 个实例 · %d 线程", memberCount, threads)
-            : L("PID %d · %d 线程", Int(primary.pid), threads)
+        if isGroup { return L("%d 个实例 · %d 线程", memberCount, threads) }
+        let base = L("PID %d · %d 线程", Int(primary.pid), threads)
+        return primary.nice > 0 ? L("%@ · Nice +%d", base, Int(primary.nice)) : base
     }
 
     @inline(never)
     static func visuallyMatches(_ a: ProcessDisplayItem, _ b: ProcessDisplayItem, includeDetail: Bool,
                                 collapsedColumn: ProcessSortColumn? = nil) -> Bool {
         guard a.id == b.id, a.primary.id == b.primary.id, a.name == b.name,
+              a.primary.isStopped == b.primary.isStopped, a.primary.nice == b.primary.nice,
               a.memberCount == b.memberCount, a.threads == b.threads,
               processCPUBand(a.cpuPercent) == processCPUBand(b.cpuPercent),
               processCPUTenths(a.cpuPercent) == processCPUTenths(b.cpuPercent),
@@ -867,6 +869,30 @@ final class ProcessesModel: ActivityActionModel {
         let count = childCount(for: row.pid)
         if processAction.request(.init(pid: row.pid, start: row.start, name: row.name), config: defaults, treeChildCount: count) {
             onRescan?()
+        }
+    }
+
+    func toggleSuspend(_ row: ProcessRow) {
+        do {
+            try Killer.setSuspended(pid: row.pid, start: row.start, suspended: !row.isStopped)
+            processAction.error = nil
+            onRescan?()
+        } catch let error as NSError {
+            processAction.error = (error.code == Int(EPERM) || error.code == Int(EACCES))
+                ? L("无法控制该进程：权限不足或受系统保护")
+                : (error.code == Int(ESRCH) ? L("进程已退出") : error.localizedDescription)
+        }
+    }
+
+    func lowerPriority(_ row: ProcessRow) {
+        do {
+            try Killer.lowerPriority(pid: row.pid, start: row.start, nice: 10)
+            processAction.error = nil
+            onRescan?()
+        } catch let error as NSError {
+            processAction.error = (error.code == Int(EPERM) || error.code == Int(EACCES))
+                ? L("无法调整优先级：权限不足或受系统保护")
+                : (error.code == Int(ESRCH) ? L("进程已退出") : error.localizedDescription)
         }
     }
 

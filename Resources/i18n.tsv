@@ -1206,3 +1206,18 @@ Ticker（%@）		Ticker (%@)
 点击停止 · %@（右键更多选项）	點擊停止 · %@（右鍵更多選項）	Click to stop · %@ (right-click for options)
 保持唤醒（右键选择定时与亮屏）	保持喚醒（右鍵選擇定時與螢幕常亮）	Keep Awake (right-click for timer & display options)
 停止		Stop
+无法控制该进程：权限不足或受系统保护	無法控制該行程：權限不足或受系統保護	Cannot control process: permission denied or protected
+进程已退出	行程已結束	Process already exited
+无法调整优先级：权限不足或受系统保护	無法調整優先權：權限不足或受系統保護	Cannot change priority: permission denied or protected
+%@ · Nice +%d		%@ · Nice +%d
+向进程发送 SIGCONT 恢复运行	向行程傳送 SIGCONT 恢復執行	Send SIGCONT to resume process
+向进程发送 SIGSTOP 临时暂停	向行程傳送 SIGSTOP 暫時暫停	Send SIGSTOP to pause process
+低优先级	低優先權	Low Priority
+降优先级	降優先權	Lower Priority
+当前已是低优先级（Nice +%d），恢复原优先级需要管理员权限	目前已是低優先權（Nice +%d），恢復原優先權需要管理員權限	Already low priority (Nice +%d); restoring priority requires administrator privileges
+将进程 nice 值调高至 +10，让出 CPU 资源	將行程 nice 值調高至 +10，讓出 CPU 資源	Set process nice value to +10 to yield CPU
+取消防休眠		Cancel Awake
+防休眠		Keep Awake
+防休眠至退出	防休眠至結束	Awake Until Exit
+正在跟随此进程保持唤醒，点击取消	正在跟隨此行程保持喚醒，點擊取消	Keeping Mac awake until this process exits; click to cancel
+保持唤醒直到此进程退出	保持喚醒直到此行程結束	Keep Mac awake until this process exits

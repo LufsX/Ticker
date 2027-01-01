@@ -31,6 +31,8 @@ struct ProcessRow: Identifiable, Equatable {
     let diskReadPerSec: Double
     let diskWritePerSec: Double
     let wakeupsPerSec: Double
+    let isStopped: Bool
+    let nice: Int32
 
     init(
         pid: Int32,
@@ -42,7 +44,9 @@ struct ProcessRow: Identifiable, Equatable {
         ppid: Int32 = 0,
         diskReadPerSec: Double = 0,
         diskWritePerSec: Double = 0,
-        wakeupsPerSec: Double = 0
+        wakeupsPerSec: Double = 0,
+        isStopped: Bool = false,
+        nice: Int32 = 0
     ) {
         self.pid = pid
         self.start = start
@@ -54,6 +58,8 @@ struct ProcessRow: Identifiable, Equatable {
         self.diskReadPerSec = diskReadPerSec
         self.diskWritePerSec = diskWritePerSec
         self.wakeupsPerSec = wakeupsPerSec
+        self.isStopped = isStopped
+        self.nice = nice
     }
 
     var id: ID { ID(pid: pid, start: start) }
@@ -176,6 +182,9 @@ final class ProcessScanner {
             wakeups: valid ? wakeups : prior?.wakeups ?? 0,
             name: internedName
         )
+        let stateFlags = meta[11]
+        let isStopped = (stateFlags & 1) != 0
+        let nice = Int32(Int8(bitPattern: UInt8(truncatingIfNeeded: stateFlags >> 8)))
         rows.append(ProcessRow(
             pid: pid,
             start: start,
@@ -186,7 +195,9 @@ final class ProcessScanner {
             ppid: ppid,
             diskReadPerSec: diskReadPerSec,
             diskWritePerSec: diskWritePerSec,
-            wakeupsPerSec: wakeupsPerSec
+            wakeupsPerSec: wakeupsPerSec,
+            isStopped: isStopped,
+            nice: nice
         ))
     }
 

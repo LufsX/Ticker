@@ -123,3 +123,9 @@ func ticker_process_protected(_ pid: Int32, _ start: UInt64) -> Bool
 
 @_extern(c, "ticker_process_signal")
 func ticker_process_signal(_ pid: Int32, _ start: UInt64, _ force: Bool) -> Int32
+
+@_extern(c, "ticker_process_suspend")
+func ticker_process_suspend(_ pid: Int32, _ start: UInt64, _ suspend: Bool) -> Int32
+
+@_extern(c, "ticker_process_renice")
+func ticker_process_renice(_ pid: Int32, _ start: UInt64, _ nice: Int32) -> Int32

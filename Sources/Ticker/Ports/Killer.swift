@@ -12,6 +12,20 @@ enum Killer {
         }
     }
 
+    static func setSuspended(pid: Int32, start: UInt64, suspended: Bool) throws {
+        let error = ticker_process_suspend(pid, start, suspended)
+        guard error == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(error))
+        }
+    }
+
+    static func lowerPriority(pid: Int32, start: UInt64, nice: Int32 = 10) throws {
+        let error = ticker_process_renice(pid, start, nice)
+        guard error == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(error))
+        }
+    }
+
     static func collectTreeTargets(
         rootPID: Int32,
         rootStart: UInt64,

@@ -92,6 +92,8 @@ final class ProcessHeaderButton: NSButton {
         let name: String
         let membersCount: Int
         let threads: Int
+        let isStopped: Bool
+        let nice: Int32
         let cpuTenths: Int
         let cpuBand: Int
         let memoryKey: Int
@@ -115,6 +117,7 @@ final class ProcessHeaderButton: NSButton {
     private var symbolImage: NSImage?
     private var name = ""
     private var groupBadge: String?
+    private var badgeIsStopped = false
     private var meta = ""
     private var cpu = ""
     private var memory = ""
@@ -261,6 +264,8 @@ final class ProcessHeaderButton: NSButton {
             name: item.name,
             membersCount: item.memberCount,
             threads: item.threads,
+            isStopped: !item.isGroup && item.primary.isStopped,
+            nice: item.isGroup ? 0 : item.primary.nice,
             cpuTenths: header.cpuTenths,
             cpuBand: header.cpuBand,
             memoryKey: header.memoryKey,
@@ -334,18 +339,21 @@ final class ProcessHeaderButton: NSButton {
             setAccessibilityExpanded(header.expanded)
         }
 
-        let metaChanged = identityChanged || prev?.membersCount != signature.membersCount || prev?.threads != signature.threads
+        let metaChanged = identityChanged || prev?.membersCount != signature.membersCount
+            || prev?.threads != signature.threads || prev?.nice != signature.nice
+        let stoppedChanged = prev?.isStopped != signature.isStopped
         let cpuChanged = prev == nil || prev?.cpuTenths != signature.cpuTenths
         let memChanged = prev == nil || prev?.memoryKey != signature.memoryKey
         let rateChanged = sortChanged || prev?.rateKey != signature.rateKey
-        let textChanged = metaChanged || cpuChanged || memChanged || rateChanged || prev?.cpuBand != signature.cpuBand
+        let textChanged = metaChanged || stoppedChanged || cpuChanged || memChanged || rateChanged || prev?.cpuBand != signature.cpuBand
 
-        if identityChanged || prev?.membersCount != signature.membersCount {
+        if identityChanged || prev?.membersCount != signature.membersCount || stoppedChanged {
             if name != item.name {
                 name = item.name
                 titleLine = nil
             }
-            let nextBadge = item.isGroup ? "×\(item.memberCount)" : nil
+            let nextBadge: String? = item.isGroup ? "×\(item.memberCount)" : (signature.isStopped ? L("已暂停") : nil)
+            badgeIsStopped = !item.isGroup && signature.isStopped
             if groupBadge != nextBadge {
                 groupBadge = nextBadge
                 badgeLine = nil
@@ -479,8 +487,9 @@ final class ProcessHeaderButton: NSButton {
         if let badge, nameSpace > 0 {
             let drawnNameW = min(titleWidth, nameSpace)
             let pillRect = NSRect(x: labelX + drawnNameW + 5, y: 7.5, width: badgeWidth, height: 14)
-            Self.fillRoundedRect(pillRect, radius: 7, color: NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor, in: ctx)
-            Self.drawCTText(badge, font: Self.countBadgeFont, color: NSColor.controlAccentColor.cgColor,
+            let pillTint = badgeIsStopped ? NSColor.systemOrange : NSColor.controlAccentColor
+            Self.fillRoundedRect(pillRect, radius: 7, color: pillTint.withAlphaComponent(0.14).cgColor, in: ctx)
+            Self.drawCTText(badge, font: Self.countBadgeFont, color: pillTint.cgColor,
                             in: ctx, x: pillRect.minX + 5, topY: pillRect.minY + 1)
         }
 

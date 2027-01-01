@@ -527,21 +527,24 @@ private struct ProcessRowCard: View, Equatable {
 
     @inline(never)
     private func actionBar(row: ProcessRow, isProtected: Bool) -> AnyView {
-        erasedHStack(spacing: 6) {
-            if !path.isEmpty {
-                ActionButton(title: L("在访达中显示"), icon: "folder") { model.revealInFinder(path) }
-            }
-            Spacer()
-            if !isProtected && childCount > 0 {
-                ActionButton(title: L("结束进程树…"), icon: "xmark.octagon", destructive: true) {
-                    model.requestEndTree(row)
+        erasedVStack(alignment: .leading, spacing: 6) {
+            processGentleControlRow(row: row, isProtected: isProtected, busy: busy, compact: true, model: model)
+            erasedHStack(spacing: 6) {
+                if !path.isEmpty {
+                    ActionButton(title: L("在访达中显示"), icon: "folder") { model.revealInFinder(path) }
                 }
-                .tint(.red)
-                .erasedDisabled(busy)
-                .erasedHelp(L("结束进程树（含 %d 个子进程）", childCount))
-            }
-            activityInspectorEndAction(isProtected: isProtected, busy: busy, compact: true) {
-                model.requestEnd(row)
+                Spacer()
+                if !isProtected && childCount > 0 {
+                    ActionButton(title: L("结束进程树…"), icon: "xmark.octagon", destructive: true) {
+                        model.requestEndTree(row)
+                    }
+                    .tint(.red)
+                    .erasedDisabled(busy)
+                    .erasedHelp(L("结束进程树（含 %d 个子进程）", childCount))
+                }
+                activityInspectorEndAction(isProtected: isProtected, busy: busy, compact: true) {
+                    model.requestEnd(row)
+                }
             }
         }
         .erasedPadding(.top, 2)
@@ -642,9 +645,19 @@ private struct WindowProcessRow: View, Equatable {
                 uiText("×\(item.memberCount)", size: 9.5, weight: .semibold, color: .accentColor, monospacedDigit: true)
                     .padding(horizontal: 5, vertical: 1)
                     .erasedCapsuleSurface(fill: accentInk(0.14))
+            } else {
+                if item.primary.isStopped {
+                    StatusPill(text: L("已暂停"), color: .orange)
+                        .erasedTransition(.badge, reduced: reduced)
+                }
+                if item.primary.nice > 0 {
+                    StatusPill(text: "N+\(item.primary.nice)", color: .secondary)
+                        .erasedTransition(.badge, reduced: reduced)
+                }
             }
             Spacer(minLength: 0)
         }
+        .erasedMotion(.quick, reduced: reduced, value: (item.primary.isStopped ? 1 : 0) | (Int(item.primary.nice) << 1))
         .erasedFlexFrame(minWidth: 100, maxWidth: .infinity, alignment: .leading)
     }
 
@@ -690,9 +703,15 @@ private struct WindowProcessRow: View, Equatable {
             .erasedContentRect()
             .accessibilityHidden(true)
         }
-        let labeled: AnyView = NSWorkspace.shared.isVoiceOverEnabled
-            ? AnyView(button.accessibilityLabel(Text(verbatim: "\(item.isGroup ? "\(item.name), ×\(item.memberCount)" : item.name), \(threads), \(cpu), \(memory), \(diskIO), \(wakeups)")))
-            : button
+        let labeled: AnyView = {
+            guard NSWorkspace.shared.isVoiceOverEnabled else { return button }
+            var titlePart = item.isGroup ? "\(item.name), ×\(item.memberCount)" : item.name
+            if !item.isGroup {
+                if item.primary.isStopped { titlePart += ", \(L("已暂停"))" }
+                if item.primary.nice > 0 { titlePart += ", Nice +\(item.primary.nice)" }
+            }
+            return AnyView(button.accessibilityLabel(Text(verbatim: "\(titlePart), \(threads), \(cpu), \(memory), \(diskIO), \(wakeups)")))
+        }()
         return labeled.onScrollRowHover(hoverTracker, id: item.id, isHovered: $hovered)
     }
 }
@@ -885,6 +904,7 @@ private struct WindowProcessInspector: View {
     private func inspectorFooter(for row: ProcessRow, isProtected: Bool, busy: Bool, childCount: Int) -> AnyView {
         let hasTree = !isProtected && childCount > 0
         return erasedVStack(alignment: .leading, spacing: 7) {
+            processGentleControlRow(row: row, isProtected: isProtected, busy: busy, compact: false, model: model)
             inspectorFooterTopRow(for: row, isProtected: isProtected, busy: busy, childCount: childCount, hasTree: hasTree)
             if hasTree {
                 inspectorFooterTreeRow(for: row, busy: busy)
@@ -945,5 +965,121 @@ private struct WindowParentProcessButton: View {
         }
         .erasedOnHover { hovered = $0 }
         .erasedHelp(L("跳转到父进程"))
+    }
+}
+
+@MainActor
+@inline(never)
+private func processGentleControlRow(
+    row: ProcessRow,
+    isProtected: Bool,
+    busy: Bool,
+    compact: Bool,
+    model: ProcessesModel
+) -> AnyView {
+    AnyView(ProcessGentleControlRowView(
+        row: row,
+        isProtected: isProtected,
+        busy: busy,
+        compact: compact,
+        model: model
+    ))
+}
+
+private struct ProcessGentleControlRowView: View {
+    let row: ProcessRow
+    let isProtected: Bool
+    let busy: Bool
+    let compact: Bool
+    let model: ProcessesModel
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    private func animatedActionButton(
+        title: String,
+        icon: String,
+        prominent: Bool = false,
+        disabled: Bool = false,
+        help: String,
+        action: @escaping () -> Void
+    ) -> AnyView {
+        AnyView(Button(action: action) {
+            erasedHStack(spacing: 4.5) {
+                Image(systemName: icon)
+                    .contentTransition(reduced ? .identity : .symbolEffect(.replace))
+                Text(title)
+            }
+        }
+        .buttonStyle(TickerButtonStyle(prominent: prominent))
+        .erasedDisabled(disabled)
+        .erasedHelp(help))
+    }
+
+    @inline(never)
+    var body: AnyView {
+        erasedHStack(spacing: 6) {
+            if !isProtected {
+                animatedActionButton(
+                    title: row.isStopped ? L("继续") : L("暂停"),
+                    icon: row.isStopped ? "play.circle" : "pause.circle",
+                    disabled: busy,
+                    help: row.isStopped ? L("向进程发送 SIGCONT 恢复运行") : L("向进程发送 SIGSTOP 临时暂停")
+                ) {
+                    withAnimation(PanelMotion.quick(reduced: reduced)) {
+                        model.toggleSuspend(row)
+                    }
+                }
+                .erasedMotion(.quick, reduced: reduced, value: row.isStopped)
+
+                animatedActionButton(
+                    title: row.nice >= 10 ? L("低优先级") : L("降优先级"),
+                    icon: row.nice >= 10 ? "checkmark.circle" : "arrow.down.circle",
+                    disabled: busy || row.nice >= 10,
+                    help: row.nice >= 10
+                        ? L("当前已是低优先级（Nice +%d），恢复原优先级需要管理员权限", Int(row.nice))
+                        : L("将进程 nice 值调高至 +10，让出 CPU 资源")
+                ) {
+                    withAnimation(PanelMotion.quick(reduced: reduced)) {
+                        model.lowerPriority(row)
+                    }
+                }
+                .erasedMotion(.quick, reduced: reduced, value: row.nice >= 10)
+            }
+            Spacer(minLength: compact ? 2 : 4)
+            ProcessAwakeToggleButton(row: row, compact: compact, model: model)
+        }
+    }
+}
+
+private struct ProcessAwakeToggleButton: View {
+    let row: ProcessRow
+    let compact: Bool
+    let model: ProcessesModel
+    private let awake = AwakeController.shared
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: AnyView {
+        let watching = awake.isWatching(pid: row.pid, start: row.start)
+        let title = watching ? L("取消防休眠") : (compact ? L("防休眠") : L("防休眠至退出"))
+        return AnyView(Button {
+            withAnimation(PanelMotion.quick(reduced: reduced)) {
+                if let err = awake.toggleWatchProcess(row) {
+                    model.processAction.error = err
+                    awake.clearError()
+                } else {
+                    model.processAction.error = nil
+                }
+            }
+        } label: {
+            erasedHStack(spacing: 4.5) {
+                Image(systemName: watching ? "cup.and.saucer.fill" : "cup.and.saucer")
+                    .contentTransition(reduced ? .identity : .symbolEffect(.replace))
+                Text(title)
+            }
+        }
+        .buttonStyle(TickerButtonStyle(prominent: watching))
+        .erasedMotion(.quick, reduced: reduced, value: watching)
+        .erasedHelp(watching ? L("正在跟随此进程保持唤醒，点击取消") : L("保持唤醒直到此进程退出")))
     }
 }

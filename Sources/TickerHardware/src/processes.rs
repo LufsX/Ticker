@@ -4,10 +4,12 @@ use core::ffi::{c_char, c_int, c_void};
 use core::mem::MaybeUninit;
 use core::ptr;
 
+const SSTOP: u32 = 4;
 const SZOMB: u32 = 5;
 
 /// Callback ABI using pure C primitive arrays so Swift `@_extern(c)` needs zero C headers:
-/// - `meta[0..11]`: `[pid, start_time, cpu_time_ns, resident_bytes, thread_count, ppid, phys_footprint, disk_read_bytes, disk_write_bytes, wakeups, rusage_valid]`
+/// - `meta[0..12]`: `[pid, start_time, cpu_time_ns, resident_bytes, thread_count, ppid, phys_footprint, disk_read_bytes, disk_write_bytes, wakeups, rusage_valid, state_flags]`
+///   where `state_flags` packs `bit 0 = is_stopped (SSTOP)` and `bits 8..15 = nice as i8`.
 /// - `name`, `name_len`: NUL-terminated UTF-8 process name
 pub type ProcessCallback = unsafe extern "C" fn(
     meta: *const u64,
@@ -112,7 +114,10 @@ impl TickerProcessScanner {
                 ),
                 None => (0, 0, 0, 0, 0),
             };
-            let meta: [u64; 11] = [
+            let stopped = u64::from(all.bsd.status == SSTOP);
+            let nice_byte = (all.bsd.nice.clamp(-20, 20) as i8) as u8;
+            let state_flags = stopped | (u64::from(nice_byte) << 8);
+            let meta: [u64; 12] = [
                 pid as u64,
                 all.bsd.start_time(),
                 cpu_ns,
@@ -124,6 +129,7 @@ impl TickerProcessScanner {
                 disk_write,
                 wakeups,
                 rusage_valid,
+                state_flags,
             ];
             unsafe { callback(meta.as_ptr(), name.as_ptr(), name.len(), context) };
         }
@@ -285,12 +291,13 @@ mod tests {
             name_len: usize,
             ctx: *mut c_void,
         ) {
-            let m = unsafe { core::slice::from_raw_parts(meta, 11) };
+            let m = unsafe { core::slice::from_raw_parts(meta, 12) };
             let st = unsafe { &mut *(ctx.cast::<State>()) };
             if m[0] == st.me {
                 assert!(name_len > 0);
                 st.found = true;
                 assert_eq!(m[10], 1);
+                assert_eq!(m[11] & 1, 0);
                 st.ppid = m[5];
                 st.footprint = m[6];
             }
