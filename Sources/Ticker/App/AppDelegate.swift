@@ -399,9 +399,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @MainActor private func refreshHistoryOverlay(in panel: PanelController) {
         let overlay = panel.history.overlayMetric, window = panel.history.window
-        sampler.selectHistoryOverlay(metric: overlay, window: window) { [weak panel] snapshot in
+        let pausedUntil = panel.history.isPaused ? panel.history.snapshot?.timestamp : nil
+        sampler.selectHistoryOverlay(metric: overlay, window: window, until: pausedUntil) { [weak panel] snapshot in
             guard let panel, panel.showing(.history) else { return }
-            panel.history.updateOverlay(snapshot)
+            panel.history.updateOverlay(snapshot, forced: true)
         }
     }
 

@@ -79,6 +79,8 @@ final class MetricProviders {
         hardware.invalidateStorage()
     }
 
+    var lastPowerSampleTime: Double { hardware.lastPowerReadAt }
+
     func sample(
         at now: Double,
         cadence: Double = 1,
@@ -193,6 +195,8 @@ struct TilePreviewDemand: Equatable {
                 keys.append("battery.pct")
             case ("fan", .sparkline):
                 keys.append("fan.rpm")
+                keys.append("fan.0.rpm")
+                keys.append("fan.1.rpm")
             case ("swap", .sparkline):
                 keys.append("swap.used")
             default: break
@@ -260,6 +264,7 @@ final class Sampler {
         var historyWindow: Int = HistoryWindows.defaults[0]
         var historyOverlayMetric: String? = nil
         var historyPaused: Bool = false
+        var historyPausedAt: Double? = nil
 
         var isOpen: Bool { overview || history || ports || processes || settingsVisible }
     }
@@ -291,7 +296,7 @@ final class Sampler {
         }
     }
 
-    func selectHistoryOverlay(metric: String?, window: Int, deliver: @escaping (HistorySnapshot?) -> Void) {
+    func selectHistoryOverlay(metric: String?, window: Int, until endTimestamp: Double? = nil, deliver: @escaping (HistorySnapshot?) -> Void) {
         queue.async {
             let clean = (metric?.isEmpty == false) ? metric : nil
             self.historyOverlayMetric = clean
@@ -305,7 +310,7 @@ final class Sampler {
                 }
                 return
             }
-            let snapshot = self.store.historySnapshot(for: clean, window: window)
+            let snapshot = self.store.historySnapshot(for: clean, window: window, until: endTimestamp)
             self.enqueueDelivery {
                 $0.selectedOverlay = { deliver(snapshot) }
                 $0.deliverHistoryOverlay = false
@@ -741,7 +746,8 @@ final class Sampler {
             }
             if refreshOverlay {
                 if let overlayMetric = next.historyOverlayMetric, !overlayMetric.isEmpty {
-                    let overlaySnap = self.store.historySnapshot(for: overlayMetric, window: next.historyWindow)
+                    let pausedUntil = next.historyPaused ? next.historyPausedAt : nil
+                    let overlaySnap = self.store.historySnapshot(for: overlayMetric, window: next.historyWindow, until: pausedUntil)
                     self.enqueueDelivery {
                         $0.deliverDashHistoryOverlay = true
                         $0.dashHistoryOverlay = overlaySnap
@@ -1580,7 +1586,9 @@ final class Sampler {
             open: historyOpen, paused: historyPaused, metric: historyMetric,
             overlay: historyOverlayMetric, window: historyWindow, now: now, lastPush: &lastHistoryPush
         )
-        let snapshot = panelOpen ? store.snapshot(trendKeys: overviewTrendKeys) : nil
+        let powerTime = providers.lastPowerSampleTime
+        let cadence = max(0.25, interval)
+        let snapshot = panelOpen ? store.snapshot(trendKeys: overviewTrendKeys, powerSampleTime: powerTime, samplingCadence: cadence) : nil
         let dashSnapshot: PanelSnapshot?
         if dashboard.overview {
             var keys = dashboard.trendKeys
@@ -1598,9 +1606,9 @@ final class Sampler {
                cached.window == win,
                cached.keys == keys,
                now - cached.at < Self.historyRefreshCadence(for: win) - 0.05 {
-                dashSnapshot = PanelSnapshot(timestamp: now, values: values, recent: cached.recent)
+                dashSnapshot = PanelSnapshot(timestamp: now, values: values, recent: cached.recent, powerSampleTime: powerTime, samplingCadence: cadence)
             } else {
-                let fresh = store.snapshot(trendKeys: keys, window: win, reusingMinute: snapshot)
+                let fresh = store.snapshot(trendKeys: keys, window: win, reusingMinute: snapshot, powerSampleTime: powerTime, samplingCadence: cadence)
                 cachedDashTrends = win > 60 ? (win, keys, now, fresh.recent) : nil
                 dashSnapshot = fresh
             }

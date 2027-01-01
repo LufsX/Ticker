@@ -472,20 +472,39 @@ struct HistoryView: View {
         panel.canCreateDirectories = true
 
         let writeFile: (URL) -> Void = { url in
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime]
-            var csv = "timestamp,metric,value,min,max\n"
-            csv.reserveCapacity(snapshot.points.count * 52)
-            for p in snapshot.points {
-                let wall = snapshot.wallTimestamp - (snapshot.timestamp - p.timestamp)
-                let ts = iso.string(from: Date(timeIntervalSince1970: wall))
-                csv += "\(ts),\(snapshot.metric),\(p.value),\(p.min),\(p.max)\n"
-            }
-            do {
-                try csv.write(to: url, atomically: true, encoding: .utf8)
-                dismissExportError()
-            } catch {
-                showExportError(L("导出 CSV 失败：%@", error.localizedDescription))
+            Task.detached(priority: .utility) {
+                let iso = ISO8601DateFormatter()
+                iso.formatOptions = [.withInternetDateTime]
+                var tsCache: [Int64: String] = [:]
+                let totalRows = snapshot.points.count + snapshot.subSeries.reduce(0) { $0 + $1.points.count }
+                var csv = "timestamp,metric,value,min,max\n"
+                csv.reserveCapacity(totalRows * 52)
+                func appendRows(_ metric: String, _ points: [MetricPoint]) {
+                    for p in points {
+                        let wall = snapshot.wallTimestamp - (snapshot.timestamp - p.timestamp)
+                        let secKey = Int64(wall.rounded())
+                        let ts: String
+                        if let hit = tsCache[secKey] {
+                            ts = hit
+                        } else {
+                            let formatted = iso.string(from: Date(timeIntervalSince1970: Double(secKey)))
+                            tsCache[secKey] = formatted
+                            ts = formatted
+                        }
+                        csv += "\(ts),\(metric),\(p.value),\(p.min),\(p.max)\n"
+                    }
+                }
+                appendRows(snapshot.metric, snapshot.points)
+                for sub in snapshot.subSeries {
+                    appendRows(sub.key, sub.points)
+                }
+                do {
+                    try csv.write(to: url, atomically: true, encoding: .utf8)
+                    await MainActor.run { dismissExportError() }
+                } catch {
+                    let msg = error.localizedDescription
+                    await MainActor.run { showExportError(L("导出 CSV 失败：%@", msg)) }
+                }
             }
         }
 
@@ -919,7 +938,9 @@ private struct HistoryOverlayPickerControl: View, Equatable {
 
     private static let overlaySuggestionTable = """
     temp.*:fan.rpm power.total cpu.power cpu.usage
-    fan.*:temp.cpu temp.soc power.total thermal.state
+    fan.rpm:fan.target temp.cpu temp.gpu power.total
+    fan.target:fan.rpm temp.cpu temp.gpu power.total
+    fan.*:fan.rpm temp.cpu temp.soc power.total
     power.total|cpu.power|dram.power|battery.systemLoad:cpu.freq temp.cpu cpu.usage gpu.power
     gpu.power|ane.power:gpu.freq gpu.usage temp.gpu power.total
     cpu.mPct.s:cpu.usage.s cpu.busyMHz.s cpu.freq.s cpu.mPct

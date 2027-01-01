@@ -380,7 +380,7 @@ final class PanelModel {
                     patched = true
                 }
             }
-            return patched ? PanelSnapshot(timestamp: target.timestamp, values: target.values, recent: recent, energy: target.energy) : nil
+            return patched ? PanelSnapshot(timestamp: target.timestamp, values: target.values, recent: recent, energy: target.energy, powerSampleTime: target.powerSampleTime, samplingCadence: target.samplingCadence) : nil
         }
         if scrollBuffer.isLocked {
             if scrollBuffer.pending != nil {
@@ -406,7 +406,7 @@ final class PanelModel {
                 patched = true
             }
         }
-        return patched ? PanelSnapshot(timestamp: next.timestamp, values: next.values, recent: recent, energy: next.energy) : next
+        return patched ? PanelSnapshot(timestamp: next.timestamp, values: next.values, recent: recent, energy: next.energy, powerSampleTime: next.powerSampleTime, samplingCadence: next.samplingCadence) : next
     }
 
     init() {
@@ -467,6 +467,8 @@ final class PanelModel {
                 if card == "memory" && k == "swap.used" && hasDedicatedSwap { continue }
                 if card == "power" {
                     if hiddenMetrics.contains(k == "power.total" ? "watts.compute" : "watts.system") { continue }
+                } else if card == "fan" {
+                    if hiddenMetrics.contains("fan.rpm") { continue }
                 } else if hiddenMetrics.contains(k) { continue }
                 keys.append(k)
             }
@@ -488,7 +490,10 @@ final class PanelModel {
         case "swap": return "swap.used"
         case "network": return "net.down"
         case "thermal": return "temp.cpu"
-        case "fan": return "fan.rpm"
+        case "fan":
+            if !hidden.contains("fan.rpm") { return "fan.rpm" }
+            if !hidden.contains("fan.target") { return "fan.target" }
+            return nil
         case "disk": return "disk.free"
         case "battery": return "battery.pct"
         default: return nil
@@ -888,7 +893,14 @@ private struct ListCard {
     private func headline(for card: String) -> (value: Double?, text: String?, tint: Color)? {
         let key = headlineMetric(card)
         let value = key.flatMap { snapshot?.values[$0] }
-        if value == nil && (card == "fan" || card == "battery") { return nil }
+        if card == "fan" {
+            let v = snapshot?.values ?? [:]
+            let hasFanHardware = v["fan.rpm"] != nil || v["fan.target"] != nil || v["fan.min"] != nil || v["fan.max"] != nil
+            guard hasFanHardware else { return nil }
+            let text = key.flatMap { k in value.map { MetricFormat.display(k, $0) } }
+            return (value, text, TickerMeta.card("fan").tint)
+        }
+        if value == nil && card == "battery" { return nil }
         if card == "cpu" || card == "gpu" {
             let base = TickerMeta.card(card).tint
             let values = snapshot?.values ?? [:]
@@ -993,10 +1005,7 @@ private struct ListCard {
                 }
             }
         case "fan":
-            return erasedGroup {
-                if show("fan.rpm") { metricRow("fan.rpm", label: L("当前转速"), tint: .mint) }
-                detailRows("fan.target=目标转速|fan.min=最低转速|fan.max=最高转速")
-            }
+            return fanCardRows()
         case "disk":
             return erasedGroup {
                 if show("disk.bar"), let total = snapshot?.values["disk.total"], total > 0, let free = value {
@@ -1011,6 +1020,81 @@ private struct ListCard {
             }
         case "battery": return batteryCardRows(value: value, heroColor: heroColor)
         default: return AnyView(EmptyView())
+        }
+    }
+
+    private func fanCardRows() -> AnyView {
+        let vals = snapshot?.values ?? [:]
+        let count = Int((vals["fan.count"] ?? 1).rounded())
+        let anyManual = (vals["fan.anyManual"] ?? vals["fan.manual"] ?? 0) > 0.5
+        let showRPM = show("fan.rpm")
+        let showTarget = show("fan.target")
+        let activeSlots = (0..<min(max(count, 0), FanMetricKeys.maxFans)).filter { vals[FanMetricKeys.slots[$0].rpm] != nil }
+        let hasPerFan = count > 1 && !activeSlots.isEmpty
+        let showMin = show("fan.min"), showMax = show("fan.max")
+        let minVal = vals["fan.min"], maxVal = vals["fan.max"]
+        let mergedRange = showMin && showMax && minVal != nil && maxVal != nil
+        return erasedGroup {
+            if hasPerFan {
+                if showRPM {
+                    ForEach(activeSlots, id: \.self) { idx in
+                        let keys = FanMetricKeys.slots[idx]
+                        if let rpm = vals[keys.rpm] {
+                            let slotTarget = showTarget ? vals[keys.target] : nil
+                            let slotManual = (vals[keys.manual] ?? 0) > 0.5
+                            let valueText: String = {
+                                if rpm < 1 {
+                                    if let tgt = slotTarget, tgt >= 1 {
+                                        return "\(L("停转")) → \(Int(tgt.rounded()))"
+                                    }
+                                    return L("停转")
+                                }
+                                if let tgt = slotTarget, abs(tgt - rpm) >= 50 {
+                                    return "\(Int(rpm.rounded())) → \(Int(tgt.rounded()))"
+                                }
+                                return "\(Int(rpm.rounded())) RPM"
+                            }()
+                            let rowLabel = slotManual ? "\(L("风扇 %d", idx + 1)) · \(L("手动"))" : L("风扇 %d", idx + 1)
+                            AnyView(InteractiveMetricRow(
+                                metricKey: keys.rpm,
+                                label: rowLabel,
+                                value: valueText,
+                                points: snapshot?.recent[keys.rpm],
+                                end: snapshot?.timestamp ?? 0,
+                                percent: false,
+                                tint: slotManual ? .orange : HistoryPlot.subSeriesColor(for: keys.rpm, fallbackIndex: idx),
+                                isMatched: false,
+                                metricNamespace: panel.metricNamespace,
+                                expectsSparkline: true,
+                                onTap: { panel.onInspectMetric("fan.rpm") }
+                            )
+                            .equatable())
+                        }
+                    }
+                } else if showTarget {
+                    detailRow("fan.target", label: L("目标转速"))
+                }
+            } else {
+                if showRPM { metricRow("fan.rpm", label: L("当前转速"), tint: .mint) }
+                if anyManual {
+                    erasedHStack(spacing: 6) {
+                        Text(L("控制模式"))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        StatusPill(text: L("手动接管"), color: .orange)
+                    }
+                    .padding(horizontal: 6, vertical: 3.5)
+                }
+                if showTarget { detailRow("fan.target", label: L("目标转速")) }
+            }
+            if mergedRange, let minVal, let maxVal {
+                overviewPair(L("转速范围"), "\(Int(minVal.rounded()))–\(Int(maxVal.rounded())) RPM")
+                    .padding(horizontal: 6, vertical: 3)
+            } else {
+                if showMin { detailRow("fan.min", label: L("最低转速")) }
+                if showMax { detailRow("fan.max", label: L("最高转速")) }
+            }
         }
     }
 

@@ -364,7 +364,7 @@ struct InteractiveMetricRow: View, Equatable {
                     .accessibilityHidden(true)
                 }
                 if let value {
-                    uiText(value, size: subtle ? 11.5 : 12, weight: subtle ? .regular : .medium, style: subtle ? .secondary : .primary, monospacedDigit: true, lineLimit: 1)
+                    uiText(value, size: subtle ? 11.5 : 12, weight: subtle ? .regular : .medium, style: subtle ? .secondary : .primary, monospacedDigit: true, lineLimit: 1, minScale: 0.8)
                         .erasedFrame(width: 78, alignment: .trailing)
                 } else {
                     Text("—")
@@ -422,9 +422,15 @@ struct AreaSparkline: View, Equatable {
             } else if banded, let first = points.first {
                 var lo = first.value
                 var hi = first.value
-                for p in points {
+                for p in points where p.value.isFinite {
                     if p.value < lo { lo = p.value }
                     if p.value > hi { hi = p.value }
+                }
+                if let overlayPoints {
+                    for p in overlayPoints where p.value.isFinite {
+                        if p.value < lo { lo = p.value }
+                        if p.value > hi { hi = p.value }
+                    }
                 }
                 let ref = max(abs(lo), abs(hi))
                 let minSpan = ref >= 1e6 ? max(50e6, ref * 0.015) : 3.0
@@ -439,7 +445,12 @@ struct AreaSparkline: View, Equatable {
                 }
             } else {
                 loBound = 0
-                hiBound = max(1, points.lazy.map(\.value).max() ?? 0)
+                var peak = 1.0
+                for p in points where p.value.isFinite && p.value > peak { peak = p.value }
+                if let overlayPoints {
+                    for p in overlayPoints where p.value.isFinite && p.value > peak { peak = p.value }
+                }
+                hiBound = peak
             }
             let span = max(1e-9, hiBound - loBound)
             let pad: CGFloat = 1.5
@@ -479,7 +490,7 @@ struct AreaSparkline: View, Equatable {
         }
         .overlay {
             if let metricKey {
-                OverviewPlotCursor(key: metricKey, points: points, end: end)
+                OverviewPlotCursor(key: metricKey, points: points, end: end, overlayPoints: overlayPoints)
             }
         }
     }
@@ -491,8 +502,10 @@ struct OverviewPlotCursor: View {
     let points: [MetricPoint]
     let end: Double
     var lower: [MetricPoint]? = nil
+    var overlayPoints: [MetricPoint]? = nil
     @ViewState private var pointer: CGPoint?
     @Environment(\.scrollRowHoverTracker) private var tracker
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     static func nearest(in series: [MetricPoint], at time: Double) -> MetricPoint? {
         guard let first = series.first, let last = series.last,
@@ -506,6 +519,33 @@ struct OverviewPlotCursor: View {
         let a = series[lo - 1], b = series[lo]
         let nearest = time - a.timestamp < b.timestamp - time ? a : b
         return a.segment == b.segment || abs(nearest.timestamp - time) <= 0.6 ? nearest : nil
+    }
+
+    private func labelText(sample: MetricPoint, age: Double, up: Bool, compact: Bool) -> String {
+        let ageTag = "−\(max(0, Int(age.rounded())))s"
+        if lower != nil {
+            let value = ProcessorReading.display(up ? "net.up" : key, sample.value)
+            let arrow = key == "net.down" ? (up ? "↑ " : "↓ ") : ""
+            return arrow + value + " · " + ageTag
+        }
+        if !compact, let overlayPoints, !overlayPoints.isEmpty,
+           let ov = Self.nearest(in: overlayPoints, at: sample.timestamp) {
+            switch key {
+            case "fan.0.rpm":
+                return "F1 \(Int(sample.value.rounded())) · F2 \(Int(ov.value.rounded())) RPM · \(ageTag)"
+            case "cpu.usage":
+                return "\(ProcessorReading.display(key, sample.value)) (\(L("系统")) \(Int(ov.value.rounded()))%) · \(ageTag)"
+            case "net.down":
+                return "↓ \(ProcessorReading.display(key, sample.value)) · ↑ \(ProcessorReading.display("net.up", ov.value)) · \(ageTag)"
+            case "battery.systemLoad":
+                return "\(ProcessorReading.display(key, sample.value)) (\(L("计算")) \(ProcessorReading.display("power.total", ov.value))) · \(ageTag)"
+            default:
+                break
+            }
+        }
+        let value = ProcessorReading.display(key, sample.value)
+        let arrow = key == "net.down" ? "↓ " : ""
+        return arrow + value + " · " + ageTag
     }
 
     var body: some View {
@@ -525,21 +565,25 @@ struct OverviewPlotCursor: View {
                 if let sample = Self.nearest(in: up ? lower ?? [] : points, at: time) {
                     let age = end - sample.timestamp
                     let x = 1.5 + width * CGFloat(1 - age / 60)
-                    let value = ProcessorReading.display(up ? "net.up" : key, sample.value)
-                    let arrow = key == "net.down" ? (up ? "↑ " : "↓ ") : ""
-                    Rectangle().fill(primaryInk(0.55)).frame(width: 1).offset(x: x)
-                        .allowsHitTesting(false)
-                    Text(arrow + value + " · −\(max(0, Int(age.rounded())))s")
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .fixedSize()
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(primaryInk(0.15), lineWidth: 0.5))
-                        .position(x: min(max(x, min(56, width / 2)), max(width / 2, width - 56)), y: -9)
-                        .allowsHitTesting(false)
+                    let text = labelText(sample: sample, age: age, up: up, compact: width < 105)
+                    let measured = HistoryTextMetrics.axisLabelWidth(text) * 1.08 + 14
+                    let halfPill = min(width * 0.5, max(28, measured * 0.5))
+                    Group {
+                        Rectangle().fill(primaryInk(0.55)).frame(width: 1).offset(x: x)
+                        Text(text)
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .fixedSize()
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
+                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(primaryInk(0.15), lineWidth: 0.5))
+                            .position(x: min(max(x, halfPill), max(halfPill, width - halfPill)), y: -9)
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                 }
             }
         }
+        .animation(PanelMotion.micro(reduced: reduced), value: pointer != nil)
         .onDisappear { pointer = nil }
     }
 }

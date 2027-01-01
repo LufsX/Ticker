@@ -430,11 +430,40 @@ impl Drop for SmcConnection {
 }
 
 const MAX_FANS: usize = 4;
+const MAX_FAN_RPM: f64 = 50_000.0;
+
+#[inline]
+fn sanitize_fan_rpm(value: f64) -> f64 {
+    if value.is_finite() && (0.0..=MAX_FAN_RPM).contains(&value) {
+        value
+    } else {
+        f64::NAN
+    }
+}
+
+/// Maps verified AppleSMC fan mode values (`0` = automatic, `3` = system/thermalmonitord,
+/// `1` = manual/forced); unknown modes conservatively return `NaN`.
+#[inline]
+fn decode_fan_mode(raw: f64) -> f64 {
+    if !raw.is_finite() {
+        return f64::NAN;
+    }
+    let rounded = raw as i32;
+    if (raw - f64::from(rounded)).abs() > 0.001 {
+        return f64::NAN;
+    }
+    match rounded {
+        0 | 3 => 0.0,
+        1 => 1.0,
+        _ => f64::NAN,
+    }
+}
 
 #[derive(Clone, Copy)]
 struct FanSlot {
     actual: FanKey,
     target: FanKey,
+    mode: FanKey,
     min_rpm: f64,
     max_rpm: f64,
 }
@@ -443,9 +472,17 @@ impl FanSlot {
     const EMPTY: Self = Self {
         actual: FanKey { key: 0, info: KeyInfo { size: 0, data_type: 0, attributes: 0, _padding: [0; 3] } },
         target: FanKey { key: 0, info: KeyInfo { size: 0, data_type: 0, attributes: 0, _padding: [0; 3] } },
+        mode: FanKey { key: 0, info: KeyInfo { size: 0, data_type: 0, attributes: 0, _padding: [0; 3] } },
         min_rpm: f64::NAN,
         max_rpm: f64::NAN,
     };
+
+    fn read_manual(&self, smc: &SmcConnection) -> f64 {
+        if self.mode.key == 0 {
+            return f64::NAN;
+        }
+        decode_fan_mode(smc.read_key(self.mode))
+    }
 }
 
 struct FanKeys {
@@ -469,13 +506,25 @@ impl FanKeys {
         let mut slots = [FanSlot::EMPTY; MAX_FANS];
         for (idx, slot) in slots.iter_mut().take(len).enumerate() {
             let digit = b'0' + (idx as u8);
-            let min_v = smc.read_key(smc.lookup_key([b'F', digit, b'M', b'n']));
-            let max_v = smc.read_key(smc.lookup_key([b'F', digit, b'M', b'x']));
+            let min_v = sanitize_fan_rpm(smc.read_key(smc.lookup_key([b'F', digit, b'M', b'n'])));
+            let max_v = sanitize_fan_rpm(smc.read_key(smc.lookup_key([b'F', digit, b'M', b'x'])));
+            let mut mode = FanKey::default();
+            for name in [[b'F', digit, b'm', b'd'], [b'F', digit, b'M', b'd']] {
+                let candidate = smc.lookup_key(name);
+                if candidate.key != 0
+                    && (1..=32).contains(&candidate.info.size)
+                    && smc.read_key(candidate).is_finite()
+                {
+                    mode = candidate;
+                    break;
+                }
+            }
             *slot = FanSlot {
                 actual: smc.lookup_key([b'F', digit, b'A', b'c']),
                 target: smc.lookup_key([b'F', digit, b'T', b'g']),
-                min_rpm: if min_v.is_finite() && min_v >= 0.0 { min_v } else { f64::NAN },
-                max_rpm: if max_v.is_finite() && max_v >= 0.0 { max_v } else { f64::NAN },
+                mode,
+                min_rpm: min_v,
+                max_rpm: max_v,
             };
         }
         Some(Self { count, len, slots })
@@ -813,10 +862,8 @@ pub unsafe extern "C" fn ticker_thermal_read_masked(
                 let mut best_actual = f64::NAN;
                 let mut best_slot = 0usize;
                 for i in 0..fans.len {
-                    let actual = smc.read_key(fans.slots[i].actual);
-                    if actual.is_finite() && actual >= 0.0
-                        && (!best_actual.is_finite() || actual > best_actual)
-                    {
+                    let actual = sanitize_fan_rpm(smc.read_key(fans.slots[i].actual));
+                    if actual.is_finite() && (!best_actual.is_finite() || actual > best_actual) {
                         best_actual = actual;
                         best_slot = i;
                     }
@@ -825,8 +872,7 @@ pub unsafe extern "C" fn ticker_thermal_read_masked(
                 values[4] = best_actual;
                 values[5] = slot.min_rpm;
                 values[6] = slot.max_rpm;
-                let target = smc.read_key(slot.target);
-                values[7] = if target.is_finite() && target >= 0.0 { target } else { f64::NAN };
+                values[7] = sanitize_fan_rpm(smc.read_key(slot.target));
             }
         }
     }
@@ -841,6 +887,40 @@ pub unsafe extern "C" fn ticker_thermal_read_masked(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ticker_thermal_read(handle: *mut TickerThermal, out: *mut f64) -> c_int {
     unsafe { ticker_thermal_read_masked(handle, THERMAL_MASK_ALL, out) }
+}
+
+/// Writes per-fan telemetry `[actual_rpm, min_rpm, max_rpm, target_rpm, manual_flag]`
+/// (5 `f64`s per fan, up to `max_fans`) into `out` and returns the total fan count
+/// (`0` when fan telemetry is unavailable). `manual_flag` is `1.0` when manually overridden,
+/// `0.0` in automatic/system mode, and `NaN` when unknown.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_thermal_read_fans(
+    handle: *mut TickerThermal,
+    out: *mut f64,
+    max_fans: c_int,
+) -> c_int {
+    let Some(handle) = (unsafe { handle.as_ref() }) else {
+        return 0;
+    };
+    let (Some(smc), Some(fans)) = (&handle.smc, &handle.fans) else {
+        return 0;
+    };
+    if !out.is_null() && max_fans > 0 {
+        let slots = fans.len.min(max_fans as usize);
+        let dst = unsafe { slice::from_raw_parts_mut(out, slots * 5) };
+        for i in 0..slots {
+            let slot = &fans.slots[i];
+            let actual = sanitize_fan_rpm(smc.read_key(slot.actual));
+            let target = sanitize_fan_rpm(smc.read_key(slot.target));
+            let base = i * 5;
+            dst[base] = actual;
+            dst[base + 1] = slot.min_rpm;
+            dst[base + 2] = slot.max_rpm;
+            dst[base + 3] = target;
+            dst[base + 4] = slot.read_manual(smc);
+        }
+    }
+    fans.count
 }
 
 /// Writes real-time AppleSMC power/battery telemetry
@@ -1114,5 +1194,48 @@ mod tests {
         assert!(count >= 0);
         let finite = out.iter().filter(|v| v.is_finite()).count() as c_int;
         assert_eq!(count, finite);
+    }
+
+    #[test]
+    fn decodes_fan_mode_and_sanitizes_rpm() {
+        assert_eq!(decode_fan_mode(0.0), 0.0);
+        assert_eq!(decode_fan_mode(3.0), 0.0);
+        assert_eq!(decode_fan_mode(1.0), 1.0);
+        assert!(decode_fan_mode(2.0).is_nan());
+        assert!(decode_fan_mode(99.0).is_nan());
+        assert!(decode_fan_mode(-1.0).is_nan());
+        assert!(decode_fan_mode(1.5).is_nan());
+        assert!(decode_fan_mode(f64::NAN).is_nan());
+
+        assert_eq!(sanitize_fan_rpm(0.0), 0.0);
+        assert_eq!(sanitize_fan_rpm(2400.5), 2400.5);
+        assert_eq!(sanitize_fan_rpm(MAX_FAN_RPM), MAX_FAN_RPM);
+        assert!(sanitize_fan_rpm(-1.0).is_nan());
+        assert!(sanitize_fan_rpm(MAX_FAN_RPM + 1.0).is_nan());
+        assert!(sanitize_fan_rpm(f64::INFINITY).is_nan());
+        assert!(sanitize_fan_rpm(f64::NAN).is_nan());
+    }
+
+    #[test]
+    fn fans_read_handles_null_and_host() {
+        let mut buf = [f64::NAN; MAX_FANS * 5];
+        assert_eq!(unsafe { ticker_thermal_read_fans(core::ptr::null_mut(), buf.as_mut_ptr(), MAX_FANS as c_int) }, 0);
+        let handle = ticker_thermal_create();
+        assert!(!handle.is_null());
+        let count = unsafe {
+            let n = ticker_thermal_read_fans(handle, buf.as_mut_ptr(), MAX_FANS as c_int);
+            ticker_thermal_destroy(handle);
+            n
+        };
+        assert!(count >= 0);
+        for i in 0..(count as usize).min(MAX_FANS) {
+            let base = i * 5;
+            if buf[base].is_finite() {
+                assert!(buf[base] >= 0.0);
+            }
+            if buf[base + 4].is_finite() {
+                assert!(buf[base + 4] == 0.0 || buf[base + 4] == 1.0);
+            }
+        }
     }
 }

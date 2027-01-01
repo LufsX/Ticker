@@ -6,6 +6,8 @@ struct PanelSnapshot {
     let values: [String: Double]
     let recent: [String: [MetricPoint]]
     var energy: SessionEnergy? = nil
+    var powerSampleTime: Double = .nan
+    var samplingCadence: Double = 1
 }
 
 /// Integrate consecutive whole-system samples only. Missing data and sleep break the interval.
@@ -25,6 +27,13 @@ struct SessionEnergy {
     }
 }
 
+struct HistorySubSeries {
+    let key: String
+    let currentValue: Double?
+    let bucketSeconds: Double
+    let points: [MetricPoint]
+}
+
 struct HistorySnapshot {
     let currentValue: Double?
     let requested: String
@@ -36,6 +45,7 @@ struct HistorySnapshot {
     let keys: [String]
     let points: [MetricPoint]
     let secondaryPoints: [MetricPoint]
+    var subSeries: [HistorySubSeries] = []
 }
 
 enum HistoryWindows {
@@ -122,11 +132,18 @@ final class MetricsStore {
     static func isStaticMetadataKey(_ key: String) -> Bool {
         switch key {
         case "mem.total", "disk.total", "battery.designCap", "fan.min", "fan.max",
+             "fan.count", "fan.manual",
              "cpu.maxMHz.e", "cpu.maxMHz.p", "cpu.maxMHz.s", "gpu.maxMHz":
             return true
         default:
-            return false
+            return key.hasPrefix("fan.") && key != "fan.rpm" && key != "fan.target" && !FanMetricKeys.isHistorySeriesKey(key)
         }
+    }
+
+    /// Per-fan series recorded internally so `fan.rpm` / `fan.target` can plot all fans together
+    /// without cluttering the History metric list with separate per-fan entries.
+    static func isMergedSubSeriesKey(_ key: String) -> Bool {
+        FanMetricKeys.isHistorySeriesKey(key)
     }
 
     var longestWindow = HistoryWindows.defaults.max()!
@@ -295,13 +312,19 @@ final class MetricsStore {
         "swap": ["swap.used"],
         "network": ["net.down", "net.up"],
         "thermal": ["temp.cpu", "temp.gpu"],
-        "fan": ["fan.rpm"],
+        "fan": ["fan.rpm", "fan.0.rpm", "fan.1.rpm", "fan.2.rpm", "fan.3.rpm"],
         "disk": ["disk.free"],
         "battery": ["battery.pct"]
     ]
     private static let overviewTrends = ["cpu.usage", "cpu.system", "mem.used", "swap.used", "net.down", "net.up", "gpu.usage", "gpu.power", "temp.cpu", "temp.gpu", "fan.rpm", "disk.free", "battery.pct"]
 
-    func snapshot(trendKeys: [String]? = nil, window: Int = 60, reusingMinute minute: PanelSnapshot? = nil) -> PanelSnapshot {
+    func snapshot(
+        trendKeys: [String]? = nil,
+        window: Int = 60,
+        reusingMinute minute: PanelSnapshot? = nil,
+        powerSampleTime: Double = .nan,
+        samplingCadence: Double = 1
+    ) -> PanelSnapshot {
         lock.lock()
         if window > 60 && diskHistoryDeferred {
             lock.unlock()
@@ -323,14 +346,34 @@ final class MetricsStore {
                 recent[key] = pts
             }
         }
-        return PanelSnapshot(timestamp: now, values: current, recent: recent, energy: energy.duration > 0 ? energy : nil)
+        return PanelSnapshot(
+            timestamp: now,
+            values: current,
+            recent: recent,
+            energy: energy.duration > 0 ? energy : nil,
+            powerSampleTime: powerSampleTime,
+            samplingCadence: samplingCadence
+        )
     }
 
-    private func extractSeries(for key: String, window: Int, now: Double) -> (points: [MetricPoint], bucketSeconds: Double) {
+    private func extractSeries(
+        for key: String,
+        window: Int,
+        now: Double,
+        upperBound: Double? = nil
+    ) -> (points: [MetricPoint], bucketSeconds: Double) {
+        func clampUpper(_ raw: [MetricPoint]) -> [MetricPoint] {
+            guard let upper = upperBound, !raw.isEmpty, raw.last!.timestamp > upper else { return raw }
+            var trimmed = raw
+            while let last = trimmed.last, last.timestamp > upper {
+                trimmed.removeLast()
+            }
+            return trimmed
+        }
         if let samples = series[key], timestamp.isFinite {
             let start = now - Double(max(1, window))
             if window <= 60 {
-                return (samples.recent.points(at: now, since: start), 1)
+                return (clampUpper(samples.recent.points(at: now, since: start)), 1)
             }
             // Use a coarser tier on its own once it can draw a meaningful curve.
             // While it fills, keep its older points and use finer samples for the tail.
@@ -340,7 +383,7 @@ final class MetricsStore {
             let extended = window > HistoryWindows.longMaximum || (window > HistoryWindows.mediumMaximum && longRing.capacity == 0)
                 ? extendedRing.pointIndices(at: now, since: start) : 0..<0
             if extended.count >= 24 && window > HistoryWindows.longMaximum {
-                return (extendedRing.points(in: extended), extendedRing.seconds)
+                return (clampUpper(extendedRing.points(in: extended)), extendedRing.seconds)
             }
             let long = window > HistoryWindows.mediumMaximum ? longRing.pointIndices(at: now, since: start) : 0..<0
             var medium = 0..<0
@@ -352,7 +395,7 @@ final class MetricsStore {
                 medium = samples.history.pointIndices(at: now, since: start)
                 if medium.count >= 8 {
                     if extended.isEmpty && long.isEmpty {
-                        return (samples.history.points(in: medium), samples.history.seconds)
+                        return (clampUpper(samples.history.points(in: medium)), samples.history.seconds)
                     }
                 } else {
                     recent = samples.recent.pointIndices(at: now, since: start)
@@ -378,7 +421,7 @@ final class MetricsStore {
             longRing.appendPoints(in: longPrefix, to: &points)
             samples.history.appendPoints(in: medium, to: &points)
             samples.recent.appendPoints(in: recent, to: &points)
-            return (points, bucket)
+            return (clampUpper(points), bucket)
         }
         let fallbackBucket = window <= 60 ? 1 : window <= HistoryWindows.mediumMaximum ? 10 : window <= HistoryWindows.longMaximum ? Double(HistoryWindows.longTermBucketSeconds) : Double(HistoryWindows.extendedBucketSeconds)
         return ([], fallbackBucket)
@@ -395,7 +438,7 @@ final class MetricsStore {
         cachedHistoryKeys = nil
     }
 
-    func historySnapshot(for requested: String, window: Int) -> HistorySnapshot {
+    func historySnapshot(for requested: String, window: Int, until endTimestamp: Double? = nil) -> HistorySnapshot {
         let wallNow = Date().timeIntervalSince1970
         lock.lock()
         if diskHistoryDeferred {
@@ -404,11 +447,14 @@ final class MetricsStore {
             lock.lock()
         }
         defer { lock.unlock() }
-        let now = timestamp.isFinite ? timestamp : 0
+        let liveNow = timestamp.isFinite ? timestamp : 0
+        let effectiveNow = endTimestamp.map { min(liveNow, $0) } ?? liveNow
+        let effectiveWall = wallNow - max(0, liveNow - effectiveNow)
+        let upper = endTimestamp.map { min(liveNow, $0) }
         let keys: [String]
         if let cached = cachedHistoryKeys,
            cached.seriesCount == series.count,
-           now - cached.time < 15.0 {
+           liveNow - cached.time < 15.0 {
             keys = cached.keys
         } else {
             let allKeys: [String]
@@ -420,18 +466,39 @@ final class MetricsStore {
                 allKeys = sorted
             }
             let active = allKeys.filter { key in
-                guard !Self.isStaticMetadataKey(key), let s = series[key] else { return false }
-                return seriesHasPoints(s, at: now)
+                guard !Self.isStaticMetadataKey(key), !Self.isMergedSubSeriesKey(key), let s = series[key] else { return false }
+                return seriesHasPoints(s, at: liveNow)
             }
-            cachedHistoryKeys = (now, series.count, active)
+            cachedHistoryKeys = (liveNow, series.count, active)
             keys = active
         }
-        let key = keys.contains(requested) ? requested : keys.first ?? requested
-        let primary = extractSeries(for: key, window: window, now: now)
-        let secondary: [MetricPoint] = key == "cpu.usage" ? extractSeries(for: "cpu.system", window: window, now: now).points : []
-        return HistorySnapshot(currentValue: current[key], requested: requested, metric: key, window: window,
-                               timestamp: now, wallTimestamp: wallNow, bucketSeconds: primary.bucketSeconds,
-                               keys: keys, points: primary.points, secondaryPoints: secondary)
+        let canonicalRequested: String = {
+            if let fan = FanMetricKeys.parsePerFanKey(requested) {
+                return fan.isTarget ? "fan.target" : "fan.rpm"
+            }
+            return requested
+        }()
+        let key = keys.contains(canonicalRequested) ? canonicalRequested : keys.first ?? canonicalRequested
+        let primary = extractSeries(for: key, window: window, now: effectiveNow, upperBound: upper)
+        let secondary: [MetricPoint] = key == "cpu.usage" ? extractSeries(for: "cpu.system", window: window, now: effectiveNow, upperBound: upper).points : []
+        var subSeries: [HistorySubSeries] = []
+        if key == "fan.rpm" || key == "fan.target" {
+            let isTarget = key == "fan.target"
+            for slot in FanMetricKeys.slots {
+                let slotKey = isTarget ? slot.target : slot.rpm
+                guard series[slotKey] != nil else { continue }
+                let extracted = extractSeries(for: slotKey, window: window, now: effectiveNow, upperBound: upper)
+                if !extracted.points.isEmpty {
+                    let cur = upper == nil ? current[slotKey] : extracted.points.last?.value
+                    subSeries.append(HistorySubSeries(key: slotKey, currentValue: cur, bucketSeconds: extracted.bucketSeconds, points: extracted.points))
+                }
+            }
+            if subSeries.count < 2 { subSeries.removeAll() }
+        }
+        let currentVal = upper == nil ? current[key] : primary.points.last?.value
+        return HistorySnapshot(currentValue: currentVal, requested: requested, metric: key, window: window,
+                               timestamp: effectiveNow, wallTimestamp: effectiveWall, bucketSeconds: primary.bucketSeconds,
+                               keys: keys, points: primary.points, secondaryPoints: secondary, subSeries: subSeries)
     }
 
 

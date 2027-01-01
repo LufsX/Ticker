@@ -4,6 +4,10 @@
 
 ## Dev
 
+### 2027-01-02
+
+- Multi-fan Macs now show per-fan speeds in Overview, System Brief, and the standalone window. History plots all fans together on Fan Speed and Target Fan Speed charts with per-fan hover readings and CSV export.
+
 ### 2026-12-29
 
 - The overview list uses less CPU by refreshing only visible cards. Hidden process and port tiles no longer trigger scans in the editor.

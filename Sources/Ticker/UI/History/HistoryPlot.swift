@@ -37,9 +37,46 @@ struct HistoryPlot: View {
         return .blue
     }
 
-    static func overlayColor(primaryKey: String, overlayKey: String) -> Color {
+    static func subSeriesColor(index: Int) -> Color {
+        switch index {
+        case 0: return .mint
+        case 1: return .blue
+        case 2: return .purple
+        default: return .cyan
+        }
+    }
+
+    static func subSeriesColor(for key: String, fallbackIndex: Int) -> Color {
+        let slot = FanMetricKeys.parsePerFanKey(key)?.index ?? fallbackIndex
+        return subSeriesColor(index: slot)
+    }
+
+    static func subSeriesLabel(for key: String, index: Int) -> String {
+        if let fan = FanMetricKeys.parsePerFanKey(key) {
+            return L("风扇 %d", fan.index + 1)
+        }
+        return MetricFormat.label(key).name
+    }
+
+    static func overlayColor(primaryKey: String, overlayKey: String, subSeriesKeys: [String] = []) -> Color {
         let primaryBucket = colorBucket(for: primaryKey)
         let overlayBucket = colorBucket(for: overlayKey)
+        if primaryKey == "fan.rpm" || primaryKey == "fan.target" {
+            let slots: [Int] = subSeriesKeys.isEmpty
+                ? (HardwareCapabilities.fanCount > 1 ? Array(0..<min(HardwareCapabilities.fanCount, FanMetricKeys.maxFans)) : [])
+                : subSeriesKeys.enumerated().map { idx, k in FanMetricKeys.parsePerFanKey(k)?.index ?? idx }
+            if slots.count > 1 {
+                let collides = slots.contains { slot in
+                    switch slot {
+                    case 0: return overlayBucket == .green
+                    case 1: return overlayBucket == .blue
+                    case 2: return overlayBucket == .purple
+                    default: return overlayBucket == .teal
+                    }
+                }
+                if collides { return .orange }
+            }
+        }
         if primaryBucket != overlayBucket {
             return TickerMeta.metricColor(for: overlayKey)
         }
@@ -111,30 +148,76 @@ struct HistoryPlot: View {
 
     @inline(never)
     private func makeInteractivePlot(samples: [MetricPoint], first: MetricPoint, last: MetricPoint) -> InteractivePlot {
+        let spanSeconds = max(0, Int((last.timestamp - first.timestamp).rounded()))
+        let isSparse = seconds > 60 && samples.count >= 2 && Double(spanSeconds) < Double(seconds) * 0.6
+        let currentScope = FitScope(metric: key, window: seconds)
+        let scopedFit = fitScope == currentScope
+        let activeFit = isSparse && scopedFit
+        let effectiveSpan = activeFit
+            ? max(10, (snapshot.timestamp - first.timestamp) * 1.05)
+            : Double(max(1, seconds))
+
         let stats = computeStats(samples, bucketSeconds: snapshot.bucketSeconds)
-        let validOverlay = overlaySnapshot.flatMap { ov in
-            (ov.metric != key && ov.window == seconds && !ov.points.isEmpty) ? ov : nil
+        var plotLow = stats.low
+        var plotHigh = stats.high
+        let effectiveAverage: Double
+        if snapshot.subSeries.count > 1 {
+            let earliestSubTs = snapshot.subSeries.compactMap { $0.points.first?.timestamp }.min()
+            var weightedSum = 0.0
+            var totalWeight = 0.0
+            if let earliestSubTs {
+                let legacyEnd = samples.prefix { $0.timestamp < earliestSubTs }.count
+                if legacyEnd > 0 {
+                    let leg = computeWeightedSum(samples[..<legacyEnd], bucketSeconds: snapshot.bucketSeconds)
+                    weightedSum += leg.sum
+                    totalWeight += leg.weight
+                }
+            }
+            for sub in snapshot.subSeries {
+                for p in sub.points {
+                    if p.min < plotLow { plotLow = p.min }
+                    if p.max > plotHigh { plotHigh = p.max }
+                }
+                let part = computeWeightedSum(sub.points[...], bucketSeconds: sub.bucketSeconds)
+                weightedSum += part.sum
+                totalWeight += part.weight
+            }
+            effectiveAverage = totalWeight > 0 ? weightedSum / totalWeight : stats.average
+        } else {
+            effectiveAverage = stats.average
+        }
+
+        let windowStart = snapshot.timestamp - effectiveSpan
+        let validOverlay = overlaySnapshot.flatMap { ov -> HistorySnapshot? in
+            guard ov.metric != key && ov.window == seconds && !ov.points.isEmpty else { return nil }
+            let pad = max(snapshot.bucketSeconds, ov.bucketSeconds)
+            let hasOverlap = ov.points.contains { $0.timestamp >= windowStart - pad && $0.timestamp <= snapshot.timestamp + pad }
+            return hasOverlap ? ov : nil
         }
         let activeOverlayKey = validOverlay?.metric ?? (overlayMetric != key ? overlayMetric : nil)
-        let resolvedOverlayColor = activeOverlayKey.map { Self.overlayColor(primaryKey: key, overlayKey: $0) } ?? .orange
+        let resolvedOverlayColor = activeOverlayKey.map {
+            Self.overlayColor(primaryKey: key, overlayKey: $0, subSeriesKeys: snapshot.subSeries.map(\.key))
+        } ?? .orange
 
         let axis: AxisScale
         let overlayAxis: AxisScale?
         let rightAxis: AxisScale?
         if let ov = validOverlay {
-            let ovStats = computeStats(ov.points, bucketSeconds: ov.bucketSeconds)
+            let pad = max(snapshot.bucketSeconds, ov.bucketSeconds)
+            let clippedOvPoints = ov.points.filter { $0.timestamp >= windowStart - pad && $0.timestamp <= snapshot.timestamp + pad }
+            let ovStats = computeStats(clippedOvPoints.isEmpty ? ov.points : clippedOvPoints, bucketSeconds: ov.bucketSeconds)
             if AxisScale.sharesAxis(primary: key, overlay: ov.metric) {
-                axis = AxisScale.make(key: key, low: min(stats.low, ovStats.low), high: max(stats.high, ovStats.high))
+                axis = AxisScale.make(key: key, low: min(plotLow, ovStats.low), high: max(plotHigh, ovStats.high))
                 overlayAxis = axis
                 rightAxis = nil
             } else {
-                axis = AxisScale.make(key: key, low: stats.low, high: stats.high)
+                axis = AxisScale.make(key: key, low: plotLow, high: plotHigh)
                 let secondary = AxisScale.make(key: ov.metric, low: ovStats.low, high: ovStats.high)
                 overlayAxis = secondary
                 rightAxis = secondary
             }
         } else {
-            axis = AxisScale.make(key: key, low: stats.low, high: stats.high)
+            axis = AxisScale.make(key: key, low: plotLow, high: plotHigh)
             overlayAxis = nil
             rightAxis = nil
         }
@@ -144,14 +227,6 @@ struct HistoryPlot: View {
             rightAxisWidth: rightAxis.map(Self.measuredAxisWidth) ?? 0
         )
 
-        let spanSeconds = max(0, Int((last.timestamp - first.timestamp).rounded()))
-        let isSparse = seconds > 60 && samples.count >= 2 && Double(spanSeconds) < Double(seconds) * 0.6
-        let currentScope = FitScope(metric: key, window: seconds)
-        let scopedFit = fitScope == currentScope
-        let activeFit = isSparse && scopedFit
-        let effectiveSpan = activeFit
-            ? max(10, (snapshot.timestamp - first.timestamp) * 1.05)
-            : Double(max(1, seconds))
         let fitBinding = Binding<Bool>(
             get: { fitScope == currentScope },
             set: { next in
@@ -166,10 +241,10 @@ struct HistoryPlot: View {
             last: last,
             geom: geom,
             axis: axis,
-            averageValue: stats.average,
-            average: MetricFormat.display(key, stats.average),
-            minimum: MetricFormat.display(key, stats.low),
-            maximum: MetricFormat.display(key, stats.high),
+            averageValue: effectiveAverage,
+            average: MetricFormat.display(key, effectiveAverage),
+            minimum: MetricFormat.display(key, plotLow),
+            maximum: MetricFormat.display(key, plotHigh),
             spanSeconds: spanSeconds,
             effectiveSpan: effectiveSpan,
             isSparse: isSparse,
@@ -187,6 +262,28 @@ struct HistoryPlot: View {
             overlayColor: resolvedOverlayColor,
             switchKind: switchKind
         )
+    }
+
+    @inline(never)
+    private func computeWeightedSum(_ samples: ArraySlice<MetricPoint>, bucketSeconds: Double) -> (sum: Double, weight: Double) {
+        guard !samples.isEmpty else { return (0, 0) }
+        var weightedSum = 0.0
+        var totalWeight = 0.0
+        let maxGapWeight = max(bucketSeconds, 10)
+        var prev: MetricPoint?
+        for p in samples {
+            let weight: Double
+            if let prev, prev.segment == p.segment {
+                let dt = p.timestamp - prev.timestamp
+                weight = dt > 0 ? min(dt, maxGapWeight * 2) : 1
+            } else {
+                weight = min(bucketSeconds, maxGapWeight)
+            }
+            weightedSum += p.value * weight
+            totalWeight += weight
+            prev = p
+        }
+        return (weightedSum, totalWeight)
     }
 
     @inline(never)
@@ -234,6 +331,19 @@ struct HistoryPlot: View {
         private var key: String { snapshot.metric }
         private var tint: Color { TickerMeta.metricColor(for: key) }
 
+        private static func sameSubSeries(_ lhs: [HistorySubSeries], _ rhs: [HistorySubSeries]) -> Bool {
+            guard lhs.count == rhs.count else { return false }
+            for i in lhs.indices {
+                if lhs[i].key != rhs[i].key
+                    || lhs[i].bucketSeconds != rhs[i].bucketSeconds
+                    || lhs[i].points.count != rhs[i].points.count
+                    || lhs[i].points.last != rhs[i].points.last {
+                    return false
+                }
+            }
+            return true
+        }
+
         private static func sameSnapshot(_ lhs: HistorySnapshot, _ rhs: HistorySnapshot, checkSecondary: Bool) -> Bool {
             let step = lhs.bucketSeconds >= 300 ? max(1.0, lhs.bucketSeconds / 20.0) : 0.0
             let sameTime = step > 0
@@ -243,7 +353,7 @@ struct HistoryPlot: View {
                 && lhs.metric == rhs.metric
                 && lhs.window == rhs.window
                 && lhs.points.count == rhs.points.count
-                && (!checkSecondary || lhs.secondaryPoints.count == rhs.secondaryPoints.count)
+                && (!checkSecondary || (lhs.secondaryPoints.count == rhs.secondaryPoints.count && sameSubSeries(lhs.subSeries, rhs.subSeries)))
                 && lhs.points.last == rhs.points.last
         }
 
@@ -388,9 +498,24 @@ struct HistoryPlot: View {
             let plotRight = plotLeft + plotWidth
             let plotBottom = geom.padTop + plotHeight
             let areaBaselineY = axis.min < 0 ? geom.y(0, height: size.height, axis: axis) : plotBottom
-            let renderSamples = Self.prepareRenderSeries(samples: samples, bucketSeconds: snapshot.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
+            let hasMultiSeries = snapshot.subSeries.count > 1
+            let rawEarliestSubTs: Double? = hasMultiSeries
+                ? snapshot.subSeries.compactMap { $0.points.first?.timestamp }.min()
+                : nil
+            let renderLegacyPrefix: [MetricPoint] = {
+                guard let cutoff = rawEarliestSubTs else { return [] }
+                let count = samples.prefix { $0.timestamp < cutoff }.count
+                guard count > 0 else { return [] }
+                return Self.prepareRenderSeries(samples: Array(samples[..<count]), bucketSeconds: snapshot.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
+            }()
+            let renderSamples = hasMultiSeries
+                ? []
+                : Self.prepareRenderSeries(samples: samples, bucketSeconds: snapshot.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
             let activeOverlay = (overlaySnapshot?.points.isEmpty == false) ? overlaySnapshot : nil
-            let renderSecondary = (activeOverlay == nil && !snapshot.secondaryPoints.isEmpty)
+            let renderSubSeries: [(key: String, points: [MetricPoint])] = hasMultiSeries
+                ? snapshot.subSeries.map { ($0.key, Self.prepareRenderSeries(samples: $0.points, bucketSeconds: $0.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)) }
+                : []
+            let renderSecondary = (!hasMultiSeries && activeOverlay == nil && !snapshot.secondaryPoints.isEmpty)
                 ? Self.prepareRenderSeries(samples: snapshot.secondaryPoints, bucketSeconds: snapshot.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
                 : []
             let renderOverlay: [MetricPoint] = activeOverlay.map { ov in
@@ -459,107 +584,141 @@ struct HistoryPlot: View {
             }
 
             // 4. Split rendered points by contiguous segment and draw envelope band, area fill, and trend curve
-            var strokePath = Path()
-            var areaPath = Path()
-            var envelopeFill = Path()
-            var envelopeEdges = Path()
-            var isolatedDots = Path()
-            var isolatedBars = Path()
-
-            func sampleX(_ index: Int) -> CGFloat {
-                geom.x(renderSamples[index].timestamp, width: size.width, end: snapshot.timestamp, span: effectiveSpan)
-            }
-            func meanPoint(_ index: Int) -> CGPoint {
-                CGPoint(x: sampleX(index), y: geom.y(renderSamples[index].value, height: size.height, axis: axis))
-            }
-            func boundPoint(_ index: Int, upper: Bool) -> CGPoint {
-                let reading = renderSamples[index]
-                return CGPoint(x: sampleX(index), y: geom.y(upper ? reading.max : reading.min, height: size.height, axis: axis))
-            }
-
-            ChartCurve.forEachSegment(in: renderSamples) { range in
-                let segHasSpread = range.contains { renderSamples[$0].hasSpread }
-                if range.count == 1 {
-                    let i = range.lowerBound
-                    let pt = meanPoint(i)
-                    if segHasSpread {
-                        let reading = renderSamples[i]
-                        isolatedBars.move(to: CGPoint(x: pt.x, y: geom.y(reading.max, height: size.height, axis: axis)))
-                        isolatedBars.addLine(to: CGPoint(x: pt.x, y: geom.y(reading.min, height: size.height, axis: axis)))
-                    }
-                    isolatedDots.addEllipse(in: CGRect(x: pt.x - 2.25, y: pt.y - 2.25, width: 4.5, height: 4.5))
-                } else {
-                    if segHasSpread && !isDiscrete {
-                        let high = boundPoint(range.lowerBound, upper: true)
-                        envelopeFill.move(to: high)
-                        envelopeEdges.move(to: high)
-                        for index in (range.lowerBound + 1)..<range.upperBound {
-                            let pt = boundPoint(index, upper: true)
-                            envelopeFill.addLine(to: pt)
-                            envelopeEdges.addLine(to: pt)
-                        }
-                        let lastIdx = range.upperBound - 1
-                        let low = boundPoint(lastIdx, upper: false)
-                        envelopeFill.addLine(to: low)
-                        envelopeEdges.move(to: low)
-                        for index in stride(from: lastIdx - 1, through: range.lowerBound, by: -1) {
-                            let pt = boundPoint(index, upper: false)
-                            envelopeFill.addLine(to: pt)
-                            envelopeEdges.addLine(to: pt)
-                        }
-                        envelopeFill.closeSubpath()
-                    }
-                    if isDiscrete {
-                        var optArea: Path? = areaPath
-                        Self.appendStepped(range, point: meanPoint, to: &strokePath, area: &optArea, baseline: areaBaselineY)
-                        if let updated = optArea { areaPath = updated }
-                    } else {
-                        ChartCurve.append(range, point: meanPoint, baseline: areaBaselineY, stroke: &strokePath, area: &areaPath)
-                    }
-                }
-            }
-
             let hasSecondary = !renderSecondary.isEmpty
             let hasOverlay = !renderOverlay.isEmpty
-            let gradient = Gradient(colors: [tint.opacity((hasSecondary || hasOverlay) ? 0.14 : 0.20), tint.opacity(0.01)])
-            context.fill(areaPath, with: .linearGradient(gradient, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
-            if !envelopeFill.isEmpty {
-                context.fill(envelopeFill, with: .color(tint.opacity((hasSecondary || hasOverlay) ? 0.08 : 0.15)))
-                context.stroke(envelopeEdges, with: .color(tint.opacity((hasSecondary || hasOverlay) ? 0.16 : 0.24)), lineWidth: 0.5)
-            }
-            if !isolatedBars.isEmpty {
-                context.stroke(isolatedBars, with: .color(tint.opacity(0.45)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
-            }
-
-            // 5. Subtle average reference line (pill label drawn on top after curves so it never collides)
             var avgLineY: CGFloat? = nil
-            if !isDiscrete && axis.max > axis.min && averageValue.isFinite {
-                let avgY = geom.y(averageValue, height: size.height, axis: axis)
-                if avgY > geom.padTop + 6 && avgY < plotBottom - 6 {
-                    var avgLine = Path()
-                    avgLine.move(to: CGPoint(x: plotLeft, y: avgY))
-                    avgLine.addLine(to: CGPoint(x: plotRight, y: avgY))
-                    context.stroke(avgLine, with: .color(tint.opacity(0.34)), style: StrokeStyle(lineWidth: 0.9, dash: [4, 3]))
-                    avgLineY = avgY
+
+            if hasMultiSeries {
+                if !renderLegacyPrefix.isEmpty {
+                    let legacy = traceSegmented(renderLegacyPrefix[...], discrete: isDiscrete, baseline: areaBaselineY, axis: axis, clampX: true)
+                    let legacyGrad = Gradient(colors: [tint.opacity(0.10), tint.opacity(0.01)])
+                    context.fill(legacy.area, with: .linearGradient(legacyGrad, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
+                    context.stroke(legacy.stroke, with: .color(tint.opacity(0.62)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    if !legacy.dots.isEmpty { context.fill(legacy.dots, with: .color(tint.opacity(0.68))) }
                 }
-            }
 
-            context.stroke(strokePath, with: .color(tint), style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
-            if !isolatedDots.isEmpty {
-                context.fill(isolatedDots, with: .color(tint))
-            }
+                if !isDiscrete && axis.max > axis.min && averageValue.isFinite {
+                    let avgY = geom.y(averageValue, height: size.height, axis: axis)
+                    if avgY > geom.padTop + 6 && avgY < plotBottom - 6 {
+                        var avgLine = Path()
+                        avgLine.move(to: CGPoint(x: plotLeft, y: avgY))
+                        avgLine.addLine(to: CGPoint(x: plotRight, y: avgY))
+                        context.stroke(avgLine, with: .color(tint.opacity(0.30)), style: StrokeStyle(lineWidth: 0.9, dash: [4, 3]))
+                        avgLineY = avgY
+                    }
+                }
 
-            // 5b. Combined secondary series (e.g. cpu.system overlaid on cpu.usage)
-            if hasSecondary {
-                let sec = traceSegmented(renderSecondary[...], discrete: false, baseline: areaBaselineY,
-                                         axis: axis, clampX: true)
-                let secColor = Color.red
-                let secGrad = Gradient(colors: [secColor.opacity(0.20), secColor.opacity(0.02)])
-                context.fill(sec.area, with: .linearGradient(secGrad, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
-                context.stroke(sec.stroke, with: .color(secColor), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
-                if !sec.dots.isEmpty { context.fill(sec.dots, with: .color(secColor)) }
-                if let tail = renderSecondary.last {
-                    context.drawHaloDot(at: geom.position(tail, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan), outer: 3.5, inner: 2, color: secColor, haloAlpha: 0.20)
+                for (idx, sub) in renderSubSeries.enumerated() {
+                    let subColor = HistoryPlot.subSeriesColor(for: sub.key, fallbackIndex: idx)
+                    let traced = traceSegmented(sub.points[...], discrete: isDiscrete, baseline: areaBaselineY, axis: axis, clampX: true)
+                    let subGrad = Gradient(colors: [subColor.opacity(hasOverlay ? 0.08 : 0.11), subColor.opacity(0.01)])
+                    context.fill(traced.area, with: .linearGradient(subGrad, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
+                    context.stroke(traced.stroke, with: .color(subColor), style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+                    if !traced.dots.isEmpty { context.fill(traced.dots, with: .color(subColor)) }
+                    if let tail = sub.points.last {
+                        context.drawHaloDot(at: geom.position(tail, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan), outer: 4.2, inner: 2.3, color: subColor, haloAlpha: 0.20)
+                    }
+                }
+            } else {
+                var strokePath = Path()
+                var areaPath = Path()
+                var envelopeFill = Path()
+                var envelopeEdges = Path()
+                var isolatedDots = Path()
+                var isolatedBars = Path()
+
+                func sampleX(_ index: Int) -> CGFloat {
+                    geom.x(renderSamples[index].timestamp, width: size.width, end: snapshot.timestamp, span: effectiveSpan)
+                }
+                func meanPoint(_ index: Int) -> CGPoint {
+                    CGPoint(x: sampleX(index), y: geom.y(renderSamples[index].value, height: size.height, axis: axis))
+                }
+                func boundPoint(_ index: Int, upper: Bool) -> CGPoint {
+                    let reading = renderSamples[index]
+                    return CGPoint(x: sampleX(index), y: geom.y(upper ? reading.max : reading.min, height: size.height, axis: axis))
+                }
+
+                ChartCurve.forEachSegment(in: renderSamples) { range in
+                    let segHasSpread = range.contains { renderSamples[$0].hasSpread }
+                    if range.count == 1 {
+                        let i = range.lowerBound
+                        let pt = meanPoint(i)
+                        if segHasSpread {
+                            let reading = renderSamples[i]
+                            isolatedBars.move(to: CGPoint(x: pt.x, y: geom.y(reading.max, height: size.height, axis: axis)))
+                            isolatedBars.addLine(to: CGPoint(x: pt.x, y: geom.y(reading.min, height: size.height, axis: axis)))
+                        }
+                        isolatedDots.addEllipse(in: CGRect(x: pt.x - 2.25, y: pt.y - 2.25, width: 4.5, height: 4.5))
+                    } else {
+                        if segHasSpread && !isDiscrete {
+                            let high = boundPoint(range.lowerBound, upper: true)
+                            envelopeFill.move(to: high)
+                            envelopeEdges.move(to: high)
+                            for index in (range.lowerBound + 1)..<range.upperBound {
+                                let pt = boundPoint(index, upper: true)
+                                envelopeFill.addLine(to: pt)
+                                envelopeEdges.addLine(to: pt)
+                            }
+                            let lastIdx = range.upperBound - 1
+                            let low = boundPoint(lastIdx, upper: false)
+                            envelopeFill.addLine(to: low)
+                            envelopeEdges.move(to: low)
+                            for index in stride(from: lastIdx - 1, through: range.lowerBound, by: -1) {
+                                let pt = boundPoint(index, upper: false)
+                                envelopeFill.addLine(to: pt)
+                                envelopeEdges.addLine(to: pt)
+                            }
+                            envelopeFill.closeSubpath()
+                        }
+                        if isDiscrete {
+                            var optArea: Path? = areaPath
+                            Self.appendStepped(range, point: meanPoint, to: &strokePath, area: &optArea, baseline: areaBaselineY)
+                            if let updated = optArea { areaPath = updated }
+                        } else {
+                            ChartCurve.append(range, point: meanPoint, baseline: areaBaselineY, stroke: &strokePath, area: &areaPath)
+                        }
+                    }
+                }
+
+                let gradient = Gradient(colors: [tint.opacity((hasSecondary || hasOverlay) ? 0.14 : 0.20), tint.opacity(0.01)])
+                context.fill(areaPath, with: .linearGradient(gradient, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
+                if !envelopeFill.isEmpty {
+                    context.fill(envelopeFill, with: .color(tint.opacity((hasSecondary || hasOverlay) ? 0.08 : 0.15)))
+                    context.stroke(envelopeEdges, with: .color(tint.opacity((hasSecondary || hasOverlay) ? 0.16 : 0.24)), lineWidth: 0.5)
+                }
+                if !isolatedBars.isEmpty {
+                    context.stroke(isolatedBars, with: .color(tint.opacity(0.45)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                }
+
+                // 5. Subtle average reference line (pill label drawn on top after curves so it never collides)
+                if !isDiscrete && axis.max > axis.min && averageValue.isFinite {
+                    let avgY = geom.y(averageValue, height: size.height, axis: axis)
+                    if avgY > geom.padTop + 6 && avgY < plotBottom - 6 {
+                        var avgLine = Path()
+                        avgLine.move(to: CGPoint(x: plotLeft, y: avgY))
+                        avgLine.addLine(to: CGPoint(x: plotRight, y: avgY))
+                        context.stroke(avgLine, with: .color(tint.opacity(0.34)), style: StrokeStyle(lineWidth: 0.9, dash: [4, 3]))
+                        avgLineY = avgY
+                    }
+                }
+
+                context.stroke(strokePath, with: .color(tint), style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+                if !isolatedDots.isEmpty {
+                    context.fill(isolatedDots, with: .color(tint))
+                }
+
+                // 5b. Combined secondary series (e.g. cpu.system overlaid on cpu.usage)
+                if hasSecondary {
+                    let sec = traceSegmented(renderSecondary[...], discrete: false, baseline: areaBaselineY,
+                                             axis: axis, clampX: true)
+                    let secColor = Color.red
+                    let secGrad = Gradient(colors: [secColor.opacity(0.20), secColor.opacity(0.02)])
+                    context.fill(sec.area, with: .linearGradient(secGrad, startPoint: CGPoint(x: 0, y: geom.padTop), endPoint: CGPoint(x: 0, y: plotBottom)))
+                    context.stroke(sec.stroke, with: .color(secColor), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                    if !sec.dots.isEmpty { context.fill(sec.dots, with: .color(secColor)) }
+                    if let tail = renderSecondary.last {
+                        context.drawHaloDot(at: geom.position(tail, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan), outer: 3.5, inner: 2, color: secColor, haloAlpha: 0.20)
+                    }
                 }
             }
 
@@ -567,20 +726,23 @@ struct HistoryPlot: View {
             if hasOverlay, let ovSnap = activeOverlay {
                 let ovAxis = overlayAxis ?? axis
                 let windowStart = snapshot.timestamp - effectiveSpan
-                let visibleOv = renderOverlay.drop { $0.timestamp < windowStart - ovSnap.bucketSeconds }
+                let upperCut = snapshot.timestamp + max(snapshot.bucketSeconds, ovSnap.bucketSeconds)
+                let trimmedStart = renderOverlay.drop { $0.timestamp < windowStart - ovSnap.bucketSeconds }
+                let endIdx = trimmedStart.prefix { $0.timestamp <= upperCut }.endIndex
+                let visibleOv = trimmedStart[..<endIdx]
                 let ov = traceSegmented(visibleOv, discrete: AxisScale.isDiscreteMetric(ovSnap.metric),
                                         baseline: nil, axis: ovAxis, clampX: false)
                 var clipped = context
                 clipped.clip(to: Path(CGRect(x: plotLeft - 2, y: geom.padTop - 4, width: plotWidth + 4, height: plotHeight + 8)))
                 clipped.stroke(ov.stroke, with: .color(overlayColor), style: StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round, dash: [5, 3]))
                 if !ov.dots.isEmpty { clipped.fill(ov.dots, with: .color(overlayColor)) }
-                if let tail = renderOverlay.last, tail.timestamp >= windowStart {
+                if let tail = visibleOv.last, tail.timestamp >= windowStart, tail.timestamp <= upperCut {
                     clipped.drawHaloDot(at: geom.position(tail, size: size, axis: ovAxis, end: snapshot.timestamp, span: effectiveSpan), outer: 4, inner: 2.2, color: overlayColor, haloAlpha: 0.22)
                 }
             }
 
             // 6. Crisp latest-point indicator
-            if let tail = renderSamples.last {
+            if !hasMultiSeries, let tail = renderSamples.last {
                 context.drawHaloDot(at: geom.position(tail, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan), outer: 4.5, inner: 2.4, color: tint, haloAlpha: 0.20)
             }
 

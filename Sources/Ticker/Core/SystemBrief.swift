@@ -68,9 +68,19 @@ enum SystemBrief {
         ])
         let memMain = pair(values, "mem.used", "mem.total").map { m in disp(values, "mem.pct").map { "\(m) (\($0))" } ?? m } ?? disp(values, "mem.pct")
         line(&lines, L("内存"), [memMain, pair(values, "swap.used", "swap.total", "Swap", min1: 0), disp(values, "mem.pressure", L("内存压力"), min: 0)])
+        let fanSummary: String? = {
+            let count = Int((values["fan.count"] ?? 1).rounded())
+            if count > 1 {
+                let rpms = (0..<min(count, FanMetricKeys.maxFans)).compactMap { idx in
+                    values[FanMetricKeys.slots[idx].rpm].map { "\(Int($0.rounded()))" }
+                }
+                if rpms.count > 1 { return "\(L("风扇")) \(rpms.joined(separator: " / ")) RPM" }
+            }
+            return disp(values, "fan.rpm", L("风扇"))
+        }()
         line(&lines, L("温度"), [
             disp(values, "temp.cpu", "CPU"), disp(values, "temp.gpu", "GPU"), disp(values, "temp.soc", "SoC"),
-            disp(values, "thermal.state", L("热节流")), disp(values, "fan.rpm", L("风扇")),
+            disp(values, "thermal.state", L("热节流")), fanSummary,
         ])
 
         let pwr: (String, String, Double) -> String? = { k, l, m in disp(values, k, l, min: m) }

@@ -1208,8 +1208,11 @@ struct DashboardBottomModules: View {
         return AnyView(erasedVStack(alignment: .leading, spacing: 7) {
             erasedHStack(spacing: 6) {
                 uiText(L("温度"), size: 12, weight: .semibold, style: .primary)
-                if let fanRPM = summary.fan {
-                    uiText("\(L("风扇")) \(fanRPM) RPM", size: 10.5, style: .secondary, monospacedDigit: true)
+                if let fanText = summary.fanText {
+                    uiText("\(L("风扇")) \(fanText)", size: 10.5, style: .secondary, monospacedDigit: true)
+                    if summary.fanManual {
+                        StatusPill(text: L("手动"), color: .orange)
+                    }
                 }
             }
             erasedHStack(spacing: 14) {
@@ -1552,9 +1555,20 @@ private struct ActiveInspectorPillBody: View {
 
         case .thermal:
             appendTemps(&parts, vals, [("CPU", "temp.cpu"), ("GPU", "temp.gpu"), ("SoC", "temp.soc"), ("ANE", "temp.ane"), (L("电池"), "battery.temp")])
-            if let rpm = vals["fan.rpm"] {
+            let fanCount = Int((vals["fan.count"] ?? 1).rounded())
+            if fanCount > 1 {
+                for idx in 0..<min(fanCount, FanMetricKeys.maxFans) {
+                    let keys = FanMetricKeys.slots[idx]
+                    if let rpm = vals[keys.rpm] {
+                        let targetStr = vals[keys.target].map { " / \(L("目标")) \(Int($0.rounded()))" } ?? ""
+                        let manualStr = (vals[keys.manual] ?? 0) > 0.5 ? " [\(L("手动"))]" : ""
+                        parts.append("\(L("风扇 %d", idx + 1)) \(Int(rpm.rounded()))\(targetStr) RPM\(manualStr)")
+                    }
+                }
+            } else if let rpm = vals["fan.rpm"] {
                 let targetStr = vals["fan.target"].map { " / \(L("目标")) \(Int($0.rounded()))" } ?? ""
-                parts.append("\(L("风扇")) \(Int(rpm.rounded()))\(targetStr) RPM")
+                let manualStr = (vals["fan.manual"] ?? 0) > 0.5 ? " [\(L("手动"))]" : ""
+                parts.append("\(L("风扇")) \(Int(rpm.rounded()))\(targetStr) RPM\(manualStr)")
             }
 
         case .network:

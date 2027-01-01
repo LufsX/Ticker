@@ -85,10 +85,19 @@ extension HistoryPlot {
         var body: some View {
             let samples = snapshot.points
             let hasOverlay = overlaySnapshot != nil
+            let hasMultiSeries = snapshot.subSeries.count > 1
             let hoverPoint = hoverTimestamp.flatMap { sample(nearTimestamp: $0, in: samples) }
-            let hoverSecondary = hasOverlay ? nil : hoverPoint.flatMap { sample(nearTimestamp: $0.timestamp, in: snapshot.secondaryPoints) }
+            let hoverSubs: [MetricPoint?] = {
+                guard hasMultiSeries, let pt = hoverPoint else { return [] }
+                return snapshot.subSeries.map { sub in
+                    alignedSample(at: pt.timestamp, in: sub.points, bucketSeconds: sub.bucketSeconds)
+                }
+            }()
+            let hoverSecondary = (hasOverlay || hasMultiSeries) ? nil : hoverPoint.flatMap {
+                alignedSample(at: $0.timestamp, in: snapshot.secondaryPoints, bucketSeconds: snapshot.bucketSeconds)
+            }
             let hoverOverlay: MetricPoint? = hoverPoint.flatMap { pt in
-                overlaySnapshot.flatMap { sample(nearTimestamp: pt.timestamp, in: $0.points, bucketSeconds: $0.bucketSeconds) }
+                overlaySnapshot.flatMap { alignedSample(at: pt.timestamp, in: $0.points, bucketSeconds: $0.bucketSeconds) }
             }
             let activeSample = hoverPoint ?? last
             let ageSeconds = max(0, Int((snapshot.timestamp - activeSample.timestamp).rounded()))
@@ -103,7 +112,9 @@ extension HistoryPlot {
             erasedVStack(alignment: .leading, spacing: 10) {
                 erasedHStack(spacing: 6) {
                     HistoryStatTile(
-                        title: hoverPoint == nil ? (snapshot.currentValue == nil ? L("最新") : L("当前")) : (ageSeconds == 0 ? L("最新") : L10n.ago(ageSeconds)),
+                        title: hoverPoint == nil
+                            ? (hasMultiSeries ? L("当前最高") : (snapshot.currentValue == nil ? L("最新") : L("当前")))
+                            : (ageSeconds == 0 ? L("最新") : L10n.ago(ageSeconds)),
                         value: MetricFormat.display(key, hoverPoint?.value ?? snapshot.currentValue ?? last.value),
                         accent: hoverPoint != nil ? tint : .primary,
                         highlighted: hoverPoint != nil,
@@ -150,6 +161,7 @@ extension HistoryPlot {
                                 if let hoverPoint {
                                     hoverOverlayView(
                                         hoverPoint: hoverPoint,
+                                        hoverSubs: hoverSubs,
                                         hoverSecondary: hoverSecondary,
                                         hoverOverlay: hoverOverlay,
                                         size: geo.size,
@@ -185,7 +197,7 @@ extension HistoryPlot {
                             isSource: matchedFromOverview && !reduced
                         )
 
-                        plotLegend(hoverPoint: hoverPoint, hoverOverlay: hoverOverlay, activeSample: activeSample)
+                        plotLegend(hoverPoint: hoverPoint, hoverSubs: hoverSubs, hoverOverlay: hoverOverlay, activeSample: activeSample)
                     }
                 }
             }
@@ -195,6 +207,7 @@ extension HistoryPlot {
         @inline(never)
         private func hoverOverlayView(
             hoverPoint: MetricPoint,
+            hoverSubs: [MetricPoint?],
             hoverSecondary: MetricPoint?,
             hoverOverlay: MetricPoint?,
             size: CGSize,
@@ -203,8 +216,10 @@ extension HistoryPlot {
             hasOverlay: Bool
         ) -> AnyView {
             let pos = geom.position(hoverPoint, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan)
-            let showSpread = hoverPoint.hasSpread && !AxisScale.isDiscreteMetric(key)
-            let showSecondary = !hasOverlay && key == "cpu.usage" && hoverSecondary != nil
+            let activeSubCount = hoverSubs.reduce(0) { $0 + ($1 != nil ? 1 : 0) }
+            let hasSubPoints = activeSubCount > 0
+            let showSpread = !hasSubPoints && hoverPoint.hasSpread && !AxisScale.isDiscreteMetric(key)
+            let showSecondary = !hasOverlay && !hasSubPoints && key == "cpu.usage" && hoverSecondary != nil
             let showOverlayRow = overlaySnapshot != nil && hoverOverlay != nil
             return AnyView(ZStack(alignment: .topLeading) {
                 Canvas { context, size in
@@ -213,23 +228,32 @@ extension HistoryPlot {
                     vGuide.addLine(to: CGPoint(x: pos.x, y: plotBottom))
                     context.stroke(vGuide, with: .color(tint.opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
 
-                    var hGuide = Path()
-                    hGuide.move(to: CGPoint(x: geom.plotLeft, y: pos.y))
-                    hGuide.addLine(to: CGPoint(x: geom.plotLeft + plotWidth, y: pos.y))
-                    context.stroke(hGuide, with: .color(tint.opacity(0.24)), style: StrokeStyle(lineWidth: 0.85, dash: [2.5, 2.5]))
+                    if hasSubPoints {
+                        for idx in snapshot.subSeries.indices where idx < hoverSubs.count {
+                            guard let subPt = hoverSubs[idx] else { continue }
+                            let subPos = geom.position(subPt, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan)
+                            let color = HistoryPlot.subSeriesColor(for: snapshot.subSeries[idx].key, fallbackIndex: idx)
+                            context.drawHaloDot(at: subPos, outer: 5.5, inner: 3, color: color)
+                        }
+                    } else {
+                        var hGuide = Path()
+                        hGuide.move(to: CGPoint(x: geom.plotLeft, y: pos.y))
+                        hGuide.addLine(to: CGPoint(x: geom.plotLeft + plotWidth, y: pos.y))
+                        context.stroke(hGuide, with: .color(tint.opacity(0.24)), style: StrokeStyle(lineWidth: 0.85, dash: [2.5, 2.5]))
 
-                    if showSpread {
-                        var rangeBar = Path()
-                        rangeBar.move(to: CGPoint(x: pos.x, y: geom.y(hoverPoint.max, height: size.height, axis: axis)))
-                        rangeBar.addLine(to: CGPoint(x: pos.x, y: geom.y(hoverPoint.min, height: size.height, axis: axis)))
-                        context.stroke(rangeBar, with: .color(tint.opacity(0.55)), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-                    }
+                        if showSpread {
+                            var rangeBar = Path()
+                            rangeBar.move(to: CGPoint(x: pos.x, y: geom.y(hoverPoint.max, height: size.height, axis: axis)))
+                            rangeBar.addLine(to: CGPoint(x: pos.x, y: geom.y(hoverPoint.min, height: size.height, axis: axis)))
+                            context.stroke(rangeBar, with: .color(tint.opacity(0.55)), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                        }
 
-                    context.drawHaloDot(at: pos, outer: 6, inner: 3.2, color: tint)
+                        context.drawHaloDot(at: pos, outer: 6, inner: 3.2, color: tint)
 
-                    if let secPt = hoverSecondary {
-                        let secPos = geom.position(secPt, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan)
-                        context.drawHaloDot(at: secPos, outer: 4.5, inner: 2.4, color: .red)
+                        if let secPt = hoverSecondary {
+                            let secPos = geom.position(secPt, size: size, axis: axis, end: snapshot.timestamp, span: effectiveSpan)
+                            context.drawHaloDot(at: secPos, outer: 4.5, inner: 2.4, color: .red)
+                        }
                     }
 
                     if let ovPt = hoverOverlay {
@@ -245,12 +269,12 @@ extension HistoryPlot {
                 }
                 .erasedAllowsHitTesting(false)
 
-                hoverCallout(for: hoverPoint, secondary: hoverSecondary, overlay: hoverOverlay)
+                hoverCallout(for: hoverPoint, subs: hoverSubs, hasSubPoints: hasSubPoints, secondary: hoverSecondary, overlay: hoverOverlay)
                     .erasedFixedSize()
                     .position(calloutPosition(for: pos, plotLeft: geom.plotLeft, plotWidth: plotWidth,
                                               plotTop: geom.padTop, plotBottom: plotBottom,
                                               hasSpread: showSpread, hasSecondary: showSecondary,
-                                              hasOverlay: showOverlayRow))
+                                              hasOverlay: showOverlayRow, subCount: activeSubCount))
                     .erasedAllowsHitTesting(false)
             })
         }
@@ -264,28 +288,60 @@ extension HistoryPlot {
         }
 
         @inline(never)
-        private func plotLegend(hoverPoint: MetricPoint?, hoverOverlay: MetricPoint?, activeSample: MetricPoint) -> AnyView {
+        private func overlayLegendChip(ovKey: String, hoverOverlay: MetricPoint?) -> AnyView {
+            erasedHStack(spacing: 4) {
+                erasedHStack(spacing: 2) {
+                    Capsule(style: .continuous).fill(overlayColor).erasedFrame(width: 4.5, height: 2)
+                    Capsule(style: .continuous).fill(overlayColor).erasedFrame(width: 4.5, height: 2)
+                }
+                uiText(MetricFormat.label(ovKey).name, size: 10, style: .secondary, lineLimit: 1)
+                if let ovSnap = overlaySnapshot,
+                   let ovVal = hoverOverlay?.value ?? ovSnap.currentValue ?? ovSnap.points.last?.value {
+                    uiText(MetricFormat.display(ovSnap.metric, ovVal), size: 10, weight: .semibold, color: overlayColor, monospacedDigit: true, lineLimit: 1)
+                } else {
+                    uiText(L("暂无数据"), size: 10, style: .tertiary, lineLimit: 1)
+                }
+            }
+        }
+
+        @inline(never)
+        private func plotLegend(
+            hoverPoint: MetricPoint?,
+            hoverSubs: [MetricPoint?],
+            hoverOverlay: MetricPoint?,
+            activeSample: MetricPoint
+        ) -> AnyView {
             let badge = PanelMotion.badge(reduced: reduced)
+            let hasMultiSeries = snapshot.subSeries.count > 1
             return erasedHStack(spacing: 8) {
-                if let ovKey = overlayMetric {
+                if hasMultiSeries {
+                    erasedHStack(spacing: 8) {
+                        ForEach(snapshot.subSeries.indices, id: \.self) { idx in
+                            let sub = snapshot.subSeries[idx]
+                            let subColor = HistoryPlot.subSeriesColor(for: sub.key, fallbackIndex: idx)
+                            let val: Double? = hoverPoint != nil
+                                ? (idx < hoverSubs.count ? hoverSubs[idx]?.value : nil)
+                                : (sub.currentValue ?? sub.points.last?.value)
+                            erasedHStack(spacing: 4) {
+                                Capsule(style: .continuous).fill(subColor).erasedFrame(width: 9, height: 2)
+                                uiText(HistoryPlot.subSeriesLabel(for: sub.key, index: idx), size: 10, style: .secondary, lineLimit: 1)
+                                if let val {
+                                    uiText(MetricFormat.display(key, val), size: 10, weight: .semibold, color: subColor, monospacedDigit: true, lineLimit: 1)
+                                }
+                            }
+                        }
+                        if let ovKey = overlayMetric {
+                            overlayLegendChip(ovKey: ovKey, hoverOverlay: hoverOverlay)
+                        }
+                    }
+                    .erasedTransition(badge)
+                } else if let ovKey = overlayMetric {
                     erasedHStack(spacing: 8) {
                         erasedHStack(spacing: 4) {
                             Capsule(style: .continuous).fill(tint).erasedFrame(width: 10, height: 2)
                             uiText(MetricFormat.label(key).name, size: 10, style: .secondary, lineLimit: 1)
                         }
-                        erasedHStack(spacing: 4) {
-                            erasedHStack(spacing: 2) {
-                                Capsule(style: .continuous).fill(overlayColor).erasedFrame(width: 4.5, height: 2)
-                                Capsule(style: .continuous).fill(overlayColor).erasedFrame(width: 4.5, height: 2)
-                            }
-                            uiText(MetricFormat.label(ovKey).name, size: 10, style: .secondary, lineLimit: 1)
-                            if let ovSnap = overlaySnapshot,
-                               let ovVal = hoverOverlay?.value ?? ovSnap.currentValue ?? ovSnap.points.last?.value {
-                                uiText(MetricFormat.display(ovSnap.metric, ovVal), size: 10, weight: .semibold, color: overlayColor, monospacedDigit: true, lineLimit: 1)
-                            } else {
-                                uiText(L("暂无数据"), size: 10, style: .tertiary, lineLimit: 1)
-                            }
-                        }
+                        overlayLegendChip(ovKey: ovKey, hoverOverlay: hoverOverlay)
                         if hasAnySpread && !AxisScale.isDiscreteMetric(key) {
                             legendSpreadChip(width: 9, height: 5.5, alpha: 0.24, title: L("波动范围"))
                         }
@@ -324,22 +380,42 @@ extension HistoryPlot {
         }
 
         @inline(never)
-        private func hoverCallout(for point: MetricPoint, secondary: MetricPoint?, overlay: MetricPoint?) -> AnyView {
+        private func hoverCallout(
+            for point: MetricPoint,
+            subs: [MetricPoint?],
+            hasSubPoints: Bool,
+            secondary: MetricPoint?,
+            overlay: MetricPoint?
+        ) -> AnyView {
             let discrete = AxisScale.isDiscreteMetric(key)
-            let showSpread = point.hasSpread && !discrete
+            let showSpread = !hasSubPoints && point.hasSpread && !discrete
             let timeText = TimeAxisFormat.hoverTime(pointTimestamp: point.timestamp, snapshot: snapshot, effectiveSpan: effectiveSpan)
             let showOverlay = overlaySnapshot != nil && overlay != nil
             return erasedVStack(alignment: .leading, spacing: 2.5) {
-                erasedHStack(spacing: 5) {
-                    if showOverlay {
-                        uiDot(tint, size: 5.5)
-                        uiText(MetricFormat.label(key).name, size: 9.5, weight: .medium, style: .secondary, lineLimit: 1)
+                if hasSubPoints {
+                    ForEach(snapshot.subSeries.indices, id: \.self) { idx in
+                        if idx < subs.count, let subPt = subs[idx] {
+                            let sub = snapshot.subSeries[idx]
+                            let subColor = HistoryPlot.subSeriesColor(for: sub.key, fallbackIndex: idx)
+                            erasedHStack(spacing: 5) {
+                                uiDot(subColor, size: 5.5)
+                                uiText(HistoryPlot.subSeriesLabel(for: sub.key, index: idx), size: 9.5, weight: .medium, style: .secondary, lineLimit: 1)
+                                uiText(MetricFormat.display(key, subPt.value), size: 11, weight: .semibold, design: .rounded, style: .primary)
+                            }
+                        }
                     }
-                    uiText(MetricFormat.display(key, point.value), size: 11.5, weight: .semibold, design: .rounded, style: .primary)
-                    if !showOverlay && !discrete && averageValue.isFinite {
-                        let diff = point.value - averageValue
-                        if abs(diff) > max(1e-6, abs(averageValue) * 0.015) {
-                            uiText(diff > 0 ? L("高于均值") : L("低于均值"), size: 9, weight: .medium, color: diff > 0 ? tint : .secondary)
+                } else {
+                    erasedHStack(spacing: 5) {
+                        if showOverlay {
+                            uiDot(tint, size: 5.5)
+                            uiText(MetricFormat.label(key).name, size: 9.5, weight: .medium, style: .secondary, lineLimit: 1)
+                        }
+                        uiText(MetricFormat.display(key, point.value), size: 11.5, weight: .semibold, design: .rounded, style: .primary)
+                        if !showOverlay && !discrete && averageValue.isFinite {
+                            let diff = point.value - averageValue
+                            if abs(diff) > max(1e-6, abs(averageValue) * 0.015) {
+                                uiText(diff > 0 ? L("高于均值") : L("低于均值"), size: 9, weight: .medium, color: diff > 0 ? tint : .secondary)
+                            }
                         }
                     }
                 }
@@ -350,7 +426,7 @@ extension HistoryPlot {
                         uiText(MetricFormat.display(ovSnap.metric, ovPt.value), size: 11, weight: .semibold, design: .rounded, color: overlayColor)
                     }
                 }
-                if overlaySnapshot == nil, key == "cpu.usage", let secondary {
+                if !hasSubPoints, overlaySnapshot == nil, key == "cpu.usage", let secondary {
                     let sys = min(point.value, max(0, secondary.value))
                     let usr = max(0, point.value - sys)
                     erasedHStack(spacing: 6) {
@@ -375,9 +451,10 @@ extension HistoryPlot {
 
         private func calloutPosition(for pos: CGPoint, plotLeft: CGFloat, plotWidth: CGFloat,
                                      plotTop: CGFloat, plotBottom: CGFloat,
-                                     hasSpread: Bool, hasSecondary: Bool, hasOverlay: Bool) -> CGPoint {
-            let extraLines = (hasSpread ? 1 : 0) + (hasSecondary ? 1 : 0) + (hasOverlay ? 1 : 0)
-            let estWidth: CGFloat = hasOverlay ? 178 : ((hasSpread || hasSecondary) ? 148 : 114)
+                                     hasSpread: Bool, hasSecondary: Bool, hasOverlay: Bool, subCount: Int = 0) -> CGPoint {
+            let subExtra = max(0, subCount - 1)
+            let extraLines = subExtra + (hasSpread ? 1 : 0) + (hasSecondary ? 1 : 0) + (hasOverlay ? 1 : 0)
+            let estWidth: CGFloat = hasOverlay ? 178 : ((hasSpread || hasSecondary || subCount > 1) ? 148 : 114)
             let estHeight: CGFloat = 36 + CGFloat(extraLines) * 15
             let onLeft = pos.x > plotLeft + plotWidth * 0.54
             let rawX = onLeft ? pos.x - estWidth * 0.5 - 12 : pos.x + estWidth * 0.5 + 12
@@ -395,6 +472,17 @@ extension HistoryPlot {
         private func sample(nearTimestamp target: Double, in samples: [MetricPoint], bucketSeconds: Double? = nil) -> MetricPoint? {
             let bucket = bucketSeconds ?? snapshot.bucketSeconds
             return samples.nearestSample(to: target, maxGap: max(bucket * 1.5, effectiveSpan * 0.06))
+        }
+
+        /// Strict cross-series time alignment: respects sub-series coverage bounds and actual bucket width
+        /// so hovering pre-upgrade legacy history or gaps never snaps forward to an unrelated timestamp.
+        private func alignedSample(at target: Double, in samples: [MetricPoint], bucketSeconds: Double) -> MetricPoint? {
+            guard let first = samples.first, let last = samples.last else { return nil }
+            let tolerance = max(snapshot.bucketSeconds, bucketSeconds) * 1.5
+            guard target >= first.timestamp - tolerance && target <= last.timestamp + tolerance else { return nil }
+            guard let idx = samples.nearestIndex(to: target) else { return nil }
+            let candidate = samples[idx]
+            return abs(candidate.timestamp - target) <= tolerance ? candidate : nil
         }
 
         private struct HistoryStatTile: View, Equatable {

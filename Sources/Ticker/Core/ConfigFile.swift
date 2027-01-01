@@ -481,7 +481,9 @@ final class ConfigFile {
     }
 
     static func isKnownMetric(_ metric: String) -> Bool {
-        MetricFormat.hasCatalogKey(metric) || (metric.hasPrefix("cpu.core.") && (Int(metric.dropFirst(9)) ?? -1) >= 0)
+        MetricFormat.hasCatalogKey(metric)
+            || FanMetricKeys.isHistorySeriesKey(metric)
+            || (metric.hasPrefix("cpu.core.") && (Int(metric.dropFirst(9)) ?? -1) >= 0)
     }
 
     private static func logUnknownFields(_ object: [String: Any]) {

@@ -103,6 +103,10 @@ enum MetricFormat {
             guard cols.count == 4, let v = Double(cols[3]) else { continue }
             smps[String(cols[0])] = v
         }
+        for (idx, slot) in FanMetricKeys.slots.enumerated() {
+            smps[slot.rpm] = 1850 + Double(idx) * 120
+            smps[slot.target] = 2000 + Double(idx) * 100
+        }
         return smps
     }()
     static func label(_ key: String) -> (caption: String, name: String) {
@@ -110,6 +114,12 @@ enum MetricFormat {
         if key.hasPrefix("cpu.core.") {
             let id = key.dropFirst("cpu.core.".count)
             return ("C" + id, L10n.coreName(id))
+        }
+        if let fan = FanMetricKeys.parsePerFanKey(key) {
+            let n = fan.index + 1
+            return fan.isTarget
+                ? ("F\(n) SET", L("风扇 %d 目标转速", n))
+                : ("FAN\(n)", L("风扇 %d 转速", n))
         }
         return (key, key)
     }

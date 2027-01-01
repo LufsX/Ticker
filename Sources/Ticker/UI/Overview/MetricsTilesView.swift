@@ -313,7 +313,7 @@ struct MetricsTilesView: View, Equatable {
                         "mem.app", "mem.wired", "mem.compressed", "swap.used"]
             case ("thermal", _):
                 return ["thermal.state", "temp.cpu", "temp.gpu", "temp.soc", "temp.ane", "battery.temp"]
-            case ("fan", _): return ["fan.rpm", "fan.min", "fan.max", "fan.target"]
+            case ("fan", _): return FanMetricKeys.tileWatchKeys
             case ("battery", _):
                 return ["battery.pct", "battery.state", "battery.cycles", "battery.health", "battery.watt",
                         "battery.inputPower", "battery.time", "battery.temp"]
@@ -901,7 +901,7 @@ private struct TileContent {
     @inline(never)
     private func chartBody(
         number: String, unit: String, footer: String, fraction: Double, tint: Color,
-        trend: String? = nil
+        trend: String? = nil, overlayTrend: String? = nil, overlayTint: Color = .red
     ) -> AnyView {
         tileBody(
             content: erasedVStack(alignment: .leading, spacing: 5.5) {
@@ -909,9 +909,12 @@ private struct TileContent {
                 if let trend, let points = snapshot.recent[trend], !points.isEmpty {
                     let isPercent = MetricFormat.formatKind(for: trend) == .percent
                     let isBanded = trend == "temp.cpu" || trend == "swap.used"
+                    let resolvedOverlay = overlayTrend.flatMap { snapshot.recent[$0] }
+                        ?? (trend == "cpu.usage" ? snapshot.recent["cpu.system"] : nil)
                     tileSparkline(
                         key: trend, points: points,
-                        overlayPoints: trend == "cpu.usage" ? snapshot.recent["cpu.system"] : nil,
+                        overlayPoints: resolvedOverlay,
+                        overlayTint: overlayTint,
                         percentage: isPercent,
                         banded: isBanded,
                         tint: tint
@@ -1929,15 +1932,47 @@ private struct TileContent {
         let minR = v["fan.min"] ?? 0
         let maxR = v["fan.max"] ?? 6000
         let frac = maxR > minR ? min(max((rpm - minR) / (maxR - minR), 0), 1) : 0
-        let targetBadge: (String, Color)? = v["fan.target"].map { tgt in
-            let diff = tgt - rpm
-            let arrow = abs(diff) >= 100 ? (diff > 0 ? " ↑" : " ↓") : ""
-            return (L("目标 %d", Int(tgt.rounded())) + arrow, .mint)
-        }
+        let fanCount = Int((v["fan.count"] ?? 1).rounded())
+        let slots = min(max(fanCount, 0), FanMetricKeys.maxFans)
+        let primaryManual = (v["fan.manual"] ?? 0) > 0.5
+        let anyManual = primaryManual || (v["fan.anyManual"] ?? 0) > 0.5
+        let targetBadge: (String, Color)? = {
+            if primaryManual {
+                if let tgt = v["fan.target"] {
+                    return (L("手动 · %d", Int(tgt.rounded())), .orange)
+                }
+                return (L("手动"), .orange)
+            }
+            if anyManual {
+                for idx in 0..<slots {
+                    let keys = FanMetricKeys.slots[idx]
+                    if (v[keys.manual] ?? 0) > 0.5 {
+                        if let tgt = v[keys.target] {
+                            return (L("手动 · %d", Int(tgt.rounded())), .orange)
+                        }
+                        return (L("手动"), .orange)
+                    }
+                }
+                return (L("手动"), .orange)
+            }
+            return v["fan.target"].map { tgt in
+                let diff = tgt - rpm
+                let arrow = abs(diff) >= 100 ? (diff > 0 ? " ↑" : " ↓") : ""
+                return (L("目标 %d", Int(tgt.rounded())) + arrow, .mint)
+            }
+        }()
         let stopped = rawRpm != nil && rpm < 1
-        let footer = wide
+        let multiFanFooter: String? = {
+            guard fanCount > 1 else { return nil }
+            let parts: [String] = (0..<slots).compactMap { idx in
+                guard let val = v[FanMetricKeys.slots[idx].rpm] else { return nil }
+                return val < 1 ? "F\(idx + 1) \(L("停转"))" : "F\(idx + 1) \(Int(val.rounded()))"
+            }
+            return parts.count > 1 ? parts.joined(separator: " · ") : nil
+        }()
+        let footer = multiFanFooter ?? (wide
             ? L("范围 %d–%d RPM", Int(minR.rounded()), Int(maxR.rounded()))
-            : (stopped ? L("静音停转 · 最高 %d", Int(maxR.rounded())) : L("%d%% · 最高 %d RPM", Int((frac * 100).rounded()), Int(maxR.rounded())))
+            : (stopped ? L("静音停转 · 最高 %d", Int(maxR.rounded())) : L("%d%% · 最高 %d RPM", Int((frac * 100).rounded()), Int(maxR.rounded()))))
         let rpmNum = rawRpm == nil ? "—" : (stopped ? L("停转") : "\(Int(rpm.rounded()))")
         let rpmUnit = (rawRpm != nil && !stopped) ? "RPM" : ""
         return tileCard(
@@ -1951,7 +1986,12 @@ private struct TileContent {
             let gaugeFrac = max(frac, rpm > 0 ? 0.06 : 0)
             switch style {
             case .sparkline:
-                chartBody(number: rpmNum, unit: rpmUnit, footer: footer, fraction: frac, tint: .mint, trend: "fan.rpm")
+                if fanCount > 1, snapshot.recent["fan.0.rpm"]?.isEmpty == false {
+                    chartBody(number: rpmNum, unit: rpmUnit, footer: footer, fraction: frac, tint: .mint,
+                              trend: "fan.0.rpm", overlayTrend: "fan.1.rpm", overlayTint: HistoryPlot.subSeriesColor(index: 1))
+                } else {
+                    chartBody(number: rpmNum, unit: rpmUnit, footer: footer, fraction: frac, tint: .mint, trend: "fan.rpm")
+                }
             case .gauge:
                 if wide {
                     erasedHStack(alignment: .center, spacing: 10) {

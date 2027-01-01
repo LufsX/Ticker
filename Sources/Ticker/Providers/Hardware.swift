@@ -1,11 +1,38 @@
 import Foundation
 import os
 
+/// Shared pre-allocated per-fan metric keys so sampling and UI layers never interpolate strings per tick.
+enum FanMetricKeys {
+    static let maxFans = 4
+    static let slots: [(rpm: String, min: String, max: String, target: String, manual: String)] = (0..<maxFans).map {
+        ("fan.\($0).rpm", "fan.\($0).min", "fan.\($0).max", "fan.\($0).target", "fan.\($0).manual")
+    }
+    static let tileWatchKeys: [String] = [
+        "fan.rpm", "fan.min", "fan.max", "fan.target", "fan.count", "fan.manual", "fan.anyManual",
+        "fan.0.rpm", "fan.1.rpm", "fan.2.rpm", "fan.3.rpm",
+        "fan.0.target", "fan.1.target", "fan.2.target", "fan.3.target",
+        "fan.0.manual", "fan.1.manual", "fan.2.manual", "fan.3.manual"
+    ]
+
+    static func parsePerFanKey(_ key: String) -> (index: Int, isTarget: Bool)? {
+        for (idx, slot) in slots.enumerated() {
+            if key == slot.rpm { return (idx, false) }
+            if key == slot.target { return (idx, true) }
+        }
+        return nil
+    }
+
+    static func isHistorySeriesKey(_ key: String) -> Bool {
+        parsePerFanKey(key) != nil
+    }
+}
+
 /// Caches hardware capabilities detected on the first sample tick (no extra IOKit handles).
 enum HardwareCapabilities {
     private struct State {
         var probedFan = false
         var hasFan = true
+        var fanCount = 0
         var probedBattery = false
         var hasBattery = true
     }
@@ -16,6 +43,16 @@ enum HardwareCapabilities {
         lock.withLock {
             $0.probedFan = true
             $0.hasFan = present
+            if !present { $0.fanCount = 0 }
+        }
+    }
+
+    static func recordFanCount(_ count: Int) {
+        let clean = max(0, min(count, FanMetricKeys.maxFans))
+        lock.withLock {
+            $0.probedFan = true
+            $0.hasFan = clean > 0
+            $0.fanCount = clean
         }
     }
 
@@ -27,6 +64,7 @@ enum HardwareCapabilities {
     }
 
     static var hasFan: Bool { lock.withLock { $0.probedFan ? $0.hasFan : true } }
+    static var fanCount: Int { lock.withLock { $0.probedFan ? $0.fanCount : 0 } }
     static var hasBattery: Bool { lock.withLock { $0.probedBattery ? $0.hasBattery : true } }
 
     static func supports(_ id: String) -> Bool {
@@ -77,6 +115,7 @@ final class HardwareProvider {
     private var lastFastThermal = -Double.infinity, lastSlowThermal = -Double.infinity
     private var lastSlowReport = -Double.infinity, slowReportWarmup = 0
     private var lastStorage = -Double.infinity, lastPower = -Double.infinity
+    var lastPowerReadAt: Double { lastPower.isFinite ? lastPower : lastStorage }
     private static let emptyReport = (
         Double.nan, Double.nan, Double.nan, Double.nan,
         Double.nan, Double.nan, Double.nan, Double.nan,
@@ -86,6 +125,10 @@ final class HardwareProvider {
     private var reportValues = emptyReport
     private static let emptySensors = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
     private var sensors = emptySensors
+    private var fanReadings = [Double](repeating: .nan, count: FanMetricKeys.maxFans * 5)
+    private var fanCount = 0
+    private var fanManual = Double.nan
+    private var fanAnyManual = Double.nan
     private var hasFans = false
     private var disks: [String: Double] = [:]
     private static let emptyPower = (Double.nan, Double.nan, Double.nan, Double.nan, Double.nan, Double.nan)
@@ -108,6 +151,10 @@ final class HardwareProvider {
         ticker_thermal_destroy(thermal)
         thermal = nil
         sensors = Self.emptySensors
+        for i in fanReadings.indices { fanReadings[i] = .nan }
+        fanCount = 0
+        fanManual = .nan
+        fanAnyManual = .nan
         hasFans = false
         smcMask = 0
         lastFastThermal = -.infinity
@@ -212,20 +259,75 @@ final class HardwareProvider {
             // An all-sensor poll also fulfills the fast group's refresh.
             if fastThermalDue || slowThermalDue { lastFastThermal = now }
             if slowThermalDue { lastSlowThermal = now }
-            var t = Self.emptySensors
             let thermalHandle = ensureThermal()
-            let fanCount = withUnsafeMutablePointer(to: &t) {
-                $0.withMemoryRebound(to: Double.self, capacity: 8) { ticker_thermal_read_masked(thermalHandle, thermalMask, $0) }
+            let tempMask = thermalMask & ~Self.thermalMaskFan
+            if tempMask != 0 {
+                var t = Self.emptySensors
+                let reportedFans = withUnsafeMutablePointer(to: &t) {
+                    $0.withMemoryRebound(to: Double.self, capacity: 8) { ticker_thermal_read_masked(thermalHandle, tempMask, $0) }
+                }
+                if (tempMask & Self.thermalMaskCpu) != 0 { sensors.0 = t.0 }
+                if (tempMask & Self.thermalMaskGpu) != 0 { sensors.1 = t.1 }
+                if (tempMask & Self.thermalMaskSoc) != 0 { sensors.2 = t.2 }
+                if (tempMask & Self.thermalMaskAne) != 0 { sensors.3 = t.3 }
+                if (thermalMask & Self.thermalMaskFan) == 0 {
+                    fanCount = Int(max(0, reportedFans))
+                    hasFans = fanCount > 0
+                    HardwareCapabilities.recordFanCount(fanCount)
+                }
             }
-            if (thermalMask & Self.thermalMaskCpu) != 0 { sensors.0 = t.0 }
-            if (thermalMask & Self.thermalMaskGpu) != 0 { sensors.1 = t.1 }
-            if (thermalMask & Self.thermalMaskSoc) != 0 { sensors.2 = t.2 }
-            if (thermalMask & Self.thermalMaskAne) != 0 { sensors.3 = t.3 }
             if (thermalMask & Self.thermalMaskFan) != 0 {
-                sensors.4 = t.4; sensors.5 = t.5; sensors.6 = t.6; sensors.7 = t.7
+                let count = fanReadings.withUnsafeMutableBufferPointer { buf in
+                    ticker_thermal_read_fans(thermalHandle, buf.baseAddress!, Int32(FanMetricKeys.maxFans))
+                }
+                fanCount = Int(max(0, count))
+                hasFans = fanCount > 0
+                HardwareCapabilities.recordFanCount(fanCount)
+                if hasFans {
+                    let slots = min(fanCount, FanMetricKeys.maxFans)
+                    var bestActual = Double.nan
+                    var bestSlot = 0
+                    var minRPM = Double.nan
+                    var maxRPM = Double.nan
+                    var maxTarget = Double.nan
+                    var anyManual = false
+                    var allKnownAuto = true
+                    for i in 0..<slots {
+                        let base = i * 5
+                        let actual = fanReadings[base]
+                        if actual.isFinite, actual >= 0, (!bestActual.isFinite || actual > bestActual) {
+                            bestActual = actual
+                            bestSlot = i
+                        }
+                        let lo = fanReadings[base + 1]
+                        if lo.isFinite, lo >= 0, (!minRPM.isFinite || lo < minRPM) { minRPM = lo }
+                        let hi = fanReadings[base + 2]
+                        if hi.isFinite, hi > 0, (!maxRPM.isFinite || hi > maxRPM) { maxRPM = hi }
+                        let tgt = fanReadings[base + 3]
+                        if tgt.isFinite, tgt >= 0, (!maxTarget.isFinite || tgt > maxTarget) { maxTarget = tgt }
+                        let m = fanReadings[base + 4]
+                        if m.isFinite {
+                            if m > 0.5 {
+                                anyManual = true
+                                allKnownAuto = false
+                            }
+                        } else {
+                            allKnownAuto = false
+                        }
+                    }
+                    let base = bestSlot * 5
+                    sensors.4 = bestActual
+                    sensors.5 = minRPM
+                    sensors.6 = maxRPM
+                    sensors.7 = maxTarget
+                    fanManual = fanReadings[base + 4]
+                    fanAnyManual = anyManual ? 1.0 : (allKnownAuto ? 0.0 : .nan)
+                } else {
+                    sensors.4 = .nan; sensors.5 = .nan; sensors.6 = .nan; sensors.7 = .nan
+                    fanManual = .nan
+                    fanAnyManual = .nan
+                }
             }
-            hasFans = fanCount > 0
-            HardwareCapabilities.recordFan(hasFans)
         }
         let storageInterval = (fastStorage ? 5.0 : 10.0) * max(1, cadence)
         let storageDue = now - lastStorage >= storageInterval - 0.1 || (queryPurgeable && storage.needsPurgeableQuery)
@@ -291,6 +393,21 @@ final class HardwareProvider {
             if sensors.5.isFinite { values["fan.min"] = sensors.5 }
             if sensors.6.isFinite { values["fan.max"] = sensors.6 }
             if sensors.7.isFinite { values["fan.target"] = sensors.7 }
+            values["fan.count"] = Double(fanCount)
+            if fanManual.isFinite { values["fan.manual"] = fanManual }
+            if fanAnyManual.isFinite { values["fan.anyManual"] = fanAnyManual }
+            if fanCount > 1 {
+                let slots = min(fanCount, FanMetricKeys.maxFans)
+                for i in 0..<slots {
+                    let base = i * 5
+                    let keys = FanMetricKeys.slots[i]
+                    if fanReadings[base].isFinite { values[keys.rpm] = fanReadings[base] }
+                    if fanReadings[base + 1].isFinite { values[keys.min] = fanReadings[base + 1] }
+                    if fanReadings[base + 2].isFinite { values[keys.max] = fanReadings[base + 2] }
+                    if fanReadings[base + 3].isFinite { values[keys.target] = fanReadings[base + 3] }
+                    if fanReadings[base + 4].isFinite { values[keys.manual] = fanReadings[base + 4] }
+                }
+            }
         }
         for (k, v) in disks { values[k] = v }
         if hasBattery {

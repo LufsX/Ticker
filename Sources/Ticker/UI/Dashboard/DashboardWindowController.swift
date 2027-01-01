@@ -96,11 +96,21 @@ final class DashboardTelemetry {
     // Keep the slower bottom-strip readings independent of network and disk rates.
     struct Summary: Equatable {
         let fan, cpu, gpu, soc, ane, battery, health: Int?
+        let fanCount: Int
+        let fan0, fan1, fan2, fan3: Int?
+        let fanManual: Bool
         let free: Double?
 
         init(_ values: [String: Double]) {
             func rounded(_ key: String) -> Int? { values[key].map { Int($0.rounded()) } }
             fan = rounded("fan.rpm")
+            fanManual = (values["fan.anyManual"] ?? values["fan.manual"] ?? 0) > 0.5
+            let count = Int((values["fan.count"] ?? 0).rounded())
+            fanCount = max(0, min(count, FanMetricKeys.maxFans))
+            fan0 = fanCount > 1 ? rounded(FanMetricKeys.slots[0].rpm) : nil
+            fan1 = fanCount > 1 ? rounded(FanMetricKeys.slots[1].rpm) : nil
+            fan2 = fanCount > 2 ? rounded(FanMetricKeys.slots[2].rpm) : nil
+            fan3 = fanCount > 3 ? rounded(FanMetricKeys.slots[3].rpm) : nil
             cpu = rounded("temp.cpu")
             gpu = rounded("temp.gpu")
             soc = rounded("temp.soc")
@@ -108,6 +118,14 @@ final class DashboardTelemetry {
             battery = rounded("battery.pct")
             health = rounded("battery.health")
             free = values["disk.free"]
+        }
+
+        var fanText: String? {
+            if fanCount > 1 {
+                let rpms = [fan0, fan1, fan2, fan3].prefix(fanCount).compactMap { $0.map(String.init) }
+                if !rpms.isEmpty { return "\(rpms.joined(separator: " / ")) RPM" }
+            }
+            return fan.map { "\($0) RPM" }
         }
     }
 
@@ -684,6 +702,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
                         next.historyWindow = historyModel.window
                         next.historyOverlayMetric = currentHistoryOverlayMetric
                         next.historyPaused = currentHistoryPaused
+                        next.historyPausedAt = currentHistoryPaused ? historyModel.snapshot?.timestamp : nil
                     }
                 case .ports:
                     next.ports = true
