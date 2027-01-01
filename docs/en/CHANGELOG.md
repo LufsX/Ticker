@@ -6,6 +6,7 @@
 
 ### 2027-01-02
 
+- Added smooth transitions with threshold hysteresis for the power flow diagram between external power and battery assist, plus smoother animations for ring/gauge dials, thermal/GPU bars, and tile drag sorting.
 - Alert rules can now switch menu bar presets, toggle Keep Awake, or run opt-in local commands; local commands stay disabled by default and require explicit per-command approval on this Mac.
 - Process details now include Pause/Resume, Lower Priority, and Awake Until Exit controls, with inline badges for paused and low-priority processes.
 - Added built-in rootless Keep Awake controls in the menu bar menu, popover banner, standalone window, and CLI (--awake), with timers, keep-display-on, and low-battery auto-stop.

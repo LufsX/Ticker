@@ -292,7 +292,8 @@ struct MetricsTilesView: View, Equatable {
                     }
                 }
             }
-        })
+        }
+        .erasedMotion(.quick, reduced: reduced, value: targetID))
     }
 
     private struct LiveTile: View {
@@ -403,7 +404,7 @@ struct MetricsTilesView: View, Equatable {
         let meta = TickerMeta.card(tile.id)
         let tiles = self.tiles
         return AnyView(content
-            .tileOutline(targeted ? accentInk(0.85) : nil, width: 1.5)
+            .tileOutline(targeted ? accentInk(0.85) : nil, width: 1.5, animated: true)
             .zIndex(targeted ? 2 : 0)
             .draggable(tile.id) { settingsDragPill(meta.title, icon: meta.icon) }
             .dropDestination(for: String.self) { items, _ in
@@ -623,7 +624,7 @@ private struct TileContent {
             }
             .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        let decorated = AnyView(card).tileOutline(alertTint?.opacity(0.45))
+        let decorated = AnyView(card).tileOutline(alertTint?.opacity(0.45), animated: true)
         guard interactive, let metric else { return decorated }
         return AnyView(TileTapWrapper(hoverID: "tile:\(id)", action: { [onInspectMetric] in
             onInspectMetric(metric)
@@ -1577,7 +1578,16 @@ private struct TileContent {
 
         let batState = Int((v["battery.state"] ?? 0).rounded())
         let hasExternal = (inputW ?? 0) > 0.5 || batState > 0
-        let isDeficit = hasExternal && (batW ?? 0) < -0.4
+        let powerTime = snapshot.powerSampleTime.isFinite ? snapshot.powerSampleTime : snapshot.timestamp
+        let flowState = PowerFlowHysteresis.shared.resolve(
+            sampleTime: powerTime,
+            cadence: snapshot.samplingCadence,
+            hasExternal: hasExternal,
+            batteryWatts: batW,
+            live: interactive
+        )
+        let isDeficit = flowState.deficit
+        let isCharging = flowState.charging
 
         let inputDetail: String? = {
             if wide, let iv = inputV, let ia = inputA, iv > 1, ia > 0.05 {
@@ -1635,7 +1645,6 @@ private struct TileContent {
                     wide: wide,
                     adapterWatts: adapterW,
                     inputWatts: inputW,
-                    inputDetail: inputDetail,
                     systemWatts: sysW,
                     computeWatts: computeW,
                     cpuWatts: cpuW,
@@ -1644,6 +1653,8 @@ private struct TileContent {
                     dramWatts: v["dram.power"] != nil ? dramW : nil,
                     batteryWatts: batW,
                     batteryState: batState,
+                    isDeficit: isDeficit,
+                    isCharging: isCharging,
                     interactive: interactive,
                     onInspectMetric: onInspectMetric
                 ).equatable())
@@ -2407,52 +2418,225 @@ struct TileCoreBarsCanvas: View, Equatable {
     }
 }
 
-/// Compare half-percent increments to skip imperceptible redraws on small dials.
-private struct TileDial: View, Equatable {
+/// Core Animation GPU-interpolated ring / open-arc dial matching `MiniProgressBar` smoothness.
+private struct TileDial: NSViewRepresentable, Equatable {
     let segments: [ProgressBarSegment]
     let lineWidth: CGFloat
     var openArc = false
 
+    private static let minVisibleFraction: CGFloat = 0.005
+
+    private static func displayFraction(_ raw: Double) -> CGFloat {
+        let clamped = min(max(raw, 0), 1)
+        let q = CGFloat((clamped * 200).rounded() / 200)
+        return q >= minVisibleFraction ? q : 0
+    }
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.lineWidth == rhs.lineWidth && lhs.openArc == rhs.openArc &&
             lhs.segments.elementsEqual(rhs.segments) {
-                $0.color == $1.color && ($0.fraction > 0.005) == ($1.fraction > 0.005) &&
-                    ($0.fraction * 200).rounded() == ($1.fraction * 200).rounded()
+                $0.color == $1.color && displayFraction($0.fraction) == displayFraction($1.fraction)
             }
     }
 
-    var body: some View {
-        Canvas { context, size in
-            let center = CGPoint(x: size.width / 2, y: size.height * (openArc ? 0.60 : 0.5))
-            let outer = openArc ? min(size.width * 0.42, size.height * 0.58) : min(size.width, size.height) / 2
-            let radius = outer - lineWidth / 2
-            guard radius > 0 else { return }
-            let sweep = openArc ? 240.0 : 360.0
-            var start = openArc ? 150.0 : -90.0
-            func arc(_ span: Double) -> Path {
-                var path = Path()
-                path.addArc(center: center, radius: radius, startAngle: .degrees(start),
-                            endAngle: .degrees(start + span), clockwise: false)
-                return path
-            }
-            let round = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-            context.stroke(arc(sweep), with: .color(primaryInk(0.09)), style: round)
-            var count = 0
-            var total = 0.0
-            for segment in segments where segment.fraction > 0.005 {
-                count += 1
-                total += segment.fraction
-            }
-            let scale = sweep / max(1, total)
-            let style = count > 1 ? StrokeStyle(lineWidth: lineWidth) : round
-            for segment in segments where segment.fraction > 0.005 {
-                let span = segment.fraction * scale
-                let fill = count > 1 ? max(2, span - 6) : span
-                context.stroke(arc(fill), with: .color(segment.color), style: style)
-                start += span
+    final class DialView: NonInteractiveLayerView {
+        private let trackLayer = CAShapeLayer()
+        private var segmentLayers: [CAShapeLayer] = []
+        private var fractions: [CGFloat] = []
+        private var colors: [NSColor] = []
+        private var lineWidth: CGFloat = 5
+        private var openArc = false
+        private var hasBaseline = false
+        private var lastBoundsSize: CGSize = .zero
+        private var lastPathLineWidth: CGFloat = -1
+        private var lastPathOpenArc = false
+
+        func setup() {
+            trackLayer.fillColor = nil
+            trackLayer.lineCap = .round
+            trackLayer.actions = disabledLayerActions
+            layer?.addSublayer(trackLayer)
+        }
+
+        private func currentScale() -> CGFloat {
+            window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        }
+
+        override func viewDidChangeBackingProperties() {
+            super.viewDidChangeBackingProperties()
+            let scale = currentScale()
+            CATransaction.withoutActions {
+                trackLayer.contentsScale = scale
+                for seg in segmentLayers { seg.contentsScale = scale }
             }
         }
-        .accessibilityHidden(true)
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateColors()
+        }
+
+        override func layout() {
+            super.layout()
+            updatePathsIfNeeded()
+        }
+
+        private func updateColors() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                CATransaction.withoutActions {
+                    trackLayer.strokeColor = NSColor.labelColor.withAlphaComponent(0.09).cgColor
+                    for (idx, seg) in segmentLayers.enumerated() where idx < colors.count {
+                        seg.strokeColor = colors[idx].cgColor
+                    }
+                }
+            }
+        }
+
+        private func updatePathsIfNeeded() {
+            guard bounds.width > 1, bounds.height > 1 else { return }
+            let needRebuild = bounds.size != lastBoundsSize || lineWidth != lastPathLineWidth || openArc != lastPathOpenArc
+            guard needRebuild else { return }
+            lastBoundsSize = bounds.size
+            lastPathLineWidth = lineWidth
+            lastPathOpenArc = openArc
+
+            // Non-flipped AppKit coordinates (Y-up): 12 o'clock is +90°, clockwise is decreasing angle.
+            let center = CGPoint(x: bounds.width / 2, y: bounds.height * (openArc ? 0.40 : 0.5))
+            let outer = openArc ? min(bounds.width * 0.42, bounds.height * 0.58) : min(bounds.width, bounds.height) / 2
+            let radius = max(1, outer - lineWidth / 2)
+            let start: CGFloat = openArc ? (7 * .pi / 6) : (.pi / 2)
+            let end: CGFloat = openArc ? (-.pi / 6) : (.pi / 2 - 2 * .pi)
+            let path = CGMutablePath()
+            path.addArc(center: center, radius: radius, startAngle: start, endAngle: end, clockwise: true)
+
+            let scale = currentScale()
+            CATransaction.withoutActions {
+                trackLayer.frame = bounds
+                trackLayer.lineWidth = lineWidth
+                trackLayer.contentsScale = scale
+                trackLayer.path = path
+                for seg in segmentLayers {
+                    seg.frame = bounds
+                    seg.lineWidth = lineWidth
+                    seg.contentsScale = scale
+                    seg.path = path
+                }
+            }
+        }
+
+        private func applyStrokes(_ values: [CGFloat]) {
+            let sweep: CGFloat = openArc ? 240 : 360
+            var activeCount = 0
+            var total: CGFloat = 0
+            for v in values where v > 0 {
+                activeCount += 1
+                total += v
+            }
+            let scale: CGFloat = total > 1 ? 1 / total : 1
+            let gapFrac: CGFloat = activeCount > 1 ? (6.0 / sweep) : 0
+            let minSpan: CGFloat = 2.0 / sweep
+            let cap: CAShapeLayerLineCap = activeCount > 1 ? .butt : .round
+
+            var cursor: CGFloat = 0
+            for (idx, seg) in segmentLayers.enumerated() {
+                seg.lineCap = cap
+                let v = idx < values.count ? values[idx] : 0
+                if v > 0 {
+                    let span = v * scale
+                    let fill = activeCount > 1 ? min(span, max(min(minSpan, span), span - gapFrac)) : span
+                    seg.strokeStart = cursor
+                    seg.strokeEnd = min(1, cursor + fill)
+                    seg.opacity = 1
+                    cursor = min(1, cursor + span)
+                } else {
+                    seg.strokeStart = cursor
+                    seg.strokeEnd = cursor
+                    seg.opacity = 0
+                }
+            }
+        }
+
+        func update(segments: [ProgressBarSegment], lineWidth: CGFloat, openArc: Bool, reduced: Bool) {
+            let geomChanged = self.lineWidth != lineWidth || self.openArc != openArc
+            self.lineWidth = lineWidth
+            self.openArc = openArc
+
+            let count = segments.count
+            var addedLayer = false
+            if segmentLayers.count != count {
+                let scale = currentScale()
+                while segmentLayers.count < count {
+                    let seg = CAShapeLayer()
+                    seg.fillColor = nil
+                    seg.lineWidth = lineWidth
+                    seg.contentsScale = scale
+                    seg.frame = bounds
+                    seg.path = trackLayer.path
+                    seg.strokeStart = 0
+                    seg.strokeEnd = 0
+                    seg.opacity = 0
+                    seg.actions = disabledLayerActions
+                    layer?.addSublayer(seg)
+                    segmentLayers.append(seg)
+                    addedLayer = true
+                }
+                while segmentLayers.count > count {
+                    segmentLayers.removeLast().removeFromSuperlayer()
+                }
+            }
+
+            if geomChanged || addedLayer {
+                if geomChanged { lastPathLineWidth = -1 }
+                updatePathsIfNeeded()
+            }
+
+            var colorsChanged = colors.count != count
+            var fractionsChanged = !hasBaseline || fractions.count != count || geomChanged
+            for i in 0..<count {
+                let q = TileDial.displayFraction(segments[i].fraction)
+                if !fractionsChanged && fractions[i] != q { fractionsChanged = true }
+                let nsColor = NSColor(segments[i].color)
+                if !colorsChanged && colors[i] != nsColor { colorsChanged = true }
+            }
+
+            if colorsChanged || !hasBaseline {
+                colors.removeAll(keepingCapacity: true)
+                colors.reserveCapacity(count)
+                for seg in segments { colors.append(NSColor(seg.color)) }
+                updateColors()
+            }
+
+            if reduced {
+                for seg in segmentLayers { seg.removeAllAnimations() }
+            }
+
+            guard fractionsChanged else { return }
+            let animate = hasBaseline && window != nil && bounds.width > 1 && !reduced
+            fractions.removeAll(keepingCapacity: true)
+            fractions.reserveCapacity(count)
+            for seg in segments {
+                fractions.append(TileDial.displayFraction(seg.fraction))
+            }
+            hasBaseline = true
+            CATransaction.animateBar(animated: animate) {
+                applyStrokes(fractions)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> DialView {
+        let view = DialView(frame: .zero)
+        view.setup()
+        return view
+    }
+
+    func updateNSView(_ view: DialView, context: Context) {
+        view.update(segments: segments, lineWidth: lineWidth, openArc: openArc,
+                    reduced: context.environment.accessibilityReduceMotion)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DialView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 52, height: 52))
     }
 }
 

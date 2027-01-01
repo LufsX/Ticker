@@ -202,67 +202,238 @@ private struct PowerFlowBranch: Equatable {
     let arrow: Bool
 }
 
+private struct PowerFlowCurveShape: Shape {
+    var sourceY: CGFloat
+    var targetY: CGFloat
+    let compact: Bool
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(sourceY, targetY) }
+        set {
+            sourceY = newValue.first
+            targetY = newValue.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        guard w > 8, h > 16 else { return Path() }
+        let endX = w - (compact ? 2.6 : 3.5)
+        let p0 = CGPoint(x: 1, y: h * sourceY)
+        let p1 = CGPoint(x: endX, y: h * targetY)
+        let dx = p1.x - p0.x
+        var path = Path()
+        path.move(to: p0)
+        path.addCurve(
+            to: p1,
+            control1: CGPoint(x: p0.x + dx * 0.52, y: p0.y),
+            control2: CGPoint(x: p1.x - dx * 0.52, y: p1.y)
+        )
+        return path
+    }
+}
+
+private struct PowerFlowArrowShape: Shape {
+    var y: CGFloat
+    let compact: Bool
+
+    var animatableData: CGFloat {
+        get { y }
+        set { y = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        guard w > 8, h > 16 else { return Path() }
+        let ahX: CGFloat = compact ? 3.2 : 4.2
+        let ahY: CGFloat = compact ? 2.3 : 3.0
+        let tip = CGPoint(x: w - 1.2, y: h * y)
+        var head = Path()
+        head.move(to: CGPoint(x: tip.x - ahX, y: tip.y - ahY))
+        head.addLine(to: tip)
+        head.addLine(to: CGPoint(x: tip.x - ahX, y: tip.y + ahY))
+        return head
+    }
+}
+
+private struct PowerFlowDotShape: Shape {
+    var y: CGFloat
+
+    var animatableData: CGFloat {
+        get { y }
+        set { y = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        guard rect.width > 4, rect.height > 16 else { return Path() }
+        return Path(ellipseIn: CGRect(x: 0, y: rect.height * y - 2, width: 4, height: 4))
+    }
+}
+
 private struct PowerFlowBranchCanvas: View, Equatable {
     let branches: [PowerFlowBranch]
     let trunkDotY: CGFloat?
     let mergeArrowY: CGFloat?
     let mergeTint: Color
+    var compact: Bool = true
+
+    private func lineWidth(for ratio: Double) -> CGFloat {
+        let r = min(max(ratio, 0), 1)
+        return compact ? CGFloat(1.15 + r * 1.65) : CGFloat(1.4 + r * 2.2)
+    }
 
     @inline(never)
     var body: some View {
-        Canvas { context, size in
-            let w = size.width
-            let h = size.height
-            guard w > 8, h > 16 else { return }
-
-            let compact = w < 24
-            let endX = w - (compact ? 2.6 : 3.5)
-            let ahX: CGFloat = compact ? 3.2 : 4.2
-            let ahY: CGFloat = compact ? 2.3 : 3.0
-
-            func lineWidth(for ratio: Double) -> CGFloat {
-                let r = min(max(ratio, 0), 1)
-                return compact ? CGFloat(1.15 + r * 1.65) : CGFloat(1.4 + r * 2.2)
+        ZStack {
+            ForEach(branches.indices, id: \.self) { idx in
+                let b = branches[idx]
+                let curve = PowerFlowCurveShape(sourceY: b.sourceY, targetY: b.targetY, compact: compact)
+                curve
+                    .stroke(b.tint.opacity(0.82), style: StrokeStyle(lineWidth: lineWidth(for: b.ratio), lineCap: .round))
+                    .opacity(b.dashed ? 0 : 1)
+                curve
+                    .stroke(Color.secondary.opacity(0.32), style: StrokeStyle(lineWidth: 1.15, lineCap: .round, dash: [3, 3]))
+                    .opacity(b.dashed ? 1 : 0)
+                PowerFlowArrowShape(y: b.targetY, compact: compact)
+                    .stroke(b.tint.opacity(0.92), style: StrokeStyle(lineWidth: compact ? 1.3 : 1.5, lineCap: .round, lineJoin: .round))
+                    .opacity(b.arrow && !b.dashed ? 1 : 0)
             }
-
-            func drawArrowhead(at tip: CGPoint, color: Color) {
-                var head = Path()
-                head.move(to: CGPoint(x: tip.x - ahX, y: tip.y - ahY))
-                head.addLine(to: tip)
-                head.addLine(to: CGPoint(x: tip.x - ahX, y: tip.y + ahY))
-                context.stroke(head, with: .color(color), style: StrokeStyle(lineWidth: compact ? 1.3 : 1.5, lineCap: .round, lineJoin: .round))
-            }
-
-            for b in branches {
-                let p0 = CGPoint(x: 1, y: h * b.sourceY)
-                let p1 = CGPoint(x: endX, y: h * b.targetY)
-                let dx = p1.x - p0.x
-                var path = Path()
-                path.move(to: p0)
-                path.addCurve(
-                    to: p1,
-                    control1: CGPoint(x: p0.x + dx * 0.52, y: p0.y),
-                    control2: CGPoint(x: p1.x - dx * 0.52, y: p1.y)
-                )
-                let style = b.dashed
-                    ? StrokeStyle(lineWidth: 1.15, lineCap: .round, dash: [3, 3])
-                    : StrokeStyle(lineWidth: lineWidth(for: b.ratio), lineCap: .round)
-                let color = b.dashed ? Color.secondary.opacity(0.32) : b.tint.opacity(0.82)
-                context.stroke(path, with: .color(color), style: style)
-                if b.arrow && !b.dashed {
-                    drawArrowhead(at: CGPoint(x: w - 1.2, y: h * b.targetY), color: b.tint.opacity(0.92))
-                }
-            }
-
-            if let dotY = trunkDotY {
-                let dot = Path(ellipseIn: CGRect(x: 0, y: h * dotY - 2, width: 4, height: 4))
-                context.fill(dot, with: .color(primaryInk(0.28)))
-            }
-            if let arrowY = mergeArrowY {
-                drawArrowhead(at: CGPoint(x: w - 1.2, y: h * arrowY), color: mergeTint.opacity(0.95))
-            }
+            PowerFlowDotShape(y: trunkDotY ?? 0.5)
+                .fill(primaryInk(0.28))
+                .opacity(trunkDotY != nil ? 1 : 0)
+            PowerFlowArrowShape(y: mergeArrowY ?? 0.5, compact: compact)
+                .stroke(mergeTint.opacity(0.95), style: StrokeStyle(lineWidth: compact ? 1.3 : 1.5, lineCap: .round, lineJoin: .round))
+                .opacity(mergeArrowY != nil ? 1 : 0)
         }
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// Animatable 3-column layout for external power that smoothly glides the adapter, system,
+/// and battery cards between normal (1 -> 2 -> 3) and deficit (2 -> 1 -> 3) topologies.
+private struct PowerFlowExternalLayout: Layout {
+    let w1: CGFloat
+    let w2: CGFloat
+    let branchWidth: CGFloat
+    let stackSpacing: CGFloat
+    var deficitProgress: CGFloat
+
+    var animatableData: CGFloat {
+        get { deficitProgress }
+        set { deficitProgress = newValue }
+    }
+
+    private func columnWidths(total: CGFloat) -> (c1: CGFloat, c2: CGFloat, c3: CGFloat) {
+        let avail = max(0, total - branchWidth * 2)
+        let c1 = (avail * w1).rounded(.down)
+        let c2 = (avail * w2).rounded(.down)
+        let c3 = max(0, avail - c1 - c2)
+        return (c1, c2, c3)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 6 else { return .zero }
+        let totalW = proposal.width ?? 360
+        let (c1, c2, c3) = columnWidths(total: totalW)
+        let t = min(max(deficitProgress, 0), 1)
+        let aH = subviews[0].sizeThatFits(ProposedViewSize(width: c1, height: nil)).height
+        let sH = subviews[1].sizeThatFits(ProposedViewSize(width: c2, height: nil)).height
+        let bH = subviews[2].sizeThatFits(ProposedViewSize(width: max(c1, c2), height: nil)).height
+        let col3H = subviews[5].sizeThatFits(ProposedViewSize(width: c3, height: nil)).height
+        let normalH = max(aH, sH + stackSpacing + bH)
+        let deficitH = max(sH, aH + stackSpacing + bH)
+        let flowH = normalH * (1 - t) + deficitH * t
+        return CGSize(width: totalW, height: max(68, col3H, flowH))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 6 else { return }
+        let (c1, c2, c3) = columnWidths(total: bounds.width)
+        let t = min(max(deficitProgress, 0), 1)
+        let h = bounds.height
+
+        let aH = subviews[0].sizeThatFits(ProposedViewSize(width: c1, height: nil)).height
+        let sH = subviews[1].sizeThatFits(ProposedViewSize(width: c2, height: nil)).height
+        let bW = c2 + (c1 - c2) * t
+        let bH = subviews[2].sizeThatFits(ProposedViewSize(width: bW, height: nil)).height
+        let col3H = subviews[5].sizeThatFits(ProposedViewSize(width: c3, height: nil)).height
+
+        let col1X = bounds.minX
+        let branch1X = col1X + c1
+        let col2X = branch1X + branchWidth
+        let branch2X = col2X + c2
+        let col3X = branch2X + branchWidth
+
+        let normalStackTop = bounds.minY + (h - (sH + stackSpacing + bH)) / 2
+        let deficitStackTop = bounds.minY + (h - (aH + stackSpacing + bH)) / 2
+
+        let adapterY = (bounds.minY + (h - aH) / 2) * (1 - t) + deficitStackTop * t
+        let systemY = normalStackTop * (1 - t) + (bounds.minY + (h - sH) / 2) * t
+        let batteryX = col2X * (1 - t) + col1X * t
+        let batteryY = (normalStackTop + sH + stackSpacing) * (1 - t) + (deficitStackTop + aH + stackSpacing) * t
+
+        subviews[0].place(at: CGPoint(x: col1X, y: adapterY), proposal: ProposedViewSize(width: c1, height: aH))
+        subviews[1].place(at: CGPoint(x: col2X, y: systemY), proposal: ProposedViewSize(width: c2, height: sH))
+        subviews[2].place(at: CGPoint(x: batteryX, y: batteryY), proposal: ProposedViewSize(width: bW, height: bH))
+        subviews[3].place(at: CGPoint(x: branch1X, y: bounds.minY), proposal: ProposedViewSize(width: branchWidth, height: h))
+        subviews[4].place(at: CGPoint(x: branch2X, y: bounds.minY), proposal: ProposedViewSize(width: branchWidth, height: h))
+        subviews[5].place(at: CGPoint(x: col3X, y: bounds.minY + (h - col3H) / 2), proposal: ProposedViewSize(width: c3, height: col3H))
+    }
+}
+
+/// Animatable 2-column compact layout for half-width external power (1 -> 2 <-> 2 -> 1).
+private struct PowerFlowHalfExternalLayout: Layout {
+    let branchWidth: CGFloat
+    let stackSpacing: CGFloat
+    var deficitProgress: CGFloat
+
+    var animatableData: CGFloat {
+        get { deficitProgress }
+        set { deficitProgress = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 4 else { return .zero }
+        let totalW = proposal.width ?? 160
+        let colW = max(0, (totalW - branchWidth) / 2)
+        let t = min(max(deficitProgress, 0), 1)
+        let aH = subviews[0].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
+        let sH = subviews[1].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
+        let bH = subviews[2].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
+        let normalH = max(aH, sH + stackSpacing + bH)
+        let deficitH = max(sH, aH + stackSpacing + bH)
+        return CGSize(width: totalW, height: max(54, normalH * (1 - t) + deficitH * t))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 4 else { return }
+        let colW = max(0, (bounds.width - branchWidth) / 2)
+        let t = min(max(deficitProgress, 0), 1)
+        let h = bounds.height
+
+        let aH = subviews[0].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
+        let sH = subviews[1].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
+        let bH = subviews[2].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
+
+        let col1X = bounds.minX
+        let branchX = col1X + colW
+        let col2X = branchX + branchWidth
+
+        let normalStackTop = bounds.minY + (h - (sH + stackSpacing + bH)) / 2
+        let deficitStackTop = bounds.minY + (h - (aH + stackSpacing + bH)) / 2
+
+        let adapterY = (bounds.minY + (h - aH) / 2) * (1 - t) + deficitStackTop * t
+        let systemY = normalStackTop * (1 - t) + (bounds.minY + (h - sH) / 2) * t
+        let batteryX = col2X * (1 - t) + col1X * t
+        let batteryY = (normalStackTop + sH + stackSpacing) * (1 - t) + (deficitStackTop + aH + stackSpacing) * t
+
+        subviews[0].place(at: CGPoint(x: col1X, y: adapterY), proposal: ProposedViewSize(width: colW, height: aH))
+        subviews[1].place(at: CGPoint(x: col2X, y: systemY), proposal: ProposedViewSize(width: colW, height: sH))
+        subviews[2].place(at: CGPoint(x: batteryX, y: batteryY), proposal: ProposedViewSize(width: colW, height: bH))
+        subviews[3].place(at: CGPoint(x: branchX, y: bounds.minY), proposal: ProposedViewSize(width: branchWidth, height: h))
     }
 }
 
@@ -317,11 +488,94 @@ private struct PowerFlowColumnsLayout: Layout {
     }
 }
 
+@MainActor
+final class PowerFlowHysteresis {
+    static let shared = PowerFlowHysteresis()
+
+    private var lastSampleTime = -Double.infinity
+    private var deficit = false
+    private var charging = false
+    private var enterDeficitTicks = 0
+    private var exitDeficitTicks = 0
+
+    func resolve(
+        sampleTime: Double,
+        cadence: Double,
+        hasExternal: Bool,
+        batteryWatts: Double?,
+        live: Bool
+    ) -> (deficit: Bool, charging: Bool) {
+        let batW = batteryWatts ?? 0
+        guard live else {
+            return (hasExternal && batW < -0.4, hasExternal && batW > 0.4)
+        }
+        guard sampleTime.isFinite else {
+            return (deficit, charging)
+        }
+        if abs(sampleTime - lastSampleTime) < 1e-6 {
+            return (deficit, charging)
+        }
+        let resetGap = max(15.0, max(1.0, cadence) * 3.5)
+        let reset = !lastSampleTime.isFinite || sampleTime < lastSampleTime || (sampleTime - lastSampleTime) > resetGap
+        lastSampleTime = sampleTime
+        guard hasExternal else {
+            deficit = false
+            charging = false
+            enterDeficitTicks = 0
+            exitDeficitTicks = 0
+            return (false, false)
+        }
+        if reset {
+            deficit = batW <= -0.65
+            charging = !deficit && batW >= 0.60
+            enterDeficitTicks = 0
+            exitDeficitTicks = 0
+            return (deficit, charging)
+        }
+        if deficit {
+            enterDeficitTicks = 0
+            if batW >= 0.2 {
+                deficit = false
+                exitDeficitTicks = 0
+            } else if batW >= -0.15 {
+                exitDeficitTicks += 1
+                if exitDeficitTicks >= 2 {
+                    deficit = false
+                    exitDeficitTicks = 0
+                }
+            } else {
+                exitDeficitTicks = 0
+            }
+        } else {
+            exitDeficitTicks = 0
+            if batW <= -1.8 {
+                deficit = true
+                enterDeficitTicks = 0
+            } else if batW <= -0.65 {
+                enterDeficitTicks += 1
+                if enterDeficitTicks >= 2 {
+                    deficit = true
+                    enterDeficitTicks = 0
+                }
+            } else {
+                enterDeficitTicks = 0
+            }
+        }
+        if deficit {
+            charging = false
+        } else if charging {
+            if batW <= 0.15 { charging = false }
+        } else if batW >= 0.60 {
+            charging = true
+        }
+        return (deficit, charging)
+    }
+}
+
 struct PowerFlowDiagram: View, Equatable {
     let wide: Bool
     let adapterWatts: Double?
     let inputWatts: Double?
-    let inputDetail: String?
     let systemWatts: Double?
     let computeWatts: Double
     let cpuWatts: Double
@@ -330,19 +584,34 @@ struct PowerFlowDiagram: View, Equatable {
     let dramWatts: Double?
     let batteryWatts: Double?
     let batteryState: Int
+    let isDeficit: Bool
+    let isCharging: Bool
     let interactive: Bool
     let onInspectMetric: (String) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private struct TopologyKey: Equatable {
+        let external: Bool
+        let deficit: Bool
+        let charging: Bool
+        let hasDram: Bool
+        let hasOther: Bool
+    }
 
     private static func q(_ v: Double?) -> Double? {
         guard let v, v.isFinite else { return nil }
-        return (v * 10).rounded()
+        let mag = abs(v)
+        if mag < 10 { return (v * 100).rounded() }
+        if mag < 100 { return (v * 10).rounded() * 10 }
+        return v.rounded() * 100
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.wide == rhs.wide
             && lhs.batteryState == rhs.batteryState
+            && lhs.isDeficit == rhs.isDeficit
+            && lhs.isCharging == rhs.isCharging
             && lhs.interactive == rhs.interactive
-            && lhs.inputDetail == rhs.inputDetail
             && q(lhs.adapterWatts) == q(rhs.adapterWatts)
             && q(lhs.inputWatts) == q(rhs.inputWatts)
             && q(lhs.systemWatts) == q(rhs.systemWatts)
@@ -359,99 +628,142 @@ struct PowerFlowDiagram: View, Equatable {
         let inpW = max(0, inputWatts ?? 0)
         let hasExternal = inpW > 0.5 || batteryState > 0
         let batW = batteryWatts ?? 0
-        let isDischarging = batW < -0.4
-        let isCharging = batW > 0.4
-        let deficit = hasExternal && isDischarging
+        let deficit = hasExternal && isDeficit
+        let charging = hasExternal && !deficit && isCharging
         let sysLoad = max(0, systemWatts ?? computeWatts)
         let dramW = dramWatts.map { max(0, $0) }
         let otherW: Double? = systemWatts.map { max(0, $0 - computeWatts - (dramW ?? 0)) }
         let nonComputeW = max(0, sysLoad - computeWatts)
+        let isExternalFlow = hasExternal && (deficit || systemWatts != nil || inputWatts != nil || batteryWatts != nil)
+        let topoKey = TopologyKey(external: isExternalFlow, deficit: deficit, charging: charging, hasDram: dramW != nil, hasOther: otherW != nil)
 
         if wide {
-            return wideBody(
-                inpW: inpW,
-                hasExternal: hasExternal,
-                batW: batW,
-                isCharging: isCharging,
-                deficit: deficit,
-                sysLoad: sysLoad,
-                dramW: dramW,
-                otherW: otherW
-            )
+            return AnyView(erasedZStack {
+                if isExternalFlow {
+                    wideExternalBody(
+                        inpW: inpW,
+                        batW: batW,
+                        isCharging: charging,
+                        deficit: deficit,
+                        sysLoad: sysLoad,
+                        dramW: dramW,
+                        otherW: otherW
+                    )
+                    .erasedTransition()
+                } else {
+                    wideBatteryOrDesktopBody(
+                        sysLoad: sysLoad,
+                        dramW: dramW,
+                        otherW: otherW
+                    )
+                    .erasedTransition()
+                }
+            }
+            .animation(PanelMotion.standard(reduced: reduced), value: topoKey))
         }
 
         // Half-width compact 2-column Y-branch
         let branchWidth: CGFloat = 18
         let stackSpacing: CGFloat = 3
 
-        if deficit {
-            let drainW = abs(batW)
-            let denom = max(inpW + drainW, 0.1)
-            let left = erasedVStack(alignment: .leading, spacing: stackSpacing) {
-                compactNode(icon: "powerplug.fill", title: L("输入"), value: MetricFormat.compactWatts(inpW), tint: .green, metric: "battery.inputPower")
-                compactNode(icon: "battery.50percent", title: L("电池"), value: "−" + MetricFormat.compactWatts(drainW), tint: .orange, metric: "battery.watt")
-            }
-            let right = compactNode(icon: "macbook", title: L("消耗"), value: MetricFormat.compactWatts(sysLoad), tint: .orange, metric: systemWatts != nil ? "battery.systemLoad" : "power.total", prominent: true)
-            let canvas = PowerFlowBranchCanvas(
-                branches: [
-                    PowerFlowBranch(sourceY: 0.24, targetY: 0.5, ratio: inpW / denom, tint: .green, dashed: false, arrow: false),
-                    PowerFlowBranch(sourceY: 0.76, targetY: 0.5, ratio: drainW / denom, tint: .orange, dashed: false, arrow: false),
-                ],
-                trunkDotY: nil,
-                mergeArrowY: 0.5,
-                mergeTint: .orange
-            )
-            return halfFlowRow(left: left, canvas: canvas, branchWidth: branchWidth, right: right)
-        }
+        return AnyView(erasedZStack {
+            if isExternalFlow {
+                let drainW = abs(batW)
+                let chargeW = max(0, batW)
+                let denom = deficit ? max(inpW + drainW, 0.1) : max(sysLoad + chargeW, inpW, 0.1)
 
-        if hasExternal && (systemWatts != nil || inputWatts != nil || batteryWatts != nil) {
-            let chargeW = max(0, batW)
-            let denom = max(sysLoad + chargeW, inpW, 0.1)
-            let left = compactNode(icon: "powerplug.fill", title: L("输入"), value: inputWatts.map(MetricFormat.compactWatts) ?? "—", tint: .green, metric: "battery.inputPower", prominent: true)
-            let right = erasedVStack(alignment: .leading, spacing: stackSpacing) {
-                compactNode(icon: "macbook", title: L("消耗"), value: MetricFormat.compactWatts(sysLoad), tint: .blue, metric: systemWatts != nil ? "battery.systemLoad" : "power.total")
-                compactNode(icon: isCharging ? "battery.100percent.bolt" : "battery.100percent", title: L("电池"), value: isCharging ? ("+" + MetricFormat.compactWatts(chargeW)) : MetricFormat.compactWatts(0), tint: isCharging ? .green : .secondary, metric: "battery.watt")
+                let adapterNode = compactNode(
+                    icon: "powerplug.fill",
+                    title: L("输入"),
+                    value: deficit ? MetricFormat.compactWatts(inpW) : (inputWatts.map(MetricFormat.compactWatts) ?? "—"),
+                    tint: .green,
+                    metric: "battery.inputPower",
+                    prominent: !deficit
+                )
+                let systemNode = compactNode(
+                    icon: "macbook",
+                    title: L("消耗"),
+                    value: MetricFormat.compactWatts(sysLoad),
+                    tint: deficit ? .orange : .blue,
+                    metric: systemWatts != nil ? "battery.systemLoad" : "power.total",
+                    prominent: deficit
+                )
+                let batteryNode = compactNode(
+                    icon: deficit ? "battery.50percent" : (charging ? "battery.100percent.bolt" : "battery.100percent"),
+                    title: L("电池"),
+                    value: deficit
+                        ? ("−" + MetricFormat.compactWatts(drainW))
+                        : (charging ? ("+" + MetricFormat.compactWatts(chargeW)) : MetricFormat.compactWatts(0)),
+                    tint: deficit ? .orange : (charging ? .green : .secondary),
+                    metric: "battery.watt",
+                    prominent: false
+                )
+                let canvas = PowerFlowBranchCanvas(
+                    branches: [
+                        PowerFlowBranch(
+                            sourceY: deficit ? 0.24 : 0.5,
+                            targetY: deficit ? 0.5 : 0.24,
+                            ratio: deficit ? inpW / denom : sysLoad / denom,
+                            tint: deficit ? .green : .blue,
+                            dashed: false,
+                            arrow: !deficit
+                        ),
+                        PowerFlowBranch(
+                            sourceY: deficit ? 0.76 : 0.5,
+                            targetY: deficit ? 0.5 : 0.76,
+                            ratio: deficit ? drainW / denom : chargeW / denom,
+                            tint: deficit ? .orange : .green,
+                            dashed: !deficit && !charging,
+                            arrow: !deficit
+                        ),
+                    ],
+                    trunkDotY: deficit ? nil : 0.5,
+                    mergeArrowY: deficit ? 0.5 : nil,
+                    mergeTint: deficit ? .orange : .clear
+                )
+                PowerFlowHalfExternalLayout(
+                    branchWidth: branchWidth,
+                    stackSpacing: stackSpacing,
+                    deficitProgress: deficit ? 1 : 0
+                ) {
+                    adapterNode.zIndex(1)
+                    systemNode.zIndex(1)
+                    batteryNode.zIndex(2)
+                    canvas.equatable().zIndex(0)
+                }
+                .erasedTransition()
+            } else {
+                let denom = max(sysLoad, computeWatts, 0.1)
+                let sourceTitle = batteryWatts != nil ? L("电池") : L("整机")
+                let sourceIcon = batteryWatts != nil ? "battery.75percent" : "bolt.fill"
+                let sourceTint: Color = batteryWatts != nil ? .orange : .yellow
+                let sourceMetric = batteryWatts != nil ? "battery.watt" : (systemWatts != nil ? "battery.systemLoad" : "power.total")
+                let left = compactNode(icon: sourceIcon, title: sourceTitle, value: MetricFormat.compactWatts(sysLoad), tint: sourceTint, metric: sourceMetric, prominent: true)
+                let right = erasedVStack(alignment: .leading, spacing: stackSpacing) {
+                    compactNode(icon: "cpu", title: L("计算"), value: MetricFormat.compactWatts(computeWatts), tint: .blue, metric: "power.total")
+                    compactNode(icon: "display", title: L("其他"), value: MetricFormat.compactWatts(nonComputeW), tint: .secondary, metric: systemWatts != nil ? "battery.systemLoad" : "power.total")
+                }
+                let canvas = PowerFlowBranchCanvas(
+                    branches: [
+                        PowerFlowBranch(sourceY: 0.5, targetY: 0.24, ratio: computeWatts / denom, tint: .blue, dashed: false, arrow: true),
+                        PowerFlowBranch(sourceY: 0.5, targetY: 0.76, ratio: nonComputeW / denom, tint: .secondary, dashed: nonComputeW < 0.05, arrow: true),
+                    ],
+                    trunkDotY: 0.5,
+                    mergeArrowY: nil,
+                    mergeTint: .clear
+                )
+                halfFlowRow(left: left, canvas: canvas, branchWidth: branchWidth, right: right)
+                    .erasedTransition()
             }
-            let canvas = PowerFlowBranchCanvas(
-                branches: [
-                    PowerFlowBranch(sourceY: 0.5, targetY: 0.24, ratio: sysLoad / denom, tint: .blue, dashed: false, arrow: true),
-                    PowerFlowBranch(sourceY: 0.5, targetY: 0.76, ratio: chargeW / denom, tint: .green, dashed: !isCharging, arrow: true),
-                ],
-                trunkDotY: 0.5,
-                mergeArrowY: nil,
-                mergeTint: .clear
-            )
-            return halfFlowRow(left: left, canvas: canvas, branchWidth: branchWidth, right: right)
         }
-
-        let denom = max(sysLoad, computeWatts, 0.1)
-        let sourceTitle = batteryWatts != nil ? L("电池") : L("整机")
-        let sourceIcon = batteryWatts != nil ? "battery.75percent" : "bolt.fill"
-        let sourceTint: Color = batteryWatts != nil ? .orange : .yellow
-        let sourceMetric = batteryWatts != nil ? "battery.watt" : (systemWatts != nil ? "battery.systemLoad" : "power.total")
-        let left = compactNode(icon: sourceIcon, title: sourceTitle, value: MetricFormat.compactWatts(sysLoad), tint: sourceTint, metric: sourceMetric, prominent: true)
-        let right = erasedVStack(alignment: .leading, spacing: stackSpacing) {
-            compactNode(icon: "cpu", title: L("计算"), value: MetricFormat.compactWatts(computeWatts), tint: .blue, metric: "power.total")
-            compactNode(icon: "display", title: L("其他"), value: MetricFormat.compactWatts(nonComputeW), tint: .secondary, metric: systemWatts != nil ? "battery.systemLoad" : "power.total")
-        }
-        let canvas = PowerFlowBranchCanvas(
-            branches: [
-                PowerFlowBranch(sourceY: 0.5, targetY: 0.24, ratio: computeWatts / denom, tint: .blue, dashed: false, arrow: true),
-                PowerFlowBranch(sourceY: 0.5, targetY: 0.76, ratio: nonComputeW / denom, tint: .secondary, dashed: nonComputeW < 0.05, arrow: true),
-            ],
-            trunkDotY: 0.5,
-            mergeArrowY: nil,
-            mergeTint: .clear
-        )
-        return halfFlowRow(left: left, canvas: canvas, branchWidth: branchWidth, right: right)
+        .animation(PanelMotion.standard(reduced: reduced), value: topoKey))
     }
 
     // MARK: - Wide 3-Column Energy Flow (Source → Distribution → Compute Breakdown)
 
     @inline(never)
-    private func wideBody(
+    private func wideExternalBody(
         inpW: Double,
-        hasExternal: Bool,
         batW: Double,
         isCharging: Bool,
         deficit: Bool,
@@ -459,92 +771,97 @@ struct PowerFlowDiagram: View, Equatable {
         dramW: Double?,
         otherW: Double?
     ) -> AnyView {
-        // Case 1: Adapter Deficit — [Adapter + Battery] → [System Load] → [Compute(CPU/GPU/ANE) + DRAM + Other]
-        if deficit {
-            let drainW = abs(batW)
-            let denom1 = max(inpW + drainW, 0.1)
-            let col1 = erasedVStack(alignment: .leading, spacing: 5) {
-                wideStackNode(
-                    icon: "powerplug.fill",
-                    title: adapterWatts.map { L("适配器 %@", MetricFormat.display("battery.adapter", $0)) } ?? L("适配器输入"),
-                    value: MetricFormat.compactWatts(inpW),
-                    tint: .green,
-                    metric: "battery.inputPower"
-                )
-                wideStackNode(
-                    icon: "battery.50percent",
-                    title: L("电池补电"),
-                    value: "−" + MetricFormat.compactWatts(drainW),
-                    tint: .orange,
-                    metric: "battery.watt"
-                )
-            }
-            let branch1 = PowerFlowBranchCanvas(
-                branches: [
-                    PowerFlowBranch(sourceY: 0.28, targetY: 0.5, ratio: inpW / denom1, tint: .green, dashed: false, arrow: false),
-                    PowerFlowBranch(sourceY: 0.72, targetY: 0.5, ratio: drainW / denom1, tint: .orange, dashed: false, arrow: false),
-                ],
-                trunkDotY: nil,
-                mergeArrowY: 0.5,
-                mergeTint: .orange
-            )
-            let col2 = wideProminentNode(
-                icon: "macbook",
-                title: L("整机消耗"),
-                value: MetricFormat.compactWatts(sysLoad),
-                detail: L("供电不足"),
-                tint: .orange,
-                metric: systemWatts != nil ? "battery.systemLoad" : "power.total"
-            )
-            let (branch2, col3) = systemBreakdownStage(sourceY: 0.5, sysLoad: sysLoad, dramW: dramW, otherW: otherW)
-            return wideThreeColumnRow(w1: 0.27, w2: 0.27, col1: col1, branch1: branch1, col2: col2, branch2: branch2, col3: col3)
-        }
+        // Unified External Power Topology: smoothly morphs between Normal (1→2→3) and Deficit (2→1→3)
+        let drainW = abs(batW)
+        let chargeW = max(0, batW)
+        let denom1 = deficit ? max(inpW + drainW, 0.1) : max(sysLoad + chargeW, inpW, 0.1)
+        let hasDram = dramW != nil
+        let sysCenterY: CGFloat = hasDram ? 0.29 : 0.25
+        let batCenterY: CGFloat = hasDram ? 0.71 : 0.75
 
-        // Case 2: External Power — [Adapter] → [System Load + Battery] → [Compute(CPU/GPU/ANE) + DRAM + Other]
-        if hasExternal && (systemWatts != nil || inputWatts != nil || batteryWatts != nil) {
-            let chargeW = max(0, batW)
-            let denom1 = max(sysLoad + chargeW, inpW, 0.1)
-            let hasDram = dramW != nil
-            let sysCenterY: CGFloat = hasDram ? 0.29 : 0.25
-            let batCenterY: CGFloat = hasDram ? 0.71 : 0.75
+        let adapterNode = wideFlowNode(
+            icon: "powerplug.fill",
+            title: adapterWatts.map { L("适配器 %@", MetricFormat.display("battery.adapter", $0)) } ?? L("适配器输入"),
+            value: deficit ? MetricFormat.compactWatts(inpW) : (inputWatts.map(MetricFormat.compactWatts) ?? "—"),
+            detail: nil,
+            tint: .green,
+            prominent: !deficit,
+            metric: "battery.inputPower"
+        )
+        let systemNode = wideFlowNode(
+            icon: "macbook",
+            title: L("整机消耗"),
+            value: MetricFormat.compactWatts(sysLoad),
+            detail: deficit ? L("供电不足") : nil,
+            tint: deficit ? .orange : .blue,
+            prominent: deficit,
+            metric: systemWatts != nil ? "battery.systemLoad" : "power.total"
+        )
+        let batteryNode = wideFlowNode(
+            icon: deficit ? "battery.50percent" : (isCharging ? "battery.100percent.bolt" : "battery.100percent"),
+            title: deficit ? L("电池补电") : (isCharging ? L("充电中") : L("待机")),
+            value: deficit
+                ? ("−" + MetricFormat.compactWatts(drainW))
+                : (isCharging ? ("+" + MetricFormat.compactWatts(chargeW)) : MetricFormat.compactWatts(0)),
+            detail: nil,
+            tint: deficit ? .orange : (isCharging ? .green : .secondary),
+            prominent: false,
+            metric: "battery.watt"
+        )
 
-            let col1 = wideProminentNode(
-                icon: "powerplug.fill",
-                title: adapterWatts.map { L("适配器 %@", MetricFormat.display("battery.adapter", $0)) } ?? L("适配器输入"),
-                value: inputWatts.map(MetricFormat.compactWatts) ?? "—",
-                detail: nil,
-                tint: .green,
-                metric: "battery.inputPower"
-            )
-            let branch1 = PowerFlowBranchCanvas(
-                branches: [
-                    PowerFlowBranch(sourceY: 0.5, targetY: sysCenterY, ratio: sysLoad / denom1, tint: .blue, dashed: false, arrow: true),
-                    PowerFlowBranch(sourceY: 0.5, targetY: batCenterY, ratio: chargeW / denom1, tint: .green, dashed: !isCharging, arrow: true),
-                ],
-                trunkDotY: 0.5,
-                mergeArrowY: nil,
-                mergeTint: .clear
-            )
-            let col2 = erasedVStack(alignment: .leading, spacing: 5) {
-                wideStackNode(
-                    icon: "macbook",
-                    title: L("整机消耗"),
-                    value: MetricFormat.compactWatts(sysLoad),
-                    tint: .blue,
-                    metric: systemWatts != nil ? "battery.systemLoad" : "power.total"
-                )
-                wideStackNode(
-                    icon: isCharging ? "battery.100percent.bolt" : "battery.100percent",
-                    title: isCharging ? L("充电中") : L("待机"),
-                    value: isCharging ? ("+" + MetricFormat.compactWatts(chargeW)) : MetricFormat.compactWatts(0),
-                    tint: isCharging ? .green : .secondary,
-                    metric: "battery.watt"
-                )
-            }
-            let (branch2, col3) = systemBreakdownStage(sourceY: sysCenterY, sysLoad: sysLoad, dramW: dramW, otherW: otherW)
-            return wideThreeColumnRow(w1: 0.27, w2: 0.27, col1: col1, branch1: branch1, col2: col2, branch2: branch2, col3: col3)
-        }
+        let branch1 = PowerFlowBranchCanvas(
+            branches: [
+                PowerFlowBranch(
+                    sourceY: deficit ? 0.28 : 0.5,
+                    targetY: deficit ? 0.5 : sysCenterY,
+                    ratio: deficit ? inpW / denom1 : sysLoad / denom1,
+                    tint: deficit ? .green : .blue,
+                    dashed: false,
+                    arrow: !deficit
+                ),
+                PowerFlowBranch(
+                    sourceY: deficit ? 0.72 : 0.5,
+                    targetY: deficit ? 0.5 : batCenterY,
+                    ratio: deficit ? drainW / denom1 : chargeW / denom1,
+                    tint: deficit ? .orange : .green,
+                    dashed: !deficit && !isCharging,
+                    arrow: !deficit
+                ),
+            ],
+            trunkDotY: deficit ? nil : 0.5,
+            mergeArrowY: deficit ? 0.5 : nil,
+            mergeTint: deficit ? .orange : .clear
+        )
 
+        let (branch2, col3) = systemBreakdownStage(
+            sourceY: deficit ? 0.5 : sysCenterY,
+            sysLoad: sysLoad,
+            dramW: dramW,
+            otherW: otherW
+        )
+
+        return AnyView(PowerFlowExternalLayout(
+            w1: 0.27,
+            w2: 0.27,
+            branchWidth: 18,
+            stackSpacing: 5,
+            deficitProgress: deficit ? 1 : 0
+        ) {
+            adapterNode.zIndex(1)
+            systemNode.zIndex(1)
+            batteryNode.zIndex(2)
+            branch1.equatable().zIndex(0)
+            branch2.equatable().zIndex(0)
+            col3.zIndex(1)
+        })
+    }
+
+    @inline(never)
+    private func wideBatteryOrDesktopBody(
+        sysLoad: Double,
+        dramW: Double?,
+        otherW: Double?
+    ) -> AnyView {
         // Case 3: On Battery (or Desktop) — [Battery / Total] → [Compute + (DRAM) + Other] → [CPU / GPU / ANE]
         let hasDram = dramW != nil
         let isDesktopOnly = systemWatts == nil
@@ -665,21 +982,32 @@ struct PowerFlowDiagram: View, Equatable {
         otherW: Double?
     ) -> (PowerFlowBranchCanvas, AnyView) {
         let denom = max(sysLoad, computeWatts + (dramW ?? 0) + (otherW ?? 0), 0.1)
-        let oW = otherW ?? 0
         let hasDram = dramW != nil
+        let hasOther = otherW != nil
         let dW = dramW ?? 0
+        let oW = otherW ?? 0
 
         let branches: [PowerFlowBranch]
-        if hasDram {
+        switch (hasDram, hasOther) {
+        case (true, true):
             branches = [
                 PowerFlowBranch(sourceY: sourceY, targetY: 0.27, ratio: computeWatts / denom, tint: .blue, dashed: computeWatts < 0.05, arrow: true),
                 PowerFlowBranch(sourceY: sourceY, targetY: 0.67, ratio: dW / denom, tint: .orange, dashed: dW < 0.05, arrow: true),
                 PowerFlowBranch(sourceY: sourceY, targetY: 0.90, ratio: oW / denom, tint: .secondary, dashed: oW < 0.05, arrow: true),
             ]
-        } else {
+        case (true, false):
+            branches = [
+                PowerFlowBranch(sourceY: sourceY, targetY: 0.34, ratio: computeWatts / denom, tint: .blue, dashed: computeWatts < 0.05, arrow: true),
+                PowerFlowBranch(sourceY: sourceY, targetY: 0.86, ratio: dW / denom, tint: .orange, dashed: dW < 0.05, arrow: true),
+            ]
+        case (false, true):
             branches = [
                 PowerFlowBranch(sourceY: sourceY, targetY: 0.34, ratio: computeWatts / denom, tint: .blue, dashed: computeWatts < 0.05, arrow: true),
                 PowerFlowBranch(sourceY: sourceY, targetY: 0.86, ratio: oW / denom, tint: .secondary, dashed: oW < 0.05, arrow: true),
+            ]
+        case (false, false):
+            branches = [
+                PowerFlowBranch(sourceY: sourceY, targetY: 0.50, ratio: computeWatts / denom, tint: .blue, dashed: computeWatts < 0.05, arrow: true),
             ]
         }
         let canvas = PowerFlowBranchCanvas(branches: branches, trunkDotY: sourceY, mergeArrowY: nil, mergeTint: .clear)
@@ -689,7 +1017,7 @@ struct PowerFlowDiagram: View, Equatable {
             if hasDram {
                 slimRailNode(label: "DRAM", value: MetricFormat.compactWatts(dW), tint: .orange, metric: "dram.power", dimmed: dW < 0.05)
             }
-            if otherW != nil {
+            if hasOther {
                 slimRailNode(label: L("其他功耗"), value: MetricFormat.compactWatts(oW), tint: .secondary, metric: "battery.systemLoad", dimmed: oW < 0.05)
             }
         }
@@ -782,6 +1110,43 @@ struct PowerFlowDiagram: View, Equatable {
         )
         .erasedOpacity(dimmed ? 0.62 : 1)
         return tileMetricLink(row, metric: metric, interactive: interactive, inspect: onInspectMetric)
+    }
+
+    @inline(never)
+    private func wideFlowNode(
+        icon: String,
+        title: String,
+        value: String,
+        detail: String?,
+        tint: Color,
+        prominent: Bool,
+        metric: String
+    ) -> AnyView {
+        let accent = tint == .secondary ? primaryInk(0.65) : tint
+        let valueColor: Color = prominent ? .primary : (tint == .secondary ? primaryInk(0.85) : tint)
+        let box = erasedVStack(alignment: .leading, spacing: prominent ? 2 : 1.5) {
+            erasedHStack(spacing: 3.5) {
+                uiIcon(icon, size: 9, weight: .semibold, color: accent)
+                    .contentTransition(reduced ? .identity : .symbolEffect(.replace))
+                uiText(title, size: 9.5, weight: .medium, style: .secondary, lineLimit: 1, minScale: 0.72)
+            }
+            uiText(value, size: prominent ? 14.5 : 12.5, weight: .bold, design: .rounded, color: valueColor, monospacedDigit: true, lineLimit: 1, minScale: 0.85)
+                .erasedFixedSize()
+                .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+            if let detail, !detail.isEmpty {
+                uiText(detail, size: 8.5, style: .tertiary, monospacedDigit: true, lineLimit: 1, minScale: 0.78)
+                    .erasedTransition(.badge, reduced: reduced)
+            }
+        }
+        .padding(horizontal: prominent ? 7.5 : 7, vertical: prominent ? 7 : 5)
+        .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(
+            radius: 7.5,
+            fill: tint.opacity(prominent ? 0.095 : 0.06),
+            stroke: tint.opacity(prominent ? 0.28 : 0.16),
+            lineWidth: 0.65
+        )
+        return tileMetricLink(box, metric: metric, interactive: interactive, inspect: onInspectMetric)
     }
 
     @inline(never)
@@ -887,6 +1252,7 @@ struct PowerFlowDiagram: View, Equatable {
         let box = erasedVStack(alignment: .leading, spacing: prominent ? 2 : 0.5) {
             erasedHStack(spacing: 3) {
                 uiIcon(icon, size: prominent ? 8.5 : 7.5, weight: .semibold, color: accent)
+                    .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                 uiText(title, size: prominent ? 9 : 8.5, weight: .medium, style: .secondary, lineLimit: 1, minScale: 0.8)
             }
             .erasedFlexFrame(maxWidth: .infinity, alignment: .leading)
@@ -1049,17 +1415,9 @@ struct ThermalZoneEntry: Equatable {
 
 @inline(never)
 private func matrixCapsuleBar(fraction: Double, tint: Color, fillOpacity: Double, hideEmpty: Bool = false) -> AnyView {
-    AnyView(GeometryReader { geo in
-        ZStack(alignment: .leading) {
-            Capsule().fill(primaryInk(0.07))
-            if !hideEmpty || fraction > 0.005 {
-                Capsule()
-                    .fill(tint.opacity(fillOpacity))
-                    .frame(width: max(4, geo.size.width * fraction))
-            }
-        }
-    }
-    .frame(height: 5))
+    let clamped = min(max(fraction, 0), 1)
+    let visible = (!hideEmpty || clamped > 0.005) ? max(0.04, clamped) : 0
+    return AnyView(MiniProgressBar(fraction: visible, tint: tint.opacity(fillOpacity), height: 5))
 }
 
 struct ThermalZoneMatrixView: View, Equatable {
@@ -1174,16 +1532,32 @@ struct NetworkCopyBadge: View {
     }
 }
 
+private struct TileOutlineOverlay: View {
+    let color: Color?
+    let width: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
+            .strokeBorder(color ?? .clear, lineWidth: width)
+            .animation(PanelMotion.standard(reduced: reduced), value: color)
+            .allowsHitTesting(false)
+    }
+}
+
 extension AnyView {
-    // Keep the content identity stable and add a stroke only while it is visible.
+    // Keep the content identity stable and fade the stroke smoothly when animated.
     @inline(never)
-    func tileOutline(_ color: Color?, width: CGFloat = 1) -> AnyView {
-        AnyView(overlay {
-            if let color {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(color, lineWidth: width)
-                    .allowsHitTesting(false)
-            }
+    func tileOutline(_ color: Color?, width: CGFloat = 1, animated: Bool = false) -> AnyView {
+        if animated {
+            return AnyView(overlay {
+                TileOutlineOverlay(color: color, width: width)
+            })
+        }
+        return AnyView(overlay {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(color ?? .clear, lineWidth: width)
+                .allowsHitTesting(false)
         })
     }
 }
