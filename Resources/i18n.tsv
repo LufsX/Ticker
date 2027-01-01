@@ -1221,3 +1221,39 @@ Ticker（%@）		Ticker (%@)
 防休眠至退出	防休眠至結束	Awake Until Exit
 正在跟随此进程保持唤醒，点击取消	正在跟隨此行程保持喚醒，點擊取消	Keeping Mac awake until this process exits; click to cancel
 保持唤醒直到此进程退出	保持喚醒直到此行程結束	Keep Mac awake until this process exits
+联动 · 切换预设 %@	聯動 · 切換預設 %@	Action · Preset %@
+联动 · 保持唤醒 (%@)	聯動 · 保持喚醒 (%@)	Action · Keep Awake (%@)
+联动 · 执行本地命令	聯動 · 執行本機命令	Action · Run Local Command
+指标超出设定值时发送通知或触发联动动作	指標超出設定值時傳送通知或觸發聯動動作	Notify or trigger actions when a metric crosses its threshold
+允许本机执行告警命令	允許本機執行警示命令	Allow Local Alert Commands
+以当前用户身份经 zsh 执行（仅保存于本机，不随配置导出或导入）	以目前使用者身分經 zsh 執行（僅儲存於本機，不隨設定匯出或匯入）	Runs via zsh as current user (stored locally only; never exported or imported)
+开启保持唤醒	開啟保持喚醒	Enable Keep Awake
+开启（含亮屏）	開啟（含螢幕常亮）	Enable (Keep Display On)
+开启 15 分钟	開啟 15 分鐘	Enable for 15 Minutes
+开启 30 分钟	開啟 30 分鐘	Enable for 30 Minutes
+开启 1 小时	開啟 1 小時	Enable for 1 Hour
+开启 2 小时	開啟 2 小時	Enable for 2 Hours
+关闭保持唤醒	關閉保持喚醒	Disable Keep Awake
+发送通知	傳送通知	Send Notification
+切换预设	切換預設	Switch Preset
+执行命令	執行命令	Run Command
+触发动作	觸發動作	Action
+目标预设	目標預設	Target Preset
+%@（不存在）		%@ (Missing)
+未找到对应预设，触发时将被跳过	找不到對應預設，觸發時將略過	Preset not found; action will be skipped when triggered
+唤醒模式	喚醒模式	Awake Mode
+例如：shortcuts run "降温模式"	例如：shortcuts run "降溫模式"	e.g. shortcuts run "Cooling Mode"
+以当前用户身份经 zsh 执行，自动传入 TICKER_ALERT_METRIC / VALUE / OP / THRESHOLD（超时 15 秒终止命令进程组）	以目前使用者身分經 zsh 執行，自動傳入 TICKER_ALERT_METRIC / VALUE / OP / THRESHOLD（逾時 15 秒終止命令行程群組）	Runs via zsh as current user with TICKER_ALERT_METRIC / VALUE / OP / THRESHOLD (terminates process group after 15s)
+需先开启下方「允许本机执行告警命令」才会生效	需先開啟下方「允許本機執行警示命令」才會生效	Enable "Allow Local Alert Commands" below to activate
+立即开启	立即開啟	Enable Now
+该命令尚未经本机确认授权（点击信任后生效）	該命令尚未經本機確認授權（點擊信任後生效）	Command not yet approved on this Mac (click Trust to activate)
+信任此命令		Trust Command
+静音通知	靜音通知	Mute Notifications
+通知已静音 · 剩余 %@	通知已靜音 · 剩餘 %@	Notifications Muted · %@ left
+仅静音系统通知弹窗，不影响预设/唤醒/命令联动动作	僅靜音系統通知彈窗，不影響預設／喚醒／命令聯動動作	Mutes system notification banners only; preset, keep-awake, and command actions still run
+配置已导出至 %@（含本地命令规则，分享前请检查敏感信息）	設定已匯出至 %@（含本機命令規則，分享前請檢查敏感資訊）	Config exported to %@ (includes local command rules; review for sensitive data before sharing)
+已导入配置；检测到本地命令规则，已自动暂停本机命令授权，请检查后手动开启	已匯入設定；偵測到本機命令規則，已自動暫停本機命令授權，請檢查後手動開啟	Config imported; local command rules detected, so local command authorization was paused for review
+指标持续越过阈值时发送通知或触发联动动作	指標持續越過閾值時傳送通知或觸發聯動動作	Send notifications or trigger actions when metrics stay past thresholds
+告警需要指标、比较符、非负持续时间及有效动作。	警示需要指標、比較運算子、非負持續時間及有效動作。	Alert requires metric, operator, non-negative duration, and a valid action.
+联动告警动作需要有效的目标参数。	聯動警示動作需要有效的目標參數。	Alert action requires a valid target parameter.
+保持唤醒联动目标须为 on、off、display、15m、30m、60m 或 2h。	保持喚醒聯動目標須為 on、off、display、15m、30m、60m 或 2h。	Keep-awake alert target must be on, off, display, 15m, 30m, 60m, or 2h.

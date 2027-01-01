@@ -1143,6 +1143,7 @@ struct Config: Sendable {
     }
     struct Alert {
         var metric: String, op: String, value: RuleValue, duration: Double?, action: String
+        var target: String? = nil
         var cooldown: Double? = nil
         var notifyRecovery: Bool? = nil
         var sound: Bool? = nil
@@ -1544,6 +1545,7 @@ extension Config {
                 value: try RuleValue.parse(rawVal, path: "\(ap).value"),
                 duration: try ar.optDouble("for"),
                 action: try ar.reqStr("action"),
+                target: try ar.optStr("target"),
                 cooldown: try ar.optDouble("cooldown"),
                 notifyRecovery: try ar.optBool("notifyRecovery"),
                 sound: try ar.optBool("sound")
@@ -1715,5 +1717,27 @@ func tickerInsertionSort<T>(_ items: inout [T], by precedes: (T, T) -> Bool) {
             j -= 1
         }
         if j != i { items[j] = key }
+    }
+}
+
+extension Config.Menu {
+    func matchesSavedPreset(_ preset: Config.Menu.SavedPreset) -> Bool {
+        let inheritsRunner = preset.runner == nil && !preset.items.contains(where: \.isRunner)
+        let effectiveItems = inheritsRunner ? items.filter { !$0.isRunner } : items
+        guard layout == preset.layout,
+              (labelPosition?.lowercased() ?? "bottom") == (preset.labelPosition?.lowercased() ?? "bottom"),
+              labelFont == preset.labelFont,
+              font == preset.font,
+              separator == preset.separator,
+              leftPadding == preset.leftPadding,
+              rightPadding == preset.rightPadding,
+              itemSpacing == preset.itemSpacing,
+              (groupOptions ?? [:]) == (preset.groupOptions ?? [:]),
+              effectiveItems == MenuBarGrouping.normalized(preset.items, runner: preset.runner, options: preset.groupOptions) else {
+            return false
+        }
+        if let h = preset.hideWhenIdle, hideWhenIdle != h { return false }
+        if let r = preset.runner, runner != r { return false }
+        return true
     }
 }

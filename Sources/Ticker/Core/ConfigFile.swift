@@ -471,7 +471,15 @@ final class ConfigFile {
             if case .text(let value) = rule.value, !isValidRuleText(value, for: rule.metric) {
                 throw Problem(message: L("告警 %@ 需要数值。mem.pressure 也可使用 normal、warning 或 critical。", rule.metric))
             }
-            try check(!rule.metric.isEmpty && tickerInDelimitedSet(rule.op, "> < >= <= == !=") && rule.action == "notify" && (rule.duration ?? 0) >= 0 && (rule.cooldown.map { (0...86400).contains($0) } ?? true), "告警需要指标、比较符、非负持续时间及 notify 动作。")
+            let validAction = tickerInDelimitedSet(rule.action, "notify preset awake command")
+            try check(!rule.metric.isEmpty && tickerInDelimitedSet(rule.op, "> < >= <= == !=") && validAction && (rule.duration ?? 0) >= 0 && (rule.cooldown.map { (0...86400).contains($0) } ?? true), "告警需要指标、比较符、非负持续时间及有效动作。")
+            if rule.action != "notify" {
+                let trimmed = rule.target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                try check(!trimmed.isEmpty, "联动告警动作需要有效的目标参数。")
+                if rule.action == "awake" {
+                    try check(tickerInDelimitedSet(trimmed.lowercased(), "on off display 15m 30m 60m 1h 2h"), "保持唤醒联动目标须为 on、off、display、15m、30m、60m 或 2h。")
+                }
+            }
         }
         return c
     }
@@ -538,7 +546,7 @@ final class ConfigFile {
                 for stop in stops { check(stop, "menubar.thresholds." + key + ".stops.", "value color") }
             }
         }
-        for rule in object["alerts"] as? [Any] ?? [] { check(rule, "alerts.", "metric op value for action cooldown notifyRecovery sound") }
+        for rule in object["alerts"] as? [Any] ?? [] { check(rule, "alerts.", "metric op value for action target cooldown notifyRecovery sound") }
     }
 
     static func contents() throws -> Data? {

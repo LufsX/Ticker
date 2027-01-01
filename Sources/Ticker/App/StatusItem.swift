@@ -514,21 +514,7 @@ final class StatusItem: NSObject {
     }
 
     private func matchesSavedPreset(_ preset: Config.Menu.SavedPreset) -> Bool {
-        let inheritsRunner = preset.runner == nil && !preset.items.contains(where: \.isRunner)
-        let items = inheritsRunner ? currentMenuConfig.items.filter { !$0.isRunner } : currentMenuConfig.items
-        guard currentMenuConfig.layout == preset.layout,
-              (currentMenuConfig.labelPosition?.lowercased() ?? "bottom") == (preset.labelPosition?.lowercased() ?? "bottom"),
-              currentMenuConfig.labelFont == preset.labelFont,
-              currentMenuConfig.font == preset.font,
-              currentMenuConfig.separator == preset.separator,
-              currentMenuConfig.leftPadding == preset.leftPadding,
-              currentMenuConfig.rightPadding == preset.rightPadding,
-              currentMenuConfig.itemSpacing == preset.itemSpacing,
-              (currentMenuConfig.groupOptions ?? [:]) == (preset.groupOptions ?? [:]),
-              items == MenuBarGrouping.normalized(preset.items, runner: preset.runner, options: preset.groupOptions) else { return false }
-        if let h = preset.hideWhenIdle, currentMenuConfig.hideWhenIdle != h { return false }
-        if let r = preset.runner, currentMenuConfig.runner != r { return false }
-        return true
+        currentMenuConfig.matchesSavedPreset(preset)
     }
 
     private func matchesBuiltinPreset(_ preset: MenuBarPreset) -> Bool {

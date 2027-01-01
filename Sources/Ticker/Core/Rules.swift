@@ -12,7 +12,11 @@ struct AlertEvent {
     let icon: String?
     let attachIcon: Bool
     let metric: String?
+    let ruleAction: String
     let target: String?
+    let metricValue: Double?
+    let op: String?
+    let thresholdText: String?
     let isRecovery: Bool
 
     init(
@@ -24,7 +28,11 @@ struct AlertEvent {
         icon: String? = nil,
         attachIcon: Bool = true,
         metric: String? = nil,
+        ruleAction: String = "notify",
         target: String? = nil,
+        metricValue: Double? = nil,
+        op: String? = nil,
+        thresholdText: String? = nil,
         isRecovery: Bool = false
     ) {
         self.title = title
@@ -35,7 +43,11 @@ struct AlertEvent {
         self.icon = icon
         self.attachIcon = attachIcon
         self.metric = metric
+        self.ruleAction = ruleAction
         self.target = target
+        self.metricValue = metricValue
+        self.op = op
+        self.thresholdText = thresholdText
         self.isRecovery = isRecovery
     }
 
@@ -80,6 +92,7 @@ struct Rules {
               lhs.op == rhs.op,
               (lhs.duration ?? 0) == (rhs.duration ?? 0),
               lhs.action == rhs.action,
+              lhs.target == rhs.target,
               (lhs.cooldown ?? 0) == (rhs.cooldown ?? 0),
               (lhs.notifyRecovery ?? false) == (rhs.notifyRecovery ?? false),
               (lhs.sound ?? false) == (rhs.sound ?? false) else { return false }
@@ -126,13 +139,15 @@ struct Rules {
     }
 
     private struct CompiledRule {
+        let isSupported: Bool
         let isNotify: Bool
         let isPressureText: Bool
         let op: Op
         let threshold: Double
 
-        init(metric: String, op rawOp: String, value: RuleValue, isNotify: Bool = true) {
-            self.isNotify = isNotify
+        init(metric: String, op rawOp: String, value: RuleValue, action: String = "notify") {
+            self.isSupported = tickerInDelimitedSet(action, "notify preset awake command")
+            self.isNotify = action == "notify"
             let parsedOp: Op
             switch rawOp {
             case ">": parsedOp = .gt
@@ -161,7 +176,7 @@ struct Rules {
         }
 
         init(_ rule: Config.Alert) {
-            self.init(metric: rule.metric, op: rule.op, value: rule.value, isNotify: rule.action == "notify")
+            self.init(metric: rule.metric, op: rule.op, value: rule.value, action: rule.action)
         }
 
         @inline(__always)
@@ -200,7 +215,11 @@ struct Rules {
         for index in rules.indices {
             let rule = rules[index]
             let spec = compiled[index]
-            guard spec.isNotify, let value = values[rule.metric], value.isFinite else {
+            guard spec.isSupported, let value = values[rule.metric], value.isFinite else {
+                states[index] = .idle
+                continue
+            }
+            if rule.action == "command" && !AlertCommandAuthorization.isAuthorized(command: rule.target ?? "") {
                 states[index] = .idle
                 continue
             }
@@ -214,6 +233,10 @@ struct Rules {
                         sound: false,
                         action: "happy",
                         metric: rule.metric,
+                        ruleAction: "notify",
+                        metricValue: value,
+                        op: rule.op,
+                        thresholdText: Self.formattedThreshold(rule: rule),
                         isRecovery: true
                     ))
                 }
@@ -231,7 +254,7 @@ struct Rules {
             case .fired(let lastNotified):
                 if cooldown > 0, now - lastNotified >= cooldown {
                     states[index] = .fired(lastNotified: now)
-                    if !muted() {
+                    if !spec.isNotify || !muted() {
                         events.append(Self.triggeredEvent(rule: rule, value: value, duration: duration))
                     }
                 }
@@ -239,7 +262,7 @@ struct Rules {
             }
             if now - start >= duration {
                 states[index] = .fired(lastNotified: now)
-                if !muted() {
+                if !spec.isNotify || !muted() {
                     events.append(Self.triggeredEvent(rule: rule, value: value, duration: duration))
                 }
             } else {
@@ -291,18 +314,40 @@ struct Rules {
         let name = MetricFormat.label(rule.metric).name
         let current = formattedValue(metric: rule.metric, value: value)
         let threshold = formattedThreshold(rule: rule)
-        let body: String
+        let condBody: String
         if duration > 0, let seconds = Int(exactly: duration.rounded()) {
-            body = L("%@当前 %@（条件 %@ %@，持续 %@）", name, current, rule.op, threshold, L10n.duration(seconds))
+            condBody = L("%@当前 %@（条件 %@ %@，持续 %@）", name, current, rule.op, threshold, L10n.duration(seconds))
         } else {
-            body = L("%@当前 %@（条件 %@ %@）", name, current, rule.op, threshold)
+            condBody = L("%@当前 %@（条件 %@ %@）", name, current, rule.op, threshold)
+        }
+        let target = rule.target?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title: String
+        let body: String
+        switch rule.action {
+        case "preset":
+            title = L("联动 · 切换预设 %@", target ?? "")
+            body = condBody
+        case "awake":
+            title = L("联动 · 保持唤醒 (%@)", target ?? "on")
+            body = condBody
+        case "command":
+            title = L("联动 · 执行本地命令")
+            body = condBody
+        default:
+            title = "Ticker · " + name
+            body = condBody
         }
         return AlertEvent(
-            title: "Ticker · " + name,
+            title: title,
             body: body,
             sound: rule.sound ?? false,
             action: "error",
-            metric: rule.metric
+            metric: rule.metric,
+            ruleAction: rule.action,
+            target: target,
+            metricValue: value,
+            op: rule.op,
+            thresholdText: threshold
         )
     }
 
@@ -443,5 +488,323 @@ final class AlertCenter {
 
     nonisolated static func isMutedNow() -> Bool {
         AlertMuteCache.isMutedNow()
+    }
+}
+
+/// Local-only machine authorization for alert shell commands. Stored strictly in UserDefaults
+/// (never in config.json) so importing untrusted configs can never self-authorize execution.
+private enum AlertCommandAuthRuntime {
+    struct State: Sendable {
+        var enabled: Bool
+        var approvedCommands: Set<String>
+        var generation: UInt64
+    }
+
+    static let enabledKey = "com.ticker.allowAlertCommands"
+    static let approvedKey = "com.ticker.approvedAlertCommands"
+
+    static let lock: OSAllocatedUnfairLock<State> = {
+        let defaults = UserDefaults.standard
+        let enabled = defaults.bool(forKey: enabledKey)
+        let approved = Set(defaults.stringArray(forKey: approvedKey) ?? [])
+        return OSAllocatedUnfairLock(initialState: State(enabled: enabled, approvedCommands: approved, generation: 1))
+    }()
+}
+
+@MainActor @Observable
+final class AlertCommandAuthorization {
+    static let shared = AlertCommandAuthorization()
+
+    private(set) var isEnabled: Bool
+    private(set) var approvedCommands: Set<String>
+
+    private init() {
+        let state = AlertCommandAuthRuntime.lock.withLock { $0 }
+        isEnabled = state.enabled
+        approvedCommands = state.approvedCommands
+    }
+
+    nonisolated static var isEnabledNow: Bool {
+        AlertCommandAuthRuntime.lock.withLock { $0.enabled }
+    }
+
+    nonisolated static var currentGeneration: UInt64 {
+        AlertCommandAuthRuntime.lock.withLock { $0.generation }
+    }
+
+    nonisolated static func isAuthorized(command: String) -> Bool {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return AlertCommandAuthRuntime.lock.withLock { $0.enabled && $0.approvedCommands.contains(trimmed) }
+    }
+
+    func isCommandApproved(_ command: String) -> Bool {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && approvedCommands.contains(trimmed)
+    }
+
+    func setEnabled(_ enabled: Bool, approving commands: [String] = []) {
+        let cleaned = commands.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let updated: (enabled: Bool, approved: Set<String>) = AlertCommandAuthRuntime.lock.withLock { s in
+            s.enabled = enabled
+            if enabled {
+                for cmd in cleaned { s.approvedCommands.insert(cmd) }
+            }
+            s.generation &+= 1
+            return (s.enabled, s.approvedCommands)
+        }
+        isEnabled = updated.enabled
+        approvedCommands = updated.approved
+        persist(enabled: updated.enabled, approved: updated.approved)
+        if !enabled {
+            AlertCommandRunner.revokeRunning()
+        }
+    }
+
+    func approve(commands: [String]) {
+        let cleaned = commands.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return }
+        let updated: Set<String> = AlertCommandAuthRuntime.lock.withLock { s in
+            for cmd in cleaned { s.approvedCommands.insert(cmd) }
+            return s.approvedCommands
+        }
+        approvedCommands = updated
+        persist(enabled: isEnabled, approved: updated)
+    }
+
+    func revokeAll() {
+        AlertCommandAuthRuntime.lock.withLock { s in
+            s.enabled = false
+            s.approvedCommands.removeAll()
+            s.generation &+= 1
+        }
+        isEnabled = false
+        approvedCommands = []
+        persist(enabled: false, approved: [])
+        AlertCommandRunner.revokeRunning()
+    }
+
+    private func persist(enabled: Bool, approved: Set<String>) {
+        let defaults = UserDefaults.standard
+        defaults.set(enabled, forKey: AlertCommandAuthRuntime.enabledKey)
+        defaults.set(Array(approved).sorted(), forKey: AlertCommandAuthRuntime.approvedKey)
+    }
+}
+
+/// Runs opt-in local alert hook commands asynchronously inside an isolated POSIX process group,
+/// enforcing queue bounds, generation checks, and full process-group termination on timeout or revocation.
+enum AlertCommandRunner {
+    private static let queue = DispatchQueue(label: "com.ticker.alert-command", qos: .utility)
+    private static let maxPending = 4
+    private static let timeoutSeconds: TimeInterval = 15
+
+    private struct RunnerState: Sendable {
+        var pendingCommands = Set<String>()
+        var pendingCount = 0
+        var activePGID: pid_t = 0
+        var activeTaskID: UInt64 = 0
+        var launchingTaskID: UInt64 = 0
+        var revokeLaunching = false
+        var terminating = false
+        var nextTaskID: UInt64 = 0
+    }
+
+    private static let stateLock = OSAllocatedUnfairLock(initialState: RunnerState())
+
+    static func revokeRunning() {
+        let target: (pgid: pid_t, taskID: UInt64)? = stateLock.withLock { s in
+            if s.launchingTaskID != 0 {
+                s.revokeLaunching = true
+            }
+            guard s.activePGID > 0, s.activeTaskID != 0 else { return nil }
+            return (s.activePGID, s.activeTaskID)
+        }
+        guard let target else { return }
+        _ = Darwin.kill(-target.pgid, SIGTERM)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+            let stillActive = stateLock.withLock {
+                $0.activeTaskID == target.taskID && $0.activePGID == target.pgid
+            }
+            if stillActive {
+                _ = Darwin.kill(-target.pgid, SIGKILL)
+            }
+        }
+    }
+
+    static func terminateAllNow() {
+        let target: pid_t = stateLock.withLock { s in
+            s.terminating = true
+            if s.launchingTaskID != 0 { s.revokeLaunching = true }
+            return s.activePGID
+        }
+        guard target > 0 else { return }
+        _ = Darwin.kill(-target, SIGTERM)
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.25
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if Darwin.kill(-target, 0) == -1 && errno == ESRCH { return }
+            usleep(10_000)
+        }
+        _ = Darwin.kill(-target, SIGKILL)
+    }
+
+    static func run(command: String, event: AlertEvent, expectedGeneration: UInt64) {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let taskID: UInt64? = stateLock.withLock { s in
+            guard !s.terminating, s.pendingCount < maxPending, s.pendingCommands.insert(trimmed).inserted else {
+                return nil
+            }
+            s.pendingCount += 1
+            s.nextTaskID &+= 1
+            return s.nextTaskID
+        }
+        guard let taskID else {
+            NSLog("Ticker alert command skipped (duplicate or queue full)")
+            return
+        }
+
+        queue.async {
+            defer {
+                stateLock.withLock { s in
+                    s.pendingCommands.remove(trimmed)
+                    s.pendingCount = max(0, s.pendingCount - 1)
+                }
+            }
+            guard AlertCommandAuthorization.currentGeneration == expectedGeneration,
+                  AlertCommandAuthorization.isAuthorized(command: trimmed) else {
+                return
+            }
+            executeInProcessGroup(command: trimmed, event: event, taskID: taskID, expectedGeneration: expectedGeneration)
+        }
+    }
+
+    /// Terminates any lingering descendants in `-pgid` while `childPID` is still unreaped (so PGID cannot be reused).
+    private static func drainProcessGroup(_ pgid: pid_t, graceSeconds: TimeInterval) {
+        _ = Darwin.kill(-pgid, SIGTERM)
+        let deadline = ProcessInfo.processInfo.systemUptime + graceSeconds
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if Darwin.kill(-pgid, 0) == -1 && errno == ESRCH { return }
+            usleep(15_000)
+        }
+        if Darwin.kill(-pgid, 0) == 0 || errno == EPERM {
+            _ = Darwin.kill(-pgid, SIGKILL)
+        }
+    }
+
+    private static func executeInProcessGroup(command: String, event: AlertEvent, taskID: UInt64, expectedGeneration: UInt64) {
+        let started = ProcessInfo.processInfo.systemUptime
+        var fileActions: posix_spawn_file_actions_t?
+        guard posix_spawn_file_actions_init(&fileActions) == 0 else { return }
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+        posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+
+        var attr: posix_spawnattr_t?
+        guard posix_spawnattr_init(&attr) == 0 else { return }
+        defer { posix_spawnattr_destroy(&attr) }
+        let flags: Int16 = Int16(POSIX_SPAWN_SETPGROUP)
+        posix_spawnattr_setflags(&attr, flags)
+        posix_spawnattr_setpgroup(&attr, 0)
+
+        var env = ProcessInfo.processInfo.environment
+        if let metric = event.metric { env["TICKER_ALERT_METRIC"] = metric }
+        if let val = event.metricValue, val.isFinite { env["TICKER_ALERT_VALUE"] = String(val) }
+        if let op = event.op { env["TICKER_ALERT_OP"] = op }
+        if let threshold = event.thresholdText { env["TICKER_ALERT_THRESHOLD"] = threshold }
+        env["TICKER_ALERT_RECOVERY"] = event.isRecovery ? "1" : "0"
+
+        let argvStrings = ["/bin/zsh", "-lc", command]
+        let envStrings = env.map { "\($0.key)=\($0.value)" }
+        let cArgv = argvStrings.map { strdup($0) } + [nil]
+        let cEnvp = envStrings.map { strdup($0) } + [nil]
+        defer {
+            for ptr in cArgv { free(ptr) }
+            for ptr in cEnvp { free(ptr) }
+        }
+
+        // Atomically check authorization & register launch-in-flight so revokeRunning() never misses a spawn.
+        let allowedToSpawn: Bool = stateLock.withLock { s in
+            guard !s.terminating,
+                  AlertCommandAuthorization.currentGeneration == expectedGeneration,
+                  AlertCommandAuthorization.isAuthorized(command: command) else {
+                return false
+            }
+            s.launchingTaskID = taskID
+            s.revokeLaunching = false
+            return true
+        }
+        guard allowedToSpawn else { return }
+
+        var spawnedPID: pid_t = 0
+        let rc = posix_spawn(&spawnedPID, "/bin/zsh", &fileActions, &attr, cArgv, cEnvp)
+        guard rc == 0, spawnedPID > 0 else {
+            stateLock.withLock { s in
+                if s.launchingTaskID == taskID {
+                    s.launchingTaskID = 0
+                    s.revokeLaunching = false
+                }
+            }
+            NSLog("Ticker alert task #%llu failed to spawn (errno=%d)", taskID, rc)
+            return
+        }
+        let childPID = spawnedPID
+
+        let revokedDuringLaunch: Bool = stateLock.withLock { s in
+            let revoked = s.revokeLaunching
+                || s.terminating
+                || AlertCommandAuthorization.currentGeneration != expectedGeneration
+                || !AlertCommandAuthorization.isAuthorized(command: command)
+            s.launchingTaskID = 0
+            s.revokeLaunching = false
+            s.activeTaskID = taskID
+            s.activePGID = childPID
+            return revoked
+        }
+
+        let timedOut = OSAllocatedUnfairLock(initialState: false)
+        let killer = DispatchWorkItem {
+            let active = stateLock.withLock { $0.activeTaskID == taskID && $0.activePGID == childPID }
+            guard active else { return }
+            timedOut.withLock { $0 = true }
+            _ = Darwin.kill(-childPID, SIGTERM)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+                let stillActive = stateLock.withLock { $0.activeTaskID == taskID && $0.activePGID == childPID }
+                if stillActive {
+                    _ = Darwin.kill(-childPID, SIGKILL)
+                }
+            }
+        }
+        if revokedDuringLaunch {
+            _ = Darwin.kill(-childPID, SIGTERM)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0, execute: killer)
+        } else {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: killer)
+        }
+
+        // Wait without reaping first so childPID/PGID cannot be reused while we drain descendants.
+        var siginfo = siginfo_t()
+        while waitid(P_PID, id_t(childPID), &siginfo, WEXITED | WNOWAIT) == -1 && errno == EINTR {}
+        killer.cancel()
+        drainProcessGroup(childPID, graceSeconds: 0.4)
+
+        var status: Int32 = 0
+        while waitpid(childPID, &status, 0) == -1 && errno == EINTR {}
+        stateLock.withLock { s in
+            if s.activeTaskID == taskID {
+                s.activeTaskID = 0
+                s.activePGID = 0
+            }
+        }
+
+        let elapsed = ProcessInfo.processInfo.systemUptime - started
+        if revokedDuringLaunch {
+            NSLog("Ticker alert task #%llu cancelled on revocation in %.2fs", taskID, elapsed)
+        } else if timedOut.withLock({ $0 }) {
+            NSLog("Ticker alert task #%llu timed out after %.1fs", taskID, elapsed)
+        } else {
+            let exitCode = (status & 0x7f) == 0 ? ((status >> 8) & 0xff) : -(status & 0x7f)
+            NSLog("Ticker alert task #%llu exited (%d) in %.2fs", taskID, exitCode, elapsed)
+        }
     }
 }

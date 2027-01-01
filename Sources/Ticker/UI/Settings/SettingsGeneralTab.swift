@@ -68,7 +68,11 @@ extension SettingsView {
             do {
                 let data = try ConfigFile.contents() ?? ConfigFile.defaults()
                 try data.write(to: url, options: .atomic)
-                draft.message = L("配置已导出至 %@", url.lastPathComponent)
+                let hasCommands = ((try? ConfigFile.rawDocument(data)["alerts"] as? [[String: Any]]) ?? [])
+                    .contains { $0.string("action") == "command" }
+                draft.message = hasCommands
+                    ? L("配置已导出至 %@（含本地命令规则，分享前请检查敏感信息）", url.lastPathComponent)
+                    : L("配置已导出至 %@", url.lastPathComponent)
             } catch {
                 draft.message = error.localizedDescription
             }
@@ -85,11 +89,22 @@ extension SettingsView {
         presentModalPanel(panel) {
             guard let url = panel.url else { return }
             do {
-                let data = try Data(contentsOf: url)
+                let raw = try Data(contentsOf: url)
+                var doc = try ConfigFile.rawDocument(raw)
+                // Never allow imported files to carry local command execution flags.
+                doc.removeValue(forKey: "allowAlertCommands")
+                let hasCommands = (doc["alerts"] as? [[String: Any]] ?? [])
+                    .contains { $0.string("action") == "command" }
+                let sanitized = try ConfigFile.encodeDocument(doc)
                 let current = try ConfigFile.contents()
-                var message = L("已导入配置并生效")
-                do { try ConfigFile.save(data, replacing: current) }
+                var message = hasCommands
+                    ? L("已导入配置；检测到本地命令规则，已自动暂停本机命令授权，请检查后手动开启")
+                    : L("已导入配置并生效")
+                do { try ConfigFile.save(sanitized, replacing: current) }
                 catch let displaced as ConfigFile.Displaced { message = displaced.localizedDescription }
+                if hasCommands {
+                    AlertCommandAuthorization.shared.revokeAll()
+                }
                 withAnimation(PanelMotion.snappy(reduced: reduced)) { draft.load() }
                 onSaved()
                 draft.message = message

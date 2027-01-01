@@ -183,8 +183,12 @@ extension SettingsView {
     func alertsCard(at index: Int) -> SurfaceCard {
         switch index {
         case 0:
-            return sectionCard(title: L("告警规则"), icon: "bell.badge", subtitle: L("指标持续越过阈值时发送系统通知")) {
-                AlertsEditor(value: draft.anyBinding("alerts", fallback: []))
+            let savedNames = draft.savedMenuPresets.compactMap { $0.string("name") }
+            return sectionCard(title: L("告警规则"), icon: "bell.badge", subtitle: L("指标持续越过阈值时发送通知或触发联动动作")) {
+                AlertsEditor(
+                    value: draft.anyBinding("alerts", fallback: []),
+                    savedPresetNames: savedNames
+                )
             }
         default:
             return sectionCard(title: L("通知测试"), icon: "paperplane.fill", subtitle: L("检查系统通知权限与横幅效果")) {

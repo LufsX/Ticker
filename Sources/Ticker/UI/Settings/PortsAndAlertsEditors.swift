@@ -59,6 +59,8 @@ struct ExcludedPortsEditor: View {
 
 struct AlertsEditor: View {
     @Binding var value: Any
+    var savedPresetNames: [String] = []
+    private let commandAuth = AlertCommandAuthorization.shared
     @ViewState private var rowIDs: [UUID] = []
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -130,7 +132,7 @@ struct AlertsEditor: View {
                 EmptyStateView(
                     icon: "bell.slash",
                     title: L("暂无告警规则"),
-                    detail: L("指标超出设定值时发送系统通知")
+                    detail: L("指标超出设定值时发送通知或触发联动动作")
                 )
             } else {
                 ForEach(list.indices, id: \.self) { i in
@@ -142,6 +144,21 @@ struct AlertsEditor: View {
             ActionButton(title: L("添加规则"), icon: "plus.circle.fill", prominent: true) {
                 addRule(to: list)
             }
+
+            SettingsDivider()
+
+            SwitchRow(
+                title: L("允许本机执行告警命令"),
+                detail: L("以当前用户身份经 zsh 执行（仅保存于本机，不随配置导出或导入）"),
+                isOn: Binding(
+                    get: { commandAuth.isEnabled },
+                    set: { enabled in
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            commandAuth.setEnabled(enabled)
+                        }
+                    }
+                )
+            )
 
             SettingsDivider()
 
@@ -190,6 +207,7 @@ struct AlertsEditor: View {
             content: erasedVStack(alignment: .leading, spacing: 8) {
                 alertCardHeader(i, row: row)
                 alertConditionRow(i, metric: metric, unit: unit, row: row)
+                alertActionRow(i, row: row)
                 alertDurationRow(i, row: row)
                 alertOptionsRow(i, row: row)
             }
@@ -198,12 +216,174 @@ struct AlertsEditor: View {
 
     @inline(never)
     private func alertCardHeader(_ i: Int, row: Entry) -> AnyView {
-        erasedHStack(spacing: 6) {
-            uiIcon("bell.badge.fill", size: 11, color: .orange)
+        let action = row.string("action") ?? "notify"
+        let (icon, tint): (String, Color) = switch action {
+        case "preset": ("menubar.rectangle", .accentColor)
+        case "awake": ("cup.and.saucer.fill", .orange)
+        case "command": ("terminal.fill", .teal)
+        default: ("bell.badge.fill", .orange)
+        }
+        return erasedHStack(spacing: 6) {
+            uiIcon(icon, size: 11, color: tint)
+                .contentTransition(reduced ? .identity : .symbolEffect(.replace))
             uiText(summary(for: row), size: 11.5, weight: .medium, lineLimit: 2)
             Spacer()
             EditorIconButton(systemName: "trash", help: L("删除规则"), destructive: true) { remove(at: i) }
         }
+        .erasedMotion(.quick, reduced: reduced, value: action)
+    }
+
+    private static var awakeChoices: [(id: String, title: String)] {
+        [
+            ("on", L("开启保持唤醒")),
+            ("display", L("开启（含亮屏）")),
+            ("15m", L("开启 15 分钟")),
+            ("30m", L("开启 30 分钟")),
+            ("60m", L("开启 1 小时")),
+            ("2h", L("开启 2 小时")),
+            ("off", L("关闭保持唤醒"))
+        ]
+    }
+
+    @inline(never)
+    private func setAlertAction(at i: Int, to next: String) {
+        withAnimation(PanelMotion.snappy(reduced: reduced)) {
+            mutate(at: i) { entry in
+                let previous = entry.string("action") ?? "notify"
+                entry["action"] = next
+                guard previous != next else { return }
+                switch next {
+                case "notify":
+                    entry.removeValue(forKey: "target")
+                case "preset":
+                    entry["target"] = savedPresetNames.first ?? MenuBarPreset.allCases.first?.rawValue ?? "compact"
+                case "awake":
+                    entry["target"] = "on"
+                case "command":
+                    entry["target"] = ""
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    @inline(never)
+    private func alertActionRow(_ i: Int, row: Entry) -> AnyView {
+        let action = row.string("action") ?? "notify"
+        let target = row.string("target") ?? ""
+        let actionChoices: [(String, String)] = [
+            ("notify", L("发送通知")),
+            ("preset", L("切换预设")),
+            ("awake", L("保持唤醒")),
+            ("command", L("执行命令"))
+        ]
+        return erasedVStack(alignment: .leading, spacing: 6) {
+            erasedHStack(spacing: 6) {
+                uiText(L("触发动作"), size: 11, style: .secondary)
+                Picker(L("触发动作"), selection: Binding(
+                    get: { action },
+                    set: { setAlertAction(at: i, to: $0) }
+                )) {
+                    ForEach(actionChoices, id: \.0) { id, label in
+                        Text(label).tag(id)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 112)
+
+                if action == "preset" {
+                    let validSaved = savedPresetNames
+                    let validBuiltins = MenuBarPreset.allCases
+                    let presetKnown = validSaved.contains(where: { $0.caseInsensitiveCompare(target) == .orderedSame })
+                        || validBuiltins.contains(where: { $0.rawValue.caseInsensitiveCompare(target) == .orderedSame || $0.title == target })
+                    let presetChoices: [(String, String)] = {
+                        var list: [(String, String)] = validSaved.map { ($0, $0) }
+                        for builtin in validBuiltins {
+                            list.append((builtin.rawValue, builtin.title))
+                        }
+                        if !target.isEmpty && !presetKnown {
+                            list.insert((target, L("%@（不存在）", target)), at: 0)
+                        }
+                        return list
+                    }()
+                    Picker(L("目标预设"), selection: Binding(
+                        get: { target.isEmpty ? (presetChoices.first?.0 ?? "") : target },
+                        set: { next in mutate(at: i) { $0["target"] = next } }
+                    )) {
+                        ForEach(presetChoices, id: \.0) { id, label in
+                            Text(label).tag(id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(minWidth: 110, maxWidth: 170)
+                    .erasedTransition(.badge, reduced: reduced)
+                    if !target.isEmpty && !presetKnown {
+                        uiIcon("exclamationmark.triangle.fill", size: 11, color: .orange)
+                            .erasedTransition(.badge, reduced: reduced)
+                            .erasedHelp(L("未找到对应预设，触发时将被跳过"))
+                    }
+                } else if action == "awake" {
+                    let choices = Self.awakeChoices
+                    let normalized = target.lowercased() == "1h" ? "60m" : target.lowercased()
+                    Picker(L("唤醒模式"), selection: Binding(
+                        get: { choices.contains(where: { $0.id == normalized }) ? normalized : "on" },
+                        set: { next in mutate(at: i) { $0["target"] = next } }
+                    )) {
+                        ForEach(choices, id: \.id) { choice in
+                            Text(choice.title).tag(choice.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(minWidth: 120, maxWidth: 170)
+                    .erasedTransition(.badge, reduced: reduced)
+                }
+                Spacer(minLength: 0)
+            }
+
+            if action == "command" {
+                let trimmedCmd = target.trimmingCharacters(in: .whitespacesAndNewlines)
+                let approved = trimmedCmd.isEmpty || commandAuth.isCommandApproved(trimmedCmd)
+                erasedVStack(alignment: .leading, spacing: 6) {
+                    TextField(L("例如：shortcuts run \"降温模式\""), text: Binding(
+                        get: { target },
+                        set: { next in mutate(at: i) { $0["target"] = next } }
+                    ))
+                    .font(.system(size: 11, design: .monospaced))
+                    .tickerTextField()
+                    .erasedHelp(L("以当前用户身份经 zsh 执行，自动传入 TICKER_ALERT_METRIC / VALUE / OP / THRESHOLD（超时 15 秒终止命令进程组）"))
+
+                    if !commandAuth.isEnabled {
+                        erasedHStack(spacing: 6) {
+                            uiIcon("exclamationmark.shield.fill", size: 10.5, color: .orange)
+                            uiText(L("需先开启下方「允许本机执行告警命令」才会生效"), size: 10.5, color: .orange)
+                            Spacer(minLength: 4)
+                            ActionButton(title: L("立即开启"), mini: true) {
+                                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                    commandAuth.setEnabled(true, approving: trimmedCmd.isEmpty ? [] : [trimmedCmd])
+                                }
+                            }
+                        }
+                        .erasedTransition(.badge, reduced: reduced)
+                    } else if !approved {
+                        erasedHStack(spacing: 6) {
+                            uiIcon("lock.shield", size: 10.5, color: .orange)
+                            uiText(L("该命令尚未经本机确认授权（点击信任后生效）"), size: 10.5, color: .orange)
+                            Spacer(minLength: 4)
+                            ActionButton(title: L("信任此命令"), mini: true) {
+                                withAnimation(PanelMotion.quick(reduced: reduced)) {
+                                    commandAuth.approve(commands: [trimmedCmd])
+                                }
+                            }
+                        }
+                        .erasedTransition(.badge, reduced: reduced)
+                    }
+                }
+                .erasedTransition(.badge, reduced: reduced)
+                .erasedMotion(.quick, reduced: reduced, value: (commandAuth.isEnabled ? 2 : 0) | (approved ? 1 : 0))
+            }
+        }
+        .erasedMotion(.snappy, reduced: reduced, value: action)
     }
 
     @inline(never)
@@ -275,7 +455,9 @@ struct AlertsEditor: View {
             .erasedHelp(L("重复提醒间隔秒数（0 = 仅提醒一次）"))
 
             boolToggle(L("恢复通知"), key: "notifyRecovery", at: i, row: row)
-            boolToggle(L("提示音"), key: "sound", at: i, row: row)
+            if (row.string("action") ?? "notify") == "notify" {
+                boolToggle(L("提示音"), key: "sound", at: i, row: row)
+            }
             Spacer(minLength: 0)
         }
     }
@@ -298,7 +480,8 @@ private struct AlertMuteControlBar: View {
             content: erasedHStack(spacing: 6) {
                 uiIcon(muted ? "bell.slash.fill" : "bell.fill", size: 11, weight: .semibold, color: muted ? .orange : .secondary)
 
-                uiText(muted ? L("已静音 · 剩余 %@", L10n.duration(remaining)) : L("临时静音"), size: 11, weight: .medium, color: muted ? .primary : .secondary, monospacedDigit: true, lineLimit: 1)
+                uiText(muted ? L("通知已静音 · 剩余 %@", L10n.duration(remaining)) : L("静音通知"), size: 11, weight: .medium, color: muted ? .primary : .secondary, monospacedDigit: true, lineLimit: 1)
+                    .erasedHelp(L("仅静音系统通知弹窗，不影响预设/唤醒/命令联动动作"))
 
                 Spacer(minLength: 4)
 

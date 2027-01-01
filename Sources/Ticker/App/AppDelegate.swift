@@ -573,11 +573,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sampler.onRunnerFrame = { frame in
             item.updateRunnerFrame(frame)
         }
-        sampler.onAlert = { event in
+        sampler.onAlert = { [weak self] event in
             MainActor.assumeIsolated {
                 AlertCenter.shared.record(event)
+                guard let self else { return }
+                switch event.ruleAction {
+                case "preset":
+                    guard let name = event.target, !name.isEmpty else { return }
+                    if let saved = self.config.menubar.presets?.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                        guard !self.config.menubar.matchesSavedPreset(saved) else { return }
+                        self.quickApplyConfig(.savedPreset(saved))
+                    } else if let builtin = MenuBarPreset.allCases.first(where: {
+                        $0.rawValue.caseInsensitiveCompare(name) == .orderedSame || $0.title == name
+                    }) {
+                        guard !builtin.matches(self.config.menubar) else { return }
+                        self.quickApplyConfig(.builtinPreset(builtin))
+                    } else {
+                        NSLog("Ticker: alert preset target '%@' not found", name)
+                    }
+                case "awake":
+                    AwakeController.shared.applyAlertTarget(event.target)
+                case "command":
+                    guard let cmd = event.target, !cmd.isEmpty,
+                          AlertCommandAuthorization.isAuthorized(command: cmd) else {
+                        return
+                    }
+                    AlertCommandRunner.run(command: cmd, event: event, expectedGeneration: AlertCommandAuthorization.currentGeneration)
+                default:
+                    AlertNotifications.post(event)
+                }
             }
-            AlertNotifications.post(event)
         }
         sampler.onHistoryOverlay = { [weak self] overlay in
             guard let panel = self?.panel, panel.showing(.history) else { return }
@@ -910,6 +935,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         MainActor.assumeIsolated {
             AwakeController.shared.deactivate()
         }
+        AlertCommandRunner.terminateAllNow()
         if let src = powerSourceRunLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
             powerSourceRunLoopSource = nil
