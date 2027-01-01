@@ -357,6 +357,7 @@ final class StatusItem: NSObject {
     private weak var runnerSlot: StatusBarSlot?
     private weak var sourceButton: NSStatusBarButton?
     private let menu = NSMenu()
+    private var awakeMenuItem: NSMenuItem?
     private var muteMenuItem: NSMenuItem?
     private var menuDirty = true
     private var packStates: [String] = []
@@ -487,6 +488,10 @@ final class StatusItem: NSObject {
         themeParent.submenu = themeSub
         menu.addItem(themeParent)
 
+        let awakeParent = NSMenuItem(title: L("保持唤醒"), action: nil, keyEquivalent: "")
+        menu.addItem(awakeParent)
+        awakeMenuItem = awakeParent
+
         let muteParent = NSMenuItem(title: L("静音告警"), action: nil, keyEquivalent: "")
         menu.addItem(muteParent)
         muteMenuItem = muteParent
@@ -528,6 +533,42 @@ final class StatusItem: NSObject {
 
     private func matchesBuiltinPreset(_ preset: MenuBarPreset) -> Bool {
         preset.matches(currentMenuConfig)
+    }
+
+    private func updateAwakeMenuItem() {
+        guard let awakeParent = awakeMenuItem else { return }
+        let state = MainActor.assumeIsolated {
+            let ctrl = AwakeController.shared
+            return (
+                active: ctrl.isActive,
+                display: ctrl.keepDisplayOn,
+                minBattery: ctrl.minBatteryPercent,
+                summary: ctrl.statusSummary(compact: true)
+            )
+        }
+        awakeParent.title = state.active ? L("保持唤醒（%@）", state.summary) : L("保持唤醒")
+        awakeParent.state = state.active ? .on : .off
+        let sub = NSMenu()
+        if state.active {
+            addChoice(to: sub, title: L("停止保持唤醒"), action: #selector(selectStopAwake), value: nil)
+            sub.addItem(.separator())
+        }
+        for choice in AwakeMenuOptions.durationChoices {
+            addChoice(to: sub, title: choice.title, action: #selector(selectStartAwake(_:)), value: NSNumber(value: choice.seconds ?? 0))
+        }
+        sub.addItem(.separator())
+        addChoice(to: sub, title: L("同时保持亮屏"), action: #selector(toggleAwakeDisplay), value: nil, checked: state.display)
+        if HardwareCapabilities.hasBattery {
+            let battParent = NSMenuItem(title: L("低电量自动停止"), action: nil, keyEquivalent: "")
+            let battSub = NSMenu()
+            addChoice(to: battSub, title: L("不限制"), action: #selector(selectAwakeMinBattery(_:)), value: NSNumber(value: 0), checked: state.minBattery == nil)
+            for pct in AwakeMenuOptions.minBatteryPercents {
+                addChoice(to: battSub, title: L("电量 ≤ %d%%", pct), action: #selector(selectAwakeMinBattery(_:)), value: NSNumber(value: pct), checked: state.minBattery == pct)
+            }
+            battParent.submenu = battSub
+            sub.addItem(battParent)
+        }
+        awakeParent.submenu = sub
     }
 
     private func updateMuteMenuItem() {
@@ -665,6 +706,7 @@ final class StatusItem: NSObject {
         guard let button = slot.button else { return }
         reveal()
         ensureMenuBuilt()
+        updateAwakeMenuItem()
         updateMuteMenuItem()
         button.highlight(false)
         sourceButton = button
@@ -702,6 +744,30 @@ final class StatusItem: NSObject {
     @objc private func selectMuteAlerts(_ sender: NSMenuItem) {
         let duration = (sender.representedObject as? NSNumber)?.doubleValue
         onMuteAlerts?(duration)
+    }
+    @objc private func selectStopAwake() {
+        MainActor.assumeIsolated { AwakeController.shared.deactivate() }
+    }
+    @objc private func selectStartAwake(_ sender: NSMenuItem) {
+        let secs = (sender.representedObject as? NSNumber)?.doubleValue ?? 0
+        MainActor.assumeIsolated {
+            let res = AwakeController.shared.activateWithResult(duration: secs > 0 ? secs : nil)
+            if !res.ok, let err = res.error {
+                AlertNotifications.post(AlertEvent(title: L("保持唤醒"), body: err, sound: false, action: "idle"))
+            }
+        }
+    }
+    @objc private func toggleAwakeDisplay() {
+        MainActor.assumeIsolated {
+            let ctrl = AwakeController.shared
+            ctrl.setKeepDisplayOn(!ctrl.keepDisplayOn)
+        }
+    }
+    @objc private func selectAwakeMinBattery(_ sender: NSMenuItem) {
+        let pct = (sender.representedObject as? NSNumber)?.intValue ?? 0
+        MainActor.assumeIsolated {
+            AwakeController.shared.setMinBatteryPercent(pct > 0 ? pct : nil)
+        }
     }
     @objc private func openConfigFile() {
         guard let url = try? ConfigFile.ensureExists() else { return }

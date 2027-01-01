@@ -206,6 +206,18 @@ pub extern "C" fn ticker_process_alive(pid: Pid, start: u64) -> bool {
     identity(pid, start).is_ok()
 }
 
+/// Returns the process start timestamp in microseconds, or `0` if unavailable/zombie.
+#[unsafe(no_mangle)]
+pub extern "C" fn ticker_process_start(pid: Pid) -> u64 {
+    if pid <= 0 {
+        return 0;
+    }
+    match bsd_info(pid) {
+        Ok(info) if info.pid == pid as u32 && info.status != SZOMB => info.start_time(),
+        _ => 0,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn ticker_process_protected(pid: Pid, start: u64) -> bool {
     is_protected_fast(pid, start)

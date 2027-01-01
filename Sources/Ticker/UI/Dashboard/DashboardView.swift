@@ -69,6 +69,7 @@ struct DashboardView: View {
             topNavigationBar(scheme: scheme)
             uiDivider(0.38)
 
+            AwakeErrorBanner(hPad: 22, topPad: 10)
             issueBannerDisclosure(issue: model.issue, hidden: model.page == .settings, hPad: 22, topPad: 10) {
                 onSelectPage(.settings, false)
             }
@@ -574,6 +575,7 @@ private struct DashboardDeviceStrip: View {
     let onToggleProcesses: () -> Void
     let onTogglePin: () -> Void
     let onEnterCompactHUD: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     @inline(never)
     private var chipHeader: AnyView {
@@ -617,6 +619,8 @@ private struct DashboardDeviceStrip: View {
                 action: onToggleProcesses
             )
 
+            DashboardAwakeControlButton()
+
             DashboardControlButton(
                 icon: isPinned ? "pin.fill" : "pin",
                 active: isPinned,
@@ -627,6 +631,7 @@ private struct DashboardDeviceStrip: View {
 
             DashboardControlButton(icon: "pip.enter", help: L("迷你悬浮窗"), action: onEnterCompactHUD)
         }
+        .erasedMotion(.tactile, reduced: reduced, value: AwakeController.shared.isActive)
         .glassControlGroup()
     }
 
@@ -657,22 +662,19 @@ private struct DashboardControlButton: View {
         let iconOnly = label == nil
         let fg: Color = active ? tint : (hovered ? .primary : .secondary)
         return erasedTactileButton(scale: iconOnly ? 0.92 : 0.95, action: action) {
-            erasedGroup {
+            erasedHStack(spacing: iconOnly ? 0 : 4.5) {
+                uiIcon(icon, size: iconOnly ? 10.5 : 9.5, weight: .semibold, color: fg)
+                    .rotationEffect(.degrees(iconRotation))
+                    .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                 if let label {
-                    erasedHStack(spacing: 4.5) {
-                        uiIcon(icon, size: 9.5, weight: .semibold, color: fg)
-                            .contentTransition(reduced ? .identity : .symbolEffect(.replace))
-                        uiText(label, size: 11, weight: active ? .semibold : .medium, color: fg)
-                            .contentTransition(reduced ? .identity : .numericText())
-                    }
-                    .padding(horizontal: 8, vertical: 4)
-                } else {
-                    uiIcon(icon, size: 10.5, weight: .semibold, color: fg)
-                        .rotationEffect(.degrees(iconRotation))
-                        .contentTransition(reduced ? .identity : .symbolEffect(.replace))
-                        .erasedFrame(width: 24, height: 22)
+                    uiText(label, size: 11, weight: active ? .semibold : .medium, color: fg, lineLimit: 1)
+                        .contentTransition(reduced ? .identity : .numericText())
+                        .erasedTransition(.badge, reduced: reduced)
                 }
             }
+            .padding(horizontal: iconOnly ? 0 : 8, vertical: 0)
+            .erasedFlexFrame(minWidth: 24)
+            .erasedFrame(height: 22)
             .controlSurface(
                 radius: 6.5,
                 fill: active ? tint.opacity(hovered ? 0.19 : 0.14) : primaryInk(hovered ? 0.085 : 0.045),
@@ -680,11 +682,38 @@ private struct DashboardControlButton: View {
                 lineWidth: 0.5, tint: active ? tint.opacity(0.18) : nil
             )
             .erasedMotion(.tactile, reduced: reduced, value: iconRotation)
+            .erasedMotion(.tactile, reduced: reduced, value: iconOnly)
             .erasedMotion(.micro, reduced: reduced, value: (active ? 2 : 0) | (hovered ? 1 : 0))
             .erasedContentRect()
         }
         .erasedOnHover { hovered = $0 }
         .erasedHelp(help)
+    }
+}
+
+private struct DashboardAwakeControlButton: View {
+    private let awake = AwakeController.shared
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: AnyView {
+        let active = awake.isActive
+        let summary = awake.statusSummary()
+        return AnyView(DashboardControlButton(
+            icon: active ? "cup.and.saucer.fill" : "cup.and.saucer",
+            label: active ? L("唤醒中") : nil,
+            active: active,
+            tint: .orange,
+            help: active ? L("点击停止 · %@（右键更多选项）", summary) : L("保持唤醒（右键选择定时与亮屏）"),
+            action: {
+                withAnimation(PanelMotion.tactile(reduced: reduced)) {
+                    awake.toggle()
+                }
+            }
+        )
+        .contextMenu {
+            AwakeContextMenuContent(showStop: active)
+        })
     }
 }
 

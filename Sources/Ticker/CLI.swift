@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 
 /// Lightweight synchronous CLI for scripting, notifications, icon/preset control, and hardware sampling.
 @MainActor
@@ -20,6 +21,9 @@ enum CLI {
       --runner [on|off|toggle]      Show or toggle menu bar dynamic icon
       --preset [name] [--json]      List or apply a saved / built-in menu bar preset (alias: --presets)
       --theme [system|light|dark]   Show or switch appearance theme
+      --awake [on|off|toggle|status]
+                                    Keep Mac awake (options: --minutes N | --seconds N [max 7d],
+                                    --display | --no-display, --min-battery PCT, --pid PID, --json)
       --open [page]                 Open popover or dashboard in running Ticker
                                     (overview|dashboard|ports|processes|history|settings)
       --ports [options]             List active network ports (--dev, --listening, --all, --json)
@@ -72,6 +76,9 @@ enum CLI {
             return true
         case "--theme", "theme":
             runTheme(Array(args.dropFirst()))
+            return true
+        case "--awake", "awake":
+            runAwake(Array(args.dropFirst()))
             return true
         case "--open", "open":
             runOpen(Array(args.dropFirst()))
@@ -327,6 +334,167 @@ enum CLI {
         }
         applyConfigAction(.theme(next))
         writeLine(next)
+    }
+
+    @inline(never)
+    private static func printAwakeStatus(_ payload: [String: Any], asJSON: Bool) {
+        let active = payload["active"] as? Bool == true
+        if asJSON {
+            var out: [String: Any] = ["active": active]
+            if active {
+                if let d = payload["display"] { out["display"] = d }
+                if let rem = payload["remainingSeconds"] {
+                    out["remainingSeconds"] = rem
+                } else if let exp = (payload["expiresAt"] as? NSNumber)?.doubleValue {
+                    out["remainingSeconds"] = max(0, Int(ceil(exp - Date().timeIntervalSince1970)))
+                }
+                if let mb = payload["minBattery"] { out["minBattery"] = mb }
+                if let wp = payload["watchedPID"] { out["watchedPID"] = wp }
+                if let wn = payload["watchedName"] { out["watchedName"] = wn }
+            }
+            printJSON(out)
+        } else if active {
+            var parts = ["on"]
+            if payload["display"] as? Bool == true { parts.append("display") }
+            if let rem = (payload["remainingSeconds"] as? NSNumber)?.intValue {
+                parts.append("remaining=\(rem)s")
+            } else if let exp = (payload["expiresAt"] as? NSNumber)?.doubleValue {
+                let rem = max(0, Int(ceil(exp - Date().timeIntervalSince1970)))
+                parts.append("remaining=\(rem)s")
+            }
+            if let wp = (payload["watchedPID"] as? NSNumber)?.intValue {
+                let wn = payload["watchedName"] as? String ?? ""
+                parts.append("pid=\(wp)\(wn.isEmpty ? "" : "(\(wn))")")
+            }
+            if let mb = (payload["minBattery"] as? NSNumber)?.intValue {
+                parts.append("minBattery=\(mb)%")
+            }
+            writeLine(parts.joined(separator: " "))
+        } else {
+            writeLine("off")
+        }
+    }
+
+    @inline(never)
+    private static func runAwake(_ tail: [String]) {
+        let usage = "Usage: Ticker --awake [on|off|toggle|status] [--minutes N | --seconds N] [--display | --no-display] [--min-battery PCT] [--pid PID] [--json]"
+        var mode: String?
+        var asJSON = false
+        var seconds: Double?
+        var display: Bool?
+        var minBatteryPresent = false
+        var minBattery: Int = 0
+        var pid: Int32?
+
+        var idx = 0
+        while idx < tail.count {
+            let arg = tail[idx]
+            switch arg {
+            case "on", "off", "toggle", "status":
+                guard mode == nil else { die("error: duplicate mode '\(arg)'\n\(usage)", code: 2) }
+                mode = arg
+            case "--json":
+                asJSON = true
+            case "--display":
+                guard display == nil else { die("error: conflicting display flags\n\(usage)", code: 2) }
+                display = true
+            case "--no-display":
+                guard display == nil else { die("error: conflicting display flags\n\(usage)", code: 2) }
+                display = false
+            case "--minutes", "-m":
+                guard seconds == nil else { die("error: specify only one of --minutes or --seconds\n\(usage)", code: 2) }
+                let mins = parseIntArg(tail, &idx, flag: arg, min: 1, usage: usage)
+                let secs = Double(mins) * 60.0
+                guard secs <= AwakeController.maxDurationSeconds else {
+                    die("error: duration exceeds maximum of 7 days (10080 minutes)\n\(usage)", code: 2)
+                }
+                seconds = secs
+            case "--seconds", "-s":
+                guard seconds == nil else { die("error: specify only one of --minutes or --seconds\n\(usage)", code: 2) }
+                let secs = parseIntArg(tail, &idx, flag: arg, min: 1, usage: usage)
+                guard Double(secs) <= AwakeController.maxDurationSeconds else {
+                    die("error: duration exceeds maximum of 7 days (604800 seconds)\n\(usage)", code: 2)
+                }
+                seconds = Double(secs)
+            case "--min-battery":
+                guard !minBatteryPresent else { die("error: duplicate --min-battery\n\(usage)", code: 2) }
+                let pct = parseIntArg(tail, &idx, flag: arg, min: 0, usage: usage)
+                guard pct == 0 || (5...95).contains(pct) else {
+                    die("error: --min-battery must be 0 (disable) or 5..95\n\(usage)", code: 2)
+                }
+                minBatteryPresent = true
+                minBattery = pct
+            case "--pid":
+                guard pid == nil else { die("error: duplicate --pid\n\(usage)", code: 2) }
+                let p = parseIntArg(tail, &idx, flag: arg, min: 1, usage: usage)
+                guard let pid32 = Int32(exactly: p), pid32 > 0 else {
+                    die("error: PID '\(p)' is out of range\n\(usage)", code: 2)
+                }
+                pid = pid32
+            default:
+                die("error: unknown option '\(arg)'\n\(usage)", code: 2)
+            }
+            idx += 1
+        }
+
+        let hasModifiers = seconds != nil || display != nil || minBatteryPresent || pid != nil
+        let resolvedMode = mode ?? (hasModifiers ? "on" : "status")
+        if (resolvedMode == "status" || resolvedMode == "off") && hasModifiers {
+            die("error: '\(resolvedMode)' cannot be combined with duration, display, battery, or pid options\n\(usage)", code: 2)
+        }
+
+        if resolvedMode == "status" {
+            let snapshot = AwakeController.readCLIStateSnapshot() ?? ["active": false]
+            printAwakeStatus(snapshot, asJSON: asJSON)
+            return
+        }
+
+        guard hasRunningApp() else {
+            die("error: Ticker.app is not running (launch Ticker first to keep the power assertion alive)")
+        }
+        let requestID = UUID().uuidString
+        var info: [String: Any] = ["mode": resolvedMode, "requestID": requestID]
+        if let seconds { info["seconds"] = seconds }
+        if let display { info["display"] = display }
+        if minBatteryPresent {
+            info["minBatteryPresent"] = true
+            info["minBattery"] = minBattery
+        }
+        if let pid { info["pid"] = Int(pid) }
+
+        let center = DistributedNotificationCenter.default()
+        let replyLock = OSAllocatedUnfairLock<Data?>(initialState: nil)
+        let token = center.addObserver(forName: AwakeController.cliAwakeReplyNotification, object: requestID, queue: .main) { note in
+            guard let raw = note.userInfo else { return }
+            var clean: [String: Any] = [:]
+            for (k, v) in raw {
+                if let key = k as? String { clean[key] = v }
+            }
+            if let data = try? JSONSerialization.data(withJSONObject: clean) {
+                replyLock.withLock { $0 = data }
+            }
+        }
+        defer { center.removeObserver(token) }
+
+        center.postNotificationName(
+            AwakeController.cliAwakeNotification,
+            object: AwakeController.configKey,
+            userInfo: info,
+            deliverImmediately: true
+        )
+        let deadline = Date(timeIntervalSinceNow: 1.5)
+        while replyLock.withLock({ $0 == nil }) && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+        }
+        guard let replyData = replyLock.withLock({ $0 }),
+              let replyPayload = (try? JSONSerialization.jsonObject(with: replyData)) as? [String: Any] else {
+            die("error: no running Ticker instance matched config '\(AwakeController.configKey)'")
+        }
+        if replyPayload["ok"] as? Bool != true {
+            let err = (replyPayload["error"] as? String) ?? "awake request rejected"
+            die("error: \(err)")
+        }
+        printAwakeStatus(replyPayload, asJSON: asJSON)
     }
 
     @inline(never)

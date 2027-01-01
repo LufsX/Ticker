@@ -352,6 +352,7 @@ struct PanelShellView: View {
                 onSelectPage: onSelectPage
             )
             uiDivider(0.6)
+            AwakeStatusBanner()
             issueBannerDisclosure(issue: shell.issue, hidden: shell.page == .settings, hPad: 10, topPad: 8) {
                 onSelectPage(.settings, false)
             }
@@ -576,5 +577,95 @@ private struct PanelHeaderBar: View {
         .erasedPadding(3)
         .background(SegmentSurface(radius: 9.5))
         .padding(horizontal: 10, vertical: 8)
+    }
+}
+
+struct AwakeContextMenuContent: View {
+    let showStop: Bool
+    private let awake = AwakeController.shared
+
+    var body: some View {
+        if showStop {
+            Button(L("停止保持唤醒")) { awake.deactivate() }
+            Divider()
+        }
+        ForEach(AwakeMenuOptions.durationChoices, id: \.title) { choice in
+            Button(choice.title) { _ = awake.activate(duration: choice.seconds) }
+        }
+        Divider()
+        Toggle(L("同时保持亮屏"), isOn: Binding(
+            get: { awake.keepDisplayOn },
+            set: { awake.setKeepDisplayOn($0) }
+        ))
+        if HardwareCapabilities.hasBattery {
+            Menu(L("低电量自动停止")) {
+                Button(awake.minBatteryPercent == nil ? "✓ \(L("不限制"))" : L("不限制")) { awake.setMinBatteryPercent(nil) }
+                ForEach(AwakeMenuOptions.minBatteryPercents, id: \.self) { pct in
+                    let label = L("电量 ≤ %d%%", pct)
+                    Button(awake.minBatteryPercent == pct ? "✓ \(label)" : label) { awake.setMinBatteryPercent(pct) }
+                }
+            }
+        }
+    }
+}
+
+struct AwakeErrorBanner: View {
+    let hPad: CGFloat
+    let topPad: CGFloat
+    private let awake = AwakeController.shared
+    @ViewState private var lastError = ""
+
+    @inline(never)
+    var body: AnyView {
+        let current = awake.lastError
+        let display = current ?? lastError
+        return AnyView(StagedDisclosure(isExpanded: current != nil, freezeOnCollapse: true) {
+            if !display.isEmpty {
+                IssueBanner(message: display, actionTitle: L("关闭")) {
+                    awake.clearError()
+                }
+                .padding(horizontal: hPad, top: topPad)
+            }
+        }
+        .onChange(of: current, initial: true) { _, next in
+            if let next, !next.isEmpty { lastError = next }
+        })
+    }
+}
+
+private struct AwakeStatusBanner: View {
+    private let awake = AwakeController.shared
+    @ViewState private var lastSummary = ""
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    @inline(never)
+    var body: AnyView {
+        let active = awake.isActive
+        let liveSummary = active ? awake.statusSummary() : ""
+        let summary = active ? liveSummary : lastSummary
+        return AnyView(erasedVStack(spacing: 0) {
+            StagedDisclosure(isExpanded: active, freezeOnCollapse: true) {
+                erasedHStack(spacing: 6) {
+                    uiIcon("cup.and.saucer.fill", size: 10.5, weight: .semibold, color: .orange)
+                    uiText(summary, size: 11, weight: .medium, style: .primary, monospacedDigit: true, lineLimit: 1, truncation: .tail)
+                    Spacer(minLength: 4)
+                    ActionButton(title: L("停止"), mini: true) {
+                        withAnimation(PanelMotion.quick(reduced: reduced)) {
+                            awake.deactivate()
+                        }
+                    }
+                }
+                .padding(horizontal: 9, vertical: 5.5)
+                .cardSurface(radius: 8, fill: Color.orange.opacity(0.11), stroke: Color.orange.opacity(0.32), lineWidth: 0.5)
+                .padding(horizontal: 10, top: 7, bottom: 0)
+                .contextMenu {
+                    AwakeContextMenuContent(showStop: true)
+                }
+            }
+            AwakeErrorBanner(hPad: 10, topPad: 7)
+        }
+        .onChange(of: liveSummary, initial: true) { _, next in
+            if !next.isEmpty { lastSummary = next }
+        })
     }
 }

@@ -1178,3 +1178,31 @@ Ticker（%@）		Ticker (%@)
 手动 · %d	手動 · %d	Manual · %d
 风扇 %d 转速	風扇 %d 轉速	Fan %d Speed
 风扇 %d 目标转速	風扇 %d 目標轉速	Fan %d Target
+保持唤醒定时已到期，系统已恢复自动休眠。	保持喚醒定時已到期，系統已恢復自動休眠。	Keep-awake timer expired; normal sleep resumed.
+电量降至 %d%%，已自动停止保持唤醒。	電量降至 %d%%，已自動停止保持喚醒。	Battery dropped to %d%%; keep-awake stopped automatically.
+进程 %@ 已退出，已自动停止保持唤醒。	行程 %@ 已結束，已自動停止保持喚醒。	Process %@ exited; keep-awake stopped automatically.
+保持唤醒已停止	保持喚醒已停止	Keep Awake Stopped
+保持唤醒	保持喚醒	Keep Awake
+保持唤醒（%@）	保持喚醒（%@）	Keep Awake (%@)
+停止保持唤醒	停止保持喚醒	Stop Keeping Awake
+不限时	不限時	Indefinitely
+15 分钟	15 分鐘	15 Minutes
+30 分钟	30 分鐘	30 Minutes
+1 小时	1 小時	1 Hour
+2 小时	2 小時	2 Hours
+同时保持亮屏	同時保持螢幕開啟	Keep Display On
+低电量自动停止	低電量自動停止	Stop on Low Battery
+电量 ≤ %d%%	電量 ≤ %d%%	Battery ≤ %d%%
+剩余 %@	剩餘 %@	%@ left
+跟随 %@	跟隨 %@	Until %@ exits
+亮屏	保持螢幕開啟	Display On
+电量 ≤ %d%% 停止	電量 ≤ %d%% 停止	Stop ≤ %d%%
+保持唤醒 · 不限时	保持喚醒 · 不限時	Keep Awake · Indefinite
+目标进程已退出	目標行程已結束	Target process already exited
+当前电量 %d%% 已低于设定下限 %d%%	目前電量 %d%% 已低於設定下限 %d%%	Current battery %d%% is already at or below the %d%% floor
+定时长度无效（最长 7 天）	定時長度無效（最長 7 天）	Invalid duration (maximum 7 days)
+无法创建系统唤醒断言	無法建立系統喚醒斷言	Failed to create system power assertion
+唤醒中	喚醒中	Awake
+点击停止 · %@（右键更多选项）	點擊停止 · %@（右鍵更多選項）	Click to stop · %@ (right-click for options)
+保持唤醒（右键选择定时与亮屏）	保持喚醒（右鍵選擇定時與螢幕常亮）	Keep Awake (right-click for timer & display options)
+停止		Stop

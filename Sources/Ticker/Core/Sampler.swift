@@ -217,7 +217,15 @@ final class Sampler {
     private var lastTick = -Double.infinity
     private var segment = 0
     private var conditions = Set<String>()
-    private var effectivelyPaused = false
+    private enum RunMode: Equatable {
+        case active
+        case awakeWatchOnly
+        case paused
+    }
+
+    private var runMode: RunMode = .active
+    private var effectivelyPaused: Bool { runMode != .active }
+    private var lastAwakeBatteryCheck = -Double.infinity
     private var startupReliefPending = true
     private var startupSampleTicks: UInt8 = 0
     private var lastPowerCheck = -Double.infinity
@@ -225,13 +233,23 @@ final class Sampler {
     private var hasPowerNotification = false
     private var overviewTrendKeys: [String]?
     private var isScreenInactive: Bool { conditions.contains("display") || conditions.contains("lock") }
-    private func shouldPause() -> Bool {
-        if conditions.contains("sleep") { return true }
+    private var shouldRecordWhileLocked: Bool {
+        let s = file.config.sampling
+        return onBattery ? s.recordWhileLockedOnBattery : s.recordWhileLockedOnAC
+    }
+    private func desiredRunMode() -> RunMode {
+        if conditions.contains("sleep") { return .paused }
         if isScreenInactive {
-            let s = file.config.sampling
-            return !(onBattery ? s.recordWhileLockedOnBattery : s.recordWhileLockedOnAC)
+            if shouldRecordWhileLocked { return .active }
+            return AwakeController.needsBackgroundWatch ? .awakeWatchOnly : .paused
         }
-        return false
+        return .active
+    }
+    func syncAwakeWatch() {
+        queue.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.syncPauseState()
+        }
     }
     private func refreshPowerSource(now: Double) {
         lastPowerCheck = now
@@ -972,6 +990,9 @@ final class Sampler {
                 self.conditions.remove(reason)
             }
             self.refreshPowerSource(now: MetricsStore.monotonicNow())
+            if reason == "sleep" && !value && AwakeController.isActiveNow {
+                self.evaluateAwakeFromIOPS()
+            }
             if wasInactive != self.isScreenInactive {
                 self.refreshFastSamplingDemand()
             }
@@ -984,12 +1005,26 @@ final class Sampler {
         }
     }
 
+    private func evaluateAwakeFromIOPS() {
+        guard AwakeController.isActiveNow else { return }
+        if AwakeController.needsBatteryCheck, let batt = AwakeController.readBatteryStateFromIOPS() {
+            onBattery = batt.onBattery
+            lastAwakeBatteryCheck = MetricsStore.monotonicNow()
+            AwakeController.evaluateTick(batteryPct: batt.percent, onBattery: batt.onBattery)
+        } else {
+            AwakeController.evaluateTick(batteryPct: nil, onBattery: onBattery)
+        }
+    }
+
     func notifyPowerSourceChanged() {
         queue.async {
             let previous = self.onBattery
             self.refreshPowerSource(now: MetricsStore.monotonicNow())
             let changedSource = self.onBattery != previous
             if changedSource { self.providers.invalidateStorage() }
+            if AwakeController.needsBatteryCheck {
+                self.evaluateAwakeFromIOPS()
+            }
             if changedSource || self.isScreenInactive {
                 self.syncPauseState()
             }
@@ -1002,21 +1037,28 @@ final class Sampler {
     }
 
     private func syncPauseState() {
-        let nextPaused = shouldPause()
-        if nextPaused == effectivelyPaused {
-            if !nextPaused, interval > 0 { scheduleNextTick() }
+        let nextMode = desiredRunMode()
+        if nextMode == runMode {
+            if nextMode == .active, interval > 0 { scheduleNextTick() }
+            else if nextMode == .awakeWatchOnly { scheduleNextTick(refreshCadence: false) }
             return
         }
-        effectivelyPaused = nextPaused
-        if nextPaused {
+        let wasActive = runMode == .active
+        runMode = nextMode
+        if wasActive && nextMode != .active {
             if persistHistory && hasUnsavedHistory {
                 saveHistory(at: MetricsStore.monotonicNow())
             }
             providers.reset()
             cachedDashTrends = nil
-            timer?.schedule(deadline: .distantFuture)
             malloc_zone_pressure_relief(nil, 0)
-        } else {
+        }
+        switch nextMode {
+        case .paused:
+            timer?.schedule(deadline: .distantFuture)
+        case .awakeWatchOnly:
+            scheduleNextTick(refreshCadence: false)
+        case .active:
             providers.reset()
             processScanner.reset()
             lastProcessScan = -.infinity
@@ -1194,7 +1236,14 @@ final class Sampler {
     private var fireDelivery = MainDelivery()
 
     private func fire() {
-        guard !effectivelyPaused else { return }
+        if runMode == .paused { return }
+        if runMode == .awakeWatchOnly {
+            evaluateAwakeFromIOPS()
+            if runMode == .awakeWatchOnly {
+                scheduleNextTick(refreshCadence: false)
+            }
+            return
+        }
         let uptime = ProcessInfo.processInfo.systemUptime
         let delivery = fireDelivery
         delivery.reset()
@@ -1202,10 +1251,12 @@ final class Sampler {
         if sampleDue {
             lastTick = uptime
             sample(uptime: uptime, into: delivery)
-            if effectivelyPaused {
+            if runMode != .active {
                 flushFireDelivery()
                 return
             }
+        } else if AwakeController.isDeadlineReachedNow {
+            AwakeController.evaluateTick(batteryPct: nil, onBattery: onBattery)
         }
         let scanSlack = sampleDue ? Self.processCoalescingWindow : 0.005
         if portsScanActive, uptime >= lastScan + scanInterval(at: uptime) - scanSlack {
@@ -1511,7 +1562,7 @@ final class Sampler {
         let now = MetricsStore.monotonicNow()
         if now - lastPowerCheck >= (hasPowerNotification ? 60 : 5) {
             refreshPowerSource(now: now)
-            if shouldPause() {
+            if desiredRunMode() != .active {
                 syncPauseState()
                 return
             }
@@ -1546,6 +1597,17 @@ final class Sampler {
             }
         }
         values["thermal.state"] = Double(thermalState.rawValue)
+        if AwakeController.isActiveNow {
+            var batteryPct = values["battery.pct"]
+            if onBattery && AwakeController.needsBatteryCheck && (now - lastAwakeBatteryCheck >= 30 || batteryPct == nil) {
+                if let batt = AwakeController.readBatteryStateFromIOPS() {
+                    batteryPct = batt.percent
+                    onBattery = batt.onBattery
+                    lastAwakeBatteryCheck = now
+                }
+            }
+            AwakeController.evaluateTick(batteryPct: batteryPct, onBattery: onBattery)
+        }
         store.record(values, at: now, segment: segment)
         if persistHistory {
             hasUnsavedHistory = true
@@ -1651,10 +1713,33 @@ final class Sampler {
     }
 
     private func scheduleNextTick(refreshCadence: Bool = true, now knownNow: Double? = nil) {
+        if runMode == .paused { return }
+        if runMode == .awakeWatchOnly {
+            var delay: Double = .infinity
+            if let deadlineDelay = AwakeController.nextDeadlineDelay() {
+                delay = min(delay, deadlineDelay)
+            }
+            if AwakeController.needsProcessWatch {
+                delay = min(delay, max(5.0, file.config.sampling.idle))
+            }
+            if AwakeController.needsBatteryCheck {
+                delay = min(delay, 60.0)
+            }
+            if delay.isFinite {
+                let leewayMs = delay <= 5 ? 50 : 500
+                timer?.schedule(deadline: .now() + max(0.05, delay), leeway: .milliseconds(leewayMs))
+            } else {
+                timer?.schedule(deadline: .distantFuture)
+            }
+            return
+        }
         let now = knownNow ?? ProcessInfo.processInfo.systemUptime
         if refreshCadence { updateCadence(at: now) }
         let sampleDeadline = lastTick + interval
         var earliest = sampleDeadline
+        if let awakeDelay = AwakeController.nextDeadlineDelay() {
+            earliest = min(earliest, now + awakeDelay)
+        }
         if portsScanActive {
             let portsDeadline = lastScan + scanInterval(at: now)
             if portsDeadline + Self.processCoalescingWindow < sampleDeadline {

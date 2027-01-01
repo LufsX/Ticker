@@ -115,6 +115,9 @@ func ticker_process_details(
 @_extern(c, "ticker_process_alive")
 func ticker_process_alive(_ pid: Int32, _ start: UInt64) -> Bool
 
+@_extern(c, "ticker_process_start")
+func ticker_process_start(_ pid: Int32) -> UInt64
+
 @_extern(c, "ticker_process_protected")
 func ticker_process_protected(_ pid: Int32, _ start: UInt64) -> Bool
 

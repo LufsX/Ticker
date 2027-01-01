@@ -414,6 +414,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.activateNotificationTarget(target)
         }
         AlertNotifications.installDelegate()
+        MainActor.assumeIsolated {
+            let awake = AwakeController.shared
+            awake.onWatchNeedChanged = { [weak self] in
+                self?.sampler.syncAwakeWatch()
+            }
+            awake.onAutoStopped = { reason in
+                let body: String
+                switch reason {
+                case .manual: return
+                case .expired:
+                    body = L("保持唤醒定时已到期，系统已恢复自动休眠。")
+                case .lowBattery(let pct):
+                    body = L("电量降至 %d%%，已自动停止保持唤醒。", pct)
+                case .processExited(let name):
+                    body = L("进程 %@ 已退出，已自动停止保持唤醒。", name)
+                }
+                AlertNotifications.post(AlertEvent(
+                    title: L("保持唤醒已停止"),
+                    body: body,
+                    sound: false,
+                    action: "idle"
+                ))
+            }
+        }
         let item = StatusItem()
         statusItem = item
         item.onOpenDashboard = { [weak self] in self?.showDashboardExclusive() }
@@ -633,6 +657,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         observations.append((distributed, distributed.addObserver(forName: AlertNotifications.cliNotifyName, object: nil, queue: .main) { note in
             if let info = note.userInfo, let event = AlertEvent(cliUserInfo: info) {
                 AlertNotifications.post(event)
+            }
+        }))
+        observations.append((distributed, distributed.addObserver(forName: AwakeController.cliAwakeNotification, object: AwakeController.configKey, queue: .main) { note in
+            if let info = note.userInfo {
+                MainActor.assumeIsolated {
+                    AwakeController.shared.handleCLINotification(info)
+                }
             }
         }))
         observations.append((distributed, distributed.addObserver(forName: CLI.openPanelNotification, object: nil, queue: .main) { [weak self] note in
@@ -876,6 +907,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         observations.append((center, center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.sampler.setPaused(reason, paused) }))
     }
     func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            AwakeController.shared.deactivate()
+        }
         if let src = powerSourceRunLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
             powerSourceRunLoopSource = nil
