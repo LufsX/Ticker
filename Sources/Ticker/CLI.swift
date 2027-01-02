@@ -27,8 +27,12 @@ enum CLI {
       --open [page]                 Open popover or dashboard in running Ticker
                                     (overview|dashboard|ports|processes|history|settings)
       --ports [options]             List active network ports (--dev, --listening, --all, --json)
-      --processes [options]         List top processes (--top N, --sort cpu|mem|io|wakeups,
+      --kill-port <port> [options]  \(L("终止监听端口的进程（--tcp、--udp、--pid、--all、--force、--json）"))
+      --processes [options]         \(L("列出进程")) (--top N, --sort cpu|mem|power|io|wakeups,
                                     --interval <ms>, --json)
+      --brief [--json]              \(L("输出系统简报"))
+      --smart [--json]              \(L("读取内置 NVMe SSD 的 SMART 信息"))
+      --wifi [--json]               \(L("显示 Wi-Fi 链路质量"))
       --sample [count] [ms] ...     Stream hardware metrics as JSON lines (default: 5 samples, 1000 ms;
                                     options: --once, --metrics k1,k2,...)
     """
@@ -54,6 +58,7 @@ enum CLI {
 
         switch first {
         case "-h", "--help", "help":
+            _ = L10n.shared.setLanguage(readConfig().language)
             writeLine("Ticker \(AppVersion.current.display) — macOS menu bar system monitor" + helpBody)
             return true
         case "-v", "--version", "version":
@@ -86,8 +91,20 @@ enum CLI {
         case "--ports", "ports":
             runPorts(Array(args.dropFirst()))
             return true
+        case "--kill-port", "kill-port":
+            runKillPort(Array(args.dropFirst()))
+            return true
         case "--processes", "processes":
             runProcesses(Array(args.dropFirst()))
+            return true
+        case "--brief", "brief":
+            runBrief(Array(args.dropFirst()))
+            return true
+        case "--smart", "smart":
+            runSmart(Array(args.dropFirst()))
+            return true
+        case "--wifi", "wifi":
+            runWiFi(Array(args.dropFirst()))
             return true
         case "--sample", "sample":
             runSample(Array(args.dropFirst()))
@@ -535,7 +552,7 @@ enum CLI {
     @inline(never)
     private static func nextArg(_ tail: [String], _ idx: inout Int, flag: String, usage: String) -> String {
         guard idx + 1 < tail.count else {
-            die("error: missing value for \(flag)\n\(usage)", code: 2)
+            die(L("%@ 缺少参数值", flag) + "\n" + usage, code: 2)
         }
         idx += 1
         return tail[idx]
@@ -545,7 +562,7 @@ enum CLI {
     private static func parseIntArg(_ tail: [String], _ idx: inout Int, flag: String, min: Int, usage: String) -> Int {
         let raw = nextArg(tail, &idx, flag: flag, usage: usage)
         guard let v = Int(raw), v >= min else {
-            die("error: invalid value '\(raw)' for \(flag) (expected integer >= \(min))\n\(usage)", code: 2)
+            die(L("%@ 的值 %@ 无效，请输入至少为 %d 的整数。", flag, raw, min) + "\n" + usage, code: 2)
         }
         return v
     }
@@ -559,10 +576,13 @@ enum CLI {
     ) {
         guard let first = rows.first, !first.isEmpty else { return }
         let cols = first.count
+        func cellWidth(_ text: String) -> Int {
+            text.unicodeScalars.reduce(0) { $0 + ((0x3400...0x9fff).contains($1.value) ? 2 : 1) }
+        }
         var widths = (0..<cols).map { $0 < minWidths.count ? minWidths[$0] : 0 }
         for row in rows {
             for i in 0..<min(cols, row.count) {
-                let w = max(widths[i], row[i].count)
+                let w = max(widths[i], cellWidth(row[i]))
                 widths[i] = i < maxWidths.count && maxWidths[i] > 0 ? min(maxWidths[i], w) : w
             }
         }
@@ -574,7 +594,7 @@ enum CLI {
                 if i == cols - 1 {
                     line += cell
                 } else {
-                    let pad = max(0, widths[i] - cell.count)
+                    let pad = max(0, widths[i] - cellWidth(cell))
                     let spaces = pad > 0 ? String(repeating: " ", count: pad) : ""
                     let alignRight = i < 8 && (rightAlign & (1 << UInt8(i))) != 0
                     line += alignRight ? (spaces + cell) : (cell + spaces)
@@ -636,6 +656,206 @@ enum CLI {
         printTable(table, rightAlign: 1 << 4, minWidths: [5, 16, 8, 5, 7], maxWidths: [5, 32, 32, 0, 7])
     }
 
+    // MARK: - --kill-port
+
+    @inline(never)
+    private static func runKillPort(_ tail: [String]) {
+        _ = L10n.shared.setLanguage(readConfig().language)
+        let usage = L("用法：Ticker %@", "--kill-port <port> [--tcp | --udp] [--pid <pid> | --all] [--force] [--json]")
+        let asJSON = tail.contains("--json")
+        var port: Int?, pid: Int32?, transport: String?
+        var force = false, all = false, index = 0
+        func fail(_ message: String, code: Int32 = 1, candidates: [[String: Any]] = []) -> Never {
+            if asJSON {
+                printJSON(["error": message, "candidates": candidates, "killed": [] as [Int]])
+                exit(code)
+            }
+            for row in candidates {
+                writeLine("PID \(row["pid"]!)  \(row["name"]!)  \(row["endpoint"]!)")
+            }
+            die(message, code: code)
+        }
+        while index < tail.count {
+            let arg = tail[index]
+            switch arg {
+            case "-h", "--help": writeLine(usage); return
+            case "--json": break
+            case "--tcp", "--udp":
+                guard transport == nil else { fail(usage, code: 2) }
+                transport = arg == "--tcp" ? "TCP" : "UDP"
+            case "--pid":
+                index += 1
+                guard !all, pid == nil, index < tail.count, let value = Int32(tail[index]), value > 0 else { fail(usage, code: 2) }
+                pid = value
+            case "--all":
+                guard pid == nil else { fail(usage, code: 2) }
+                all = true
+            case "--force", "-9": force = true
+            default:
+                guard port == nil, let p = Int(arg), (1...65535).contains(p) else { fail(usage, code: 2) }
+                port = p
+            }
+            index += 1
+        }
+        guard let port else { fail(usage, code: 2) }
+        let scan = PortScanner().scanResult(pid: pid ?? 0)
+        guard scan.error == 0 else { fail(L("端口扫描失败：%@", String(cString: strerror(scan.error)))) }
+        let matches = scan.rows.filter { row in
+            PortsModel.isListener(row) && row.localPort == port
+                && (pid == nil || row.pid == pid) && (transport == nil || row.transport == transport)
+        }
+        var seen = Set<ProcessRow.ID>()
+        let targets = matches.filter { seen.insert(ProcessRow.ID(pid: $0.pid, start: $0.start)).inserted }
+        guard !targets.isEmpty else { fail(L("端口 %d 没有匹配的监听进程。", port)) }
+        func describe(_ row: PortRow) -> [String: Any] {
+            ["pid": Int(row.pid), "name": row.name, "endpoint": "\(row.transport) \(row.localAddress):\(port)"]
+        }
+        guard all || targets.count == 1 else {
+            fail(L("多个进程共用此端口，请指定 --tcp、--udp、--pid 或 --all。"), candidates: matches.map(describe))
+        }
+        let protected = targets.filter { ticker_process_protected($0.pid, $0.start) }
+        guard protected.isEmpty else {
+            fail(L("存在受保护或已退出的进程，未发送信号。"), candidates: protected.map(describe))
+        }
+        let signal = force ? "SIGKILL" : "SIGTERM"
+        var killed = [[String: Any]](), failures = [[String: Any]]()
+        for row in targets {
+            var item = describe(row)
+            item["signal"] = signal
+            do {
+                try Killer.signal(pid: row.pid, start: row.start, force: force)
+                killed.append(item)
+                if !asJSON { writeLine(L("已向 %@ 发送 %@", "\(row.name) (PID \(row.pid))", signal)) }
+            } catch let error as NSError {
+                item["error"] = error.localizedDescription
+                item["errno"] = error.code
+                failures.append(item)
+                if !asJSON { writeLine(L("向 %@ 发送信号失败：%@", "\(row.name) (PID \(row.pid))", error.localizedDescription)) }
+            }
+        }
+        if asJSON { printJSON(["port": port, "killed": killed, "failed": failures]) }
+        if !failures.isEmpty { exit(1) }
+    }
+
+    @inline(never)
+    private static func jsonOption(_ tail: [String], command: String) -> Bool? {
+        let usage = L("用法：Ticker %@", command + " [--json]")
+        for arg in tail {
+            switch arg {
+            case "-h", "--help": writeLine(usage); return nil
+            case "--json": continue
+            default: die(L("未知选项 %@", arg) + "\n" + usage, code: 2)
+            }
+        }
+        return !tail.isEmpty
+    }
+
+    @inline(never)
+    private static func runBrief(_ tail: [String]) {
+        let config = readConfig()
+        _ = L10n.shared.setLanguage(config.language)
+        guard let asJSON = jsonOption(tail, command: "--brief") else { return }
+        TimelineTracker.shared.setPersistence(config.panel.persistHistory)
+        let providers = MetricProviders()
+        let procScanner = ProcessScanner()
+        _ = providers.sample(at: ProcessInfo.processInfo.systemUptime)
+        _ = procScanner.scan(now: ProcessInfo.processInfo.systemUptime)
+        Thread.sleep(forTimeInterval: 0.35)
+        var values = providers.sample(at: ProcessInfo.processInfo.systemUptime, forceStorageRead: true)
+        values["thermal.state"] = Double(ProcessInfo.processInfo.thermalState.rawValue)
+        let procRows = procScanner.scan(now: ProcessInfo.processInfo.systemUptime) ?? []
+        var bestProcs: [ProcessRow] = []
+        bestProcs.reserveCapacity(4)
+        for row in procRows {
+            activityInsertTopK(row, into: &bestProcs, limit: 3) { $0.cpuPercent > $1.cpuPercent }
+        }
+        let topProcs = bestProcs.map { ProcessDisplayItem.single($0) }
+        let devPorts = PortScanner().scan().filter { PortsModel.isListener($0) && PortsModel.matchesDevService($0, isListener: true) }
+        let text = SystemBrief.format(values: values, topProcesses: topProcs, devPorts: devPorts)
+        if asJSON {
+            printJSON(["brief": text, "metrics": values])
+        } else {
+            writeLine(text)
+        }
+    }
+
+    @inline(never)
+    private static func runSmart(_ tail: [String]) {
+        _ = L10n.shared.setLanguage(readConfig().language)
+        guard let asJSON = jsonOption(tail, command: "--smart") else { return }
+        guard let info = NVMeSmartReader.readNow() else {
+            die(L("无法读取此 Mac 的 NVMe SMART 数据。"))
+        }
+        if asJSON {
+            printJSON([
+                "healthPercent": info.healthPercent, "hasWarning": info.hasWarning,
+                "percentageUsed": info.percentageUsed,
+                "availableSparePercent": info.availableSpare,
+                "spareThresholdPercent": info.spareThreshold,
+                "temperatureC": info.temperatureC,
+                "bytesRead": info.bytesRead,
+                "bytesWritten": info.bytesWritten,
+                "powerCycles": info.powerCycles,
+                "powerOnHours": info.powerOnHours,
+                "unsafeShutdowns": info.unsafeShutdowns,
+                "mediaErrors": info.mediaErrors,
+                "criticalWarning": Int(info.criticalWarning),
+            ])
+            return
+        }
+        if info.hasWarning { writeLine(L("SSD 存在 SMART 警告")) }
+        printTable([
+            [L("指标"), L("数值")],
+            [L("剩余耐久度"), L("%d%%（损耗 %d%%）", info.healthPercent, info.percentageUsed)],
+            [L("可用备用空间"), L("%d%%（阈值 %d%%）", info.availableSpare, info.spareThreshold)],
+            [L("SSD 温度"), "\(info.temperatureC)°C"],
+            [L("累计读取"), MetricFormat.display("disk.smart.tbw", info.bytesRead)],
+            [L("累计写入（TBW）"), MetricFormat.display("disk.smart.tbw", info.bytesWritten)],
+            [L("通电时长"), "\(info.powerOnHours) h"],
+            [L("通电次数"), "\(info.powerCycles)"],
+            [L("异常关机"), "\(info.unsafeShutdowns)"],
+            [L("介质错误"), "\(info.mediaErrors)"],
+            [L("严重警告"), "\(info.criticalWarning)"],
+        ])
+    }
+
+    @inline(never)
+    private static func runWiFi(_ tail: [String]) {
+        _ = L10n.shared.setLanguage(readConfig().language)
+        guard let asJSON = jsonOption(tail, command: "--wifi") else { return }
+        guard let wifi = NetworkProvider.currentWiFiInfo() else {
+            die(L("没有已连接的 Wi-Fi 接口。"))
+        }
+        if asJSON {
+            printJSON([
+                "interface": wifi.interface,
+                "phy": wifi.phyLabel,
+                "band": wifi.bandLabel,
+                "channel": wifi.channel,
+                "widthMHz": wifi.widthMHz,
+                "txRateMbps": wifi.txRateMbps as Any,
+                "rssiDbm": wifi.rssi as Any,
+                "noiseDbm": wifi.noise as Any,
+                "snrDb": wifi.snr as Any,
+            ])
+            return
+        }
+        var channel = [String]()
+        if !wifi.bandLabel.isEmpty { channel.append(wifi.bandLabel) }
+        if wifi.channel > 0 { channel.append(L("信道 %d", wifi.channel)) }
+        if wifi.widthMHz > 0 { channel.append("\(wifi.widthMHz) MHz") }
+        printTable([
+            [L("指标"), L("数值")],
+            [L("接口"), wifi.interface],
+            [L("协议标准"), wifi.phyLabel],
+            [L("频段 / 带宽"), channel.isEmpty ? "—" : channel.joined(separator: " · ")],
+            [L("传输速率"), wifi.txRateMbps.map { "\(Int($0.rounded())) Mbps" } ?? "—"],
+            [L("Wi-Fi 信号"), wifi.rssi.map { "\($0) dBm" } ?? "—"],
+            [L("Wi-Fi 底噪"), wifi.noise.map { "\($0) dBm" } ?? "—"],
+            [L("Wi-Fi 信噪比"), wifi.snr.map { "\($0) dB" } ?? "—"],
+        ])
+    }
+
     // MARK: - --processes
 
     @inline(never)
@@ -644,6 +864,7 @@ enum CLI {
         case 1: return Double(r.memoryBytes)
         case 2: return r.diskReadPerSec + r.diskWritePerSec
         case 3: return r.wakeupsPerSec
+        case 4: return r.powerWatts
         default: return r.cpuPercent
         }
     }
@@ -653,7 +874,8 @@ enum CLI {
 
     @inline(never)
     private static func runProcesses(_ tail: [String]) {
-        let usage = "Usage: Ticker --processes [--top N] [--sort cpu|mem|io|wakeups] [--interval <ms>] [--json]"
+        _ = L10n.shared.setLanguage(readConfig().language)
+        let usage = L("用法：Ticker %@", "--processes [--top N] [--sort cpu|mem|power|io|wakeups] [--interval <ms>] [--json]")
         var top = 20, sort = 0, intervalMs = 300, asJSON = false, idx = 0
 
         while idx < tail.count {
@@ -668,11 +890,12 @@ enum CLI {
                 case "mem", "memory": sort = 1
                 case "io", "disk": sort = 2
                 case "wakeups", "wake": sort = 3
-                default: die("error: unknown sort '\(raw)' (expected cpu|mem|io|wakeups)\n\(usage)", code: 2)
+                case "power", "energy": sort = 4
+                default: die(L("未知排序字段 %@", raw) + "\n" + usage, code: 2)
                 }
             case "--interval", "-i": intervalMs = parseIntArg(tail, &idx, flag: arg, min: 50, usage: usage)
             case "--json": asJSON = true
-            default: die("error: unknown option '\(arg)'\n\(usage)", code: 2)
+            default: die(L("未知选项 %@", arg) + "\n" + usage, code: 2)
             }
             idx += 1
         }
@@ -681,7 +904,7 @@ enum CLI {
         _ = scanner.scan(now: ProcessInfo.processInfo.systemUptime)
         Thread.sleep(forTimeInterval: Double(intervalMs) / 1000.0)
         guard var rows = scanner.scan(now: ProcessInfo.processInfo.systemUptime) else {
-            die("error: failed to scan processes")
+            die(L("无法扫描进程。"))
         }
 
         rows.sort { l, r in
@@ -698,7 +921,9 @@ enum CLI {
                 let io = r.diskReadPerSec + r.diskWritePerSec
                 return [
                     "pid": Int(r.pid), "ppid": Int(r.ppid), "name": r.name,
-                    "cpuPercent": roundScale(r.cpuPercent, 100), "memoryBytes": r.memoryBytes, "threads": r.threads,
+                    "cpuPercent": roundScale(r.cpuPercent, 100), "memoryBytes": r.memoryBytes,
+                    "peakMemoryBytes": r.peakMemoryBytes, "neuralMemoryBytes": r.neuralMemoryBytes,
+                    "powerWatts": roundScale(r.powerWatts, 1000), "threads": r.threads,
                     "diskReadPerSec": roundScale(r.diskReadPerSec, 10), "diskWritePerSec": roundScale(r.diskWritePerSec, 10),
                     "diskIOPerSec": roundScale(io, 10), "wakeupsPerSec": roundScale(r.wakeupsPerSec, 10),
                 ]
@@ -706,7 +931,7 @@ enum CLI {
             return
         }
 
-        var table = [["PID", "CPU%", "MEM", "DISK I/O", "WAKE/S", "THR", "NAME"]]
+        var table = [["PID", "CPU%", L("内存"), L("功耗"), L("磁盘 I/O"), L("唤醒/秒"), L("线程数"), L("名称")]]
         table.reserveCapacity(topRows.count + 1)
         for r in topRows {
             let tenths = Int((r.cpuPercent * 10).rounded())
@@ -714,13 +939,14 @@ enum CLI {
                 String(r.pid),
                 "\(tenths / 10).\(abs(tenths % 10))%",
                 MetricFormat.display("mem.used", Double(r.memoryBytes)),
+                formatProcessPower(r.powerWatts),
                 formatProcessDiskRate(r.diskReadPerSec + r.diskWritePerSec),
                 formatProcessWakeups(r.wakeupsPerSec),
                 String(r.threads),
                 r.name,
             ])
         }
-        printTable(table, rightAlign: 0x3F, minWidths: [7, 7, 9, 11, 8, 4])
+        printTable(table, rightAlign: 0x7F, minWidths: [7, 7, 9, 8, 11, 8, 4])
     }
 
     // MARK: - --sample
@@ -754,10 +980,16 @@ enum CLI {
         let milliseconds = max(50, explicitMs ?? posMs ?? 1000)
 
         let providers = MetricProviders()
-        _ = providers.sample(at: ProcessInfo.processInfo.systemUptime)
+        let reportFlags = HardwareProvider.reportFlagAll | (metricFilter?.contains("mem.bw") == true ? HardwareProvider.reportFlagMemBW : 0)
+        let smart = metricFilter?.contains(where: { $0.hasPrefix("disk.smart.") }) ?? true
+        let wifi = metricFilter?.contains(where: { $0.hasPrefix("wifi.") }) ?? true
+        func sample() -> [String: Double] {
+            providers.sample(at: ProcessInfo.processInfo.systemUptime, reportFastFlags: reportFlags, querySmart: smart, queryWiFi: wifi)
+        }
+        _ = sample()
         for _ in 0..<count {
             Thread.sleep(forTimeInterval: Double(milliseconds) / 1000)
-            var values = providers.sample(at: ProcessInfo.processInfo.systemUptime)
+            var values = sample()
             values["thermal.state"] = Double(ProcessInfo.processInfo.thermalState.rawValue)
             if let metricFilter { values = values.filter { metricFilter.contains($0.key) } }
             if let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) {

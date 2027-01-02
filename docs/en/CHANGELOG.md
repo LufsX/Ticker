@@ -6,6 +6,7 @@
 
 ### 2027-01-02
 
+- Added CLI commands --brief, --smart, --wifi, --kill-port (with protocol/PID filtering and protected-process checks), and --processes --sort power.
 - Upgraded the compact HUD with Grid and Single-Line Pill modes, 2–6 customizable metrics, opacity and click-through controls (hold Option to interact), and an inline Keep Awake toggle; added 4 new global hotkeys, ticker:// URL automation, and faster settings saves.
 - Added rootless SSD health and temperature (SMART), Wi-Fi link rate and signal quality, USB-PD adapter profiles and charging pause diagnostics, battery voltage, on-demand memory bandwidth, and display refresh/HDR info with matching thresholds and runner ranges; power-flow rendering uses fewer resources.
 - Added sleep battery drain reports and system event markers on history charts (sleep/wake, power source switches, thermal throttling, alerts, and Keep Awake), following history persistence and cache cleanup; long-window charts and overlays render more smoothly.

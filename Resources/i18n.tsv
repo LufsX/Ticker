@@ -1233,7 +1233,6 @@ Ticker（%@）		Ticker (%@)
 %@（不存在）		%@ (Missing)
 未找到对应预设，触发时将被跳过	找不到對應預設，觸發時將略過	Preset not found; action will be skipped when triggered
 唤醒模式	喚醒模式	Awake Mode
-例如：shortcuts run "降温模式"	例如：shortcuts run "降溫模式"	e.g. shortcuts run "Cooling Mode"
 以当前用户身份经 zsh 执行，自动传入 TICKER_ALERT_METRIC / VALUE / OP / THRESHOLD（超时 15 秒终止命令进程组）	以目前使用者身分經 zsh 執行，自動傳入 TICKER_ALERT_METRIC / VALUE / OP / THRESHOLD（逾時 15 秒終止命令行程群組）	Runs via zsh as current user with TICKER_ALERT_METRIC / VALUE / OP / THRESHOLD (terminates process group after 15s)
 需先开启下方「允许本机执行告警命令」才会生效	需先開啟下方「允許本機執行警示命令」才會生效	Enable "Allow Local Alert Commands" below to activate
 立即开启	立即開啟	Enable Now
@@ -1248,47 +1247,12 @@ Ticker（%@）		Ticker (%@)
 告警需要指标、比较符、非负持续时间及有效动作。	警示需要指標、比較運算子、非負持續時間及有效動作。	Alert requires metric, operator, non-negative duration, and a valid action.
 联动告警动作需要有效的目标参数。	聯動警示動作需要有效的目標參數。	Alert action requires a valid target parameter.
 保持唤醒联动目标须为 on、off、display、15m、30m、60m 或 2h。	保持喚醒聯動目標須為 on、off、display、15m、30m、60m 或 2h。	Keep-awake alert target must be on, off, display, 15m, 30m, 60m, or 2h.
-ANE 内存	ANE 記憶體	ANE Memory
-峰值内存	峰值記憶體	Peak Memory
-进程默认排序须为 cpu、memory、power 或 name。	程序預設排序須為 cpu、memory、power 或 name。	Process default sort must be cpu, memory, power, or name.
-峰值合计	峰值合計	Sum of Peaks
-复制 curl	複製 curl	Copy curl
-PID %d · 未处理 SIGHUP 的进程默认会退出。	PID %d · 未處理 SIGHUP 的行程預設會結束。	PID %d · Processes that do not handle SIGHUP exit by default.
-发送 SIGHUP	傳送 SIGHUP	Send SIGHUP
-向 %@ 发送 SIGHUP？	向 %@ 傳送 SIGHUP？	Send SIGHUP to %@?
-无法发送 SIGHUP，权限不足或进程受保护	無法傳送 SIGHUP，權限不足或行程受保護	Cannot send SIGHUP. Permission denied or protected process.
-未处理 SIGHUP 的进程默认会退出。	未處理 SIGHUP 的行程預設會結束。	Processes that do not handle SIGHUP exit by default.
-上次睡眠 %@ · 充入 +%d%%		Last Sleep %@ · +%d%%
-上次睡眠 %@ · 掉电 %d%%	上次睡眠 %@ · 掉電 %d%%	Last Sleep %@ · -%d%%
-上次睡眠 %@ · 掉电 %d%%（%.1f%%/h）	上次睡眠 %@ · 掉電 %d%%（%.1f%%/h）	Last Sleep %@ · -%d%% (%.1f%%/h)
-上次睡眠 %@ · 无掉电	上次睡眠 %@ · 無掉電	Last Sleep %@ · No drain
-上次睡眠 %@ · 电源供电	上次睡眠 %@ · 電源供電	Last Sleep %@ · On AC
-切换电池供电	切換電池供電	Switched to Battery
-唤醒 · %@	喚醒 · %@	Wake · %@
-唤醒 · %@ · 掉电 %d%%	喚醒 · %@ · 掉電 %d%%	Wake · %@ · -%d%%
-已唤醒	已喚醒	Woke Up
-接通电源	接通電源	AC Connected
-结束保持唤醒	結束保持喚醒	Keep Awake Stopped
-进入睡眠	進入睡眠	Entered Sleep
-上次睡眠 %@ · 供电方式有变化	上次睡眠 %@ · 供電方式有變化	Last Sleep %@ · Power source changed
-上次睡眠 %@ · 供电方式未知	上次睡眠 %@ · 供電方式未知	Last Sleep %@ · Unknown power source
-告警 · %@	警示 · %@	Alert · %@
 %d 屏	%d 螢幕	%d Displays
+ANE 内存	ANE 記憶體	ANE Memory
 SSD %d%%		SSD %d%%
 SSD 健康 %d%%		SSD Health %d%%
+SSD 健康 %d%% · TBW %@		SSD %d%% · TBW %@
 SSD 健康 %d%% · 写入 %@ · %d°C · 通电 %llu 小时	SSD 健康 %d%% · 寫入 %@ · %d°C · 通電 %llu 小時	SSD Health %d%% · Written %@ · %d°C · %llu h
-优化暂缓	最佳化暫緩	Hold (80%)
-优化电池充电已暂缓（保护电池寿命）	最佳化電池充電已暫緩（保護電池壽命）	Optimized Battery Charging on hold
-当前电源功率偏低，正在慢速充电	目前電源功率偏低，正在慢速充電	Low-wattage charger (slow charging)
-慢速充电	慢速充電	Slow Charge
-支持档位：%@	支援檔位：%@	USB-PD Profiles: %@
-无线充电	無線充電	Wireless Charger
-暂缓充电	暫緩充電	Charge Paused
-电池温度较高，系统已限流保护	電池溫度較高，系統已限流保護	Battery temperature high (thermally limited)
-电量已满，由外部电源直供	電量已滿，由外部電源直供	Fully charged (running on AC)
-系统暂时停止对电池充电	系統暫時停止對電池充電	Battery charging temporarily paused
-过热限流	過熱限流	Thermal Limit
-SSD 存在 SMART 警告		SSD SMART warning
 SSD 健康度		SSD Health
 SSD 损耗	SSD 損耗	SSD Wear
 SSD 温度	SSD 溫度	SSD Temp
@@ -1297,22 +1261,95 @@ Wi-Fi 信号	Wi-Fi 訊號	Wi-Fi Signal
 Wi-Fi 信噪比	Wi-Fi 訊噪比	Wi-Fi SNR
 Wi-Fi 底噪		Wi-Fi Noise
 Wi-Fi 速率		Wi-Fi Rate
-内存带宽（估算）	記憶體頻寬（估算）	Memory Bandwidth (est.)
-电池电压	電池電壓	Battery Voltage
-SSD 健康 %d%% · TBW %@		SSD %d%% · TBW %@
+上次睡眠 %@ · 充入 +%d%%		Last Sleep %@ · +%d%%
+上次睡眠 %@ · 掉电 %d%%	上次睡眠 %@ · 掉電 %d%%	Last Sleep %@ · -%d%%
+上次睡眠 %@ · 掉电 %d%%（%.1f%%/h）	上次睡眠 %@ · 掉電 %d%%（%.1f%%/h）	Last Sleep %@ · -%d%% (%.1f%%/h)
+上次睡眠 %@ · 无掉电	上次睡眠 %@ · 無掉電	Last Sleep %@ · No drain
+上次睡眠 %@ · 电源供电	上次睡眠 %@ · 電源供電	Last Sleep %@ · On AC
 不透明度		Opacity
+优化暂缓	最佳化暫緩	Hold (80%)
+优化电池充电已暂缓（保护电池寿命）	最佳化電池充電已暫緩（保護電池壽命）	Optimized Battery Charging on hold
 余 %@	餘 %@	%@ free
+例如：shortcuts run "降温模式"	例如：shortcuts run "降溫模式"	e.g. shortcuts run "Cool Down"
 保持唤醒开关	保持喚醒開關	Keep Awake Toggle
+内存带宽（估算）	記憶體頻寬（估算）	Memory Bandwidth (est.)
+切换电池供电	切換電池供電	Switched to Battery
 单行胶囊	單行膠囊	Single-Line Pill
 取消保持唤醒	取消保持喚醒	Stop Keep Awake
+唤醒 · %@	喚醒 · %@	Wake · %@
+唤醒 · %@ · 掉电 %d%%	喚醒 · %@ · 掉電 %d%%	Wake · %@ · -%d%%
+复制 curl	複製 curl	Copy curl
+峰值内存	峰值記憶體	Peak Memory
+已唤醒	已喚醒	Woke Up
 开启后按住 ⌥ Option 键可临时拖动或操作	開啟後按住 ⌥ Option 鍵可暫時拖曳或操作	Hold ⌥ Option to drag or interact
+当前电源功率偏低，正在慢速充电	目前電源功率偏低，正在慢速充電	Low-wattage charger (slow charging)
 快捷键 %@ 与其他快捷键重复。	快速鍵 %@ 與其他快速鍵重複。	Shortcut %@ conflicts with another shortcut.
 悬浮窗布局	懸浮視窗版面	HUD Layout
+慢速充电	慢速充電	Slow Charge
 打开弹窗	開啟彈窗	Toggle Popover
+接通电源	接通電源	AC Connected
 支持多组全局热键，留空可停用	支援多組全域快速鍵，留空可停用	Multiple global shortcuts; leave blank to disable
+支持档位：%@	支援檔位：%@	USB-PD Profiles: %@
+无线充电	無線充電	Wireless Charger
 显示指标（2–6 项）	顯示指標（2–6 項）	Visible Metrics (2–6)
+暂缓充电	暫緩充電	Charge Paused
 独立监控面板	獨立監控面板	Dashboard Window
+电池温度较高，系统已限流保护	電池溫度較高，系統已限流保護	Battery temperature high (thermally limited)
+电池电压	電池電壓	Battery Voltage
+电量已满，由外部电源直供	電量已滿，由外部電源直供	Fully charged (running on AC)
+系统暂时停止对电池充电	系統暫時停止對電池充電	Battery charging temporarily paused
+结束保持唤醒	結束保持喚醒	Keep Awake Stopped
 网格	網格	Grid
 自定义悬浮窗	自訂懸浮視窗	Customize HUD
+过热限流	過熱限流	Thermal Limit
+进入睡眠	進入睡眠	Entered Sleep
+进程默认排序须为 cpu、memory、power 或 name。	程序預設排序須為 cpu、memory、power 或 name。	Process default sort must be cpu, memory, power, or name.
 鼠标点击穿透	滑鼠點擊穿透	Click-Through
+%d%%（损耗 %d%%）	%d%%（損耗 %d%%）	%d%% (%d%% worn)
+%d%%（阈值 %d%%）	%d%%（閾值 %d%%）	%d%% (threshold %d%%)
+PID %d · 未处理 SIGHUP 的进程默认会退出。	PID %d · 未處理 SIGHUP 的行程預設會結束。	PID %d · Processes that do not handle SIGHUP exit by default.
+SSD 存在 SMART 警告		SSD SMART warning
+上次睡眠 %@ · 供电方式有变化	上次睡眠 %@ · 供電方式有變化	Last Sleep %@ · Power source changed
+上次睡眠 %@ · 供电方式未知	上次睡眠 %@ · 供電方式未知	Last Sleep %@ · Unknown power source
+严重警告	嚴重警告	Critical Warning
+介质错误	媒體錯誤	Media Errors
+传输速率	傳輸速率	Tx Rate
 关闭鼠标点击穿透	關閉滑鼠點擊穿透	Disable Click-Through
+剩余耐久度	剩餘耐久度	Remaining Endurance
+协议标准	協定標準	Standard
+发送 SIGHUP	傳送 SIGHUP	Send SIGHUP
+可用备用空间	可用備用空間	Available Spare
+向 %@ 发送 SIGHUP？	向 %@ 傳送 SIGHUP？	Send SIGHUP to %@?
+向 %@ 发送信号失败：%@	向 %@ 傳送訊號失敗：%@	Failed to signal %@ (%@)
+告警 · %@	警示 · %@	Alert · %@
+多个进程共用此端口，请指定 --tcp、--udp、--pid 或 --all。	多個行程共用此連接埠，請指定 --tcp、--udp、--pid 或 --all。	Multiple processes share this port. Specify --tcp, --udp, --pid or --all.
+存在受保护或已退出的进程，未发送信号。	存在受保護或已結束的行程，未傳送訊號。	A process is protected or has exited. No signals were sent.
+峰值合计	峰值合計	Sum of Peaks
+已向 %@ 发送 %@	已向 %@ 傳送 %@	Signaled %@ with %@
+异常关机	異常關機	Unsafe Shutdowns
+接口	介面	Interface
+数值	數值	Value
+无法发送 SIGHUP，权限不足或进程受保护	無法傳送 SIGHUP，權限不足或行程受保護	Cannot send SIGHUP. Permission denied or protected process.
+无法读取此 Mac 的 NVMe SMART 数据。	無法讀取此 Mac 的 NVMe SMART 資料。	NVMe SMART data is unavailable on this Mac.
+显示 Wi-Fi 链路质量	顯示 Wi-Fi 連線品質	Show Wi-Fi link quality
+未处理 SIGHUP 的进程默认会退出。	未處理 SIGHUP 的行程預設會結束。	Processes that do not handle SIGHUP exit by default.
+未知选项 %@	未知選項 %@	Unknown option %@
+没有已连接的 Wi-Fi 接口。	沒有已連線的 Wi-Fi 介面。	No connected Wi-Fi interface.
+用法：Ticker %@		Usage: Ticker %@
+端口 %d 没有匹配的监听进程。	連接埠 %d 沒有符合的監聽行程。	No matching listener on port %d.
+端口扫描失败：%@	連接埠掃描失敗：%@	Port scan failed (%@)
+累计写入（TBW）	累計寫入（TBW）	Data Written (TBW)
+累计读取	累計讀取	Data Read
+终止监听端口的进程（--tcp、--udp、--pid、--all、--force、--json）	終止監聽連接埠的行程（--tcp、--udp、--pid、--all、--force、--json）	Terminate listeners (--tcp, --udp, --pid, --all, --force, --json)
+读取内置 NVMe SSD 的 SMART 信息	讀取內建 NVMe SSD 的 SMART 資訊	Read internal NVMe SSD SMART data
+输出系统简报	輸出系統簡報	Print a system summary
+通电时长	通電時長	Power-On Hours
+通电次数	通電次數	Power Cycles
+频段 / 带宽	頻段 / 頻寬	Band / Width
+列出进程	列出行程	List top processes
+%@ 缺少参数值	%@ 缺少參數值	Missing value for %@
+%@ 的值 %@ 无效，请输入至少为 %d 的整数。	%@ 的值 %@ 無效，請輸入至少為 %d 的整數。	Invalid value for %@ (%@). Enter an integer of at least %d.
+未知排序字段 %@	未知排序欄位 %@	Unknown sort field %@
+无法扫描进程。	無法掃描行程。	Failed to scan processes.
+线程数	執行緒數	Threads
+信道 %d	頻道 %d	Channel %d
