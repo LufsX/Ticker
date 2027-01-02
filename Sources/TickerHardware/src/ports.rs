@@ -340,6 +340,7 @@ fn scan_pid(
     fds: &mut RawBuf<FdInfo>,
     pending: &mut RawBuf<PendingSocket>,
     include_path: bool,
+    strict: bool,
     callback: PortCallback,
     context: *mut c_void,
 ) -> Result<(), c_int> {
@@ -356,7 +357,15 @@ fn scan_pid(
         if fd.fd_type != PROX_FDTYPE_SOCKET {
             continue;
         }
+        if strict { crate::darwin::clear_errno(); }
         let Some(socket) = socket_info(pid, fd.fd, &mut socket_buf) else {
+            if strict {
+                // A concurrent close or descriptor reuse cannot leave this socket listening.
+                const EBADF: c_int = 9;
+                const ENOTSOCK: c_int = 38;
+                let error = errno_or(EIO);
+                if !matches!(error, EBADF | ENOTSOCK) { return Err(error); }
+            }
             continue;
         };
         let local_port = u16::from_be(socket.local_port as u16);
@@ -530,6 +539,7 @@ impl TickerPortScanner {
         &mut self,
         pid: Pid,
         include_path: bool,
+        strict: bool,
         callback: PortCallback,
         context: *mut c_void,
     ) -> Result<(), c_int> {
@@ -542,6 +552,7 @@ impl TickerPortScanner {
                 &mut self.fds,
                 &mut self.pending,
                 include_path,
+                strict,
                 callback,
                 context,
             );
@@ -549,15 +560,17 @@ impl TickerPortScanner {
         user_pids(uid, &mut self.pids)?;
         for &p in self.pids.as_slice() {
             if p > 0
-                && let Err(error @ (ENOMEM | EOVERFLOW)) = scan_pid(
+                && let Err(error) = scan_pid(
                     p,
                     uid,
                     &mut self.fds,
                     &mut self.pending,
                     include_path,
+                    strict,
                     callback,
                     context,
                 )
+                && (matches!(error, ENOMEM | EOVERFLOW) || (strict && error != ESRCH))
             {
                 return Err(error);
             }
@@ -581,7 +594,7 @@ pub unsafe extern "C" fn ticker_port_scanner_scan(
     match (unsafe { handle.as_mut() }, callback) {
         (Some(scanner), Some(callback)) if pid >= 0 => {
             scanner
-                .scan(pid, false, callback, context)
+                .scan(pid, false, false, callback, context)
                 .err()
                 .unwrap_or(0)
         }
@@ -594,6 +607,22 @@ pub unsafe extern "C" fn ticker_port_scanner_destroy(handle: *mut TickerPortScan
     unsafe { drop_handle(handle) };
 }
 
+/// Destructive commands must not act on partial socket or process listings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ticker_ports_scan_strict(
+    pid: Pid,
+    callback: Option<PortCallback>,
+    context: *mut c_void,
+) -> c_int {
+    match callback {
+        Some(callback) if pid >= 0 => TickerPortScanner::new()
+            .scan(pid, false, true, callback, context)
+            .err()
+            .unwrap_or(0),
+        _ => EINVAL,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ticker_ports_scan(
     pid: Pid,
@@ -602,7 +631,7 @@ pub unsafe extern "C" fn ticker_ports_scan(
 ) -> c_int {
     match callback {
         Some(callback) if pid >= 0 => TickerPortScanner::new()
-            .scan(pid, true, callback, context)
+            .scan(pid, true, false, callback, context)
             .err()
             .unwrap_or(0),
         _ => EINVAL,

@@ -1260,3 +1260,9 @@ ANE 内存	ANE 記憶體	ANE Memory
 峰值内存	峰值記憶體	Peak Memory
 进程默认排序须为 cpu、memory、power 或 name。	程序預設排序須為 cpu、memory、power 或 name。	Process default sort must be cpu, memory, power, or name.
 峰值合计	峰值合計	Sum of Peaks
+复制 curl	複製 curl	Copy curl
+PID %d · 未处理 SIGHUP 的进程默认会退出。	PID %d · 未處理 SIGHUP 的行程預設會結束。	PID %d · Processes that do not handle SIGHUP exit by default.
+发送 SIGHUP	傳送 SIGHUP	Send SIGHUP
+向 %@ 发送 SIGHUP？	向 %@ 傳送 SIGHUP？	Send SIGHUP to %@?
+无法发送 SIGHUP，权限不足或进程受保护	無法傳送 SIGHUP，權限不足或行程受保護	Cannot send SIGHUP. Permission denied or protected process.
+未处理 SIGHUP 的进程默认会退出。	未處理 SIGHUP 的行程預設會結束。	Processes that do not handle SIGHUP exit by default.

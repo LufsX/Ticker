@@ -7,6 +7,7 @@ use core::ptr::from_mut;
 const SZOMB: u32 = 5;
 const TASK_AUDIT_TOKEN: u32 = 15;
 const TASK_AUDIT_TOKEN_COUNT: u32 = 8;
+const SIGHUP: c_int = 1;
 const SIGKILL: c_int = 9;
 const SIGTERM: c_int = 15;
 const SIGSTOP: c_int = 17;
@@ -37,7 +38,10 @@ fn identity(pid: Pid, start: u64) -> Result<BsdInfo, c_int> {
     if pid <= 0 || start == 0 {
         return Err(EINVAL);
     }
-    let info = bsd_info(pid).map_err(|_| ESRCH)?;
+    let info = bsd_info(pid).map_err(|error| match error {
+        EPERM | EACCES => error,
+        _ => ESRCH,
+    })?;
     if info.pid != pid as u32
         || info.status == SZOMB
         || info.start_seconds != start / 1_000_000
@@ -174,7 +178,9 @@ fn validate(pid: Pid, start: u64) -> Result<(SignalFn, AuditToken, BsdInfo), c_i
     check_ancestors(pid, start, this_pid)?;
 
     // Pin this execution before reading the target's identity and credentials.
-    let token = audit_token(pid)?;
+    let token = audit_token(pid).map_err(|error| {
+        if matches!(identity(pid, start), Err(ESRCH)) { ESRCH } else { error }
+    })?;
     let info = identity(pid, start)?;
     if is_unowned_or_protected(&info) {
         return Err(EPERM);
@@ -229,21 +235,25 @@ pub extern "C" fn ticker_process_protected(pid: Pid, start: u64) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ticker_process_signal(pid: Pid, start: u64, force: bool) -> c_int {
-    let (signal, mut token, _) = match validate(pid, start) {
-        Ok(target) => target,
-        Err(error) => return error,
-    };
-    let result = unsafe { signal(&mut token, if force { SIGKILL } else { SIGTERM }) };
-    if result == -1 { errno_or(EIO) } else { result }
+    send_signal(pid, start, if force { SIGKILL } else { SIGTERM })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ticker_process_reload(pid: Pid, start: u64) -> c_int {
+    send_signal(pid, start, SIGHUP)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ticker_process_suspend(pid: Pid, start: u64, suspend: bool) -> c_int {
+    send_signal(pid, start, if suspend { SIGSTOP } else { SIGCONT })
+}
+
+fn send_signal(pid: Pid, start: u64, signo: c_int) -> c_int {
     let (signal, mut token, _) = match validate(pid, start) {
         Ok(target) => target,
         Err(error) => return error,
     };
-    let result = unsafe { signal(&mut token, if suspend { SIGSTOP } else { SIGCONT }) };
+    let result = unsafe { signal(&mut token, signo) };
     if result == -1 { errno_or(EIO) } else { result }
 }
 
@@ -292,6 +302,7 @@ mod tests {
 
     impl Drop for ChildGuard {
         fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(Some(_))) { return; }
             let pid = self.0.id() as Pid;
             unsafe {
                 unsafe extern "C" {
@@ -313,6 +324,21 @@ mod tests {
         assert_eq!(ticker_process_renice(me, my_start, 10), EPERM);
         assert_eq!(ticker_process_renice(me, my_start, -1), EINVAL);
         assert_eq!(ticker_process_renice(me, my_start, 21), EINVAL);
+    }
+
+    #[test]
+    fn reload_pins_identity_and_delivers_hangup() {
+        use std::os::unix::process::ExitStatusExt;
+        let me = unsafe { getpid() };
+        assert_eq!(ticker_process_reload(me, bsd_info(me).unwrap().start_time()), EPERM);
+        assert_eq!(ticker_process_reload(1, 1), EPERM);
+        let mut guard = ChildGuard(Command::new("/bin/sleep").arg("5").spawn().unwrap());
+        let pid = guard.0.id() as Pid;
+        let start = bsd_info(pid).unwrap().start_time();
+        assert_eq!(ticker_process_reload(pid, start + 1), ESRCH);
+        assert_eq!(ticker_process_reload(pid, start), 0);
+        assert_eq!(guard.0.wait().unwrap().signal(), Some(SIGHUP));
+        assert_eq!(ticker_process_reload(pid, start), ESRCH);
     }
 
     #[test]

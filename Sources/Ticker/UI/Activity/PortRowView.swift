@@ -176,6 +176,7 @@ private struct PortList: View {
                     },
                     onCopy: { text, field in model.copy(text, field: field) },
                     onOpenBrowser: { model.openInBrowser(row) },
+                    onReload: { model.reloadProcess(row) },
                     onReveal: { model.revealInFinder(row.path) },
                     onEnd: { model.requestEnd(row) }
                 )
@@ -225,6 +226,7 @@ private struct PortRowCard: View, Equatable {
     let onToggle: () -> Void
     let onCopy: (String, String) -> Void
     let onOpenBrowser: () -> Void
+    let onReload: () -> Void
     let onReveal: () -> Void
     let onEnd: () -> Void
 
@@ -311,17 +313,26 @@ private struct PortRowCard: View, Equatable {
     @inline(never)
     private func actionBar(browserURL: URL?) -> AnyView {
         let endView = activityInspectorEndAction(isProtected: isProtected, busy: busy, compact: true, action: onEnd)
-        return erasedHStack(spacing: 6) {
+        let curlCmd = PortsModel.curlCommand(for: row)
+        return AnyView(FlowChipRow(spacing: 5) {
             if let browserURL {
                 ActionButton(title: L("打开网页"), icon: "safari", action: onOpenBrowser)
                     .erasedHelp(browserURL.absoluteString)
             }
+            if let curlCmd {
+                CopyActionButton(title: "curl", text: { curlCmd })
+                    .erasedHelp(curlCmd)
+            }
+            if !isProtected && PortsModel.isListener(row) {
+                ActionButton(title: L("发送 SIGHUP"), icon: "arrow.clockwise", action: onReload)
+                    .erasedDisabled(busy)
+                    .erasedHelp(L("未处理 SIGHUP 的进程默认会退出。"))
+            }
             if !row.path.isEmpty {
                 ActionButton(title: L("在访达中显示"), icon: "folder", action: onReveal)
             }
-            Spacer()
             endView
-        }
+        })
         .erasedPadding(.top, 2)
     }
 
@@ -613,18 +624,27 @@ private struct WindowPortInspector: View {
     private func inspectorFooter(for row: PortRow) -> AnyView {
         let isProtected = Killer.isProtected(pid: row.pid, start: row.start)
         let busy = model.processAction.isBusy
+        let curlCmd = PortsModel.curlCommand(for: row)
         return erasedVStack(alignment: .leading, spacing: 7) {
-            erasedHStack(spacing: 6) {
+            FlowChipRow(spacing: 6) {
                 if let browserURL = PortsModel.browserURL(for: row) {
                     ActionButton(title: L("打开网页"), icon: "safari") { model.openInBrowser(row) }
                         .erasedHelp(browserURL.absoluteString)
                 }
+                if let curlCmd {
+                    CopyActionButton(title: L("复制 curl"), text: { curlCmd })
+                        .erasedHelp(curlCmd)
+                }
                 if !row.path.isEmpty {
                     ActionButton(title: L("在访达中显示"), icon: "folder") { model.revealInFinder(row.path) }
                 }
-                Spacer(minLength: 0)
             }
             erasedHStack(spacing: 6) {
+                if !isProtected && PortsModel.isListener(row) {
+                    ActionButton(title: L("发送 SIGHUP"), icon: "arrow.clockwise") { model.reloadProcess(row) }
+                        .erasedDisabled(busy)
+                        .erasedHelp(L("未处理 SIGHUP 的进程默认会退出。"))
+                }
                 Spacer(minLength: 4)
                 activityInspectorEndAction(isProtected: isProtected, busy: busy) { model.requestEnd(row) }
             }

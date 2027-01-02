@@ -40,6 +40,10 @@ final class PortScanner {
     deinit { ticker_port_scanner_destroy(handle) }
 
     func scan(pid: Int32 = 0) -> [PortRow] {
+        scanResult(pid: pid, strict: false).rows
+    }
+
+    func scanResult(pid: Int32 = 0, strict: Bool = true) -> (rows: [PortRow], error: Int32) {
         var ctx = ScanContext(previousProcs: procCache)
         ctx.rows.reserveCapacity(64)
         ctx.seenProcs.reserveCapacity(min(procCache.count, 128))
@@ -80,14 +84,15 @@ final class PortScanner {
             let row = PortRow(pid: pid, start: start, uid: uid, name: statePtr.pointee.lastName, path: statePtr.pointee.lastPath, localAddress: str(2), localPort: localPort, remoteAddress: str(3), remotePort: remotePort, transport: tcp ? "TCP" : "UDP", state: state)
             statePtr.pointee.rows.append(row)
         }
-        if pid == 0 && handle == nil { handle = ticker_port_scanner_create() }
+        if !strict && pid == 0 && handle == nil { handle = ticker_port_scanner_create() }
         let result: Int32 = withUnsafeMutablePointer(to: &ctx) { ctxPtr in
+            if strict { return ticker_ports_scan_strict(pid, receive, ctxPtr) }
             if let handle {
                 return ticker_port_scanner_scan(handle, pid, receive, ctxPtr)
             }
             return ticker_ports_scan(pid, receive, ctxPtr)
         }
-        if result != 0 { NSLog("Ticker port scan: %@", String(cString: strerror(result))) }
+        if !strict && result != 0 { NSLog("Ticker port scan: %@", String(cString: strerror(result))) }
         if pid == 0 { procCache = ctx.seenProcs }
         ctx.rows.sort { lhs, rhs in
             if lhs.localPort != rhs.localPort { return lhs.localPort < rhs.localPort }
@@ -98,7 +103,7 @@ final class PortScanner {
             }
             return lhs.remotePort < rhs.remotePort
         }
-        return ctx.rows
+        return (ctx.rows, result)
     }
     static func listeningPorts(for id: ProcessRow.ID) -> [PortRow] {
         guard id.pid > 0 else { return [] }

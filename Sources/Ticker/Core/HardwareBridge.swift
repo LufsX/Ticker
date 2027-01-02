@@ -64,6 +64,9 @@ func ticker_thermal_scan_all(_ handle: UnsafeMutableRawPointer?, _ callback: Tic
 @_extern(c, "ticker_thermal_scan_close")
 func ticker_thermal_scan_close(_ handle: UnsafeMutableRawPointer?)
 
+@_extern(c, "ticker_ports_scan_strict")
+func ticker_ports_scan_strict(_ pid: Int32, _ callback: TickerPortCallback?, _ context: UnsafeMutableRawPointer?) -> Int32
+
 @_extern(c, "ticker_ports_scan")
 func ticker_ports_scan(_ pid: Int32, _ callback: TickerPortCallback?, _ context: UnsafeMutableRawPointer?) -> Int32
 
@@ -120,6 +123,9 @@ func ticker_process_start(_ pid: Int32) -> UInt64
 
 @_extern(c, "ticker_process_protected")
 func ticker_process_protected(_ pid: Int32, _ start: UInt64) -> Bool
+
+@_extern(c, "ticker_process_reload")
+func ticker_process_reload(_ pid: Int32, _ start: UInt64) -> Int32
 
 @_extern(c, "ticker_process_signal")
 func ticker_process_signal(_ pid: Int32, _ start: UInt64, _ force: Bool) -> Int32

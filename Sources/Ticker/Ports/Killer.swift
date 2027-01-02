@@ -26,6 +26,11 @@ enum Killer {
         }
     }
 
+    static func sendReload(pid: Int32, start: UInt64) throws {
+        let error = ticker_process_reload(pid, start)
+        guard error == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(error)) }
+    }
+
     static func collectTreeTargets(
         rootPID: Int32,
         rootStart: UInt64,

@@ -235,6 +235,17 @@ final class PortsModel: ActivityActionModel {
         }
     }
 
+    static func curlCommand(for row: PortRow) -> String? {
+        guard let url = browserURL(for: row) else { return nil }
+        let flags = url.host?.contains(":") == true ? " --globoff" : ""
+        let quoted = url.absoluteString.replacingOccurrences(of: "'", with: "'\\''")
+        return "curl -i\(flags) '\(quoted)'"
+    }
+
+    func reloadProcess(_ row: PortRow) {
+        processAction.requestReload(.init(pid: row.pid, start: row.start, name: row.name))
+    }
+
     func setScrolling(_ scrolling: Bool) {
         if let pending = scrollBuffer.setScrolling(scrolling).flushed {
             update(pending)

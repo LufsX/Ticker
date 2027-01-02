@@ -565,6 +565,7 @@ func activityHandleWindowEscape(
 struct ActivityActionState: Equatable {
     typealias Target = ProcessActionState.Target
 
+    private(set) var reload = false
     var confirmation: Target?
     private(set) var waitingFor: Target?
     private(set) var force = false
@@ -594,7 +595,16 @@ struct ActivityActionState: Equatable {
         return treeTargets.filter { $0.pid != rootPID }.count
     }
 
+    mutating func requestReload(_ target: Target) {
+        guard !isBusy else { return }
+        error = nil
+        force = false
+        reload = true
+        confirmation = target
+    }
+
     mutating func cancel() {
+        reload = false
         confirmation = nil
         if waitingFor == nil { resetWaitingState() }
     }
@@ -602,6 +612,7 @@ struct ActivityActionState: Equatable {
     @inline(never)
     mutating func request(_ target: Target, config: Config.Ports, treeChildCount: Int = 0) -> Bool {
         error = nil
+        reload = false
         if treeChildCount > 0 { resetWaitingState() }
         self.treeChildCount = treeChildCount
         force = !config.gracefulFirst
@@ -629,6 +640,18 @@ struct ActivityActionState: Equatable {
     @inline(never)
     mutating func confirm(treeRows: [ProcessRow]? = nil) -> Bool {
         guard let target = confirmation else { return false }
+        if reload {
+            cancel()
+            do {
+                try Killer.sendReload(pid: target.pid, start: target.start)
+                return true
+            } catch let err as NSError {
+                error = err.code == Int(ESRCH) ? L("进程已退出")
+                    : (err.code == Int(EPERM) || err.code == Int(EACCES)
+                        ? L("无法发送 SIGHUP，权限不足或进程受保护") : err.localizedDescription)
+                return false
+            }
+        }
         return send(target, treeRows: treeRows)
     }
 
@@ -1537,7 +1560,7 @@ struct ProcessActionBannersView: View {
             Spacer()
             Button(L("取消")) { state.cancel() }
                 .buttonStyle(TickerButtonStyle())
-            Button(force ? L("强制结束") : L("确认结束"), role: .destructive) {
+            Button(state.reload ? L("发送 SIGHUP") : (force ? L("强制结束") : L("确认结束")), role: .destructive) {
                 if let onConfirm {
                     onConfirm()
                 } else if state.confirm() {
@@ -1552,12 +1575,12 @@ struct ProcessActionBannersView: View {
     private func confirmationBanner(row: ActivityActionState.Target, cur: ActivityActionState) -> AnyView {
         let color: Color = cur.force ? .red : .orange
         let isTree = cur.treeChildCount > 0
-        let titleText = isTree
+        let titleText = cur.reload ? L("向 %@ 发送 SIGHUP？", row.name) : isTree
             ? (cur.force
                 ? L("强制结束进程树（含 %d 个子进程）", cur.treeChildCount)
                 : L("结束进程树（含 %d 个子进程）", cur.treeChildCount))
             : (cur.force ? L("强制结束 %@", row.name) : L("结束 %@", row.name))
-        let subtitleText = isTree
+        let subtitleText = cur.reload ? L("PID %d · 未处理 SIGHUP 的进程默认会退出。", row.pid) : isTree
             ? "PID \(row.pid) · \(row.name) · \(L("该进程及其所有子进程将被终止。"))"
             : "PID \(row.pid) · " + detail
         return AnyView(erasedVStack(alignment: .leading, spacing: 8) {
