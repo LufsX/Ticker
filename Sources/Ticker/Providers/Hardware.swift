@@ -82,6 +82,8 @@ final class HardwareProvider {
     static let reportFlagEnergy: UInt32 = 1 << 1
     static let reportFlagFreq: UInt32 = 1 << 2
     static let reportFlagAll: UInt32 = reportFlagGpuUsage | reportFlagEnergy | reportFlagFreq
+    /// Strictly opt-in: never included in `reportFlagAll` so default users pay zero PMP DCS BW overhead.
+    static let reportFlagMemBW: UInt32 = 1 << 3
 
     static let thermalMaskCpu: UInt32 = 1 << 0
     static let thermalMaskGpu: UInt32 = 1 << 1
@@ -146,7 +148,10 @@ final class HardwareProvider {
         return thermal
     }
 
+    func releaseMemoryBandwidth() { ticker_report_release_mem_bw(report) }
+
     func reset() {
+        releaseMemoryBandwidth()
         ticker_report_reset(report)
         ticker_thermal_destroy(thermal)
         thermal = nil
@@ -179,11 +184,14 @@ final class HardwareProvider {
         fastPower: Bool = true,
         fastStorage: Bool = true,
         queryPurgeable: Bool = true,
+        forceStorageRead: Bool = false,
+        querySmart: Bool = true,
         fastBatteryTemp: Bool = false
     ) {
         let slowCadence = 10.0 * max(1, cadence)
         let slowReportDue = slowReportWarmup < 2 || (now - lastSlowReport >= slowCadence - 0.1)
-        let reportMask = reportFastFlags | (slowReportDue ? Self.reportFlagAll : 0)
+        let coreFastFlags = reportFastFlags & Self.reportFlagAll
+        let reportMask = coreFastFlags | (slowReportDue ? Self.reportFlagAll : 0)
         if reportMask != 0 {
             var r = Self.emptyReport
             withUnsafeMutablePointer(to: &r) {
@@ -225,6 +233,10 @@ final class HardwareProvider {
                 lastSlowReport = now
                 if slowReportWarmup < 2 { slowReportWarmup += 1 }
             }
+        }
+        if (reportFastFlags & Self.reportFlagMemBW) != 0 {
+            let bw = ticker_report_read_mem_bw(report)
+            if bw.isFinite, bw >= 0 { values["mem.bw"] = bw }
         }
         if peakMHz.efficiency.isFinite { values["cpu.maxMHz.e"] = peakMHz.efficiency }
         if peakMHz.performance.isFinite { values["cpu.maxMHz.p"] = peakMHz.performance }
@@ -330,7 +342,9 @@ final class HardwareProvider {
             }
         }
         let storageInterval = (fastStorage ? 5.0 : 10.0) * max(1, cadence)
-        let storageDue = now - lastStorage >= storageInterval - 0.1 || (queryPurgeable && storage.needsPurgeableQuery)
+        let storageDue = forceStorageRead || now - lastStorage >= storageInterval - 0.1
+            || (queryPurgeable && storage.needsPurgeableQuery)
+
         let hasBattery = storage.ensureServices(at: now)
         if !recordedBatteryCapability {
             recordedBatteryCapability = true
@@ -410,6 +424,7 @@ final class HardwareProvider {
             }
         }
         for (k, v) in disks { values[k] = v }
+        storage.publishSmart(into: &values, at: now, requested: querySmart)
         if hasBattery {
             let external = (disks["battery.state"] ?? 0) > 0
             if power.0.isFinite { values["battery.systemLoad"] = power.0 }

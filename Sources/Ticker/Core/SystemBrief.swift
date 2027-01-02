@@ -93,14 +93,30 @@ enum SystemBrief {
         }
 
         if let pct = disp(values, "battery.pct") {
+            let reasonLabel = BatteryChargeReason(rawValue: Int((values["battery.chargeReason"] ?? 0).rounded()))?.shortLabel
             line(&lines, L("电池"), [
-                pct, disp(values, "battery.state"),
+                pct, reasonLabel ?? disp(values, "battery.state"),
                 val(values, "battery.watt").flatMap { abs($0) >= 0.05 ? MetricFormat.display("battery.watt", $0) : nil },
+                disp(values, "battery.voltage", min: 0),
                 disp(values, "battery.time", min: 0), disp(values, "battery.health", L("健康度"), min: 0), disp(values, "battery.cycles", min: 0),
+                TimelineTracker.shared.latestSleepDrain?.summaryText,
             ])
         }
-        line(&lines, L("网络"), [disp(values, "net.down", "↓"), disp(values, "net.up", "↑")])
-        line(&lines, L("磁盘"), [pair(values, "disk.free", "disk.total", L("可用")), disp(values, "disk.io", "I/O", min: 0)])
+        let wifiSummary: String? = {
+            if let rate = val(values, "wifi.rate", min: 0), let rssi = val(values, "wifi.rssi") {
+                return "Wi-Fi \(Int(rate.rounded())) Mbps (\(Int(rssi.rounded())) dBm)"
+            }
+            return nil
+        }()
+        line(&lines, L("网络"), [disp(values, "net.down", "↓"), disp(values, "net.up", "↑"), wifiSummary])
+        let smartSummary: String? = {
+            guard let h = val(values, "disk.smart.health", min: -1) else { return nil }
+            var s = values["disk.smart.warning"] == 1 ? L("SSD 存在 SMART 警告") : L("SSD 健康 %d%%", Int(h.rounded()))
+            if let tbw = val(values, "disk.smart.tbw", min: 0) { s += " · TBW \(MetricFormat.display("disk.smart.tbw", tbw))" }
+            if let t = val(values, "disk.smart.temp", min: 0) { s += " · \(Int(t.rounded()))°C" }
+            return s
+        }()
+        line(&lines, L("磁盘"), [pair(values, "disk.free", "disk.total", L("可用")), disp(values, "disk.io", "I/O", min: 0), smartSummary])
 
         if !topProcesses.isEmpty {
             line(&lines, L("高占用进程"), topProcesses.prefix(3).map { item in

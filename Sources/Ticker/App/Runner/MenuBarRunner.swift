@@ -273,12 +273,26 @@ enum MenuBarRunner {
     static func metricScale(for metric: String) -> RunnerMetricScale {
         switch metric {
         case "cpu.mPct", "cpu.mPct.s", "cpu.mPct.p", "cpu.mPct.e", "gpu.mPct",
-             "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage", "gpu.renderer", "gpu.tiler", "mem.pct", "mem.pressurePct", "battery.pct", "battery.health":
+             "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage", "gpu.renderer", "gpu.tiler", "mem.pct", "mem.pressurePct", "battery.pct", "battery.health", "disk.smart.wear", "disk.smart.health":
             return RunnerMetricScale(defaultMin: 0, defaultMax: 100, uiScale: 1, uiUnit: "%", step: 5)
         case let k where k.hasPrefix("cpu.core."):
             return RunnerMetricScale(defaultMin: 0, defaultMax: 100, uiScale: 1, uiUnit: "%", step: 5)
         case "cpu.load1", "cpu.load5", "cpu.load15":
             return RunnerMetricScale(defaultMin: 0, defaultMax: 8, uiScale: 1, uiUnit: "", step: 0.5)
+        case "wifi.rssi", "wifi.noise":
+            return RunnerMetricScale(defaultMin: -110, defaultMax: -20, uiScale: 1, uiUnit: "dBm", step: 5)
+        case "wifi.snr":
+            return RunnerMetricScale(defaultMin: 0, defaultMax: 60, uiScale: 1, uiUnit: "dB", step: 5)
+        case "wifi.rate":
+            return RunnerMetricScale(defaultMin: 0, defaultMax: 2400, uiScale: 1, uiUnit: "Mbps", step: 100)
+        case "mem.bw":
+            return RunnerMetricScale(defaultMin: 0, defaultMax: 160, uiScale: 1, uiUnit: "GB/s", step: 10)
+        case "disk.smart.tbw":
+            return RunnerMetricScale(defaultMin: 0, defaultMax: 300e12, uiScale: 1e12, uiUnit: "TB", step: 10)
+        case "disk.smart.temp":
+            return RunnerMetricScale(defaultMin: 20, defaultMax: 80, uiScale: 1, uiUnit: "°C", step: 5)
+        case "battery.voltage":
+            return RunnerMetricScale(defaultMin: 0, defaultMax: 20, uiScale: 1, uiUnit: "V", step: 1)
         case "battery.temp":
             return RunnerMetricScale(defaultMin: 25, defaultMax: 45, uiScale: 1, uiUnit: "°C", step: 2)
         case let k where k.hasPrefix("temp."):

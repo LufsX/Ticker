@@ -82,7 +82,6 @@ SoC 温度	SoC 溫度	SoC Temp
 剩余电量	剩餘電量	Charge
 点击查看「%@」历史曲线	點擊檢視「%@」歷史曲線	Inspect history for %@
 点击查看「内存压力」历史曲线	點擊檢視「記憶體壓力」歷史曲線	Inspect Memory Pressure history
-核心 %d %d%%		Core %d %d%%
 正常		Normal
 警告		Warning
 严重	嚴重	Critical
@@ -291,7 +290,6 @@ SoC 温度	SoC 溫度	SoC Temp
 %@ 的显示单位无效。	%@ 的顯示單位無效。	Invalid display unit for %@.
 阈值 %@ 需要 warn ≤ crit 及三个颜色（null 或 #RRGGBB）。	閾值 %@ 需要 warn ≤ crit 及三個顏色（null 或 #RRGGBB）。	Threshold %@ requires warn ≤ crit and 3 colors (null or #RRGGBB).
 告警 %@ 需要数值。mem.pressure 也可使用 normal、warning 或 critical。	警示 %@ 需要數值。mem.pressure 也可使用 normal、warning 或 critical。	Alert %@ requires a number (mem.pressure also accepts normal, warning, critical).
-告警需要指标、比较符、非负持续时间及 notify 动作。	警示需要指標、比較運算子、非負持續時間及 notify 動作。	Alert requires metric, operator, non-negative duration, and notify action.
 设置已写入，先前的磁盘版本保留在 %@	設定已寫入，先前的磁碟版本保留在 %@	Settings saved; previous disk version kept at %@
 配置读取失败，已恢复默认显示。 %@	設定讀取失敗，已恢復預設顯示。 %@	Failed to read config; restored defaults. %@
 不支持的快捷键 %@。	不支援的快速鍵 %@。	Unsupported hotkey %@.
@@ -781,7 +779,6 @@ GPU 分块占用	GPU 分塊佔用	GPU Tiler
 关闭	關閉	Dismiss
 导出 CSV 失败：%@	匯出 CSV 失敗：%@	Failed to export CSV: %@
 确认重置	確認重設	Confirm Reset
-临时静音	暫時靜音	Temporary Mute
 取消静音	取消靜音	Unmute
 清空		Clear
 暂无告警记录	暫無警示記錄	No recent alerts
@@ -883,7 +880,6 @@ Ticker（%@）		Ticker (%@)
 本机电池 %d%%	本機電池 %d%%	Mac Battery %d%%
 概览视图	概覽檢視	Overview View
 正在读取进程…	正在讀取行程…	Loading processes…
-用户 %d%% · 系统 %d%%	使用者 %d%% · 系統 %d%%	User %d%% · Sys %d%%
 目标 %d	目標 %d	Target %d
 磁贴	磁貼	Tiles
 磁贴布局	磁貼佈局	Tiles Layout
@@ -907,7 +903,6 @@ Ticker（%@）		Ticker (%@)
 前移		Move earlier
 后移	後移	Move later
 隐藏此磁贴	隱藏此磁貼	Hide this tile
-负载 %.2f	負載 %.2f	Load %.2f
 %d%% · 最高 %d RPM		%d%% · %d RPM max
 矩阵	矩陣	Matrix
 压力	壓力	Pressure
@@ -922,7 +917,6 @@ Ticker（%@）		Ticker (%@)
 切换图表样式	切換圖表樣式	Chart Style
 切换为半宽	切換為半寬	Switch to Half Width
 切换为通栏	切換為全寬	Switch to Full Width
-查看 CPU 温度历史	檢視 CPU 溫度歷史	View CPU temperature history
 渲染 %d%% · 分块 %d%%	算繪 %d%% · 分塊 %d%%	Renderer %d%% · Tiler %d%%
 压缩 %@	壓縮 %@	Comp %@
 交换 %@	交換 %@	Swap %@
@@ -1034,7 +1028,6 @@ Ticker（%@）		Ticker (%@)
 拖拽排序或分组，点击上方预览可定位	拖曳排序或分組，點擊上方預覽可定位	Drag to reorder or group; click preview to locate
 拖拽排序，点击展开控制显示参数	拖曳排序，點擊展開控制顯示參數	Drag to reorder; click to choose visible rows
 拖拽排序，点击磁贴翻转设置，点击空位补齐	拖曳排序，點擊磁貼翻轉設定，點擊空位補齊	Drag to reorder, click a tile to configure, click empty slots to fill
-指标超出设定值时发送系统通知	指標超出設定值時傳送系統通知	Send notifications when metrics cross thresholds
 按顺序匹配，未命中则用默认图标	依順序比對，未命中則用預設圖示	Matched in order; falls back to default icon
 接通电源时	接通電源時	On Power
 支持 GIF、APNG、WebP、图片文件夹及 ZIP	支援 GIF、APNG、WebP、圖片資料夾及 ZIP	Supports GIF, APNG, WebP, image folders, and ZIP
@@ -1118,7 +1111,6 @@ Ticker（%@）		Ticker (%@)
 同时作用于端口与进程页	同時套用於連接埠與行程頁	Applies to both Ports and Processes
 将同名多实例折叠为一行	將同名多實例折疊為一行	Collapse multiple instances with the same name
 快速切换常用方案，或保存当前配置	快速切換常用方案，或儲存目前設定	Apply a layout preset or save your current setup
-指标持续越过阈值时发送系统通知	指標持續超過閾值時傳送系統通知	Notify when a metric stays past its threshold
 按指标数值自动变化文字颜色	依指標數值自動變化文字顏色	Change text color automatically by metric value
 按系统状态切换图标与播放速度	依系統狀態切換圖示與播放速度	Switch icons and playback speed by system state
 无操作超过设定时间后自动收起	無操作超過設定時間後自動收合	Auto-close after a period of inactivity
@@ -1281,3 +1273,29 @@ PID %d · 未处理 SIGHUP 的进程默认会退出。	PID %d · 未處理 SIGHU
 上次睡眠 %@ · 供电方式有变化	上次睡眠 %@ · 供電方式有變化	Last Sleep %@ · Power source changed
 上次睡眠 %@ · 供电方式未知	上次睡眠 %@ · 供電方式未知	Last Sleep %@ · Unknown power source
 告警 · %@	警示 · %@	Alert · %@
+%d 屏	%d 螢幕	%d Displays
+SSD %d%%		SSD %d%%
+SSD 健康 %d%%		SSD Health %d%%
+SSD 健康 %d%% · 写入 %@ · %d°C · 通电 %llu 小时	SSD 健康 %d%% · 寫入 %@ · %d°C · 通電 %llu 小時	SSD Health %d%% · Written %@ · %d°C · %llu h
+优化暂缓	最佳化暫緩	Hold (80%)
+优化电池充电已暂缓（保护电池寿命）	最佳化電池充電已暫緩（保護電池壽命）	Optimized Battery Charging on hold
+当前电源功率偏低，正在慢速充电	目前電源功率偏低，正在慢速充電	Low-wattage charger (slow charging)
+慢速充电	慢速充電	Slow Charge
+支持档位：%@	支援檔位：%@	USB-PD Profiles: %@
+无线充电	無線充電	Wireless Charger
+暂缓充电	暫緩充電	Charge Paused
+电池温度较高，系统已限流保护	電池溫度較高，系統已限流保護	Battery temperature high (thermally limited)
+电量已满，由外部电源直供	電量已滿，由外部電源直供	Fully charged (running on AC)
+系统暂时停止对电池充电	系統暫時停止對電池充電	Battery charging temporarily paused
+过热限流	過熱限流	Thermal Limit
+SSD 存在 SMART 警告		SSD SMART warning
+SSD 健康度		SSD Health
+SSD 损耗	SSD 損耗	SSD Wear
+SSD 温度	SSD 溫度	SSD Temp
+SSD 累计写入	SSD 累計寫入	SSD TBW
+Wi-Fi 信号	Wi-Fi 訊號	Wi-Fi Signal
+Wi-Fi 信噪比	Wi-Fi 訊噪比	Wi-Fi SNR
+Wi-Fi 底噪		Wi-Fi Noise
+Wi-Fi 速率		Wi-Fi Rate
+内存带宽（估算）	記憶體頻寬（估算）	Memory Bandwidth (est.)
+电池电压	電池電壓	Battery Voltage

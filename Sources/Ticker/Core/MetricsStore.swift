@@ -132,8 +132,12 @@ final class MetricsStore {
     static func isStaticMetadataKey(_ key: String) -> Bool {
         switch key {
         case "mem.total", "disk.total", "battery.designCap", "fan.min", "fan.max",
-             "fan.count", "fan.manual",
-             "cpu.maxMHz.e", "cpu.maxMHz.p", "cpu.maxMHz.s", "gpu.maxMHz":
+             "fan.count", "fan.manual", "fan.anyManual",
+             "cpu.maxMHz.e", "cpu.maxMHz.p", "cpu.maxMHz.s", "gpu.maxMHz",
+             "battery.chargeReason",
+             "disk.smart.hours", "disk.smart.cycles", "disk.smart.unsafe",
+             "disk.smart.errors", "disk.smart.warning", "disk.smart.critical", "disk.smart.spare", "disk.smart.tbr",
+             "wifi.channel", "wifi.width", "wifi.band", "wifi.phy":
             return true
         default:
             return key.hasPrefix("fan.") && key != "fan.rpm" && key != "fan.target" && !FanMetricKeys.isHistorySeriesKey(key)
@@ -465,10 +469,14 @@ final class MetricsStore {
                 cachedSortedKeys = sorted
                 allKeys = sorted
             }
-            let active = allKeys.filter { key in
+            var active = allKeys.filter { key in
                 guard !Self.isStaticMetadataKey(key), !Self.isMergedSubSeriesKey(key), let s = series[key] else { return false }
                 return seriesHasPoints(s, at: liveNow)
             }
+            // Optional providers need an entry point even before their first sample.
+            for key in ["mem.bw", "wifi.rssi", "wifi.noise", "wifi.snr", "wifi.rate",
+                        "disk.smart.health", "disk.smart.wear", "disk.smart.temp", "disk.smart.tbw"]
+                where !active.contains(key) { active.append(key) }
             cachedHistoryKeys = (liveNow, series.count, active)
             keys = active
         }

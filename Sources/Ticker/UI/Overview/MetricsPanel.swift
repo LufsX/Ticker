@@ -991,7 +991,7 @@ private struct ListCard {
             return erasedGroup {
                 if show("net.down") { metricRow("net.down", label: L("下载速率"), tint: .cyan) }
                 if show("net.up") { metricRow("net.up", label: L("上传速率"), tint: .blue) }
-                detailRows("net.sessionDown=本次下载|net.sessionUp=本次上传")
+                detailRows("net.sessionDown=本次下载|net.sessionUp=本次上传|wifi.rate=Wi-Fi 速率|wifi.rssi=Wi-Fi 信号")
                 if show("net.interface") { ActiveNetworkRow(info: model.activeNetwork, tick: model.networkTick) }
             }
         case "thermal":
@@ -1015,7 +1015,10 @@ private struct ListCard {
                 if let purgeable = snapshot?.values["disk.purgeable"], purgeable >= 1_000_000 {
                     detailRows("disk.physicalFree=直接剩余|disk.purgeable=可释放空间")
                 }
-                detailRows("disk.read=读取速率|disk.write=写入速率")
+                if snapshot?.values["disk.smart.warning"] == 1 {
+                    uiText(L("SSD 存在 SMART 警告"), size: 11, weight: .semibold, color: .orange)
+                }
+                detailRows("disk.read=读取速率|disk.write=写入速率|disk.smart.health=SSD 健康度|disk.smart.tbw=SSD 累计写入|disk.smart.temp=SSD 温度")
                 if show("disk.volumes") { mountedVolumesStrip(volumes: model.mountedVolumes) }
             }
         case "battery": return batteryCardRows(value: value, heroColor: heroColor)
@@ -1280,7 +1283,15 @@ private struct ListCard {
                 .padding(.horizontal, 6)
             }
             if show("battery.pct") { metricRow("battery.pct", label: L("剩余电量"), percent: true, tint: heroColor) }
-            detailRows("battery.inputPower=输入功率|battery.inputVoltage=输入电压|battery.inputCurrent=输入电流|battery.systemLoad=整机功耗|battery.watt=电池功率|battery.health=健康度|battery.cycles=循环次数|battery.temp=温度")
+            detailRows("battery.inputPower=输入功率|battery.inputVoltage=输入电压|battery.inputCurrent=输入电流|battery.systemLoad=整机功耗|battery.watt=电池功率|battery.voltage=电池电压|battery.health=健康度|battery.cycles=循环次数|battery.temp=温度")
+            if let sleepText = TimelineTracker.shared.latestSleepDrain?.summaryText {
+                erasedHStack(spacing: 5) {
+                    uiIcon("moon.zzz.fill", size: 9.5, color: .indigo)
+                    uiText(sleepText, size: 11, style: .secondary, monospacedDigit: true, lineLimit: 1)
+                    Spacer(minLength: 0)
+                }
+                .padding(horizontal: 6, vertical: 3)
+            }
             if show("battery.capacity"),
                let maxCap = snapshot?.values["battery.maxCap"],
                let designCap = snapshot?.values["battery.designCap"],

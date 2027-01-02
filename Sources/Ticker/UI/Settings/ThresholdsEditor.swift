@@ -321,7 +321,7 @@ struct ThresholdsEditor: View {
             editRule(metric) { rule in
                 let nextStops = rule.stops
                 guard nextStops.count < 8 else { return }
-                let allowsNegative = metric == "battery.watt"
+                let allowsNegative = ThresholdUnit.allowsNegative(metric)
                 let lastVal = nextStops.last?.value ?? ThresholdUnit.defaultRange(for: metric).low
                 let prevVal = nextStops.count >= 2 ? nextStops[nextStops.count - 2].value : nil
                 let delta: Double

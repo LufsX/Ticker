@@ -315,6 +315,19 @@ private struct PowerFlowBranchCanvas: View, Equatable {
 /// Animatable 3-column layout for external power that smoothly glides the adapter, system,
 /// and battery cards between normal (1 -> 2 -> 3) and deficit (2 -> 1 -> 3) topologies.
 private struct PowerFlowExternalLayout: Layout {
+    struct Cache {
+        var width: CGFloat = -1
+        var c1: CGFloat = 0
+        var c2: CGFloat = 0
+        var c3: CGFloat = 0
+        var aH: CGFloat = 0
+        var sH: CGFloat = 0
+        var bMaxH: CGFloat = 0
+        var bW: CGFloat = -1
+        var bH: CGFloat = 0
+        var col3H: CGFloat = 0
+    }
+
     let w1: CGFloat
     let w2: CGFloat
     let branchWidth: CGFloat
@@ -326,40 +339,52 @@ private struct PowerFlowExternalLayout: Layout {
         set { deficitProgress = newValue }
     }
 
-    private func columnWidths(total: CGFloat) -> (c1: CGFloat, c2: CGFloat, c3: CGFloat) {
-        let avail = max(0, total - branchWidth * 2)
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+    func updateCache(_ cache: inout Cache, subviews: Subviews) { cache.width = -1 }
+
+    private func ensureMeasured(totalW: CGFloat, subviews: Subviews, cache: inout Cache) {
+        let avail = max(0, totalW - branchWidth * 2)
         let c1 = (avail * w1).rounded(.down)
         let c2 = (avail * w2).rounded(.down)
         let c3 = max(0, avail - c1 - c2)
-        return (c1, c2, c3)
+        if cache.width >= 0, cache.c1 == c1, cache.c2 == c2, cache.c3 == c3 { return }
+        cache.width = totalW
+        cache.c1 = c1
+        cache.c2 = c2
+        cache.c3 = c3
+        cache.aH = subviews[0].sizeThatFits(ProposedViewSize(width: c1, height: nil)).height
+        cache.sH = subviews[1].sizeThatFits(ProposedViewSize(width: c2, height: nil)).height
+        cache.bMaxH = subviews[2].sizeThatFits(ProposedViewSize(width: max(c1, c2), height: nil)).height
+        cache.bW = max(c1, c2)
+        cache.bH = cache.bMaxH
+        cache.col3H = subviews[5].sizeThatFits(ProposedViewSize(width: c3, height: nil)).height
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard subviews.count == 6 else { return .zero }
         let totalW = proposal.width ?? 360
-        let (c1, c2, c3) = columnWidths(total: totalW)
+        ensureMeasured(totalW: totalW, subviews: subviews, cache: &cache)
         let t = min(max(deficitProgress, 0), 1)
-        let aH = subviews[0].sizeThatFits(ProposedViewSize(width: c1, height: nil)).height
-        let sH = subviews[1].sizeThatFits(ProposedViewSize(width: c2, height: nil)).height
-        let bH = subviews[2].sizeThatFits(ProposedViewSize(width: max(c1, c2), height: nil)).height
-        let col3H = subviews[5].sizeThatFits(ProposedViewSize(width: c3, height: nil)).height
-        let normalH = max(aH, sH + stackSpacing + bH)
-        let deficitH = max(sH, aH + stackSpacing + bH)
+        let normalH = max(cache.aH, cache.sH + stackSpacing + cache.bMaxH)
+        let deficitH = max(cache.sH, cache.aH + stackSpacing + cache.bMaxH)
         let flowH = normalH * (1 - t) + deficitH * t
-        return CGSize(width: totalW, height: max(68, col3H, flowH))
+        return CGSize(width: totalW, height: max(68, cache.col3H, flowH))
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard subviews.count == 6 else { return }
-        let (c1, c2, c3) = columnWidths(total: bounds.width)
+        ensureMeasured(totalW: bounds.width, subviews: subviews, cache: &cache)
+        let c1 = cache.c1, c2 = cache.c2, c3 = cache.c3
+        let aH = cache.aH, sH = cache.sH, col3H = cache.col3H
         let t = min(max(deficitProgress, 0), 1)
         let h = bounds.height
 
-        let aH = subviews[0].sizeThatFits(ProposedViewSize(width: c1, height: nil)).height
-        let sH = subviews[1].sizeThatFits(ProposedViewSize(width: c2, height: nil)).height
         let bW = c2 + (c1 - c2) * t
-        let bH = subviews[2].sizeThatFits(ProposedViewSize(width: bW, height: nil)).height
-        let col3H = subviews[5].sizeThatFits(ProposedViewSize(width: c3, height: nil)).height
+        if abs(cache.bW - bW) >= 0.25 {
+            cache.bW = bW
+            cache.bH = subviews[2].sizeThatFits(ProposedViewSize(width: bW, height: nil)).height
+        }
+        let bH = cache.bH
 
         let col1X = bounds.minX
         let branch1X = col1X + c1
@@ -386,6 +411,14 @@ private struct PowerFlowExternalLayout: Layout {
 
 /// Animatable 2-column compact layout for half-width external power (1 -> 2 <-> 2 -> 1).
 private struct PowerFlowHalfExternalLayout: Layout {
+    struct Cache {
+        var width: CGFloat = -1
+        var colW: CGFloat = 0
+        var aH: CGFloat = 0
+        var sH: CGFloat = 0
+        var bH: CGFloat = 0
+    }
+
     let branchWidth: CGFloat
     let stackSpacing: CGFloat
     var deficitProgress: CGFloat
@@ -395,28 +428,35 @@ private struct PowerFlowHalfExternalLayout: Layout {
         set { deficitProgress = newValue }
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+    func updateCache(_ cache: inout Cache, subviews: Subviews) { cache.width = -1 }
+
+    private func ensureMeasured(totalW: CGFloat, subviews: Subviews, cache: inout Cache) {
+        let colW = max(0, (totalW - branchWidth) / 2)
+        if cache.width >= 0, cache.colW == colW { return }
+        cache.width = totalW
+        cache.colW = colW
+        cache.aH = subviews[0].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
+        cache.sH = subviews[1].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
+        cache.bH = subviews[2].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard subviews.count == 4 else { return .zero }
         let totalW = proposal.width ?? 160
-        let colW = max(0, (totalW - branchWidth) / 2)
+        ensureMeasured(totalW: totalW, subviews: subviews, cache: &cache)
         let t = min(max(deficitProgress, 0), 1)
-        let aH = subviews[0].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
-        let sH = subviews[1].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
-        let bH = subviews[2].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
-        let normalH = max(aH, sH + stackSpacing + bH)
-        let deficitH = max(sH, aH + stackSpacing + bH)
+        let normalH = max(cache.aH, cache.sH + stackSpacing + cache.bH)
+        let deficitH = max(cache.sH, cache.aH + stackSpacing + cache.bH)
         return CGSize(width: totalW, height: max(54, normalH * (1 - t) + deficitH * t))
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard subviews.count == 4 else { return }
-        let colW = max(0, (bounds.width - branchWidth) / 2)
+        ensureMeasured(totalW: bounds.width, subviews: subviews, cache: &cache)
+        let colW = cache.colW, aH = cache.aH, sH = cache.sH, bH = cache.bH
         let t = min(max(deficitProgress, 0), 1)
         let h = bounds.height
-
-        let aH = subviews[0].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
-        let sH = subviews[1].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
-        let bH = subviews[2].sizeThatFits(ProposedViewSize(width: colW, height: nil)).height
 
         let col1X = bounds.minX
         let branchX = col1X + colW
@@ -439,52 +479,59 @@ private struct PowerFlowHalfExternalLayout: Layout {
 
 /// Proportional 3-column + 2-branch layout that preserves exact natural height without GeometryReader.
 private struct PowerFlowColumnsLayout: Layout {
+    struct Cache {
+        var width: CGFloat = -1
+        var c1: CGFloat = 0
+        var c2: CGFloat = 0
+        var c3: CGFloat = 0
+        var h0: CGFloat = 0
+        var h2: CGFloat = 0
+        var h4: CGFloat = 0
+    }
+
     let w1: CGFloat
     let w2: CGFloat
     let branchWidth: CGFloat
 
-    private func columnWidths(total: CGFloat) -> [CGFloat] {
-        let avail = max(0, total - branchWidth * 2)
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+    func updateCache(_ cache: inout Cache, subviews: Subviews) { cache.width = -1 }
+
+    private func ensureMeasured(totalW: CGFloat, subviews: Subviews, cache: inout Cache) {
+        let avail = max(0, totalW - branchWidth * 2)
         let c1 = (avail * w1).rounded(.down)
         let c2 = (avail * w2).rounded(.down)
         let c3 = max(0, avail - c1 - c2)
-        return [c1, branchWidth, c2, branchWidth, c3]
+        if cache.width >= 0, cache.c1 == c1, cache.c2 == c2, cache.c3 == c3 { return }
+        cache.width = totalW
+        cache.c1 = c1
+        cache.c2 = c2
+        cache.c3 = c3
+        cache.h0 = subviews[0].sizeThatFits(ProposedViewSize(width: c1, height: nil)).height
+        cache.h2 = subviews[2].sizeThatFits(ProposedViewSize(width: c2, height: nil)).height
+        cache.h4 = subviews[4].sizeThatFits(ProposedViewSize(width: c3, height: nil)).height
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard subviews.count == 5 else { return .zero }
         let totalW = proposal.width ?? 360
-        let widths = columnWidths(total: totalW)
-        var maxH: CGFloat = 0
-        for i in [0, 2, 4] {
-            let h = subviews[i].sizeThatFits(ProposedViewSize(width: widths[i], height: nil)).height
-            if h > maxH { maxH = h }
-        }
-        return CGSize(width: totalW, height: max(68, maxH))
+        ensureMeasured(totalW: totalW, subviews: subviews, cache: &cache)
+        return CGSize(width: totalW, height: max(68, cache.h0, cache.h2, cache.h4))
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard subviews.count == 5 else { return }
-        let widths = columnWidths(total: bounds.width)
+        ensureMeasured(totalW: bounds.width, subviews: subviews, cache: &cache)
         var x = bounds.minX
-        for i in 0..<5 {
-            let w = widths[i]
-            let isBranch = (i == 1 || i == 3)
-            if isBranch {
-                subviews[i].place(
-                    at: CGPoint(x: x, y: bounds.minY),
-                    proposal: ProposedViewSize(width: w, height: bounds.height)
-                )
-            } else {
-                let h = subviews[i].sizeThatFits(ProposedViewSize(width: w, height: nil)).height
-                let y = bounds.minY + (bounds.height - h) / 2
-                subviews[i].place(
-                    at: CGPoint(x: x, y: y),
-                    proposal: ProposedViewSize(width: w, height: h)
-                )
-            }
-            x += w
-        }
+        let h = bounds.height
+        subviews[0].place(at: CGPoint(x: x, y: bounds.minY + (h - cache.h0) / 2), proposal: ProposedViewSize(width: cache.c1, height: cache.h0))
+        x += cache.c1
+        subviews[1].place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: branchWidth, height: h))
+        x += branchWidth
+        subviews[2].place(at: CGPoint(x: x, y: bounds.minY + (h - cache.h2) / 2), proposal: ProposedViewSize(width: cache.c2, height: cache.h2))
+        x += cache.c2
+        subviews[3].place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: branchWidth, height: h))
+        x += branchWidth
+        subviews[4].place(at: CGPoint(x: x, y: bounds.minY + (h - cache.h4) / 2), proposal: ProposedViewSize(width: cache.c3, height: cache.h4))
     }
 }
 
@@ -584,6 +631,8 @@ struct PowerFlowDiagram: View, Equatable {
     let dramWatts: Double?
     let batteryWatts: Double?
     let batteryState: Int
+    var chargeReason: BatteryChargeReason = .normal
+    var adapterPDHelp: String? = nil
     let isDeficit: Bool
     let isCharging: Bool
     let interactive: Bool
@@ -609,6 +658,8 @@ struct PowerFlowDiagram: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.wide == rhs.wide
             && lhs.batteryState == rhs.batteryState
+            && lhs.chargeReason == rhs.chargeReason
+            && lhs.adapterPDHelp == rhs.adapterPDHelp
             && lhs.isDeficit == rhs.isDeficit
             && lhs.isCharging == rhs.isCharging
             && lhs.interactive == rhs.interactive
@@ -779,6 +830,8 @@ struct PowerFlowDiagram: View, Equatable {
         let sysCenterY: CGFloat = hasDram ? 0.29 : 0.25
         let batCenterY: CGFloat = hasDram ? 0.71 : 0.75
 
+        let idleTitle = chargeReason.shortLabel ?? L("待机")
+        let idleTint: Color = (chargeReason == .thermalLimit || chargeReason == .slowCharger) ? .orange : .secondary
         let adapterNode = wideFlowNode(
             icon: "powerplug.fill",
             title: adapterWatts.map { L("适配器 %@", MetricFormat.display("battery.adapter", $0)) } ?? L("适配器输入"),
@@ -788,6 +841,7 @@ struct PowerFlowDiagram: View, Equatable {
             prominent: !deficit,
             metric: "battery.inputPower"
         )
+        .erasedHelp(adapterPDHelp ?? "")
         let systemNode = wideFlowNode(
             icon: "macbook",
             title: L("整机消耗"),
@@ -799,15 +853,16 @@ struct PowerFlowDiagram: View, Equatable {
         )
         let batteryNode = wideFlowNode(
             icon: deficit ? "battery.50percent" : (isCharging ? "battery.100percent.bolt" : "battery.100percent"),
-            title: deficit ? L("电池补电") : (isCharging ? L("充电中") : L("待机")),
+            title: deficit ? L("电池补电") : (isCharging ? (chargeReason.shortLabel ?? L("充电中")) : idleTitle),
             value: deficit
                 ? ("−" + MetricFormat.compactWatts(drainW))
                 : (isCharging ? ("+" + MetricFormat.compactWatts(chargeW)) : MetricFormat.compactWatts(0)),
             detail: nil,
-            tint: deficit ? .orange : (isCharging ? .green : .secondary),
+            tint: deficit ? .orange : (isCharging ? (chargeReason == .normal ? .green : .orange) : idleTint),
             prominent: false,
             metric: "battery.watt"
         )
+        .erasedHelp((!deficit ? chargeReason.detailLabel : nil) ?? "")
 
         let branch1 = PowerFlowBranchCanvas(
             branches: [

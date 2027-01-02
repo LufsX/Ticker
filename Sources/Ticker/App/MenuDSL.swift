@@ -320,7 +320,7 @@ struct MenuDSL {
         } else {
             let scale = MenuBarRunner.metricScale(for: key)
             let span = max(1e-6, scale.defaultMax - scale.defaultMin)
-            fraction = (abs(value) - scale.defaultMin) / span
+            fraction = ((scale.defaultMin < 0 ? value : abs(value)) - scale.defaultMin) / span
         }
         return min(1, max(0, fraction))
     }
@@ -367,7 +367,7 @@ struct MenuDSL {
             return (0, 4)
         } else {
             let scale = MenuBarRunner.metricScale(for: key)
-            return (0, max(1, scale.defaultMax))
+            return scale.defaultMin < 0 ? (scale.defaultMin, scale.defaultMax) : (0, max(1, scale.defaultMax))
         }
     }
 

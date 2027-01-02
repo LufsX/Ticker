@@ -308,7 +308,8 @@ struct MetricsTilesView: View, Equatable {
             switch (tile.id, tile.resolvedStyle) {
             case (_, .sparkline), (_, .pressure), (_, .pulse), (_, .duplex): return nil
             case ("disk", _):
-                return ["disk.free", "disk.total", "disk.purgeable", "disk.physicalFree", "disk.read", "disk.write"]
+                return ["disk.free", "disk.total", "disk.purgeable", "disk.physicalFree", "disk.read", "disk.write",
+                        "disk.smart.health", "disk.smart.temp", "disk.smart.tbw", "disk.smart.hours", "disk.smart.warning"]
             case ("memory", _):
                 return ["mem.pct", "mem.pressure", "mem.pressurePct", "mem.used", "mem.total",
                         "mem.app", "mem.wired", "mem.compressed", "swap.used"]
@@ -316,8 +317,8 @@ struct MetricsTilesView: View, Equatable {
                 return ["thermal.state", "temp.cpu", "temp.gpu", "temp.soc", "temp.ane", "battery.temp"]
             case ("fan", _): return FanMetricKeys.tileWatchKeys
             case ("battery", _):
-                return ["battery.pct", "battery.state", "battery.cycles", "battery.health", "battery.watt",
-                        "battery.inputPower", "battery.time", "battery.temp"]
+                return ["battery.pct", "battery.state", "battery.chargeReason", "battery.cycles", "battery.health",
+                        "battery.watt", "battery.voltage", "battery.inputPower", "battery.time", "battery.temp"]
             case ("swap", _): return ["swap.used", "swap.total"]
             case ("load", _), ("pressure", _), ("cooling", _): return tile.summaryKeys
             default: return tile.isCustom ? tile.metrics : nil
@@ -812,6 +813,7 @@ private struct TileContent {
                     .erasedRoundedFill(accentInk(0.13), radius: 5.5)
                 if let coreBadge = TileContent.coreTopologyText { systemChip(coreBadge) }
                 if chip.memoryGB > 0 { systemChip("\(chip.memoryGB) GB") }
+                if let display = OverviewExtras.displaySummary() { systemChip(display) }
                 systemChip(TileContent.osText)
                 systemChip(uptimeText)
                 if thermalState >= 2 {
@@ -1245,11 +1247,28 @@ private struct TileContent {
         let writeStr = formatCompactRate(writeRate)
         let footer = L("读 %@ · 写 %@", readStr, writeStr)
         let diskHelp: String? = {
-            guard total > 0 else { return nil }
-            if let phys = v["disk.physicalFree"], purgeable >= 1_000_000_000 {
-                return L("直接剩余 %@ · 可释放 %@", MetricFormat.display("disk.physicalFree", phys), MetricFormat.display("disk.purgeable", purgeable))
+            var lines: [String] = []
+            if total > 0, let phys = v["disk.physicalFree"], purgeable >= 1_000_000_000 {
+                lines.append(L("直接剩余 %@ · 可释放 %@", MetricFormat.display("disk.physicalFree", phys), MetricFormat.display("disk.purgeable", purgeable)))
             }
-            return nil
+            if v["disk.smart.health"] != nil, let smart = StoragePowerProvider.latestSmartInfo {
+                if smart.hasWarning { lines.append(L("SSD 存在 SMART 警告")) }
+                lines.append(L("SSD 健康 %d%% · 写入 %@ · %d°C · 通电 %llu 小时",
+                               smart.healthPercent, MetricFormat.display("disk.smart.tbw", smart.bytesWritten),
+                               smart.temperatureC, smart.powerOnHours))
+            }
+            return lines.isEmpty ? nil : lines.joined(separator: "\n")
+        }()
+        let smartSummary: String? = {
+            guard let h = v["disk.smart.health"] else { return nil }
+            var parts = [v["disk.smart.warning"] == 1 ? L("SSD 存在 SMART 警告") : L("SSD %d%%", Int(h.rounded()))]
+            if let tbw = v["disk.smart.tbw"], tbw > 0 {
+                parts.append("TBW \(MetricFormat.display("disk.smart.tbw", tbw))")
+            }
+            if let t = v["disk.smart.temp"], t > 0 {
+                parts.append("\(Int(t.rounded()))°C")
+            }
+            return parts.joined(separator: " · ")
         }()
 
         return tileCard(
@@ -1270,16 +1289,24 @@ private struct TileContent {
                 tileBody(
                     content: erasedVStack(alignment: .leading, spacing: 5.5) {
                         heroValue(ioNum, unit: ioUnit)
+                            .erasedHelp(diskHelp ?? "")
                         DiskPulseHeatmapCanvas(readBins: rBins, writeBins: wBins)
                             .equatable()
                             .erasedFrame(height: 22)
+                            .erasedHelp(diskHelp ?? "")
                     },
-                    footer: erasedHStack(spacing: 6) {
-                        tileMetricLink(legendItem(color: .cyan, label: L("读"), value: readStr),
-                                       metric: "disk.read", interactive: interactive, inspect: onInspectMetric)
-                        Spacer(minLength: 4)
-                        tileMetricLink(legendItem(color: .orange, label: L("写"), value: writeStr),
-                                       metric: "disk.write", interactive: interactive, inspect: onInspectMetric)
+                    footer: erasedVStack(alignment: .leading, spacing: 4) {
+                        erasedHStack(spacing: 6) {
+                            tileMetricLink(legendItem(color: .cyan, label: L("读"), value: readStr),
+                                           metric: "disk.read", interactive: interactive, inspect: onInspectMetric)
+                            Spacer(minLength: 4)
+                            tileMetricLink(legendItem(color: .orange, label: L("写"), value: writeStr),
+                                           metric: "disk.write", interactive: interactive, inspect: onInspectMetric)
+                        }
+                        if wide, let smartSummary {
+                            tileMetricLink(tileFooter(smartSummary), metric: "disk.smart.temp", interactive: interactive, inspect: onInspectMetric)
+                                .erasedHelp(diskHelp ?? "")
+                        }
                     }
                 )
             case .ring:
@@ -1302,6 +1329,10 @@ private struct TileContent {
                                     }
                                 }
                                 tileFooter(footer)
+                                if let smartSummary {
+                                    tileMetricLink(tileFooter(smartSummary), metric: "disk.smart.temp", interactive: interactive, inspect: onInspectMetric)
+                                        .erasedHelp(diskHelp ?? "")
+                                }
                             }
                             Spacer(minLength: 4)
                             TileRingGauge(
@@ -1339,7 +1370,14 @@ private struct TileContent {
                         }
                     },
                     footer: erasedVStack(alignment: .leading, spacing: 5.5) {
-                        if wide, purgeable >= 1_000_000_000 {
+                        if wide, let smartSummary {
+                            erasedHStack(spacing: 6) {
+                                tileFooter(footer)
+                                Spacer(minLength: 4)
+                                tileMetricLink(tileFooter(smartSummary), metric: "disk.smart.temp", interactive: interactive, inspect: onInspectMetric)
+                                    .erasedHelp(diskHelp ?? "")
+                            }
+                        } else if wide, purgeable >= 1_000_000_000 {
                             erasedHStack(spacing: 6) {
                                 tileFooter(footer)
                                 Spacer(minLength: 4)
@@ -1459,14 +1497,29 @@ private struct TileContent {
                     }
                 },
                 footer: {
-                    if wide, let sessDown = v["net.sessionDown"], let sessUp = v["net.sessionUp"] {
-                        return erasedHStack(spacing: 6) {
-                            tileMetricLink(tileFooter("Σ ↓\(MetricFormat.display("net.sessionDown", sessDown))"), metric: "net.sessionDown", interactive: interactive, inspect: onInspectMetric)
-                            Spacer(minLength: 4)
-                            tileMetricLink(tileFooter("Σ ↑\(MetricFormat.display("net.sessionUp", sessUp))"), metric: "net.sessionUp", interactive: interactive, inspect: onInspectMetric)
+                    let wifiLine: String? = {
+                        if let activeNetwork { return activeNetwork.wifi?.compactSummary }
+                        if let rate = v["wifi.rate"], let rssi = v["wifi.rssi"] {
+                            return "Wi-Fi · \(Int(rate.rounded())) Mbps · \(Int(rssi.rounded())) dBm"
+                        }
+                        return nil
+                    }()
+                    if wide {
+                        return erasedVStack(alignment: .leading, spacing: 3.5) {
+                            if let sessDown = v["net.sessionDown"], let sessUp = v["net.sessionUp"] {
+                                erasedHStack(spacing: 6) {
+                                    tileMetricLink(tileFooter("Σ ↓\(MetricFormat.display("net.sessionDown", sessDown))"), metric: "net.sessionDown", interactive: interactive, inspect: onInspectMetric)
+                                    Spacer(minLength: 4)
+                                    tileMetricLink(tileFooter("Σ ↑\(MetricFormat.display("net.sessionUp", sessUp))"), metric: "net.sessionUp", interactive: interactive, inspect: onInspectMetric)
+                                }
+                            }
+                            if let wifiLine {
+                                tileMetricLink(tileFooter(wifiLine), metric: "wifi.rssi", interactive: interactive, inspect: onInspectMetric)
+                            }
                         }
                     }
                     return tileMetricLink(tileFooter(upText), metric: "net.up", interactive: interactive, inspect: onInspectMetric)
+                        .erasedHelp(wifiLine ?? "")
                 }()
             )
         }
@@ -1610,6 +1663,21 @@ private struct TileContent {
             return sysW != nil ? (L("整机功耗"), .yellow) : (L("计算功耗"), .orange)
         }()
 
+        let chargeReason = BatteryChargeReason(rawValue: Int((v["battery.chargeReason"] ?? 0).rounded())) ?? .normal
+        let adapterPDHelp: String? = {
+            guard hasExternal, let pd = StoragePowerProvider.latestAdapterPDInfo else { return nil }
+            var lines: [String] = []
+            let kind = pd.isWireless ? L("无线充电") : (pd.description.isEmpty ? "USB-PD" : pd.description.uppercased())
+            if let nv = pd.negotiatedVoltageV, let na = pd.negotiatedCurrentA {
+                lines.append("\(kind) · \(MetricFormat.decimal(nv, digits: 1))V · \(MetricFormat.decimal(na, digits: 2))A")
+            } else if pd.watts > 0 {
+                lines.append("\(kind) · \(Int(pd.watts.rounded()))W")
+            }
+            if let pdo = pd.pdoSummary {
+                lines.append(L("支持档位：%@", pdo))
+            }
+            return lines.isEmpty ? nil : lines.joined(separator: "\n")
+        }()
         let subtitle: String? = {
             guard wide else { return nil }
             if let adp = adapterW, adp > 0, batState > 0 {
@@ -1653,6 +1721,8 @@ private struct TileContent {
                     dramWatts: v["dram.power"] != nil ? dramW : nil,
                     batteryWatts: batW,
                     batteryState: batState,
+                    chargeReason: chargeReason,
+                    adapterPDHelp: adapterPDHelp,
                     isDeficit: isDeficit,
                     isCharging: isCharging,
                     interactive: interactive,
@@ -1817,10 +1887,16 @@ private struct TileContent {
             }
             return nil
         }()
-        let shortState = (state == 2 && pct >= 99) ? L("已充满") : TickerMeta.batteryStateInfo(state).label
+        let chargeReason = BatteryChargeReason(rawValue: Int((v["battery.chargeReason"] ?? 0).rounded())) ?? .normal
+        let shortState: String = {
+            if state == 2, let label = chargeReason.shortLabel { return label }
+            if state == 1, chargeReason == .slowCharger { return L("慢速充电") }
+            if state == 2 && pct >= 99 { return L("已充满") }
+            return TickerMeta.batteryStateInfo(state).label
+        }()
         let statusText: String = {
             var base: String
-            if state == 2 && pct >= 99 {
+            if state == 2 && (pct >= 99 || chargeReason == .optimizedHold || chargeReason == .fullMaintain) {
                 base = shortState
             } else if let mins = v["battery.time"], mins > 0 {
                 let dur = L10n.duration(Int(mins.rounded()) * 60)
@@ -1830,6 +1906,9 @@ private struct TileContent {
             }
             if wide, let bt = v["battery.temp"], bt > 0 {
                 base += " · \(Int(bt.rounded()))°C"
+            }
+            if wide, let bv = v["battery.voltage"], bv > 0 {
+                base += " · \(MetricFormat.decimal(bv, digits: 2))V"
             }
             return base
         }()
@@ -1894,6 +1973,9 @@ private struct TileContent {
                         erasedVStack(alignment: .leading, spacing: 4) {
                             charge
                             tileFooter(statusText)
+                            if let sleepText = TimelineTracker.shared.latestSleepDrain?.summaryText {
+                                tileFooter(sleepText)
+                            }
                         }
                         Spacer(minLength: 4)
                         erasedHStack(spacing: 8) {

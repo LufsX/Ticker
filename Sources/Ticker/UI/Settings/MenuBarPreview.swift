@@ -149,7 +149,7 @@ private final class MenuBarPreviewCache: ObservableObject {
                 let span = abs(last.value - (stops.first?.value ?? last.value))
                 let delta = max(1, span * 0.25)
                 let rawCrit = rule.resolvedDirection == .below ? last.value - delta : last.value + delta
-                mergedValues[metric] = metric == "battery.watt" ? rawCrit : max(0, rawCrit)
+                mergedValues[metric] = ThresholdUnit.allowsNegative(metric) ? rawCrit : max(0, rawCrit)
             }
         }
         var playback: RunnerPreviewPlayback?

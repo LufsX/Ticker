@@ -23,6 +23,12 @@ func ticker_report_peak_mhz(_ handle: UnsafeRawPointer?, _ out: UnsafeMutablePoi
 @_extern(c, "ticker_report_read_v2")
 func ticker_report_read_v2(_ handle: UnsafeMutableRawPointer?, _ flags: UInt32, _ out: UnsafeMutablePointer<Double>)
 
+@_extern(c, "ticker_report_release_mem_bw")
+func ticker_report_release_mem_bw(_ handle: UnsafeMutableRawPointer?)
+
+@_extern(c, "ticker_report_read_mem_bw")
+func ticker_report_read_mem_bw(_ handle: UnsafeMutableRawPointer?) -> Double
+
 @_extern(c, "ticker_report_reset")
 func ticker_report_reset(_ handle: UnsafeMutableRawPointer?)
 

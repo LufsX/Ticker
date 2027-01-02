@@ -7,7 +7,12 @@ struct ThresholdUnit {
     let scale: Double
     let label: String
 
+    static func allowsNegative(_ key: String) -> Bool {
+        key == "battery.watt" || key == "wifi.rssi" || key == "wifi.noise"
+    }
+
     static func forMetric(_ key: String) -> ThresholdUnit {
+        if key == "disk.smart.tbw" { return ThresholdUnit(scale: 1e12, label: "TB") }
         if tickerInDelimitedSet(key, "mem.used mem.app mem.physicalUsed mem.wired mem.compressed mem.total swap.used swap.total disk.free disk.physicalFree disk.purgeable disk.total net.sessionUp net.sessionDown gpu.mem.inUse gpu.mem.alloc") {
             return ThresholdUnit(scale: 1e9, label: "GB")
         }
@@ -23,6 +28,16 @@ struct ThresholdUnit {
 
     static func defaultRange(for key: String) -> (direction: Config.Menu.Threshold.Direction, low: Double, high: Double) {
         switch key {
+        case "wifi.rssi": return (.below, -67, -78)
+        case "wifi.noise": return (.above, -85, -75)
+        case "wifi.snr": return (.below, 25, 15)
+        case "wifi.rate": return (.below, 100, 25)
+        case "mem.bw": return (.above, 80, 120)
+        case "disk.smart.health": return (.below, 30, 10)
+        case "disk.smart.wear": return (.above, 70, 90)
+        case "disk.smart.temp": return (.above, 60, 75)
+        case "disk.smart.tbw": return (.above, 100e12, 250e12)
+        case "battery.voltage": return (.below, 11, 10)
         case "battery.pct": return (.below, 30, 15)
         case "battery.health": return (.below, 85, 75)
         case "battery.watt": return (.below, -8, -18)
@@ -211,7 +226,7 @@ enum ThresholdScheme: String, CaseIterable, Identifiable {
         let a = spec.low, b = spec.high
         let step = b - a // negative for `.below`
         let unit = ThresholdUnit.forMetric(metric)
-        let allowsNegative = metric == "battery.watt"
+        let allowsNegative = ThresholdUnit.allowsNegative(metric)
 
         func makeStops(_ pairs: [(Double, String)]) -> [[String: Any]] {
             pairs.map { raw, color in

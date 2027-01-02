@@ -50,12 +50,17 @@ enum MetricFormat {
     mem.total\tMEM MAX\t总内存\t16e9
     mem.pressure\tPRESS\t内存压力\t1
     mem.pressurePct\tPRESS\t内存压力值\t18
+    mem.bw\tMEM BW\t内存带宽（估算）\t24.5
     swap.used\tSWAP\t已用交换空间\t420e6
     swap.total\tSWAP MAX\t交换空间总量\t2e9
     net.up\tUP\t↑ 上传速率\t148000
     net.down\tDOWN\t↓ 下载速率\t2450000
     net.sessionDown\tΣ↓\t本次下载\t1.42e9
     net.sessionUp\tΣ↑\t本次上传\t268e6
+    wifi.rssi\tWIFI\tWi-Fi 信号\t-58
+    wifi.noise\tNOISE\tWi-Fi 底噪\t-96
+    wifi.snr\tSNR\tWi-Fi 信噪比\t38
+    wifi.rate\tLINK\tWi-Fi 速率\t864
     fan.rpm\tFAN\t风扇转速\t1850
     fan.min\tFAN MIN\t最低风扇转速\t1200
     fan.max\tFAN MAX\t最高风扇转速\t5800
@@ -67,8 +72,13 @@ enum MetricFormat {
     disk.io\tI/O\t磁盘读写速率\t12.5e6
     disk.read\tREAD\t磁盘读取速率\t8.2e6
     disk.write\tWRITE\t磁盘写入速率\t4.3e6
+    disk.smart.health\tSSD\tSSD 健康度\t99
+    disk.smart.wear\tWEAR\tSSD 损耗\t1
+    disk.smart.temp\tSSD °C\tSSD 温度\t34
+    disk.smart.tbw\tTBW\tSSD 累计写入\t1.84e12
     battery.pct\tBAT\t电池电量\t84
     battery.watt\tBAT PWR\t电池功率\t-7.2
+    battery.voltage\tBAT V\t电池电压\t12.48
     battery.inputPower\tIN PWR\t输入功率\t32.5
     battery.inputVoltage\tIN V\t输入电压\t20.0
     battery.inputCurrent\tIN A\t输入电流\t1.62
@@ -171,12 +181,13 @@ enum MetricFormat {
     enum FormatKind: UInt8 {
         case memPressure, thermalState, batteryState, batteryTime, batteryCycles, batteryHealth, batteryTemp
         case netRate, powerW, powerMW, voltage, current, adapterW, mAh, load, percent, temp, freq, loadM, fan
-        case bytes, byteRate
+        case bytes, byteRate, dBm, dB, mbps, gbps
     }
 
     static func formatKind(for key: String) -> FormatKind {
         switch key {
         case "mem.pressure": return .memPressure
+        case "mem.bw": return .gbps
         case "thermal.state": return .thermalState
         case "battery.state": return .batteryState
         case "battery.time": return .batteryTime
@@ -184,17 +195,22 @@ enum MetricFormat {
         case "battery.health": return .batteryHealth
         case "battery.temp": return .batteryTemp
         case "net.up", "net.down": return .netRate
+        case "wifi.rssi", "wifi.noise": return .dBm
+        case "wifi.snr": return .dB
+        case "wifi.rate": return .mbps
         case "power.total", "battery.watt", "battery.inputPower", "battery.systemLoad": return .powerW
         case "cpu.power", "gpu.power", "ane.power", "dram.power": return .powerMW
-        case "battery.inputVoltage": return .voltage
+        case "battery.inputVoltage", "battery.voltage": return .voltage
         case "battery.inputCurrent": return .current
         case "battery.adapter": return .adapterW
         case "battery.maxCap", "battery.designCap": return .mAh
         case "cpu.load1", "cpu.load5", "cpu.load15": return .load
-        case "mem.pct", "mem.pressurePct", "battery.pct", "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage", "gpu.renderer", "gpu.tiler": return .percent
+        case "mem.pct", "mem.pressurePct", "battery.pct", "disk.smart.health", "disk.smart.wear",
+             "cpu.usage", "cpu.usage.s", "cpu.usage.p", "cpu.usage.e", "cpu.user", "cpu.system", "gpu.usage", "gpu.renderer", "gpu.tiler": return .percent
         case "cpu.mPct", "cpu.mPct.s", "cpu.mPct.p", "cpu.mPct.e", "gpu.mPct": return .percent
         case "cpu.maxMHz.e", "cpu.maxMHz.p", "cpu.maxMHz.s", "gpu.maxMHz": return .freq
         case "disk.io", "disk.read", "disk.write": return .byteRate
+        case "disk.smart.temp": return .temp
         case let id where id.hasPrefix("cpu.core."): return .percent
         case let id where id.hasPrefix("temp."): return .temp
         case let id where id.hasPrefix("cpu.freq") || id == "gpu.freq": return .freq
@@ -292,6 +308,10 @@ enum MetricFormat {
             unit = displayUnit ?? "MHz"
             if unit == "GHz" { number /= 1000; digits = 2 }
         case .fan: unit = "RPM"
+        case .dBm: unit = "dBm"; digits = 0
+        case .dB: unit = "dB"; digits = 0
+        case .mbps: unit = "Mbps"; digits = 0
+        case .gbps: unit = "GB/s"; digits = abs(value) < 10 ? 1 : 0
         case .bytes, .byteRate:
             let rate = kind == .byteRate
             var i = 0

@@ -124,6 +124,14 @@ struct AxisScale: Equatable {
             return zeroAnchored(high: high, unitScale: scale, unit: unit, minTop: 1, hardMax: nil)
         case .fan:
             return zeroAnchored(high: high, unitScale: 1, unit: "RPM", minTop: 1000, hardMax: nil)
+        case .dBm:
+            return banded(low: low, high: high, unitScale: 1, unit: "dBm", minSpan: 12, hardMin: -120, hardMax: 0)
+        case .dB:
+            return zeroAnchored(high: high, unitScale: 1, unit: "dB", minTop: 20, hardMax: nil)
+        case .mbps:
+            return zeroAnchored(high: high, unitScale: 1, unit: "Mbps", minTop: 100, hardMax: nil)
+        case .gbps:
+            return zeroAnchored(high: high, unitScale: 1, unit: "GB/s", minTop: 16, hardMax: nil)
         case .temp, .batteryTemp:
             return banded(low: low, high: high, unitScale: 1, unit: "°C", minSpan: 4, hardMin: 0, hardMax: nil)
         case .loadM:

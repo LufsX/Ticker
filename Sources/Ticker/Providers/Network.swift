@@ -1,11 +1,68 @@
 import Darwin
 import Foundation
 import SystemConfiguration
+import os
+
+struct WiFiLinkInfo: Equatable, Sendable {
+    let interface: String
+    let rssi: Int?
+    let noise: Int?
+    let txRateMbps: Double?
+    let channel: Int
+    let bandCode: Int   // 1 = 2.4 GHz, 2 = 5 GHz, 3 = 6 GHz
+    let widthCode: Int  // 1 = 20, 2 = 40, 3 = 80, 4 = 160, 5 = 320 (or CWChannelWidth enum)
+    let phyCode: Int    // 4 = 11n, 5 = 11ac, 6 = 11ax, 7 = 11be
+
+    var snr: Int? {
+        guard let rssi, let noise, rssi >= noise else { return nil }
+        return rssi - noise
+    }
+
+    var bandLabel: String {
+        switch bandCode {
+        case 1: return "2.4 GHz"
+        case 2: return "5 GHz"
+        case 3: return "6 GHz"
+        default: return ""
+        }
+    }
+
+    var widthMHz: Int {
+        switch widthCode {
+        case 1: return 20
+        case 2: return 40
+        case 3: return 80
+        case 4: return 160
+        case 5: return 320
+        default: return 0
+        }
+    }
+
+    var phyLabel: String {
+        switch phyCode {
+        case 7: return "Wi-Fi 7"
+        case 6: return "Wi-Fi 6"
+        case 5: return "Wi-Fi 5"
+        case 4: return "Wi-Fi 4"
+        default: return "Wi-Fi"
+        }
+    }
+
+    var compactSummary: String {
+        var parts = [phyLabel]
+        if !bandLabel.isEmpty { parts.append(bandLabel) }
+        if widthMHz > 0 { parts.append("\(widthMHz) MHz") }
+        if let txRateMbps { parts.append("\(Int(txRateMbps.rounded())) Mbps") }
+        if let rssi { parts.append("\(rssi) dBm") }
+        return parts.joined(separator: " · ")
+    }
+}
 
 struct ActiveNetworkInfo: Equatable {
     let interface: String
     let ip: String
     let vpnActive: Bool
+    var wifi: WiFiLinkInfo? = nil
 }
 
 struct NetworkProvider {
@@ -49,15 +106,96 @@ struct NetworkProvider {
     private var sessionSent: UInt64 = 0
     private var cachedDown: Double?
     private var cachedUp: Double?
+    private var lastWiFiCheck = -Double.infinity
+    private var cachedWiFi: WiFiLinkInfo?
+
+    // Lazily load CoreWLAN at runtime (no extra linked framework, zero Location permission prompt).
+    private static let wifiClientClass: NSObject.Type? = {
+        guard dlopen("/System/Library/Frameworks/CoreWLAN.framework/CoreWLAN", RTLD_LAZY) != nil else { return nil }
+        return NSClassFromString("CWWiFiClient") as? NSObject.Type
+    }()
+    private static let selSharedWiFiClient = NSSelectorFromString("sharedWiFiClient")
+    private static let selInterface = NSSelectorFromString("interface")
+    private static let selWlanChannel = NSSelectorFromString("wlanChannel")
+
+    private static let radio = OSAllocatedUnfairLock(initialState: (at: -Double.infinity, info: Optional<WiFiLinkInfo>.none))
+
+    static func currentWiFiInfo() -> WiFiLinkInfo? {
+        radio.withLock { cache in
+            let now = MetricsStore.monotonicNow()
+            if now - cache.at >= 4.9 {
+                cache = (now, autoreleasepool { readWiFiInfo() })
+            }
+            return cache.info
+        }
+    }
+
+    @inline(never)
+    private static func readWiFiInfo() -> WiFiLinkInfo? {
+        guard let cls = wifiClientClass,
+              cls.responds(to: selSharedWiFiClient),
+              let client = cls.perform(selSharedWiFiClient)?.takeUnretainedValue() as? NSObject,
+              client.responds(to: selInterface),
+              let iface = client.perform(selInterface)?.takeUnretainedValue() as? NSObject else {
+            return nil
+        }
+        let rssi = (iface.value(forKey: "rssiValue") as? NSNumber)?.intValue ?? 0
+        let noise = (iface.value(forKey: "noiseMeasurement") as? NSNumber)?.intValue ?? 0
+        let tx = (iface.value(forKey: "transmitRate") as? NSNumber)?.doubleValue ?? 0
+        let signal = (-127 ... -1).contains(rssi) ? rssi : nil
+        let floor = (-127 ... -1).contains(noise) ? noise : nil
+        let rate = tx.isFinite && tx > 0 && tx <= 1_000_000 ? tx : nil
+        guard signal != nil || rate != nil else { return nil }
+        let name = (iface.value(forKey: "interfaceName") as? String) ?? "en0"
+        let phy = (iface.value(forKey: "activePHYMode") as? NSNumber)?.intValue ?? 0
+        var chNum = 0, band = 0, width = 0
+        if iface.responds(to: selWlanChannel),
+           let ch = iface.perform(selWlanChannel)?.takeUnretainedValue() as? NSObject {
+            chNum = (ch.value(forKey: "channelNumber") as? NSNumber)?.intValue ?? 0
+            band = (ch.value(forKey: "channelBand") as? NSNumber)?.intValue ?? 0
+            width = (ch.value(forKey: "channelWidth") as? NSNumber)?.intValue ?? 0
+        }
+        return WiFiLinkInfo(
+            interface: name,
+            rssi: signal,
+            noise: floor,
+            txRateMbps: rate,
+            channel: chNum,
+            bandCode: band,
+            widthCode: width,
+            phyCode: phy
+        )
+    }
+
+    private mutating func sampleWiFi(into values: inout [String: Double], at now: Double, cadence: Double, fast: Bool) {
+        let interval = (fast ? 5.0 : 15.0) * max(1, cadence)
+        if lastWiFiCheck == -.infinity || now - lastWiFiCheck >= interval - 0.1 {
+            lastWiFiCheck = now
+            cachedWiFi = Self.currentWiFiInfo()
+        }
+        guard let wifi = cachedWiFi else { return }
+        if let rssi = wifi.rssi { values["wifi.rssi"] = Double(rssi) }
+        if let noise = wifi.noise { values["wifi.noise"] = Double(noise) }
+        if let snr = wifi.snr { values["wifi.snr"] = Double(snr) }
+        if let tx = wifi.txRateMbps { values["wifi.rate"] = tx }
+        if wifi.channel > 0 { values["wifi.channel"] = Double(wifi.channel) }
+        if wifi.widthMHz > 0 { values["wifi.width"] = Double(wifi.widthMHz) }
+        if (1...3).contains(wifi.bandCode) { values["wifi.band"] = wifi.bandCode == 1 ? 2.4 : (wifi.bandCode == 2 ? 5.0 : 6.0) }
+        if wifi.phyCode > 0 { values["wifi.phy"] = Double(wifi.phyCode) }
+    }
 
     mutating func resetDelta() {
         previous.removeAll(keepingCapacity: true)
         lastTime = nil
         cachedDown = nil
         cachedUp = nil
+        lastWiFiCheck = -.infinity
     }
 
-    mutating func sample(into values: inout [String: Double], at now: Double, cadence: Double = 1, fastNetwork: Bool = true) {
+    mutating func sample(into values: inout [String: Double], at now: Double, cadence: Double = 1, fastNetwork: Bool = true, queryWiFi: Bool = true) {
+        if queryWiFi {
+            sampleWiFi(into: &values, at: now, cadence: cadence, fast: fastNetwork)
+        }
         let slowInterval = 10.0 * max(1, cadence)
         if !fastNetwork, let lastTime, now - lastTime < slowInterval - 0.1 {
             if let down = cachedDown { values["net.down"] = down }
@@ -229,6 +367,8 @@ struct NetworkProvider {
             best = (priority, name, ip)
         }
         guard let best else { return nil }
-        return ActiveNetworkInfo(interface: best.name, ip: best.ip, vpnActive: vpnActive)
+        let wifi = currentWiFiInfo()
+        let attachedWiFi = (wifi?.interface == best.name) ? wifi : nil
+        return ActiveNetworkInfo(interface: best.name, ip: best.ip, vpnActive: vpnActive, wifi: attachedWiFi)
     }
 }

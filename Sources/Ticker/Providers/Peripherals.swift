@@ -92,6 +92,20 @@ struct BluetoothDeviceBattery: Identifiable, Equatable {
 /// On-demand hardware queries used exclusively while the Overview panel is open.
 /// Never runs on the background sampling timer so idle CPU and RSS stay untouched.
 enum OverviewExtras {
+    @MainActor
+    static func displaySummary() -> String? {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return nil }
+        var parts: [String] = []
+        let fps = screen.maximumFramesPerSecond
+        if fps > 0 { parts.append("\(fps)Hz") }
+        let edr = screen.maximumPotentialExtendedDynamicRangeColorComponentValue
+        if edr > 1.5 { parts.append("HDR") }
+        if NSScreen.screens.count > 1 {
+            parts.append(L("%d 屏", NSScreen.screens.count))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     static func systemUptimeSeconds() -> Int {
         var bt = timeval()
         var size = MemoryLayout<timeval>.size
