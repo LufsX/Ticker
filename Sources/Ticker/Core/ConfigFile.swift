@@ -256,7 +256,14 @@ final class ConfigFile {
     }
 
     static func decode(_ data: Data, migratingLegacyValues: Bool = true) throws -> Config {
-        var object = try document(data, migratingLegacyValues: migratingLegacyValues)
+        try decodeWithDocument(data, migratingLegacyValues: migratingLegacyValues).config
+    }
+
+    /// Parses and merges the config document once, returning both the validated `Config`
+    /// and the un-sanitized merged document for Settings editing.
+    static func decodeWithDocument(_ data: Data, migratingLegacyValues: Bool = true) throws -> (config: Config, document: [String: Any]) {
+        let mergedDoc = try document(data, migratingLegacyValues: migratingLegacyValues)
+        var object = mergedDoc
         logUnknownFields(object)
         func supported(_ metric: String, menuItem: Bool = false) -> Bool {
             if metric.isEmpty || (menuItem ? isMenuItemMetric(metric) : isKnownMetric(metric)) { return true }
@@ -334,7 +341,16 @@ final class ConfigFile {
         try check(c.ports.processLimit == 0 || (10...200).contains(c.ports.processLimit), "进程显示数量须为 0（不限制）或 10 至 200 之间。")
         try check(c.ports.refresh >= Config.Ports.minimumRefreshInterval, "端口列表刷新间隔须至少为 0.25 秒。")
         try check(tickerInDelimitedSet(c.ports.transport, "all tcp udp"), "端口协议筛选须为 all、tcp 或 udp。")
-        try check(c.hotkey.isEmpty || HotKeys.parse(c.hotkey) != nil, "快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。")
+        var hotkeyCombos = Set<UInt64>()
+        for hk in [c.hotkey, c.hotkeyDashboard, c.hotkeyHUD, c.hotkeyAwake, c.hotkeyBrief] {
+            if hk.isEmpty { continue }
+            guard let (key, mods) = HotKeys.parse(hk) else {
+                throw Problem(message: L("快捷键需要支持的修饰键和按键，例如 ctrl+opt+t；留空可停用。"))
+            }
+            guard hotkeyCombos.insert(UInt64(key) << 32 | UInt64(mods)).inserted else {
+                throw Problem(message: L("快捷键 %@ 与其他快捷键重复。", hk))
+            }
+        }
         try check(c.panel.width >= 240, "面板宽度须至少为 240 点。")
         try check((320...1000).contains(c.panel.height), "面板高度须在 320 至 1000 点之间。")
         try check((0...3600).contains(c.panel.autoCloseIdleSeconds), "闲置自动关闭时间须在 0 至 3600 秒之间（0 为关闭）。")
@@ -481,7 +497,7 @@ final class ConfigFile {
                 }
             }
         }
-        return c
+        return (c, mergedDoc)
     }
 
     static func isMenuItemMetric(_ metric: String) -> Bool {
@@ -500,7 +516,7 @@ final class ConfigFile {
             guard let fields = value as? [String: Any] else { return }
             for key in fields.keys where !tickerInDelimitedSet(key, keys) { NSLog("Ticker: ignoring unknown field %@%@", path, key) }
         }
-        check(object, "", "version sampling menubar panel ports updates alerts hotkey theme liquidGlass language")
+        check(object, "", "version sampling menubar panel ports updates alerts hotkey hotkeyDashboard hotkeyHUD hotkeyAwake hotkeyBrief theme liquidGlass language")
         check(object["updates"], "updates.", "autoCheck autoInstall channel mirror")
         check(object["sampling"], "sampling.", "active onBattery panelOpen idle processes recordWhileLockedOnAC recordWhileLockedOnBattery throttleBackgroundMetrics")
         check(object["panel"], "panel.", "width height layout compactList coreDisplay cards hiddenCards hiddenMetrics tiles curveWindow persistHistory closeOnClickOutside autoCloseIdleSeconds")
@@ -575,8 +591,9 @@ final class ConfigFile {
         try data.write(to: backup, options: .atomic)
     }
 
-    static func save(_ data: Data, replacing baseline: Data?, migratingLegacyValues: Bool = true) throws {
-        _ = try decode(data, migratingLegacyValues: migratingLegacyValues)
+    @discardableResult
+    static func save(_ data: Data, replacing baseline: Data?, migratingLegacyValues: Bool = true) throws -> (config: Config, document: [String: Any]) {
+        let decoded = try decodeWithDocument(data, migratingLegacyValues: migratingLegacyValues)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         var coordinationError: NSError?, writeError: Error?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { target in
@@ -586,6 +603,7 @@ final class ConfigFile {
             } catch { writeError = error }
         }
         if let error = writeError ?? coordinationError { throw error }
+        return decoded
     }
 
     private static func mutateMenu(in document: inout [String: Any], _ body: (inout [String: Any]) -> Void) {

@@ -13,6 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var launchedAt: TimeInterval = 0
     private var autoCheckTick = 0
     private var startupActionPending = true
+    @MainActor private var pendingURLs: [URL] = []
+    private var receivedSample = false
+    private var briefPending = false
     private weak var viewMenu: NSMenu?
     private var config = Config()
     private var configIssue: String?
@@ -41,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @MainActor private func openDashboard(page: DashboardPage? = nil, historyMetric: String? = nil, processSort: ProcessSort? = nil,
-                                          settingsFocus: (SettingsCategory, Int?)? = nil) {
+                                          settingsFocus: (SettingsCategory, Int?)? = nil, compact: Bool = false) {
         cancelCloseMemoryRelief()
         if viewMenu == nil { installMainMenu() }
         if dashboard == nil {
@@ -96,7 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.configure(config, issue: issue)
             dashboard = controller
         }
-        let promotedFromAccessory = NSApp.activationPolicy() != .regular
+        let passive = compact && dashboard?.model.hudClickThrough == true
+        let promotedFromAccessory = !passive && NSApp.activationPolicy() != .regular
         if promotedFromAccessory {
             NSApp.setActivationPolicy(.regular)
         }
@@ -105,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             historyMetric: historyMetric,
             processSort: processSort,
             settingsFocus: settingsFocus,
-            promotedFromAccessory: promotedFromAccessory
+            promotedFromAccessory: promotedFromAccessory, compact: compact
         )
     }
 
@@ -568,6 +572,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if self.startupActionPending {
                 self.startupActionPending = false
                 self.openStartupViews()
+                let urls = self.pendingURLs
+                self.pendingURLs.removeAll()
+                for url in urls { self.handleURL(url) }
             }
         }
         sampler.onRunnerFrame = { frame in
@@ -609,6 +616,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panel.history.updateOverlay(overlay)
         }
         sampler.onSample = { [weak self] values, trends, idle, resolvedRunner, menuDue, snapshot, history in
+            if self?.receivedSample == false, !values.isEmpty {
+                self?.receivedSample = true
+                if self?.briefPending == true {
+                    self?.briefPending = false
+                    self?.menuCopySystemBrief()
+                }
+            }
             if menuDue {
                 item.update(values: values, trends: trends, idle: idle, resolvedRunner: resolvedRunner)
             }
@@ -666,6 +680,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.sampler.setLowPowerMode(ProcessInfo.processInfo.isLowPowerModeEnabled)
         }))
         let workspace = NSWorkspace.shared.notificationCenter
+        for (center, event) in [(workspace, NSWorkspace.didWakeNotification), (defaultCenter, NSApplication.didBecomeActiveNotification)] {
+            observations.append((center, center.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.dashboard?.resyncClickThrough() }
+            }))
+        }
         observe(workspace, NSWorkspace.willSleepNotification, "sleep", true)
         observe(workspace, NSWorkspace.didWakeNotification, "sleep", false)
         observe(workspace, NSWorkspace.screensDidSleepNotification, "display", true)
@@ -801,11 +820,145 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @MainActor private func toggleCompactHUD() {
+        cancelPendingReopen()
+        if let dash = dashboard, dash.isVisible, dash.model.isCompactHUD {
+            dash.close()
+            return
+        }
+        setCompactHUD(true)
+    }
+
+    @MainActor private func setCompactHUD(_ enabled: Bool) {
+        if enabled {
+            let openHUD: () -> Void = { [weak self] in self?.openDashboard(page: .dashboard, compact: true) }
+            if let panel { panel.closeForDashboard(openHUD) }
+            else { openHUD() }
+        } else if let dash = dashboard, dash.model.isCompactHUD {
+            dash.model.isCompactHUD = false
+        }
+    }
+
+    @MainActor private func toggleAwakeShortcut() {
+        AwakeController.shared.toggleDefault()
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+    }
+
     @MainActor private func configureHotkey() {
         let recording = panel?.isRecordingHotkey == true || dashboard?.isRecordingHotkey == true
-        let spec = recording ? "" : config.hotkey
-        hotkeyIssue = hotkeys.configure(spec) { [weak self] in self?.statusItem?.openPanel(byKeyboard: true) }
+        if recording {
+            hotkeyIssue = hotkeys.configureAll([])
+        } else {
+            hotkeyIssue = hotkeys.configureAll([
+                ("popover", config.hotkey, { [weak self] in self?.statusItem?.openPanel(byKeyboard: true) }),
+                ("dashboard", config.hotkeyDashboard, { [weak self] in self?.toggleDashboard() }),
+                ("hud", config.hotkeyHUD, { [weak self] in self?.toggleCompactHUD() }),
+                ("awake", config.hotkeyAwake, { [weak self] in self?.toggleAwakeShortcut() }),
+                ("brief", config.hotkeyBrief, { [weak self] in self?.menuCopySystemBrief() }),
+            ])
+        }
         statusItem?.setIssue(issue)
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated {
+            for url in urls where url.scheme?.lowercased() == "ticker" && url.absoluteString.utf8.count <= 2048 {
+                if startupActionPending {
+                    if pendingURLs.count < 16 { pendingURLs.append(url) }
+                } else { handleURL(url) }
+            }
+        }
+    }
+
+    @MainActor private func handleURL(_ url: URL) {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let host = parts.host?.lowercased(), parts.user == nil, parts.password == nil,
+              parts.port == nil, parts.fragment == nil else { return }
+        let path = parts.path
+        guard path.isEmpty || path.first == "/" else { return }
+        let arg = String(path.dropFirst())
+        guard !arg.contains("/"), !arg.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return }
+        let mode = arg.lowercased()
+        var query = [String: String]()
+        if parts.query != nil {
+            guard host == "awake", ["on", "true", "1"].contains(mode),
+                  let items = parts.queryItems, !items.isEmpty else { return }
+            for item in items {
+                let name = item.name.lowercased()
+                guard ["minutes", "seconds", "display", "minbattery"].contains(name),
+                      let value = item.value?.lowercased(), !value.isEmpty, query[name] == nil else { return }
+                query[name] = value
+            }
+        }
+
+        switch host {
+        case "open":
+            switch mode {
+            case "dashboard": showDashboardExclusive()
+            case "ports": openActivity(.ports)
+            case "processes": openActivity(.processes)
+            case "history": open(.history)
+            case "settings": open(.settings)
+            case "", "metrics", "overview": open(.metrics)
+            default: return
+            }
+        case "hud":
+            switch mode {
+            case "on", "1", "true": setCompactHUD(true)
+            case "off", "0", "false": setCompactHUD(false)
+            case "toggle": toggleCompactHUD()
+            default: return
+            }
+        case "awake":
+            switch mode {
+            case "off", "0", "false": AwakeController.shared.deactivate()
+            case "toggle": toggleAwakeShortcut()
+            case "on", "1", "true":
+                guard query["minutes"] == nil || query["seconds"] == nil else { return }
+                var duration: Double?
+                if let raw = query["minutes"] ?? query["seconds"] {
+                    guard let value = Double(raw) else { return }
+                    let seconds = value * (query["minutes"] == nil ? 1 : 60)
+                    guard seconds.isFinite, (1...AwakeController.maxDurationSeconds).contains(seconds) else { return }
+                    duration = seconds
+                }
+                var display: Bool?
+                if let raw = query["display"] {
+                    switch raw {
+                    case "1", "true": display = true
+                    case "0", "false": display = false
+                    default: return
+                    }
+                }
+                var floor: Int??
+                if let raw = query["minbattery"] {
+                    guard let pct = Int(raw), (5...95).contains(pct) else { return }
+                    floor = .some(pct)
+                }
+                AwakeController.shared.activate(duration: duration, keepDisplayOn: display, minBatteryPercent: floor)
+            default: return
+            }
+        case "preset":
+            let name = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return }
+            if let saved = (config.menubar.presets ?? []).first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                quickApplyConfig(.savedPreset(saved))
+            } else if let builtin = MenuBarPreset.allCases.first(where: {
+                $0.rawValue.caseInsensitiveCompare(name) == .orderedSame || $0.title == name
+            }) {
+                quickApplyConfig(.builtinPreset(builtin))
+            }
+        case "theme":
+            let next = arg.lowercased()
+            if next == "system" || next == "light" || next == "dark" {
+                quickApplyConfig(.theme(next))
+            }
+        case "brief" where arg.isEmpty:
+            if receivedSample { menuCopySystemBrief() }
+            else { briefPending = true }
+        default:
+            break
+        }
     }
 
     @MainActor private func installMainMenu() {
@@ -854,6 +1007,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         let dashEntry = menu.addItem(withTitle: L("打开监控面板…"), action: #selector(menuOpenDashboard), keyEquivalent: "0")
         dashEntry.target = self
+        if let dash = dashboard, dash.model.isCompactHUD, dash.model.hudClickThrough {
+            let entry = menu.addItem(withTitle: L("关闭鼠标点击穿透"), action: #selector(disableClickThrough), keyEquivalent: "")
+            entry.target = self
+        }
         menu.addItem(.separator())
         let titles = dashboard?.isKeyWindow == true
             ? [L("概览"), L("进程"), L("端口"), L("历史"), L("设置")]
@@ -874,6 +1031,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @MainActor @objc private func disableClickThrough() { dashboard?.model.hudClickThrough = false }
     @MainActor @objc private func menuOpenDashboard() { showDashboardExclusive() }
     @MainActor @objc private func menuSelectTab(_ sender: NSMenuItem) {
         let isDash = dashboard?.isKeyWindow == true
@@ -942,6 +1100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         for (center, token) in observations { center.removeObserver(token) }
         sampler.stop()
+        TimelineTracker.shared.flush()
         if AppUpdater.isInitialized {
             AppUpdater.shared.applyPendingInstallOnQuit()
         }

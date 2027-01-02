@@ -17,6 +17,10 @@ final class SettingsDraft {
     b:liquidGlass
     t:language
     t:hotkey
+    T:hotkeyDashboard
+    T:hotkeyHUD
+    T:hotkeyAwake
+    T:hotkeyBrief
     b:updates.autoCheck
     b:updates.autoInstall
     t:updates.channel
@@ -545,12 +549,11 @@ final class SettingsDraft {
         }
     }
 
-    private func load(disk: Data?) throws {
+    private func load(disk: Data?, validated: [String: Any]? = nil) throws {
         let data = try disk ?? ConfigFile.defaults()
         var fields = [String: Any]()
         do {
-            _ = try ConfigFile.decode(data)
-            let object = try ConfigFile.document(data)
+            let object = try validated ?? ConfigFile.decodeWithDocument(data).document
             let lookup = object as NSDictionary
             for field in Self.allFields {
                 fields[field.id] = Self.encodeField(field.kind, value: lookup.value(forKeyPath: field.id))
@@ -903,8 +906,8 @@ final class SettingsDraft {
                 }
                 data = try ConfigFile.encodeDocument(object)
             }
-            try ConfigFile.save(data, replacing: baseline, migratingLegacyValues: false)
-            try load(disk: data)
+            let saved = try ConfigFile.save(data, replacing: baseline, migratingLegacyValues: false)
+            try load(disk: data, validated: saved.document)
             savedBanner = true
             return true
         } catch let error as ConfigFile.Displaced {

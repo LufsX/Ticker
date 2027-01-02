@@ -32,9 +32,18 @@ extension SettingsView {
                 LoginItemSetting()
             }
         case 3:
-            return sectionCard(title: L("全局快捷键"), icon: "command") {
-                HotkeyRecorderControl(spec: draft.stringBinding("hotkey"), isActive: { previewSamples.isGeneralTabActive },
-                                      onRecordingChanged: onRecordingHotkey)
+            return sectionCard(title: L("全局快捷键"), icon: "command", subtitle: L("支持多组全局热键，留空可停用")) {
+                erasedVStack(alignment: .leading, spacing: 8) {
+                    hotkeyRow(L("打开弹窗"), key: "hotkey")
+                    SettingsDivider()
+                    hotkeyRow(L("独立监控面板"), key: "hotkeyDashboard")
+                    SettingsDivider()
+                    hotkeyRow(L("迷你悬浮窗"), key: "hotkeyHUD")
+                    SettingsDivider()
+                    hotkeyRow(L("保持唤醒开关"), key: "hotkeyAwake")
+                    SettingsDivider()
+                    hotkeyRow(L("拷贝系统简报"), key: "hotkeyBrief")
+                }
             }
         case 4:
             return sectionCard(title: L("配置文件"), icon: "doc.text", subtitle: ConfigFile.url.path) {
@@ -54,6 +63,18 @@ extension SettingsView {
                     mirror: draft.stringBinding("updates.mirror", default: "direct")
                 )
             }
+        }
+    }
+
+    @inline(never)
+    private func hotkeyRow(_ label: String, key: String) -> AnyView {
+        erasedVStack(alignment: .leading, spacing: 4) {
+            uiText(label, size: 11, weight: .medium, style: .secondary)
+            HotkeyRecorderControl(
+                spec: draft.stringBinding(key),
+                isActive: { previewSamples.isGeneralTabActive },
+                onRecordingChanged: onRecordingHotkey
+            )
         }
     }
 

@@ -48,7 +48,7 @@ struct DashboardView: View {
         AnyView(DashboardCompactHUDView(
             chip: model.chip,
             telemetry: telemetry,
-            isPaused: model.isPaused,
+            model: model,
             onTogglePause: {
                 withAnimation(PanelMotion.tactile(reduced: reduced)) {
                     model.isPaused.toggle()

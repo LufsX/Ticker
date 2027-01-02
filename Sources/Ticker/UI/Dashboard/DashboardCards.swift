@@ -1573,6 +1573,9 @@ private struct ActiveInspectorPillBody: View {
 
         case .network:
             appendMetrics(&parts, vals, [("↓", "net.down"), ("↑", "net.up"), (L("本次下载"), "net.sessionDown"), (L("本次上传"), "net.sessionUp")])
+            if let rate = vals["wifi.rate"], let rssi = vals["wifi.rssi"] {
+                parts.append("Wi-Fi \(Int(rate.rounded())) Mbps · \(Int(rssi.rounded())) dBm")
+            }
 
         case .disk:
             appendMetrics(&parts, vals, [(L("读"), "disk.read"), (L("写"), "disk.write"), (L("合计"), "disk.io")])
@@ -1581,8 +1584,14 @@ private struct ActiveInspectorPillBody: View {
             appendMetrics(&parts, vals, [(L("可用空间"), "disk.free"), (L("直接剩余"), "disk.physicalFree")])
             if let p = vals["disk.purgeable"], p > 1_000_000 { parts.append(L("可释放") + " " + MetricFormat.display("disk.purgeable", p)) }
             appendMetrics(&parts, vals, [(L("总容量"), "disk.total")])
+            if vals["disk.smart.warning"] == 1 { parts.append(L("SSD 存在 SMART 警告")) }
+            if let h = vals["disk.smart.health"], let tbw = vals["disk.smart.tbw"] {
+                parts.append(L("SSD 健康 %d%% · TBW %@", Int(h.rounded()), MetricFormat.display("disk.smart.tbw", tbw)))
+            }
 
         case .battery:
+            let reason = BatteryChargeReason(rawValue: Int((vals["battery.chargeReason"] ?? 0).rounded())) ?? .normal
+            if let rLabel = reason.shortLabel { parts.append(rLabel) }
             appendMetrics(&parts, vals, [(L("电池功率"), "battery.watt")])
             if (vals["battery.state"] ?? 0) > 0, let input = formatInputPower(vals, compact: true) {
                 parts.append(input)
@@ -1592,6 +1601,7 @@ private struct ActiveInspectorPillBody: View {
                 parts.append(prefix + " " + L10n.duration(Int(mins.rounded()) * 60))
             }
             if let cyc = vals["battery.cycles"] { parts.append(L("循环 %d 次", Int(cyc.rounded()))) }
+            if let sleepText = TimelineTracker.shared.latestSleepDrain?.summaryText { parts.append(sleepText) }
             appendTemps(&parts, vals, [("", "battery.temp")])
         }
         return parts.joined(separator: "  ·  ")
@@ -1703,97 +1713,180 @@ struct DashboardCompactHUDView: View {
     @Environment(\.usesPanelGlass) private var usesGlass
     let chip: ChipProfile
     let telemetry: DashboardTelemetry
-    let isPaused: Bool
+    @ObservedObject var model: DashboardModel
     let onTogglePause: () -> Void
     let onExitHUD: () -> Void
     let onClose: () -> Void
 
+    private let awake = AwakeController.shared
+    @ViewState private var showCustomize = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduced
 
+    private var isPaused: Bool { model.isPaused }
+
+    private struct SlotReading {
+        let title: String
+        let value: String
+        let compactValue: String
+        let subtitle: String?
+        let fraction: Double?
+        let tint: Color
+        let valueColor: Color
+    }
+
     @inline(never)
-    private func progressMetricsRow(vals: [String: Double]) -> AnyView {
-        let cpu = vals["cpu.usage"]
-        let gpu = vals["gpu.usage"]
-        let memPct = vals["mem.pct"]
-        return erasedHStack(spacing: 10) {
-            hudProgressMetricCell(
-                title: "CPU",
-                value: cpu.map { formatPercent($0) } ?? "—",
-                subtitle: Self.cpuSubtitle(powerMW: vals["cpu.power"], freqMHz: vals["cpu.freq"]),
-                fraction: (cpu ?? 0) / 100,
-                tint: TickerMeta.loadColor(percent: cpu ?? 0, base: DashboardPalette.perfBlue(scheme))
-            )
-
-            hudProgressMetricCell(
-                title: "GPU",
-                value: gpu.map { formatPercent($0) } ?? "—",
-                subtitle: Self.gpuSubtitle(powerMW: vals["gpu.power"], memInUse: vals["gpu.mem.inUse"], freqMHz: vals["gpu.freq"]),
-                fraction: (gpu ?? 0) / 100,
-                tint: TickerMeta.loadColor(percent: gpu ?? 0, base: DashboardPalette.gpuLavender(scheme))
-            )
-
-            hudProgressMetricCell(
-                title: L("内存"),
-                value: memPct.map { formatPercent($0) } ?? "—",
-                subtitle: Self.memorySubtitle(used: vals["mem.used"], total: vals["mem.total"]),
-                fraction: (memPct ?? 0) / 100,
-                tint: TickerMeta.loadColor(percent: memPct ?? 0, base: .teal)
-            )
+    private func reading(for slot: HUDMetricSlot, vals: [String: Double], compact: Bool = false) -> SlotReading {
+        switch slot {
+        case .cpu:
+            let cpu = vals["cpu.usage"]
+            let text = cpu.map { formatPercent($0) } ?? "—"
+            let tint = TickerMeta.loadColor(percent: cpu ?? 0, base: DashboardPalette.perfBlue(scheme))
+            return SlotReading(title: "CPU", value: text, compactValue: text,
+                               subtitle: compact ? nil : Self.cpuSubtitle(powerMW: vals["cpu.power"], freqMHz: vals["cpu.freq"]),
+                               fraction: (cpu ?? 0) / 100, tint: tint, valueColor: .primary)
+        case .gpu:
+            let gpu = vals["gpu.usage"]
+            let text = gpu.map { formatPercent($0) } ?? "—"
+            let tint = TickerMeta.loadColor(percent: gpu ?? 0, base: DashboardPalette.gpuLavender(scheme))
+            return SlotReading(title: "GPU", value: text, compactValue: text,
+                               subtitle: compact ? nil : Self.gpuSubtitle(powerMW: vals["gpu.power"], memInUse: vals["gpu.mem.inUse"], freqMHz: vals["gpu.freq"]),
+                               fraction: (gpu ?? 0) / 100, tint: tint, valueColor: .primary)
+        case .memory:
+            let pct = vals["mem.pct"]
+            let text = pct.map { formatPercent($0) } ?? "—"
+            let tint = TickerMeta.loadColor(percent: pct ?? 0, base: .teal)
+            return SlotReading(title: L("内存"), value: text, compactValue: text,
+                               subtitle: compact ? nil : Self.memorySubtitle(used: vals["mem.used"], total: vals["mem.total"]),
+                               fraction: (pct ?? 0) / 100, tint: tint, valueColor: .primary)
+        case .thermal:
+            let t = vals["temp.cpu"]
+            let text = t.map { "\(Int($0.rounded()))°C" } ?? "—"
+            let color = t.map(TickerMeta.temperatureColor) ?? .primary
+            return SlotReading(title: L("温度"), value: text, compactValue: text,
+                               subtitle: compact ? nil : Self.thermalSubtitle(gpuTemp: vals["temp.gpu"], fanRPM: vals["fan.rpm"]),
+                               fraction: nil, tint: color, valueColor: color)
+        case .power:
+            let sys = vals["battery.systemLoad"], comp = vals["power.total"]
+            let text = (sys ?? comp).map(MetricFormat.compactWatts) ?? "—"
+            return SlotReading(title: L("功耗"), value: text, compactValue: text,
+                               subtitle: compact ? nil : Self.powerSubtitle(system: sys, compute: comp, cpuMW: vals["cpu.power"], gpuMW: vals["gpu.power"]),
+                               fraction: nil, tint: .yellow, valueColor: .primary)
+        case .network:
+            let down = vals["net.down"] ?? 0, up = vals["net.up"] ?? 0
+            let text = "↓ \(MetricFormat.display("net.down", down))"
+            return SlotReading(title: L("网络"), value: text, compactValue: text,
+                               subtitle: compact ? nil : "↑ \(MetricFormat.display("net.up", up))",
+                               fraction: nil, tint: .cyan, valueColor: .primary)
+        case .battery:
+            let pct = vals["battery.pct"]
+            let text = pct.map { "\(Int($0.rounded()))%" } ?? "—"
+            let tint = TickerMeta.batteryColor(percent: pct ?? 0)
+            let state = Int((vals["battery.state"] ?? 0).rounded())
+            let sub: String? = compact ? nil : vals["battery.watt"].map { ($0 > 0 ? "+" : "−") + MetricFormat.compactWatts(abs($0)) }
+                ?? TickerMeta.batteryStateInfo(state).label
+            return SlotReading(title: L("电池"), value: text, compactValue: text,
+                               subtitle: sub, fraction: (pct ?? 0) / 100, tint: tint, valueColor: .primary)
+        case .fan:
+            let rpm = vals["fan.rpm"]
+            let text = rpm.map { "\(Int($0.rounded()))" } ?? "—"
+            let maxRpm = max(vals["fan.max"] ?? 5000, 1)
+            return SlotReading(title: L("风扇"), value: rpm != nil ? "\(text) RPM" : "—", compactValue: "\(text)R",
+                               subtitle: compact ? nil : vals["fan.target"].map { "\(L("目标")) \(Int($0.rounded()))" },
+                               fraction: rpm.map { min(1, $0 / maxRpm) }, tint: .mint, valueColor: .primary)
+        case .disk:
+            let text = vals["disk.io"].map { $0 < 1000 ? "<1 KB/s" : MetricFormat.display("disk.read", $0) } ?? "—"
+            let free = compact ? nil : vals["disk.free"].map { L("余 %@", MetricFormat.display("disk.free", $0)) }
+            return SlotReading(title: L("磁盘"), value: text, compactValue: text,
+                               subtitle: free, fraction: nil, tint: .gray, valueColor: .primary)
+        case .wifi:
+            let rssi = vals["wifi.rssi"]
+            let rate = vals["wifi.rate"]
+            let text = rate.map { "\(Int($0.rounded()))M" } ?? (rssi.map { "\(Int($0.rounded()))dBm" } ?? "—")
+            let sub = compact ? nil : rssi.map { "\(Int($0.rounded())) dBm" }
+            let color: Color = (rssi ?? -60) >= -65 ? .green : ((rssi ?? -60) >= -75 ? .orange : .red)
+            return SlotReading(title: "Wi-Fi", value: text, compactValue: text,
+                               subtitle: sub, fraction: nil, tint: color, valueColor: color)
         }
     }
 
     @inline(never)
-    private func valueMetricsRow(vals: [String: Double]) -> AnyView {
-        let cpuTemp = vals["temp.cpu"]
-        let sysPower = vals["battery.systemLoad"]
-        let computePower = vals["power.total"]
-        let netDown = vals["net.down"] ?? 0
-        let netUp = vals["net.up"] ?? 0
-        return erasedHStack(spacing: 10) {
-            hudCompactValueCell(
-                title: L("温度"),
-                value: cpuTemp.map { "\(Int($0.rounded()))°C" } ?? "—",
-                valueColor: cpuTemp.map(TickerMeta.temperatureColor) ?? .primary,
-                subtitle: Self.thermalSubtitle(gpuTemp: vals["temp.gpu"], fanRPM: vals["fan.rpm"])
-            )
-
-            hudCompactValueCell(
-                title: L("功耗"),
-                value: (sysPower ?? computePower).map(MetricFormat.compactWatts) ?? "—",
-                valueColor: .primary,
-                subtitle: Self.powerSubtitle(system: sysPower, compute: computePower, cpuMW: vals["cpu.power"], gpuMW: vals["gpu.power"])
-            )
-
-            hudCompactValueCell(
-                title: L("网络"),
-                value: "↓ \(MetricFormat.display("net.down", netDown))",
-                valueSize: 12,
-                valueColor: .primary,
-                subtitle: "↑ \(MetricFormat.display("net.up", netUp))"
-            )
+    private func renderGridCell(_ slot: HUDMetricSlot, vals: [String: Double]) -> AnyView {
+        let r = reading(for: slot, vals: vals)
+        if let frac = r.fraction {
+            return hudProgressMetricCell(title: r.title, value: r.value, subtitle: r.subtitle, fraction: frac, tint: r.tint)
         }
+        return hudCompactValueCell(
+            title: r.title,
+            value: r.value,
+            valueSize: slot == .network || slot == .disk ? 12 : 14,
+            valueColor: r.valueColor,
+            subtitle: r.subtitle
+        )
     }
 
     @inline(never)
-    var body: AnyView {
-        let vals = telemetry.snapshot?.values ?? [:]
-        let throttle = thermalThrottleBadgeInfo(vals["thermal.state"])
-
+    private func gridBody(vals: [String: Double], throttle: ThermalThrottleBadge?) -> AnyView {
+        let row1 = model.hudFirstRow
+        let row2 = model.hudSecondRow
         return erasedVStack(spacing: 0) {
             hudTopBar(throttle: throttle)
             uiDivider(0.32)
 
             erasedVStack(alignment: .leading, spacing: 5.5) {
-                progressMetricsRow(vals: vals)
-                uiDivider(0.28)
-                valueMetricsRow(vals: vals)
+                erasedHStack(spacing: 10) {
+                    ForEach(row1) { slot in renderGridCell(slot, vals: vals) }
+                }
+                if !row2.isEmpty {
+                    uiDivider(0.28)
+                    erasedHStack(spacing: 10) {
+                        ForEach(row2) { slot in renderGridCell(slot, vals: vals) }
+                    }
+                }
             }
             .padding(horizontal: 12, vertical: 6)
             .erasedFlexFrame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .erasedBackground(usesGlass ? .clear : DashboardPalette.canvasTint(scheme))
         }
         .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    @inline(never)
+    private func pillBody(vals: [String: Double], throttle: ThermalThrottleBadge?) -> AnyView {
+        let dotColor: Color = throttle?.color ?? (isPaused ? .orange : (awake.isActive ? .mint : .green))
+        return erasedHStack(spacing: 7) {
+            erasedZStack(alignment: .leading) {
+                WindowDragArea(onDoubleClick: onExitHUD)
+                erasedHStack(spacing: 7) {
+                    uiDot(dotColor, size: 6)
+                    ForEach(model.hudSlots) { slot in
+                        if slot != model.hudSlots.first {
+                            Rectangle().fill(primaryInk(0.14)).erasedFrame(width: 0.75, height: 12)
+                        }
+                        let r = reading(for: slot, vals: vals, compact: true)
+                        erasedHStack(spacing: 3) {
+                            uiText(r.title, size: 10, weight: .medium, style: .secondary, lineLimit: 1)
+                            uiText(r.compactValue, size: 11.5, weight: .semibold, color: r.valueColor, monospacedDigit: true, lineLimit: 1)
+                        }
+                    }
+                }
+                .erasedPadding(.leading, 10)
+                .erasedAllowsHitTesting(false)
+            }
+            .erasedFlexFrame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            hudActionButtons()
+        }
+        .erasedFlexFrame(maxWidth: .infinity, maxHeight: .infinity)
+        .erasedBackground(usesGlass ? .clear : DashboardPalette.chromeTint(scheme))
+    }
+
+    @inline(never)
+    var body: AnyView {
+        let vals = telemetry.snapshot?.values ?? [:]
+        let throttle = thermalThrottleBadgeInfo(vals["thermal.state"])
+        return model.hudLayout == .pill
+            ? pillBody(vals: vals, throttle: throttle)
+            : gridBody(vals: vals, throttle: throttle)
     }
 
     @inline(never)
@@ -1810,6 +1903,9 @@ struct DashboardCompactHUDView: View {
                 } else if isPaused {
                     StatusPill(text: L("已暂停"), color: .orange)
                         .erasedTransition(.badge, reduced: reduced)
+                } else if awake.isActive {
+                    StatusPill(text: L("防休眠"), color: .mint)
+                        .erasedTransition(.badge, reduced: reduced)
                 }
             }
             .erasedPadding(.leading, 10)
@@ -1818,11 +1914,75 @@ struct DashboardCompactHUDView: View {
         .erasedFlexFrame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .erasedMotion(.micro, reduced: reduced, value: throttle?.text)
         .erasedMotion(.micro, reduced: reduced, value: isPaused)
+        .erasedMotion(.micro, reduced: reduced, value: awake.isActive)
+    }
+
+    @inline(never)
+    private func hudCustomizePopover() -> AnyView {
+        let layoutBinding = Binding<String>(
+            get: { model.hudLayout.rawValue },
+            set: { if let m = HUDLayoutMode(rawValue: $0) { model.hudLayout = m } }
+        )
+        return erasedVStack(alignment: .leading, spacing: 10) {
+            erasedHStack(spacing: 8) {
+                uiText(L("悬浮窗布局"), size: 11, weight: .semibold, style: .secondary)
+                Spacer(minLength: 4)
+                ChoiceChipStrip(
+                    choices: HUDLayoutMode.allCases.map { ($0.rawValue, $0.title) },
+                    selection: layoutBinding
+                )
+            }
+
+            erasedVStack(alignment: .leading, spacing: 5) {
+                uiText(L("显示指标（2–6 项）"), size: 11, weight: .semibold, style: .secondary)
+                FlowChipRow(spacing: 5) {
+                    ForEach(HUDMetricSlot.allCases.filter(\.isSupported)) { slot in
+                        let selected = model.hudSlots.contains(slot)
+                        erasedPlainButton {
+                            withAnimation(PanelMotion.tactile(reduced: reduced)) {
+                                model.toggleHUDSlot(slot)
+                            }
+                        } label: {
+                            uiText(slot.title, size: 10.5, weight: selected ? .semibold : .regular, color: selected ? .accentColor : .secondary)
+                                .padding(horizontal: 8, vertical: 3.5)
+                                .erasedRoundedFill(selected ? accentInk(0.18) : primaryInk(0.06), radius: 5.5)
+                        }
+                    }
+                }
+            }
+
+            erasedHStack(spacing: 8) {
+                uiText(L("不透明度"), size: 11, weight: .semibold, style: .secondary)
+                SmoothSlider(value: $model.hudOpacity, range: 0.55...1.0, step: 0.05)
+                uiText("\(Int((model.hudOpacity * 100).rounded()))%", size: 10.5, style: .secondary, monospacedDigit: true)
+                    .erasedFrame(width: 34, alignment: .trailing)
+            }
+
+            SwitchRow(title: L("鼠标点击穿透"), detail: L("开启后按住 ⌥ Option 键可临时拖动或操作"),
+                      isOn: $model.hudClickThrough, mini: true)
+        }
+        .erasedPadding(12)
+        .erasedFrame(width: 248)
     }
 
     @inline(never)
     private func hudActionButtons() -> AnyView {
         erasedHStack(spacing: 3) {
+            HUDIconButton(
+                icon: awake.isActive ? "cup.and.saucer.fill" : "cup.and.saucer",
+                tint: awake.isActive ? .mint : nil,
+                help: awake.isActive ? L("取消保持唤醒") : L("保持唤醒"),
+                action: { awake.toggleDefault() }
+            )
+            AnyView(HUDIconButton(
+                icon: "slider.horizontal.3",
+                tint: showCustomize ? .accentColor : nil,
+                help: L("自定义悬浮窗"),
+                action: { showCustomize.toggle() }
+            )
+            .popover(isPresented: $showCustomize, arrowEdge: .bottom) {
+                hudCustomizePopover()
+            })
             HUDIconButton(
                 icon: isPaused ? "play.fill" : "pause.fill",
                 tint: isPaused ? .orange : nil,

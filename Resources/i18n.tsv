@@ -1299,3 +1299,20 @@ Wi-Fi 底噪		Wi-Fi Noise
 Wi-Fi 速率		Wi-Fi Rate
 内存带宽（估算）	記憶體頻寬（估算）	Memory Bandwidth (est.)
 电池电压	電池電壓	Battery Voltage
+SSD 健康 %d%% · TBW %@		SSD %d%% · TBW %@
+不透明度		Opacity
+余 %@	餘 %@	%@ free
+保持唤醒开关	保持喚醒開關	Keep Awake Toggle
+单行胶囊	單行膠囊	Single-Line Pill
+取消保持唤醒	取消保持喚醒	Stop Keep Awake
+开启后按住 ⌥ Option 键可临时拖动或操作	開啟後按住 ⌥ Option 鍵可暫時拖曳或操作	Hold ⌥ Option to drag or interact
+快捷键 %@ 与其他快捷键重复。	快速鍵 %@ 與其他快速鍵重複。	Shortcut %@ conflicts with another shortcut.
+悬浮窗布局	懸浮視窗版面	HUD Layout
+打开弹窗	開啟彈窗	Toggle Popover
+支持多组全局热键，留空可停用	支援多組全域快速鍵，留空可停用	Multiple global shortcuts; leave blank to disable
+显示指标（2–6 项）	顯示指標（2–6 項）	Visible Metrics (2–6)
+独立监控面板	獨立監控面板	Dashboard Window
+网格	網格	Grid
+自定义悬浮窗	自訂懸浮視窗	Customize HUD
+鼠标点击穿透	滑鼠點擊穿透	Click-Through
+关闭鼠标点击穿透	關閉滑鼠點擊穿透	Disable Click-Through

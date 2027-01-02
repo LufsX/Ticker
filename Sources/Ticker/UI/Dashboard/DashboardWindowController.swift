@@ -234,11 +234,53 @@ final class DashboardTelemetry {
     }
 }
 
+enum HUDLayoutMode: String, CaseIterable, Identifiable {
+    case grid
+    case pill
+
+    var id: Self { self }
+    var title: String { self == .pill ? L("单行胶囊") : L("网格") }
+}
+
+enum HUDMetricSlot: String, CaseIterable, Identifiable {
+    case cpu, gpu, memory, thermal, power, network, battery, fan, disk, wifi
+
+    var id: Self { self }
+    static let defaultSlots: [HUDMetricSlot] = [.cpu, .gpu, .memory, .thermal, .power, .network]
+
+    var title: String {
+        switch self {
+        case .cpu: return "CPU"
+        case .gpu: return "GPU"
+        case .memory: return L("内存")
+        case .thermal: return L("温度")
+        case .power: return L("功耗")
+        case .network: return L("网络")
+        case .battery: return L("电池")
+        case .fan: return L("风扇")
+        case .disk: return L("磁盘")
+        case .wifi: return "Wi-Fi"
+        }
+    }
+
+    var isSupported: Bool {
+        switch self {
+        case .battery: return HardwareCapabilities.hasBattery
+        case .fan: return HardwareCapabilities.hasFan
+        default: return true
+        }
+    }
+}
+
 @MainActor
 final class DashboardModel: ObservableObject {
     private static let showProcessesKey = "ticker.dashboard.showProcesses"
     private static let curveWindowKey = "ticker.dashboard.curveWindow"
     private static let processorModeKey = "ticker.dashboard.processorMode"
+    private static let hudLayoutKey = "ticker.hud.layout"
+    private static let hudMetricsKey = "ticker.hud.metrics"
+    private static let hudOpacityKey = "ticker.hud.opacity"
+    private static let hudClickThroughKey = "ticker.hud.clickThrough"
 
     private static let powerTrendKeys = [
         "battery.systemLoad", "power.total", "cpu.power", "gpu.power", "ane.power"
@@ -307,6 +349,41 @@ final class DashboardModel: ObservableObject {
             if isCompactHUD != oldValue { onCompactHUDChange?(isCompactHUD) }
         }
     }
+    @Published var hudLayout: HUDLayoutMode {
+        didSet {
+            if hudLayout != oldValue {
+                UserDefaults.standard.set(hudLayout.rawValue, forKey: Self.hudLayoutKey)
+                onHUDLayoutChange?()
+            }
+        }
+    }
+    @Published var hudSlots: [HUDMetricSlot] {
+        didSet {
+            if hudSlots != oldValue {
+                UserDefaults.standard.set(hudSlots.map(\.rawValue), forKey: Self.hudMetricsKey)
+                updateHUDRows()
+                onHUDLayoutChange?()
+            }
+        }
+    }
+    @Published var hudOpacity: Double {
+        didSet {
+            let clamped = min(1.0, max(0.55, hudOpacity))
+            if clamped != hudOpacity { hudOpacity = clamped; return }
+            if hudOpacity != oldValue {
+                UserDefaults.standard.set(hudOpacity, forKey: Self.hudOpacityKey)
+                onHUDOpacityChange?()
+            }
+        }
+    }
+    @Published var hudClickThrough: Bool {
+        didSet {
+            if hudClickThrough != oldValue {
+                UserDefaults.standard.set(hudClickThrough, forKey: Self.hudClickThroughKey)
+                onHUDInteractionChange?()
+            }
+        }
+    }
     @Published var isMiniaturized = false
     @Published var colorScheme: ColorScheme = StatusItem.resolvedTheme("system").colorScheme
     @Published var issue: String?
@@ -315,6 +392,26 @@ final class DashboardModel: ObservableObject {
     var onDemandChange: (() -> Void)?
     var onPinnedChange: ((Bool) -> Void)?
     var onCompactHUDChange: ((Bool) -> Void)?
+    var onHUDLayoutChange: (() -> Void)?
+    var onHUDOpacityChange: (() -> Void)?
+    var onHUDInteractionChange: (() -> Void)?
+    private(set) var hudFirstRow: [HUDMetricSlot] = []
+    private(set) var hudSecondRow: [HUDMetricSlot] = []
+
+    private func updateHUDRows() {
+        hudFirstRow = Array(hudSlots.prefix(3))
+        hudSecondRow = Array(hudSlots.dropFirst(3))
+    }
+
+    func toggleHUDSlot(_ slot: HUDMetricSlot) {
+        if let idx = hudSlots.firstIndex(of: slot) {
+            guard hudSlots.count > 2 else { return }
+            hudSlots.remove(at: idx)
+        } else {
+            guard hudSlots.count < 6 else { return }
+            hudSlots.append(slot)
+        }
+    }
 
     init() {
         let defaults = UserDefaults.standard
@@ -324,6 +421,18 @@ final class DashboardModel: ObservableObject {
         self.curveWindow = (savedWindow == 300) ? 300 : 60
         let savedMode = defaults.string(forKey: Self.processorModeKey)
         self.processorMode = savedMode.flatMap(ProcessorDisplayMode.init(rawValue:)) ?? .loadM
+        self.hudLayout = defaults.string(forKey: Self.hudLayoutKey).flatMap(HUDLayoutMode.init(rawValue:)) ?? .grid
+        if let rawSlots = defaults.stringArray(forKey: Self.hudMetricsKey) {
+            var seen = Set<HUDMetricSlot>()
+            let parsed = rawSlots.compactMap(HUDMetricSlot.init(rawValue:)).filter { $0.isSupported && seen.insert($0).inserted }
+            self.hudSlots = parsed.count >= 2 ? Array(parsed.prefix(6)) : HUDMetricSlot.defaultSlots
+        } else {
+            self.hudSlots = HUDMetricSlot.defaultSlots
+        }
+        let savedOpacity = defaults.double(forKey: Self.hudOpacityKey)
+        self.hudOpacity = savedOpacity >= 0.55 ? min(1.0, savedOpacity) : 1.0
+        self.hudClickThrough = defaults.bool(forKey: Self.hudClickThroughKey)
+        updateHUDRows()
     }
 }
 
@@ -436,6 +545,10 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     private static let hudMinSize = NSSize(width: 344, height: 138)
     private static let hudMaxSize = NSSize(width: 440, height: 156)
     private static let hudDefaultSize = NSSize(width: 364, height: 138)
+    private static let pillMinSize = NSSize(width: 340, height: 36)
+    private static let pillMaxSize = NSSize(width: 720, height: 42)
+    private var clickThroughMonitor: Any?
+    private var localFlagsMonitor: Any?
 
     let model = DashboardModel()
     let telemetry = DashboardTelemetry()
@@ -485,6 +598,88 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         model.onCompactHUDChange = { [weak self] compact in
             self?.applyCompactHUD(compact)
         }
+        model.onHUDLayoutChange = { [weak self] in
+            self?.applyHUDLayout()
+            self?.publishDemand()
+        }
+        model.onHUDOpacityChange = { [weak self] in
+            guard let self, self.model.isCompactHUD else { return }
+            self.window?.alphaValue = CGFloat(self.model.hudOpacity)
+        }
+        model.onHUDInteractionChange = { [weak self] in self?.resyncClickThrough() }
+    }
+
+    private func hudSizeBounds() -> (min: NSSize, max: NSSize, preferred: NSSize) {
+        if model.hudLayout == .pill {
+            let slots = CGFloat(model.hudSlots.count)
+            let minWidth = max(Self.pillMinSize.width, slots * 80 + 136)
+            let preferredW = max(360, slots * 92 + 136)
+            return (NSSize(width: minWidth, height: Self.pillMinSize.height), Self.pillMaxSize, NSSize(width: preferredW, height: 38))
+        }
+        let rows = model.hudSlots.count > 3 ? 2 : 1
+        let minH: CGFloat = rows == 2 ? 138 : 88
+        let maxH: CGFloat = rows == 2 ? 156 : 104
+        return (NSSize(width: 344, height: minH), NSSize(width: 440, height: maxH), NSSize(width: 364, height: minH))
+    }
+
+    private func stopClickThroughMonitors() {
+        if let m = clickThroughMonitor { NSEvent.removeMonitor(m); clickThroughMonitor = nil }
+        if let m = localFlagsMonitor { NSEvent.removeMonitor(m); localFlagsMonitor = nil }
+    }
+
+    func resyncClickThrough() {
+        guard let window else { return }
+        syncClickThrough(for: window)
+    }
+
+    private func syncClickThrough(for win: NSWindow) {
+        let active = model.isCompactHUD && model.hudClickThrough && !win.isMiniaturized
+        guard active else {
+            stopClickThroughMonitors()
+            if win.ignoresMouseEvents { win.ignoresMouseEvents = false }
+            return
+        }
+        let optionHeld = NSEvent.modifierFlags.contains(.option)
+        win.ignoresMouseEvents = !optionHeld
+        if clickThroughMonitor == nil {
+            clickThroughMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+                MainActor.assumeIsolated {
+                    guard let self, let w = self.window, self.model.isCompactHUD, self.model.hudClickThrough else { return }
+                    w.ignoresMouseEvents = !event.modifierFlags.contains(.option)
+                }
+            }
+        }
+        guard clickThroughMonitor != nil else {
+            win.ignoresMouseEvents = false
+            model.hudClickThrough = false
+            return
+        }
+        if localFlagsMonitor == nil {
+            localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+                MainActor.assumeIsolated {
+                    guard let self, let w = self.window, self.model.isCompactHUD, self.model.hudClickThrough else { return }
+                    w.ignoresMouseEvents = !event.modifierFlags.contains(.option)
+                }
+                return event
+            }
+        }
+    }
+
+    private func applyHUDLayout() {
+        guard let win = window, model.isCompactHUD else { return }
+        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let bounds = hudSizeBounds()
+        win.setSizeBounds(min: bounds.min, max: bounds.max)
+        let current = win.frame
+        let width = min(bounds.max.width, max(current.width, bounds.min.width))
+        let height = min(bounds.max.height, max(current.height, bounds.min.height))
+        guard current.width != width || current.height != height else { return }
+        let target = NSRect(x: current.maxX - width, y: current.maxY - height, width: width, height: height)
+        win.setFrame(
+            Self.clampedFrame(target, min: bounds.min, max: bounds.max, visible: (win.screen ?? NSScreen.main)?.visibleFrame, inset: 12),
+            display: true,
+            animate: animate
+        )
     }
 
     var isVisible: Bool { window?.isVisible == true }
@@ -638,15 +833,22 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
                 win.level = .floating
                 applyCollectionBehavior(to: win, pinned: true)
             }
-            win.setSizeBounds(min: Self.hudMinSize, max: Self.hudMaxSize)
+            let bounds = hudSizeBounds()
+            win.setSizeBounds(min: bounds.min, max: bounds.max)
+            win.alphaValue = CGFloat(model.hudOpacity)
+            syncClickThrough(for: win)
             let current = win.frame
-            let size = Self.hudDefaultSize
+            let size = bounds.preferred
             let target = NSRect(origin: NSPoint(x: current.maxX - size.width, y: current.maxY - size.height), size: size)
-            win.setFrame(Self.clampedFrame(target, min: Self.hudMinSize, max: Self.hudMaxSize, visible: (win.screen ?? NSScreen.main)?.visibleFrame, inset: 12), display: true, animate: animate)
+            win.setFrame(Self.clampedFrame(target, min: bounds.min, max: bounds.max, visible: (win.screen ?? NSScreen.main)?.visibleFrame, inset: 12), display: true, animate: animate)
             scheduleInactivePageRelease()
             publishDemand()
         } else {
             telemetry.isCompactHUD = false
+            if win.isVisible && NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+            stopClickThroughMonitors()
+            win.ignoresMouseEvents = false
+            win.alphaValue = 1.0
             for kind: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
                 win.standardWindowButton(kind)?.isHidden = false
             }
@@ -685,12 +887,38 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
                 if !model.isPaused {
                     next.overview = true
                     next.compactHUD = true
+                    let grid = model.hudLayout == .grid
+                    for slot in model.hudSlots {
+                        switch slot {
+                        case .cpu:
+                            if grid { next.metrics.include("cpu.freq"); next.metrics.include("cpu.power") }
+                        case .gpu:
+                            next.metrics.include("gpu.usage")
+                            if grid { next.metrics.include("gpu.freq"); next.metrics.include("gpu.power") }
+                        case .memory: break
+                        case .thermal:
+                            next.metrics.include("temp.cpu")
+                            if grid { next.metrics.include("temp.gpu"); next.metrics.include("fan.rpm") }
+                        case .power:
+                            next.metrics.include("power.total")
+                            next.metrics.include("battery.systemLoad")
+                        case .network: next.metrics.include("net.down")
+                        case .battery: next.metrics.include(grid ? "battery.watt" : "battery.pct")
+                        case .fan: next.metrics.include("fan.rpm")
+                        case .disk: next.metrics.include(grid ? "disk.free" : "disk.io")
+                        case .wifi: next.metrics.include("wifi.rate")
+                        }
+                    }
                 }
             } else {
                 switch model.page {
                 case .dashboard:
                     if !model.isPaused {
                         next.overview = true
+                        // The full dashboard's network and disk rows display these values.
+                        next.metrics.include("wifi.rssi")
+                        next.metrics.include("disk.smart.health")
+                        next.metrics.include("disk.free")
                         next.trendKeys = model.activeTrendKeys
                         next.curveWindow = model.curveWindow
                         next.processes = showsLiveProcessSummary
@@ -758,19 +986,17 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     func show(page target: DashboardPage? = nil, historyMetric: String? = nil, processSort: ProcessSort? = nil,
-              settingsFocus: (SettingsCategory, Int?)? = nil, promotedFromAccessory: Bool = false) {
-        if model.showProcesses { _ = ensureProcesses() }
+              settingsFocus: (SettingsCategory, Int?)? = nil, promotedFromAccessory: Bool = false, compact: Bool = false) {
+        if !compact && model.showProcesses { _ = ensureProcesses() }
         if target == .settings, let (category, cardIndex) = settingsFocus {
             ensureSettings().0.focus(category: category, cardIndex: cardIndex)
         }
         let win = ensureWindow()
         suppressFocusWorkItem?.cancel()
         suppressFocusWorkItem = nil
-        win.suppressKeyFocus = false
+        win.suppressKeyFocus = compact && model.hudClickThrough
+        if model.isCompactHUD != compact { model.isCompactHUD = compact }
         if let target {
-            if model.isCompactHUD && target != .dashboard {
-                model.isCompactHUD = false
-            }
             if target == .history, let historyMetric {
                 model.historyOriginMetric = historyMetric
                 ensureHistory().metric = historyMetric
@@ -793,13 +1019,20 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         if needsMoveToActiveSpace {
             win.collectionBehavior = [.moveToActiveSpace]
         }
+        if compact && model.isCompactHUD && model.hudClickThrough {
+            win.orderFrontRegardless()
+            win.suppressKeyFocus = false
+            publishDemand()
+            return
+        }
+        win.suppressKeyFocus = false
         win.makeKeyAndOrderFront(nil)
         win.orderFrontRegardless()
         win.alignTrafficLights()
         NSApp.activate(ignoringOtherApps: true)
         if promotedFromAccessory || !win.isKeyWindow {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak win] in
-                guard let win, win.isVisible, !win.suppressKeyFocus else { return }
+                guard let win, win.isVisible, !win.ignoresMouseEvents, !win.suppressKeyFocus else { return }
                 NSApp.activate(ignoringOtherApps: true)
                 win.makeKeyAndOrderFront(nil)
                 win.alignTrafficLights()
@@ -840,7 +1073,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
                 Task { await draft.checkDiskOnOpen() }
             }
         case .dashboard:
-            if model.showProcesses { _ = ensureProcesses() }
+            if !model.isCompactHUD && model.showProcesses { _ = ensureProcesses() }
             if telemetry.snapshot != nil, slideFreeze > 0, target != model.page {
                 telemetry.freezeForTransition(duration: slideFreeze)
             }
@@ -1010,11 +1243,10 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
-        let minS = model.isCompactHUD ? Self.hudMinSize : Self.fullMinSize
-        let maxS = model.isCompactHUD ? Self.hudMaxSize : Self.fullMaxSize
+        let bounds = model.isCompactHUD ? hudSizeBounds() : (min: Self.fullMinSize, max: Self.fullMaxSize, preferred: Self.fullMinSize)
         return NSSize(
-            width: min(max(frameSize.width, minS.width), maxS.width),
-            height: min(max(frameSize.height, minS.height), maxS.height)
+            width: min(max(frameSize.width, bounds.min.width), bounds.max.width),
+            height: min(max(frameSize.height, bounds.min.height), bounds.max.height)
         )
     }
 
@@ -1032,6 +1264,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
 
     func windowDidDeminiaturize(_ notification: Notification) {
         model.isMiniaturized = false
+        resyncClickThrough()
         if model.page == .settings && !model.isCompactHUD {
             previewSamplesModel?.isSettingsVisible = true
         }
@@ -1041,6 +1274,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
 
     func windowDidMiniaturize(_ notification: Notification) {
         model.isMiniaturized = true
+        stopClickThroughMonitors()
         previewSamplesModel?.isSettingsVisible = false
         publishDemand()
         releaseInactivePages(miniaturized: true)
@@ -1071,6 +1305,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        stopClickThroughMonitors()
         suppressFocusWorkItem?.cancel()
         suppressFocusWorkItem = nil
         pageReleaseWorkItem?.cancel()

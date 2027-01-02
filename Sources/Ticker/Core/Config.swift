@@ -1162,6 +1162,7 @@ struct Config: Sendable {
             Alert(metric: "mem.pressure", op: "==", value: .text("critical"), duration: nil, action: "notify")
         ]
         var hotkey = "ctrl+opt+t", theme = "system", language = "system"
+        var hotkeyDashboard = "", hotkeyHUD = "", hotkeyAwake = "", hotkeyBrief = ""
         var liquidGlass = true
     }
 
@@ -1187,6 +1188,10 @@ struct Config: Sendable {
     var updates: Updates { get { storage.f.updates } set { uniq().f.updates = newValue } }
     var alerts: [Alert] { get { storage.f.alerts } set { uniq().f.alerts = newValue } }
     var hotkey: String { get { storage.f.hotkey } set { uniq().f.hotkey = newValue } }
+    var hotkeyDashboard: String { get { storage.f.hotkeyDashboard } set { uniq().f.hotkeyDashboard = newValue } }
+    var hotkeyHUD: String { get { storage.f.hotkeyHUD } set { uniq().f.hotkeyHUD = newValue } }
+    var hotkeyAwake: String { get { storage.f.hotkeyAwake } set { uniq().f.hotkeyAwake = newValue } }
+    var hotkeyBrief: String { get { storage.f.hotkeyBrief } set { uniq().f.hotkeyBrief = newValue } }
     var liquidGlass: Bool { get { storage.f.liquidGlass } set { uniq().f.liquidGlass = newValue } }
     var theme: String { get { storage.f.theme } set { uniq().f.theme = newValue } }
     var language: String { get { storage.f.language } set { uniq().f.language = newValue } }
@@ -1593,6 +1598,10 @@ extension Config {
         var cfg = Config()
         cfg.version = try root.reqInt("version")
         cfg.hotkey = try root.reqStr("hotkey")
+        cfg.hotkeyDashboard = try root.optStr("hotkeyDashboard") ?? ""
+        cfg.hotkeyHUD = try root.optStr("hotkeyHUD") ?? ""
+        cfg.hotkeyAwake = try root.optStr("hotkeyAwake") ?? ""
+        cfg.hotkeyBrief = try root.optStr("hotkeyBrief") ?? ""
         cfg.theme = try root.reqStr("theme")
         cfg.liquidGlass = try root.reqBool("liquidGlass")
         cfg.language = try root.reqStr("language")
