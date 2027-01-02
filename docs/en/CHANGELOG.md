@@ -6,6 +6,7 @@
 
 ### 2027-01-02
 
+- Processes now show real-time power draw, power sorting, peak memory, and Neural Engine memory, automatically hiding lower-priority columns on narrow windows.
 - Added smooth transitions with threshold hysteresis for the power flow diagram between external power and battery assist, plus smoother animations for ring/gauge dials, thermal/GPU bars, and tile drag sorting.
 - Alert rules can now switch menu bar presets, toggle Keep Awake, or run opt-in local commands; local commands stay disabled by default and require explicit per-command approval on this Mac.
 - Process details now include Pause/Resume, Lower Priority, and Awake Until Exit controls, with inline badges for paused and low-priority processes.

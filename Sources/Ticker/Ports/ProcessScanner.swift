@@ -31,6 +31,9 @@ struct ProcessRow: Identifiable, Equatable {
     let diskReadPerSec: Double
     let diskWritePerSec: Double
     let wakeupsPerSec: Double
+    let powerWatts: Double
+    let peakMemoryBytes: UInt64
+    let neuralMemoryBytes: UInt64
     let isStopped: Bool
     let nice: Int32
 
@@ -45,6 +48,9 @@ struct ProcessRow: Identifiable, Equatable {
         diskReadPerSec: Double = 0,
         diskWritePerSec: Double = 0,
         wakeupsPerSec: Double = 0,
+        powerWatts: Double = 0,
+        peakMemoryBytes: UInt64 = 0,
+        neuralMemoryBytes: UInt64 = 0,
         isStopped: Bool = false,
         nice: Int32 = 0
     ) {
@@ -58,6 +64,9 @@ struct ProcessRow: Identifiable, Equatable {
         self.diskReadPerSec = diskReadPerSec
         self.diskWritePerSec = diskWritePerSec
         self.wakeupsPerSec = wakeupsPerSec
+        self.powerWatts = powerWatts
+        self.peakMemoryBytes = peakMemoryBytes
+        self.neuralMemoryBytes = neuralMemoryBytes
         self.isStopped = isStopped
         self.nice = nice
     }
@@ -72,6 +81,7 @@ final class ProcessScanner {
         let diskReadBytes: UInt64
         let diskWriteBytes: UInt64
         let wakeups: UInt64
+        let energyNj: UInt64
         let name: String
     }
 
@@ -150,7 +160,11 @@ final class ProcessScanner {
         let diskReadPerSec: Double
         let diskWritePerSec: Double
         let wakeupsPerSec: Double
+        let powerWatts: Double
         let valid = meta[10] != 0
+        let energyNj = meta[12]
+        let peakFootprint = meta[13]
+        let neuralFootprint = meta[14]
         if valid, let prior, let priorTime = prior.rusageTime, sampleTime > priorTime {
             let elapsedSec = sampleTime - priorTime
             diskReadPerSec = diskReadBytes >= prior.diskReadBytes
@@ -162,12 +176,17 @@ final class ProcessScanner {
             wakeupsPerSec = wakeups >= prior.wakeups
                 ? Double(wakeups - prior.wakeups) / elapsedSec
                 : 0
+            powerWatts = energyNj >= prior.energyNj
+                ? Double(energyNj - prior.energyNj) / (elapsedSec * 1_000_000_000.0)
+                : 0
         } else {
             diskReadPerSec = 0
             diskWritePerSec = 0
             wakeupsPerSec = 0
+            powerWatts = 0
         }
         let memoryBytes = physFootprint > 0 ? physFootprint : resident
+        let peakMemoryBytes = valid ? peakFootprint : 0
         let internedName: String
         if let cached = prior?.name, cached.utf8.elementsEqual(name) {
             internedName = cached
@@ -180,6 +199,7 @@ final class ProcessScanner {
             diskReadBytes: valid ? diskReadBytes : prior?.diskReadBytes ?? 0,
             diskWriteBytes: valid ? diskWriteBytes : prior?.diskWriteBytes ?? 0,
             wakeups: valid ? wakeups : prior?.wakeups ?? 0,
+            energyNj: valid ? energyNj : prior?.energyNj ?? 0,
             name: internedName
         )
         let stateFlags = meta[11]
@@ -196,6 +216,9 @@ final class ProcessScanner {
             diskReadPerSec: diskReadPerSec,
             diskWritePerSec: diskWritePerSec,
             wakeupsPerSec: wakeupsPerSec,
+            powerWatts: powerWatts,
+            peakMemoryBytes: peakMemoryBytes,
+            neuralMemoryBytes: valid ? neuralFootprint : 0,
             isStopped: isStopped,
             nice: nice
         ))

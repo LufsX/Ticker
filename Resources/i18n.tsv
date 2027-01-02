@@ -381,7 +381,6 @@ PID %d · %d 线程	PID %d · %d 執行緒	PID %d · %d threads
 进程列表	行程列表	Process List
 端口列表	連接埠列表	Port List
 活动默认子页须为 ports 或 processes。	活動預設子頁須為 ports 或 processes。	Default Activity sub-page must be ports or processes.
-进程默认排序须为 cpu、memory 或 name。	行程預設排序須為 cpu、memory 或 name。	Default process sort must be cpu, memory, or name.
 当前用户暂无可见端口	目前使用者暫無可見連接埠	No visible ports for current user
 未发现开发服务	未發現開發服務	No dev services running
 进程列表刷新间隔须在 0.25 至 60 秒之间。	行程列表重新整理間隔須介於 0.25 至 60 秒之間。	Process list refresh interval must be between 0.25 and 60 seconds.
@@ -1257,3 +1256,7 @@ Ticker（%@）		Ticker (%@)
 告警需要指标、比较符、非负持续时间及有效动作。	警示需要指標、比較運算子、非負持續時間及有效動作。	Alert requires metric, operator, non-negative duration, and a valid action.
 联动告警动作需要有效的目标参数。	聯動警示動作需要有效的目標參數。	Alert action requires a valid target parameter.
 保持唤醒联动目标须为 on、off、display、15m、30m、60m 或 2h。	保持喚醒聯動目標須為 on、off、display、15m、30m、60m 或 2h。	Keep-awake alert target must be on, off, display, 15m, 30m, 60m, or 2h.
+ANE 内存	ANE 記憶體	ANE Memory
+峰值内存	峰值記憶體	Peak Memory
+进程默认排序须为 cpu、memory、power 或 name。	程序預設排序須為 cpu、memory、power 或 name。	Process default sort must be cpu, memory, power, or name.
+峰值合计	峰值合計	Sum of Peaks

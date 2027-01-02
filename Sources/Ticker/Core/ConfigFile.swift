@@ -330,7 +330,7 @@ final class ConfigFile {
         try check(iv.contains(s.active) && iv.contains(s.onBattery) && iv.contains(s.panelOpen) && iv.contains(s.idle), "采样间隔须在 0.25 至 60 秒之间。")
         try check(iv.contains(s.processes), "进程列表刷新间隔须在 0.25 至 60 秒之间。")
         try check(tickerInDelimitedSet(c.ports.defaultSubPage, "ports processes"), "活动默认子页须为 ports 或 processes。")
-        try check(tickerInDelimitedSet(c.ports.processSort, "cpu memory name"), "进程默认排序须为 cpu、memory 或 name。")
+        try check(tickerInDelimitedSet(c.ports.processSort, "cpu memory power name"), "进程默认排序须为 cpu、memory、power 或 name。")
         try check(c.ports.processLimit == 0 || (10...200).contains(c.ports.processLimit), "进程显示数量须为 0（不限制）或 10 至 200 之间。")
         try check(c.ports.refresh >= Config.Ports.minimumRefreshInterval, "端口列表刷新间隔须至少为 0.25 秒。")
         try check(tickerInDelimitedSet(c.ports.transport, "all tcp udp"), "端口协议筛选须为 all、tcp 或 udp。")

@@ -214,6 +214,8 @@ final class ProcessHeaderButton: NSButton {
                     color = header.cpuBand == 2 ? NSColor.systemRed.withAlphaComponent(0.55)
                         : header.cpuBand == 1 ? NSColor.systemOrange.withAlphaComponent(0.5)
                         : NSColor.controlAccentColor.withAlphaComponent(0.28)
+                case .power:
+                    color = NSColor.systemOrange.withAlphaComponent(0.45)
                 case .diskIO:
                     color = NSColor.systemBlue.withAlphaComponent(0.35)
                 case .wakeups:
@@ -301,6 +303,7 @@ final class ProcessHeaderButton: NSButton {
         let sortChanged = prev?.sortColumn != signature.sortColumn
         let barStyleKey: Int = switch col {
         case .cpu: header.cpuBand
+        case .power: 6
         case .diskIO: 4
         case .wakeups: 5
         default: 3
@@ -375,9 +378,10 @@ final class ProcessHeaderButton: NSButton {
         case .memory:
             primaryText = memory
             if cpuChanged || sortChanged { secondaryText = "\(cpu) CPU" }
-        case .diskIO, .wakeups:
+        case .power, .diskIO, .wakeups:
             if rateChanged {
-                primaryText = col == .diskIO ? formatProcessDiskRate(item.diskIOPerSec) : formatProcessWakeups(item.wakeupsPerSec)
+                primaryText = col == .power ? formatProcessPower(item.powerWatts)
+                    : (col == .diskIO ? formatProcessDiskRate(item.diskIOPerSec) : formatProcessWakeups(item.wakeupsPerSec))
             }
             if cpuChanged || memChanged || sortChanged {
                 secondaryText = "\(cpu) · \(memory)"
@@ -506,8 +510,8 @@ final class ProcessHeaderButton: NSButton {
         case .memory:
             primaryColor = .labelColor
             secondaryColor = cpuColor
-        case .diskIO, .wakeups:
-            primaryColor = primaryText == "—" ? .tertiaryLabelColor : .labelColor
+        case .power, .diskIO, .wakeups:
+            primaryColor = primaryText == "—" ? .tertiaryLabelColor : (col == .power && header.item.powerWatts >= 1.0 ? .systemOrange : .labelColor)
             secondaryColor = .secondaryLabelColor
         default:
             primaryColor = cpuColor

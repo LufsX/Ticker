@@ -5,6 +5,7 @@ import SwiftUI
 enum ProcessSort: String, CaseIterable, Identifiable {
     case cpu
     case memory
+    case power
     case name
 
     var id: Self { self }
@@ -13,6 +14,7 @@ enum ProcessSort: String, CaseIterable, Identifiable {
         switch self {
         case .cpu: return "CPU"
         case .memory: return L("内存")
+        case .power: return L("功耗")
         case .name: return L("名称")
         }
     }
@@ -23,6 +25,7 @@ enum ProcessSortColumn: String, Equatable, Identifiable {
     case pid
     case cpu
     case memory
+    case power
     case diskIO
     case wakeups
 
@@ -32,16 +35,18 @@ enum ProcessSortColumn: String, Equatable, Identifiable {
         switch sort {
         case .cpu: self = .cpu
         case .memory: self = .memory
+        case .power: self = .power
         case .name: self = .name
         }
     }
 
-    static let pickerCases: [ProcessSortColumn] = [.cpu, .memory, .diskIO, .wakeups, .name]
+    static let pickerCases: [ProcessSortColumn] = [.cpu, .memory, .power, .diskIO, .wakeups, .name]
 
     var title: String {
         switch self {
         case .cpu: return "CPU"
         case .memory: return L("内存")
+        case .power: return L("功耗")
         case .diskIO: return L("磁盘 I/O")
         case .wakeups: return L("唤醒/秒")
         case .name: return L("名称")
@@ -53,6 +58,7 @@ enum ProcessSortColumn: String, Equatable, Identifiable {
         switch self {
         case .cpu: return "CPU"
         case .memory: return L("内存")
+        case .power: return L("功耗")
         case .diskIO: return "I/O"
         case .wakeups: return L("唤醒/秒")
         case .name: return L("名称")
@@ -74,6 +80,11 @@ struct ProcessDisplayItem: Identifiable, Equatable {
     let diskReadPerSec: Double
     let diskWritePerSec: Double
     let wakeupsPerSec: Double
+    let powerWatts: Double
+    let peakMemoryBytes: UInt64
+    var peakTitle: String { isGroup ? L("峰值合计") : L("峰值内存") }
+    var peakText: String { peakMemoryBytes > 0 ? MetricFormat.display("mem.used", Double(peakMemoryBytes)) : "—" }
+    let neuralMemoryBytes: UInt64
 
     static func single(_ row: ProcessRow, id: ID? = nil) -> Self {
         Self(
@@ -86,7 +97,10 @@ struct ProcessDisplayItem: Identifiable, Equatable {
             threads: row.threads,
             diskReadPerSec: row.diskReadPerSec,
             diskWritePerSec: row.diskWritePerSec,
-            wakeupsPerSec: row.wakeupsPerSec
+            wakeupsPerSec: row.wakeupsPerSec,
+            powerWatts: row.powerWatts,
+            peakMemoryBytes: row.peakMemoryBytes,
+            neuralMemoryBytes: row.neuralMemoryBytes
         )
     }
 
@@ -116,12 +130,15 @@ struct ProcessDisplayItem: Identifiable, Equatable {
             return a.headerRateKey(for: collapsedColumn) == b.headerRateKey(for: collapsedColumn)
         }
         guard diskRateDisplayKey(a.diskIOPerSec) == diskRateDisplayKey(b.diskIOPerSec),
-              wakeupsDisplayKey(a.wakeupsPerSec) == wakeupsDisplayKey(b.wakeupsPerSec) else {
+              wakeupsDisplayKey(a.wakeupsPerSec) == wakeupsDisplayKey(b.wakeupsPerSec),
+              powerDisplayKey(a.powerWatts) == powerDisplayKey(b.powerWatts) else {
             return false
         }
         guard includeDetail else { return true }
         guard diskRateDisplayKey(a.diskReadPerSec) == diskRateDisplayKey(b.diskReadPerSec),
-              diskRateDisplayKey(a.diskWritePerSec) == diskRateDisplayKey(b.diskWritePerSec) else {
+              diskRateDisplayKey(a.diskWritePerSec) == diskRateDisplayKey(b.diskWritePerSec),
+              memoryDisplayKey(a.peakMemoryBytes) == memoryDisplayKey(b.peakMemoryBytes),
+              memoryDisplayKey(a.neuralMemoryBytes) == memoryDisplayKey(b.neuralMemoryBytes) else {
             return false
         }
         if a.isGroup {
@@ -141,11 +158,30 @@ struct ProcessDisplayItem: Identifiable, Equatable {
 
     func headerRateKey(for column: ProcessSortColumn) -> Int {
         switch column {
+        case .power: return powerDisplayKey(powerWatts)
         case .diskIO: return diskRateDisplayKey(diskIOPerSec)
         case .wakeups: return wakeupsDisplayKey(wakeupsPerSec)
         default: return 0
         }
     }
+}
+
+@inline(never)
+func powerDisplayKey(_ watts: Double) -> Int {
+    guard watts.isFinite, watts >= 0.005 else { return 0 }
+    if watts < 1.0 {
+        return Int((watts * 1000).rounded())
+    }
+    return 1_000_000 + Int((watts * 100).rounded())
+}
+
+@inline(never)
+func formatProcessPower(_ watts: Double) -> String {
+    guard watts.isFinite, watts >= 0.005 else { return "—" }
+    if watts < 0.9995 {
+        return "\(Int((watts * 1000).rounded())) mW"
+    }
+    return MetricFormat.compactWatts(watts)
 }
 
 @inline(never)
@@ -262,6 +298,7 @@ final class ProcessesModel: ActivityActionModel {
             switch sortOrder.column {
             case .cpu: return .cpu
             case .memory: return .memory
+            case .power: return .power
             case .name: return .name
             case .pid, .diskIO, .wakeups: return lastBaseSort
             }
@@ -327,6 +364,8 @@ final class ProcessesModel: ActivityActionModel {
         var metrics: SortMetrics
         var diskRead: Double
         var diskWrite: Double
+        var peakMemory: UInt64
+        var neuralMemory: UInt64
 
         init(index: Int, row: ProcessRow) {
             head = index
@@ -334,6 +373,8 @@ final class ProcessesModel: ActivityActionModel {
             metrics = SortMetrics(row)
             diskRead = row.diskReadPerSec
             diskWrite = row.diskWritePerSec
+            peakMemory = row.peakMemoryBytes
+            neuralMemory = row.neuralMemoryBytes
         }
     }
 
@@ -911,6 +952,7 @@ final class ProcessesModel: ActivityActionModel {
         switch column {
         case .cpu: lastBaseSort = .cpu
         case .memory: lastBaseSort = .memory
+        case .power: lastBaseSort = .power
         case .name: lastBaseSort = .name
         case .pid, .diskIO, .wakeups: break
         }
@@ -938,6 +980,7 @@ final class ProcessesModel: ActivityActionModel {
         var threads: Int
         var diskIO: Double
         var wakeups: Double
+        var power: Double
 
         init(_ row: ProcessRow) {
             name = row.name
@@ -947,6 +990,7 @@ final class ProcessesModel: ActivityActionModel {
             threads = row.threads
             diskIO = row.diskReadPerSec + row.diskWritePerSec
             wakeups = row.wakeupsPerSec
+            power = row.powerWatts
         }
     }
 
@@ -969,6 +1013,10 @@ final class ProcessesModel: ActivityActionModel {
             }
         case .memory:
             if let ordered = activityCompare(lhs.memory, rhs.memory, ascending: ascending) { return ordered }
+        case .power:
+            if let ordered = activityCompare(powerDisplayKey(lhs.power), powerDisplayKey(rhs.power), ascending: ascending) {
+                return ordered
+            }
         case .diskIO:
             if let ordered = activityCompare(diskRateDisplayKey(lhs.diskIO), diskRateDisplayKey(rhs.diskIO), ascending: ascending) {
                 return ordered
@@ -1012,6 +1060,7 @@ final class ProcessesModel: ActivityActionModel {
     ) -> [ProcessDisplayItem] {
         let memberColumn: ProcessSortColumn = switch column {
         case .memory: .memory
+        case .power: .power
         case .diskIO: .diskIO
         case .wakeups: .wakeups
         default: .cpu
@@ -1039,6 +1088,8 @@ final class ProcessesModel: ActivityActionModel {
             bucket.primary = bucket.head
             bucket.diskRead = first.diskReadPerSec
             bucket.diskWrite = first.diskWritePerSec
+            bucket.peakMemory = first.peakMemoryBytes
+            bucket.neuralMemory = first.neuralMemoryBytes
             var index = previousGroupMember[bucket.head]
             while index >= 0 {
                 let member = filtered[index]
@@ -1050,8 +1101,14 @@ final class ProcessesModel: ActivityActionModel {
                 bucket.metrics.memory &+= member.memoryBytes
                 bucket.metrics.threads += member.threads
                 bucket.metrics.wakeups += member.wakeupsPerSec
+                bucket.metrics.power += member.powerWatts
                 bucket.diskRead += member.diskReadPerSec
                 bucket.diskWrite += member.diskWritePerSec
+                // No aggregate is available when any member has an unknown lifetime peak.
+                if bucket.peakMemory > 0 && member.peakMemoryBytes > 0 {
+                    bucket.peakMemory += member.peakMemoryBytes
+                } else { bucket.peakMemory = 0 }
+                bucket.neuralMemory &+= member.neuralMemoryBytes
                 index = previousGroupMember[index]
             }
             bucket.metrics.diskIO = bucket.diskRead + bucket.diskWrite
@@ -1096,7 +1153,9 @@ final class ProcessesModel: ActivityActionModel {
             top.append(ProcessDisplayItem(id: id, primary: primary, memberCount: bucket.count,
                                           previewMembers: expanded ? rankedScratch : [], cpuPercent: totals.cpu,
                                           memoryBytes: totals.memory, threads: totals.threads, diskReadPerSec: bucket.diskRead,
-                                          diskWritePerSec: bucket.diskWrite, wakeupsPerSec: totals.wakeups))
+                                          diskWritePerSec: bucket.diskWrite, wakeupsPerSec: totals.wakeups,
+                                          powerWatts: totals.power, peakMemoryBytes: bucket.peakMemory,
+                                          neuralMemoryBytes: bucket.neuralMemory))
         }
         return top
     }
@@ -1202,7 +1261,7 @@ final class ProcessesModel: ActivityActionModel {
             } else if firstDiff < min(5, top.count),
                       sampleInterval >= 1.0,
                       (now - lastReorderAt) >= 4.5,
-                      (column == .memory || column == .diskIO || column == .wakeups || top[firstDiff].cpuPercent >= 3.0) {
+                      (column == .memory || column == .power || column == .diskIO || column == .wakeups || top[firstDiff].cpuPercent >= 3.0) {
                 lastReorderAt = now
                 orderRevision &+= 1
             }

@@ -20,7 +20,7 @@ const PROC_PIDTBSDINFO: c_int = 3;
 const PROC_PIDTASKINFO: c_int = 4;
 const PROC_PIDVNODEPATHINFO: c_int = 9;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
-const RUSAGE_INFO_V4: c_int = 4;
+const RUSAGE_INFO_V6: c_int = 6;
 
 pub type Pid = i32;
 pub type Uid = u32;
@@ -112,7 +112,7 @@ pub struct TaskAllInfo {
 }
 
 #[repr(C)]
-pub struct RUsageInfoV4 {
+pub struct RUsageInfoV6 {
     _uuid: [u8; 16],
     pub user_time: u64,
     pub system_time: u64,
@@ -125,7 +125,15 @@ pub struct RUsageInfoV4 {
     _mid: [u64; 8],
     pub diskio_bytesread: u64,
     pub diskio_byteswritten: u64,
-    _tail: [u64; 17],
+    _mid2: [u64; 10],
+    pub lifetime_max_phys_footprint: u64,
+    _mid3: [u64; 11],
+    pub energy_nj: u64,
+    pub penergy_nj: u64,
+    _mid4: [u64; 2],
+    pub neural_footprint: u64,
+    pub lifetime_max_neural_footprint: u64,
+    _tail: [u64; 10],
 }
 
 #[repr(C)]
@@ -175,15 +183,20 @@ const _: () = {
     assert!(size_of::<TaskAllInfo>() == 232);
     assert!(offset_of!(TaskAllInfo, bsd) == 0);
     assert!(offset_of!(TaskAllInfo, task) == 136);
-    assert!(size_of::<RUsageInfoV4>() == 296);
-    assert!(offset_of!(RUsageInfoV4, user_time) == 16);
-    assert!(offset_of!(RUsageInfoV4, system_time) == 24);
-    assert!(offset_of!(RUsageInfoV4, pkg_idle_wkups) == 32);
-    assert!(offset_of!(RUsageInfoV4, interrupt_wkups) == 40);
-    assert!(offset_of!(RUsageInfoV4, resident_size) == 64);
-    assert!(offset_of!(RUsageInfoV4, phys_footprint) == 72);
-    assert!(offset_of!(RUsageInfoV4, diskio_bytesread) == 144);
-    assert!(offset_of!(RUsageInfoV4, diskio_byteswritten) == 152);
+    assert!(size_of::<RUsageInfoV6>() == 464);
+    assert!(offset_of!(RUsageInfoV6, user_time) == 16);
+    assert!(offset_of!(RUsageInfoV6, system_time) == 24);
+    assert!(offset_of!(RUsageInfoV6, pkg_idle_wkups) == 32);
+    assert!(offset_of!(RUsageInfoV6, interrupt_wkups) == 40);
+    assert!(offset_of!(RUsageInfoV6, resident_size) == 64);
+    assert!(offset_of!(RUsageInfoV6, phys_footprint) == 72);
+    assert!(offset_of!(RUsageInfoV6, diskio_bytesread) == 144);
+    assert!(offset_of!(RUsageInfoV6, diskio_byteswritten) == 152);
+    assert!(offset_of!(RUsageInfoV6, lifetime_max_phys_footprint) == 240);
+    assert!(offset_of!(RUsageInfoV6, energy_nj) == 336);
+    assert!(offset_of!(RUsageInfoV6, penergy_nj) == 344);
+    assert!(offset_of!(RUsageInfoV6, neural_footprint) == 368);
+    assert!(offset_of!(RUsageInfoV6, lifetime_max_neural_footprint) == 376);
     assert!(size_of::<AuditToken>() == 32);
 };
 
@@ -258,9 +271,9 @@ pub fn task_all_info(pid: Pid, output: &mut MaybeUninit<TaskAllInfo>) -> Option<
 }
 
 #[inline]
-pub fn pid_rusage(pid: Pid, output: &mut MaybeUninit<RUsageInfoV4>) -> Option<&RUsageInfoV4> {
-    let status = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V4, output.as_mut_ptr().cast()) };
-    // SAFETY: a successful V4 query initializes the supplied V4 record.
+pub fn pid_rusage(pid: Pid, output: &mut MaybeUninit<RUsageInfoV6>) -> Option<&RUsageInfoV6> {
+    let status = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V6, output.as_mut_ptr().cast()) };
+    // SAFETY: a successful V6 query initializes the supplied V6 record.
     (status == 0).then(|| unsafe { output.assume_init_ref() })
 }
 

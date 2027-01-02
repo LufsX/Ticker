@@ -8,7 +8,7 @@ const SSTOP: u32 = 4;
 const SZOMB: u32 = 5;
 
 /// Callback ABI using pure C primitive arrays so Swift `@_extern(c)` needs zero C headers:
-/// - `meta[0..12]`: `[pid, start_time, cpu_time_ns, resident_bytes, thread_count, ppid, phys_footprint, disk_read_bytes, disk_write_bytes, wakeups, rusage_valid, state_flags]`
+/// - `meta[0..15]`: `[pid, start_time, cpu_time_ns, resident_bytes, thread_count, ppid, phys_footprint, disk_read_bytes, disk_write_bytes, wakeups, rusage_valid, state_flags, energy_nj, peak_phys_footprint, neural_footprint]`
 ///   where `state_flags` packs `bit 0 = is_stopped (SSTOP)` and `bits 8..15 = nice as i8`.
 /// - `name`, `name_len`: NUL-terminated UTF-8 process name
 pub type ProcessCallback = unsafe extern "C" fn(
@@ -104,20 +104,32 @@ impl TickerProcessScanner {
             let resident = all.task.resident_size;
             let threads = all.task.threadnum.max(0) as u64;
             let ppid = u64::from(all.bsd.parent_pid);
-            let (phys_footprint, disk_read, disk_write, wakeups, rusage_valid) = match pid_rusage(pid, &mut usage) {
+            let (
+                phys_footprint,
+                disk_read,
+                disk_write,
+                wakeups,
+                rusage_valid,
+                energy_nj,
+                peak_footprint,
+                neural_footprint,
+            ) = match pid_rusage(pid, &mut usage) {
                 Some(ru) => (
                     ru.phys_footprint,
                     ru.diskio_bytesread,
                     ru.diskio_byteswritten,
                     ru.pkg_idle_wkups.saturating_add(ru.interrupt_wkups),
                     1,
+                    ru.energy_nj,
+                    ru.lifetime_max_phys_footprint,
+                    ru.neural_footprint,
                 ),
-                None => (0, 0, 0, 0, 0),
+                None => (0, 0, 0, 0, 0, 0, 0, 0),
             };
             let stopped = u64::from(all.bsd.status == SSTOP);
             let nice_byte = (all.bsd.nice.clamp(-20, 20) as i8) as u8;
             let state_flags = stopped | (u64::from(nice_byte) << 8);
-            let meta: [u64; 12] = [
+            let meta: [u64; 15] = [
                 pid as u64,
                 all.bsd.start_time(),
                 cpu_ns,
@@ -130,6 +142,9 @@ impl TickerProcessScanner {
                 wakeups,
                 rusage_valid,
                 state_flags,
+                energy_nj,
+                peak_footprint,
+                neural_footprint,
             ];
             unsafe { callback(meta.as_ptr(), name.as_ptr(), name.len(), context) };
         }
@@ -284,6 +299,7 @@ mod tests {
             found: bool,
             ppid: u64,
             footprint: u64,
+            peak_footprint: u64,
         }
         unsafe extern "C" fn cb(
             meta: *const u64,
@@ -291,7 +307,7 @@ mod tests {
             name_len: usize,
             ctx: *mut c_void,
         ) {
-            let m = unsafe { core::slice::from_raw_parts(meta, 12) };
+            let m = unsafe { core::slice::from_raw_parts(meta, 15) };
             let st = unsafe { &mut *(ctx.cast::<State>()) };
             if m[0] == st.me {
                 assert!(name_len > 0);
@@ -300,6 +316,7 @@ mod tests {
                 assert_eq!(m[11] & 1, 0);
                 st.ppid = m[5];
                 st.footprint = m[6];
+                st.peak_footprint = m[13];
             }
         }
         let handle = ticker_process_scanner_create();
@@ -309,6 +326,7 @@ mod tests {
             found: false,
             ppid: 0,
             footprint: 0,
+            peak_footprint: 0,
         };
         assert_eq!(
             unsafe { ticker_process_scanner_scan(ptr::null_mut(), Some(cb), ptr::null_mut()) },
@@ -323,6 +341,7 @@ mod tests {
             assert!(state.found);
             assert!(state.ppid > 0);
             assert!(state.footprint > 0);
+            assert!(state.peak_footprint >= state.footprint);
         }
         unsafe { ticker_process_scanner_destroy(handle) };
         unsafe { ticker_process_scanner_destroy(ptr::null_mut()) };

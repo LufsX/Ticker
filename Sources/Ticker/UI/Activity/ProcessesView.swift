@@ -171,6 +171,7 @@ private func emptyProcessState(model: ProcessesModel, reduced: Bool) -> AnyView 
 private struct ProcessBarScale {
     let column: ProcessSortColumn
     let maxMem: UInt64
+    let maxPower: Double
     let maxDiskIO: Double
     let maxWakeups: Double
 
@@ -179,6 +180,7 @@ private struct ProcessBarScale {
         column = model.activeSortColumn
         let extreme = model.sortAscending ? model.items.last : model.items.first
         maxMem = column == .memory ? (extreme?.memoryBytes ?? 0) : 0
+        maxPower = column == .power ? (extreme?.powerWatts ?? 0) : 0
         maxDiskIO = column == .diskIO ? (extreme?.diskIOPerSec ?? 0) : 0
         maxWakeups = column == .wakeups ? (extreme?.wakeupsPerSec ?? 0) : 0
     }
@@ -188,6 +190,7 @@ private struct ProcessBarScale {
         switch column {
         case .cpu: return min(100, Int(item.cpuPercent.rounded()))
         case .memory: return maxMem > 0 ? min(100, Int((Double(item.memoryBytes) / Double(maxMem) * 100).rounded())) : 0
+        case .power: return maxPower >= 0.005 ? min(100, Int((item.powerWatts / maxPower * 100).rounded())) : 0
         case .diskIO: return maxDiskIO >= 1 ? min(100, Int((item.diskIOPerSec / maxDiskIO * 100).rounded())) : 0
         case .wakeups: return maxWakeups >= 0.5 ? min(100, Int((item.wakeupsPerSec / maxWakeups * 100).rounded())) : 0
         case .name, .pid: return 0
@@ -205,11 +208,12 @@ private struct WindowProcessTable: View {
     @ViewState private var hoverTracker = ScrollRowHoverTracker()
 
     @inline(never)
-    private func tableRows() -> AnyView {
+    private func tableRows(hiding hidden: ProcessSortColumn?) -> AnyView {
         let barScale = ProcessBarScale(model: model)
         return LazyVStack(spacing: 2) {
             ForEach(model.items) { item in
                 WindowProcessRow(
+                    hidden: hidden,
                     item: item,
                     model: model,
                     selected: model.selection == item.id,
@@ -232,8 +236,17 @@ private struct WindowProcessTable: View {
 
     @inline(never)
     var body: AnyView {
+        AnyView(GeometryReader { geometry in
+            let hidden: ProcessSortColumn? = geometry.size.width >= 566 ? nil
+                : (model.activeSortColumn == .wakeups ? .diskIO : .wakeups)
+            table(hiding: hidden)
+        })
+    }
+
+    @inline(never)
+    private func table(hiding hidden: ProcessSortColumn?) -> AnyView {
         activityWindowTableContainer(
-            header: AnyView(WindowProcessTableHeader(model: model, reduced: reduced)
+            header: AnyView(WindowProcessTableHeader(model: model, reduced: reduced, hidden: hidden)
                 .padding(horizontal: 20, vertical: 6.5)),
             isEmpty: model.items.isEmpty,
             emptyTransition: .opacity,
@@ -244,7 +257,7 @@ private struct WindowProcessTable: View {
             hoverTracker: hoverTracker,
             onScrollingChanged: { [weak model] scrolling in model?.setScrolling(scrolling) },
             empty: { AnyView(emptyProcessState(model: model, reduced: reduced)) },
-            content: { tableRows() }
+            content: { tableRows(hiding: hidden) }
         )
     }
 }
@@ -253,19 +266,22 @@ private struct WindowProcessTableHeader: View {
     let model: ProcessesModel
     let reduced: Bool
 
+    let hidden: ProcessSortColumn?
+
     private var trailingColumns: [(title: String, column: ProcessSortColumn, width: CGFloat)] {
         [
-            (L("PID / 线程"), .pid, 86),
-            ("CPU", .cpu, 56),
-            (L("内存"), .memory, 66),
-            (L("磁盘 I/O"), .diskIO, 70),
-            (L("唤醒/秒"), .wakeups, 56)
+            (L("PID / 线程"), .pid, 82),
+            ("CPU", .cpu, 52),
+            (L("内存"), .memory, 64),
+            (L("功耗"), .power, 58),
+            (L("磁盘 I/O"), .diskIO, 68),
+            (L("唤醒/秒"), .wakeups, 54)
         ]
     }
 
     @inline(never)
     var body: AnyView {
-        let cols = trailingColumns
+        let cols = trailingColumns.filter { $0.column != hidden }
         return erasedHStack(spacing: 8) {
             sortableHeader(L("进程"), column: .name, alignment: .leading)
                 .erasedFlexFrame(minWidth: 100, maxWidth: .infinity, alignment: .leading)
@@ -477,6 +493,26 @@ private struct ProcessRowCard: View, Equatable {
     }
 
     @inline(never)
+    private func powerPeakLine() -> AnyView {
+        let pwrText = formatProcessPower(item.powerWatts)
+        let peakText = item.peakText
+        return erasedVStack(alignment: .leading, spacing: 4) {
+            processDetailRow(title: L("功耗")) {
+                uiText(pwrText, size: 11, weight: item.powerWatts >= 1 ? .semibold : .medium,
+                       color: item.powerWatts >= 1 ? .orange : .primary, monospacedDigit: true)
+                Spacer(minLength: 4)
+                uiText(item.peakTitle, size: 10.5, style: .secondary)
+                uiText(peakText, size: 11, style: .primary, monospacedDigit: true)
+            }
+            if item.neuralMemoryBytes > 0 {
+                processDetailRow(title: L("ANE 内存")) {
+                    uiText(MetricFormat.display("mem.used", Double(item.neuralMemoryBytes)), size: 11, color: .purple, monospacedDigit: true)
+                }
+            }
+        }
+    }
+
+    @inline(never)
     private func diskWakeupsLine(row: ProcessRow) -> AnyView {
         let readText = formatProcessDiskRate(row.diskReadPerSec)
         let writeText = formatProcessDiskRate(row.diskWritePerSec)
@@ -553,19 +589,23 @@ private struct ProcessRowCard: View, Equatable {
     @inline(never)
     private var expandedContent: AnyView {
         if item.isGroup {
-            return processGroupMembersList(
-                members: item.previewMembers,
-                memberCount: item.memberCount,
-                sortColumn: sortColumn,
-                busy: busy,
-                compact: true,
-                onEnd: { model.requestEnd($0) }
-            )
+            return erasedVStack(alignment: .leading, spacing: 6) {
+                powerPeakLine()
+                processGroupMembersList(
+                    members: item.previewMembers,
+                    memberCount: item.memberCount,
+                    sortColumn: sortColumn,
+                    busy: busy,
+                    compact: true,
+                    onEnd: { model.requestEnd($0) }
+                )
+            }
         }
 
         let row = item.primary
         let isProtected = Killer.isProtected(pid: row.pid, start: row.start)
         return erasedVStack(alignment: .leading, spacing: 6) {
+            powerPeakLine()
             diskWakeupsLine(row: row)
             if row.ppid > 0 { parentProcessLine(row: row) }
             if !associatedPorts.isEmpty { portsLine() }
@@ -591,6 +631,7 @@ private func processMetricCell(text: String, size: CGFloat, weight: UIWeight, co
 }
 
 private struct WindowProcessRow: View, Equatable {
+    let hidden: ProcessSortColumn?
     let item: ProcessDisplayItem
     let model: ProcessesModel
     let selected: Bool
@@ -606,7 +647,7 @@ private struct WindowProcessRow: View, Equatable {
     private var cpuBand: Int { processCPUBand(item.cpuPercent) }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        ProcessDisplayItem.visuallyMatches(lhs.item, rhs.item, includeDetail: false)
+        lhs.hidden == rhs.hidden && ProcessDisplayItem.visuallyMatches(lhs.item, rhs.item, includeDetail: false)
             && lhs.selected == rhs.selected && lhs.sortColumn == rhs.sortColumn && lhs.barPercent == rhs.barPercent
     }
 
@@ -626,6 +667,8 @@ private struct WindowProcessRow: View, Equatable {
             if cpuBand == 2 { return Color.red.opacity(0.55) }
             if cpuBand == 1 { return Color.orange.opacity(0.48) }
             return accentInk(0.28)
+        case .power:
+            return Color.orange.opacity(0.42)
         case .diskIO:
             return Color.blue.opacity(0.35)
         case .wakeups:
@@ -662,13 +705,20 @@ private struct WindowProcessRow: View, Equatable {
     }
 
     @inline(never)
-    private func metricColumns(threads: String, cpu: String, memory: String, diskIO: String, wakeups: String) -> AnyView {
-        erasedHStack(spacing: 8) {
-            processMetricCell(text: threads, size: 10.5, weight: .regular, color: .secondary, width: 86)
-            processMetricCell(text: cpu, size: 11.5, weight: sortColumn == .cpu || cpuBand > 0 ? .semibold : .regular, color: cpuColor, width: 56)
-            processMetricCell(text: memory, size: 11.5, weight: sortColumn == .memory ? .semibold : .regular, color: sortColumn == .memory ? .primary : .secondary, width: 66)
-            processMetricCell(text: diskIO, size: 11, weight: sortColumn == .diskIO && diskIO != "—" ? .semibold : .regular, color: diskIO == "—" ? Color.secondary.opacity(0.5) : (sortColumn == .diskIO ? .primary : .secondary), width: 70)
-            processMetricCell(text: wakeups, size: 11, weight: sortColumn == .wakeups && wakeups != "—" ? .semibold : .regular, color: wakeups == "—" ? Color.secondary.opacity(0.5) : (sortColumn == .wakeups ? .primary : .secondary), width: 56)
+    private func metricColumns(threads: String, cpu: String, memory: String, power: String, diskIO: String, wakeups: String) -> AnyView {
+        let powerColor: Color = power == "—" ? Color.secondary.opacity(0.5)
+            : (item.powerWatts >= 1.0 ? .orange : (sortColumn == .power ? .primary : .secondary))
+        return erasedHStack(spacing: 8) {
+            processMetricCell(text: threads, size: 10.5, weight: .regular, color: .secondary, width: 82)
+            processMetricCell(text: cpu, size: 11.5, weight: sortColumn == .cpu || cpuBand > 0 ? .semibold : .regular, color: cpuColor, width: 52)
+            processMetricCell(text: memory, size: 11.5, weight: sortColumn == .memory ? .semibold : .regular, color: sortColumn == .memory ? .primary : .secondary, width: 64)
+            processMetricCell(text: power, size: 11, weight: (sortColumn == .power || item.powerWatts >= 1.0) && power != "—" ? .semibold : .regular, color: powerColor, width: 58)
+            if hidden != .diskIO {
+                processMetricCell(text: diskIO, size: 11, weight: sortColumn == .diskIO && diskIO != "—" ? .semibold : .regular, color: diskIO == "—" ? Color.secondary.opacity(0.5) : (sortColumn == .diskIO ? .primary : .secondary), width: 68)
+            }
+            if hidden != .wakeups {
+                processMetricCell(text: wakeups, size: 11, weight: sortColumn == .wakeups && wakeups != "—" ? .semibold : .regular, color: wakeups == "—" ? Color.secondary.opacity(0.5) : (sortColumn == .wakeups ? .primary : .secondary), width: 54)
+            }
         }
     }
 
@@ -688,12 +738,13 @@ private struct WindowProcessRow: View, Equatable {
         let threads = item.isGroup ? L("%d 线程", item.threads) : "\(item.primary.pid) · \(item.threads)T"
         let cpu = cpuText
         let memory = MetricFormat.display("mem.used", Double(item.memoryBytes))
+        let power = formatProcessPower(item.powerWatts)
         let diskIO = formatProcessDiskRate(item.diskIOPerSec)
         let wakeups = formatProcessWakeups(item.wakeupsPerSec)
         let button = erasedPlainButton(action: onSelect) {
             erasedHStack(spacing: 8) {
                 nameColumn
-                metricColumns(threads: threads, cpu: cpu, memory: memory, diskIO: diskIO, wakeups: wakeups)
+                metricColumns(threads: threads, cpu: cpu, memory: memory, power: power, diskIO: diskIO, wakeups: wakeups)
             }
             .erasedPadding(.horizontal, 8)
             .erasedFrame(height: 36)
@@ -786,6 +837,8 @@ private struct WindowProcessInspector: View {
     private func inspectorHeader(for item: ProcessDisplayItem) -> AnyView {
         let band = processCPUBand(item.cpuPercent)
         let cpuColor: Color = band == 2 ? .red : (band == 1 ? .orange : .primary)
+        let powerText = formatProcessPower(item.powerWatts)
+        let peakText = item.peakText
         let readText = formatProcessDiskRate(item.diskReadPerSec)
         let writeText = formatProcessDiskRate(item.diskWritePerSec)
         let wakeText = formatProcessWakeups(item.wakeupsPerSec)
@@ -801,13 +854,19 @@ private struct WindowProcessInspector: View {
             }
             activityInspectorMetricRow([
                 ("CPU", String(format: "%.1f%%", item.cpuPercent), cpuColor),
-                (L("内存"), MetricFormat.display("mem.used", Double(item.memoryBytes)), .primary)
-            ], spacing: 8)
+                (L("内存"), MetricFormat.display("mem.used", Double(item.memoryBytes)), .primary),
+                (L("功耗"), powerText, item.powerWatts >= 1.0 ? .orange : (powerText == "—" ? .secondary : .primary))
+            ], spacing: 6)
             activityInspectorMetricRow([
-                (L("磁盘读取"), readText, readText == "—" ? .secondary : .primary),
-                (L("磁盘写入"), writeText, writeText == "—" ? .secondary : .primary),
+                (item.peakTitle, peakText, .primary),
+                (L("磁盘 I/O"), formatProcessDiskRate(item.diskIOPerSec), readText == "—" && writeText == "—" ? .secondary : .primary),
                 (L("每秒唤醒"), wakeText, wakeText == "—" ? .secondary : .primary)
             ], spacing: 6)
+            if item.neuralMemoryBytes > 0 {
+                activityInspectorMetricRow([
+                    (L("ANE 内存"), MetricFormat.display("mem.used", Double(item.neuralMemoryBytes)), .purple)
+                ], spacing: 6)
+            }
         }
     }
 
