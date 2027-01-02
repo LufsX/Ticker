@@ -760,7 +760,8 @@ extension MetricsStore {
 
     static func diskHistorySizeBytes() -> Int64? {
         let a = fileSizeBytes(at: historyURL.path), b = fileSizeBytes(at: historyWalURL.path)
-        return (a == nil && b == nil) ? nil : (a ?? 0) + (b ?? 0)
+        let events = TimelineTracker.diskSize()
+        return (a == nil && b == nil && events == nil) ? nil : (a ?? 0) + (b ?? 0) + (events ?? 0)
     }
 
     @inline(never)

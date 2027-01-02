@@ -42,12 +42,17 @@ extension HistoryPlot {
         var isPaused: Bool = false
         var overlayMetric: String? = nil
         var overlaySnapshot: HistorySnapshot? = nil
+        var overlayPoints: ArraySlice<MetricPoint> = []
         var overlayAxis: AxisScale? = nil
         var rightAxis: AxisScale? = nil
         var overlayColor: Color = .orange
+        var timelineEvents: [TimelineEvent] = []
+        var timelineEventsRev: Int = 0
         var switchKind: HistoryChartTransition = .overlay
 
         @ViewState private var hoverTimestamp: Double?
+        @ViewState private var hoverEventX: CGFloat?
+        @Environment(\.displayScale) private var displayScale
         @ViewState private var fitTransition: HistoryChartTransition?
         @Environment(\.accessibilityReduceMotion) private var reduced
         private var key: String { snapshot.metric }
@@ -136,7 +141,10 @@ extension HistoryPlot {
                             let plotWidth = geom.plotWidth(for: geo.size.width)
                             let plotHeight = geom.plotHeight(for: geo.size.height)
                             let plotBottom = geom.padTop + plotHeight
+                            let markers = Markers(events: timelineEvents, wallEnd: snapshot.wallTimestamp,
+                                                  span: effectiveSpan, left: geom.plotLeft, width: plotWidth)
 
+                            let hoverEvent = hoverEventX.flatMap { markers.hit(at: $0) }
                             ZStack {
                                 ChartCanvas(
                                     snapshot: snapshot,
@@ -149,7 +157,11 @@ extension HistoryPlot {
                                     overlaySnapshot: overlaySnapshot,
                                     overlayAxis: overlayAxis,
                                     rightAxis: rightAxis,
-                                    overlayColor: overlayColor
+                                    overlayColor: overlayColor,
+                                    markers: markers,
+                                    displayScale: displayScale,
+                                    overlayPoints: overlayPoints,
+                                    timelineEventsRev: timelineEventsRev
                                 )
                                 .equatable()
                                 .id(chartKey)
@@ -164,11 +176,14 @@ extension HistoryPlot {
                                         hoverSubs: hoverSubs,
                                         hoverSecondary: hoverSecondary,
                                         hoverOverlay: hoverOverlay,
+                                        hoverEvent: hoverEvent,
                                         size: geo.size,
                                         plotWidth: plotWidth,
                                         plotBottom: plotBottom,
                                         hasOverlay: hasOverlay
                                     )
+                                } else if let hoverEvent {
+                                    StatusPill(text: hoverEvent.label, color: hoverEvent.kind.color)
                                 }
                             }
                             .onContinuousHover { phase in
@@ -176,18 +191,20 @@ extension HistoryPlot {
                                 case .active(let location):
                                     guard location.x >= geom.plotLeft - 6, location.x <= geom.plotLeft + plotWidth + 6,
                                           location.y >= 0, location.y <= plotBottom + 6 else {
-                                        if hoverTimestamp != nil { hoverTimestamp = nil }
+                                        if hoverTimestamp != nil || hoverEventX != nil { hoverTimestamp = nil; hoverEventX = nil }
                                         return
                                     }
+                                    let eventX = markers.hit(at: location.x) == nil ? nil : location.x
+                                    if hoverEventX != eventX { hoverEventX = eventX }
                                     let fraction = min(max((location.x - geom.plotLeft) / plotWidth, 0), 1)
                                     let nextTs = nearestSample(at: fraction, samples: samples)?.timestamp
                                     if hoverTimestamp != nextTs { hoverTimestamp = nextTs }
                                 case .ended:
-                                    if hoverTimestamp != nil { hoverTimestamp = nil }
+                                    if hoverTimestamp != nil || hoverEventX != nil { hoverTimestamp = nil; hoverEventX = nil }
                                 }
                             }
-                            .onChange(of: key) { _, _ in hoverTimestamp = nil; fitTransition = nil }
-                            .onChange(of: seconds) { _, _ in hoverTimestamp = nil; fitTransition = nil }
+                            .onChange(of: key) { _, _ in hoverTimestamp = nil; hoverEventX = nil; fitTransition = nil }
+                            .onChange(of: seconds) { _, _ in hoverTimestamp = nil; hoverEventX = nil; fitTransition = nil }
                             .onChange(of: overlaySnapshot?.metric) { _, _ in fitTransition = nil }
                         })
                         .erasedFlexFrame(maxWidth: .infinity, minHeight: 196, maxHeight: .infinity)
@@ -210,6 +227,7 @@ extension HistoryPlot {
             hoverSubs: [MetricPoint?],
             hoverSecondary: MetricPoint?,
             hoverOverlay: MetricPoint?,
+            hoverEvent: TimelineEvent?,
             size: CGSize,
             plotWidth: CGFloat,
             plotBottom: CGFloat,
@@ -269,12 +287,12 @@ extension HistoryPlot {
                 }
                 .erasedAllowsHitTesting(false)
 
-                hoverCallout(for: hoverPoint, subs: hoverSubs, hasSubPoints: hasSubPoints, secondary: hoverSecondary, overlay: hoverOverlay)
+                hoverCallout(for: hoverPoint, subs: hoverSubs, hasSubPoints: hasSubPoints, secondary: hoverSecondary, overlay: hoverOverlay, event: hoverEvent)
                     .erasedFixedSize()
                     .position(calloutPosition(for: pos, plotLeft: geom.plotLeft, plotWidth: plotWidth,
                                               plotTop: geom.padTop, plotBottom: plotBottom,
                                               hasSpread: showSpread, hasSecondary: showSecondary,
-                                              hasOverlay: showOverlayRow, subCount: activeSubCount))
+                                              hasOverlay: showOverlayRow, hasEvent: hoverEvent != nil, subCount: activeSubCount))
                     .erasedAllowsHitTesting(false)
             })
         }
@@ -385,7 +403,8 @@ extension HistoryPlot {
             subs: [MetricPoint?],
             hasSubPoints: Bool,
             secondary: MetricPoint?,
-            overlay: MetricPoint?
+            overlay: MetricPoint?,
+            event: TimelineEvent? = nil
         ) -> AnyView {
             let discrete = AxisScale.isDiscreteMetric(key)
             let showSpread = !hasSubPoints && point.hasSpread && !discrete
@@ -443,6 +462,14 @@ extension HistoryPlot {
                 if showSpread {
                     uiText(L("范围 %@ – %@", MetricFormat.display(key, point.min), MetricFormat.display(key, point.max)), size: 9.5, style: .secondary)
                 }
+                if let event {
+                    erasedHStack(spacing: 4) {
+                        uiIcon(event.kind.icon, size: 8.5, weight: .semibold, color: event.kind.color)
+                        uiText(event.label, size: 9.5, weight: .medium, color: event.kind.color, lineLimit: 1)
+                    }
+                    .padding(horizontal: 5, vertical: 1.5)
+                    .erasedRoundedFill(event.kind.color.opacity(0.12), radius: 4)
+                }
                 uiText(timeText, size: 9.5, style: .tertiary)
             }
             .padding(horizontal: 7.5, vertical: 5)
@@ -451,10 +478,10 @@ extension HistoryPlot {
 
         private func calloutPosition(for pos: CGPoint, plotLeft: CGFloat, plotWidth: CGFloat,
                                      plotTop: CGFloat, plotBottom: CGFloat,
-                                     hasSpread: Bool, hasSecondary: Bool, hasOverlay: Bool, subCount: Int = 0) -> CGPoint {
+                                     hasSpread: Bool, hasSecondary: Bool, hasOverlay: Bool, hasEvent: Bool = false, subCount: Int = 0) -> CGPoint {
             let subExtra = max(0, subCount - 1)
-            let extraLines = subExtra + (hasSpread ? 1 : 0) + (hasSecondary ? 1 : 0) + (hasOverlay ? 1 : 0)
-            let estWidth: CGFloat = hasOverlay ? 178 : ((hasSpread || hasSecondary || subCount > 1) ? 148 : 114)
+            let extraLines = subExtra + (hasSpread ? 1 : 0) + (hasSecondary ? 1 : 0) + (hasOverlay ? 1 : 0) + (hasEvent ? 1 : 0)
+            let estWidth: CGFloat = (hasOverlay || hasEvent) ? 182 : ((hasSpread || hasSecondary || subCount > 1) ? 148 : 114)
             let estHeight: CGFloat = 36 + CGFloat(extraLines) * 15
             let onLeft = pos.x > plotLeft + plotWidth * 0.54
             let rawX = onLeft ? pos.x - estWidth * 0.5 - 12 : pos.x + estWidth * 0.5 + 12

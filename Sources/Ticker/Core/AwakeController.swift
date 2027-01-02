@@ -153,6 +153,10 @@ final class AwakeController {
         return watched.pid == pid && watched.start == start
     }
 
+    func toggleDefault() {
+        if isActive { deactivate() } else { activate() }
+    }
+
     @discardableResult
     func activate(
         duration: TimeInterval? = nil,
@@ -262,8 +266,12 @@ final class AwakeController {
             IOPMAssertionRelease(oldIDToRelease)
         }
 
+        let wasActive = isActive
         syncObservableFromCore()
         persistStateFile()
+        if !wasActive {
+            TimelineTracker.shared.recordAwake(active: true)
+        }
         if planChanged {
             onWatchNeedChanged?()
         }
@@ -292,6 +300,7 @@ final class AwakeController {
         }
         syncObservableFromCore()
         removeOwnedStateFile()
+        TimelineTracker.shared.recordAwake(active: false)
         if planChanged { onWatchNeedChanged?() }
         if reason != .manual { onAutoStopped?(reason) }
     }

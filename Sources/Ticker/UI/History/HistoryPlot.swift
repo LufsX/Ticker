@@ -88,6 +88,35 @@ struct HistoryPlot: View {
         }
     }
 
+    // A lazy projection shared by drawing and hit testing. No array allocation on pointer motion.
+    struct Markers {
+        let events: [TimelineEvent]
+        let wallEnd: Double
+        let span: Double
+        let left: CGFloat
+        let width: CGFloat
+
+        func forEachVisible(_ body: (TimelineEvent, CGFloat) -> Void) {
+            var lastX = -CGFloat.infinity
+            for event in events {
+                let x = left + width * (1 - (wallEnd - event.wallTime) / span)
+                guard x >= left + 2, x <= left + width - 2, x - lastX >= 8 else { continue }
+                lastX = x
+                body(event, x)
+            }
+        }
+
+        func hit(at pointerX: CGFloat) -> TimelineEvent? {
+            var best: TimelineEvent?
+            var distance: CGFloat = 5
+            forEachVisible { event, x in
+                let delta = abs(x - pointerX)
+                if delta <= distance { best = event; distance = delta }
+            }
+            return best
+        }
+    }
+
     struct ChartGeometry {
         let padTop: CGFloat = 10
         let padBottom: CGFloat = 20
@@ -157,7 +186,7 @@ struct HistoryPlot: View {
             ? max(10, (snapshot.timestamp - first.timestamp) * 1.05)
             : Double(max(1, seconds))
 
-        let stats = computeStats(samples, bucketSeconds: snapshot.bucketSeconds)
+        let stats = computeStats(samples[...], bucketSeconds: snapshot.bucketSeconds)
         var plotLow = stats.low
         var plotHigh = stats.high
         let effectiveAverage: Double
@@ -188,12 +217,23 @@ struct HistoryPlot: View {
         }
 
         let windowStart = snapshot.timestamp - effectiveSpan
-        let validOverlay = overlaySnapshot.flatMap { ov -> HistorySnapshot? in
+        let overlayMatch: (snap: HistorySnapshot, clipped: ArraySlice<MetricPoint>)? = overlaySnapshot.flatMap { ov in
             guard ov.metric != key && ov.window == seconds && !ov.points.isEmpty else { return nil }
             let pad = max(snapshot.bucketSeconds, ov.bucketSeconds)
-            let hasOverlap = ov.points.contains { $0.timestamp >= windowStart - pad && $0.timestamp <= snapshot.timestamp + pad }
-            return hasOverlap ? ov : nil
+            let lo = windowStart - pad, hi = snapshot.timestamp + pad
+            func bound(_ time: Double, upper: Bool) -> Int {
+                var low = 0, high = ov.points.count
+                while low < high {
+                    let mid = (low + high) / 2
+                    let t = ov.points[mid].timestamp
+                    if t < time || (upper && t == time) { low = mid + 1 } else { high = mid }
+                }
+                return low
+            }
+            let clipped = ov.points[bound(lo, upper: false)..<bound(hi, upper: true)]
+            return clipped.isEmpty ? nil : (ov, clipped)
         }
+        let validOverlay = overlayMatch?.snap
         let activeOverlayKey = validOverlay?.metric ?? (overlayMetric != key ? overlayMetric : nil)
         let resolvedOverlayColor = activeOverlayKey.map {
             Self.overlayColor(primaryKey: key, overlayKey: $0, subSeriesKeys: snapshot.subSeries.map(\.key))
@@ -202,10 +242,9 @@ struct HistoryPlot: View {
         let axis: AxisScale
         let overlayAxis: AxisScale?
         let rightAxis: AxisScale?
-        if let ov = validOverlay {
-            let pad = max(snapshot.bucketSeconds, ov.bucketSeconds)
-            let clippedOvPoints = ov.points.filter { $0.timestamp >= windowStart - pad && $0.timestamp <= snapshot.timestamp + pad }
-            let ovStats = computeStats(clippedOvPoints.isEmpty ? ov.points : clippedOvPoints, bucketSeconds: ov.bucketSeconds)
+        if let match = overlayMatch {
+            let ov = match.snap
+            let ovStats = computeStats(match.clipped, bucketSeconds: ov.bucketSeconds)
             if AxisScale.sharesAxis(primary: key, overlay: ov.metric) {
                 axis = AxisScale.make(key: key, low: min(plotLow, ovStats.low), high: max(plotHigh, ovStats.high))
                 overlayAxis = axis
@@ -235,6 +274,8 @@ struct HistoryPlot: View {
             }
         )
 
+        let (timelineEvents, eventsRev) = TimelineTracker.shared.snapshot()
+
         return InteractivePlot(
             snapshot: snapshot,
             hasAnySpread: stats.hasSpread,
@@ -257,9 +298,12 @@ struct HistoryPlot: View {
             isPaused: isPaused,
             overlayMetric: activeOverlayKey,
             overlaySnapshot: validOverlay,
+            overlayPoints: overlayMatch?.clipped ?? [],
             overlayAxis: overlayAxis,
             rightAxis: rightAxis,
             overlayColor: resolvedOverlayColor,
+            timelineEvents: timelineEvents,
+            timelineEventsRev: eventsRev,
             switchKind: switchKind
         )
     }
@@ -287,10 +331,10 @@ struct HistoryPlot: View {
     }
 
     @inline(never)
-    private func computeStats(_ samples: [MetricPoint], bucketSeconds: Double) -> (low: Double, high: Double, average: Double, hasSpread: Bool) {
+    private func computeStats(_ samples: ArraySlice<MetricPoint>, bucketSeconds: Double) -> (low: Double, high: Double, average: Double, hasSpread: Bool) {
         var hasSpread = false
-        var lo = samples[0].min
-        var hi = samples[0].max
+        var lo = samples[samples.startIndex].min
+        var hi = samples[samples.startIndex].max
         var weightedSum = 0.0
         var totalWeight = 0.0
         let maxGapWeight = max(bucketSeconds, 10)
@@ -300,7 +344,7 @@ struct HistoryPlot: View {
             if p.min < lo { lo = p.min }
             if p.max > hi { hi = p.max }
             let weight: Double
-            if i > 0 && samples[i - 1].segment == p.segment {
+            if i > samples.startIndex && samples[i - 1].segment == p.segment {
                 let dt = p.timestamp - samples[i - 1].timestamp
                 weight = dt > 0 ? min(dt, maxGapWeight * 2) : 1
             } else {
@@ -309,7 +353,7 @@ struct HistoryPlot: View {
             weightedSum += p.value * weight
             totalWeight += weight
         }
-        let avg = totalWeight > 0 ? weightedSum / totalWeight : samples[0].value
+        let avg = totalWeight > 0 ? weightedSum / totalWeight : samples[samples.startIndex].value
         return (lo, hi, avg, hasSpread)
     }
 
@@ -327,51 +371,100 @@ struct HistoryPlot: View {
         var overlayAxis: AxisScale? = nil
         var rightAxis: AxisScale? = nil
         var overlayColor: Color = .orange
+        let markers: Markers
+        let displayScale: CGFloat
+        let overlayPoints: ArraySlice<MetricPoint>
+        var timelineEventsRev: Int = 0
 
         private var key: String { snapshot.metric }
         private var tint: Color { TickerMeta.metricColor(for: key) }
 
-        private static func sameSubSeries(_ lhs: [HistorySubSeries], _ rhs: [HistorySubSeries]) -> Bool {
+        private static func equalBin(_ a: Double, _ b: Double, _ step: Double) -> Bool {
+            step > 0 ? (a / step).rounded() == (b / step).rounded() : a == b
+        }
+
+        private static func sameTailPoint(
+            _ a: MetricPoint?,
+            _ b: MetricPoint?,
+            timeStep: Double,
+            valueEps: Double
+        ) -> Bool {
+            switch (a, b) {
+            case (nil, nil): return true
+            case let (l?, r?):
+                if timeStep <= 0 { return l == r }
+                return l.segment == r.segment
+                    && equalBin(l.timestamp, r.timestamp, timeStep)
+                    && equalBin(l.value, r.value, valueEps)
+                    && equalBin(l.min, r.min, valueEps)
+                    && equalBin(l.max, r.max, valueEps)
+            default: return false
+            }
+        }
+
+        private static func sameSubSeries(
+            _ lhs: [HistorySubSeries],
+            _ rhs: [HistorySubSeries],
+            timeStep: Double,
+            valueEps: Double
+        ) -> Bool {
             guard lhs.count == rhs.count else { return false }
             for i in lhs.indices {
                 if lhs[i].key != rhs[i].key
                     || lhs[i].bucketSeconds != rhs[i].bucketSeconds
                     || lhs[i].points.count != rhs[i].points.count
-                    || lhs[i].points.last != rhs[i].points.last {
+                    || !sameTailPoint(lhs[i].points.last, rhs[i].points.last, timeStep: timeStep, valueEps: valueEps) {
                     return false
                 }
             }
             return true
         }
 
-        private static func sameSnapshot(_ lhs: HistorySnapshot, _ rhs: HistorySnapshot, checkSecondary: Bool) -> Bool {
-            let step = lhs.bucketSeconds >= 300 ? max(1.0, lhs.bucketSeconds / 20.0) : 0.0
-            let sameTime = step > 0
-                ? Int(lhs.timestamp / step) == Int(rhs.timestamp / step)
-                : lhs.timestamp == rhs.timestamp
-            return sameTime
+        private static func sameSnapshot(
+            _ lhs: HistorySnapshot,
+            _ rhs: HistorySnapshot,
+            axis: AxisScale,
+            height: Double,
+            timeResolution: Double
+        ) -> Bool {
+            guard lhs.bucketSeconds == rhs.bucketSeconds else { return false }
+            let step = lhs.bucketSeconds >= 60 ? min(lhs.bucketSeconds / 20, timeResolution) : 0
+            let valueEps = step > 0 ? (axis.max - axis.min) / height : 0
+            return equalBin(lhs.timestamp, rhs.timestamp, step)
+                && equalBin(lhs.wallTimestamp, rhs.wallTimestamp, step)
                 && lhs.metric == rhs.metric
                 && lhs.window == rhs.window
                 && lhs.points.count == rhs.points.count
-                && (!checkSecondary || (lhs.secondaryPoints.count == rhs.secondaryPoints.count && sameSubSeries(lhs.subSeries, rhs.subSeries)))
-                && lhs.points.last == rhs.points.last
+                && lhs.secondaryPoints.count == rhs.secondaryPoints.count
+                && sameTailPoint(lhs.secondaryPoints.last, rhs.secondaryPoints.last, timeStep: step, valueEps: valueEps)
+                && sameSubSeries(lhs.subSeries, rhs.subSeries, timeStep: step, valueEps: valueEps)
+                && sameTailPoint(lhs.points.last, rhs.points.last, timeStep: step, valueEps: valueEps)
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            guard sameSnapshot(lhs.snapshot, rhs.snapshot, checkSecondary: true)
-                && lhs.axis == rhs.axis
-                && lhs.effectiveSpan == rhs.effectiveSpan
-                && lhs.averageValue == rhs.averageValue
+            guard lhs.displayScale == rhs.displayScale, lhs.size == rhs.size,
+                  lhs.effectiveSpan == rhs.effectiveSpan else { return false }
+            let height = max(1, lhs.geom.plotHeight(for: lhs.size.height) * lhs.displayScale)
+            let width = max(1, lhs.geom.plotWidth(for: lhs.size.width) * lhs.displayScale)
+            let timeResolution = lhs.effectiveSpan / width
+            let avgStep = lhs.snapshot.bucketSeconds >= 60 ? (lhs.axis.max - lhs.axis.min) / height : 0
+            let sameAvg = equalBin(lhs.averageValue, rhs.averageValue, avgStep)
+            guard lhs.axis == rhs.axis
+                && lhs.timelineEventsRev == rhs.timelineEventsRev
+                && sameSnapshot(lhs.snapshot, rhs.snapshot, axis: lhs.axis, height: height, timeResolution: timeResolution)
+                && sameAvg
                 && lhs.showRecordingStart == rhs.showRecordingStart
-                && lhs.size == rhs.size
                 && lhs.geom.axisWidth == rhs.geom.axisWidth
                 && lhs.geom.rightAxisWidth == rhs.geom.rightAxisWidth else { return false }
 
             switch (lhs.overlaySnapshot, rhs.overlaySnapshot) {
             case (nil, nil): return true
             case let (lOv?, rOv?):
-                return sameSnapshot(lOv, rOv, checkSecondary: false)
-                    && lhs.overlayAxis == rhs.overlayAxis
+                let ovAxis = lhs.overlayAxis ?? lhs.axis
+                return lhs.overlayAxis == rhs.overlayAxis
+                    && lhs.overlayPoints.indices == rhs.overlayPoints.indices
+                    && (lhs.overlayPoints.endIndex == lOv.points.endIndex || lhs.overlayPoints.last == rhs.overlayPoints.last)
+                    && sameSnapshot(lOv, rOv, axis: ovAxis, height: height, timeResolution: timeResolution)
                     && lhs.rightAxis == rhs.rightAxis
                     && lhs.overlayColor == rhs.overlayColor
             default: return false
@@ -506,7 +599,7 @@ struct HistoryPlot: View {
                 guard let cutoff = rawEarliestSubTs else { return [] }
                 let count = samples.prefix { $0.timestamp < cutoff }.count
                 guard count > 0 else { return [] }
-                return Self.prepareRenderSeries(samples: Array(samples[..<count]), bucketSeconds: snapshot.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
+                return Self.prepareRenderSeries(samples: samples[..<count], bucketSeconds: snapshot.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
             }()
             let renderSamples = hasMultiSeries
                 ? []
@@ -519,7 +612,7 @@ struct HistoryPlot: View {
                 ? Self.prepareRenderSeries(samples: snapshot.secondaryPoints, bucketSeconds: snapshot.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
                 : []
             let renderOverlay: [MetricPoint] = activeOverlay.map { ov in
-                Self.prepareRenderSeries(samples: ov.points, bucketSeconds: ov.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
+                Self.prepareRenderSeries(samples: overlayPoints, bucketSeconds: ov.bucketSeconds, plotWidth: plotWidth, span: effectiveSpan)
             } ?? []
             let xTicks = TimeAxisFormat.ticks(end: snapshot.timestamp, wallEnd: snapshot.wallTimestamp,
                                               span: effectiveSpan, plotWidth: plotWidth)
@@ -580,6 +673,26 @@ struct HistoryPlot: View {
                     marker.move(to: CGPoint(x: startX, y: geom.padTop))
                     marker.addLine(to: CGPoint(x: startX, y: plotBottom))
                     context.stroke(marker, with: .color(tint.opacity(0.24)), style: StrokeStyle(lineWidth: 0.85, dash: [2, 2.5]))
+                }
+            }
+
+            // 2b. System event timeline markers (sleep/wake, AC switch, thermal throttle, alerts, keep-awake)
+            if !markers.events.isEmpty {
+                markers.forEachVisible { event, x in
+                    let color = event.kind.color
+                    var line = Path()
+                    line.move(to: CGPoint(x: x, y: geom.padTop + 5))
+                    line.addLine(to: CGPoint(x: x, y: plotBottom))
+                    context.stroke(line, with: .color(color.opacity(0.32)), style: StrokeStyle(lineWidth: 0.9, dash: [2, 2.5]))
+
+                    var diamond = Path()
+                    let cy = geom.padTop + 2.5
+                    diamond.move(to: CGPoint(x: x, y: cy - 3))
+                    diamond.addLine(to: CGPoint(x: x + 3, y: cy))
+                    diamond.addLine(to: CGPoint(x: x, y: cy + 3))
+                    diamond.addLine(to: CGPoint(x: x - 3, y: cy))
+                    diamond.closeSubpath()
+                    context.fill(diamond, with: .color(color.opacity(0.85)))
                 }
             }
 
@@ -782,12 +895,17 @@ struct HistoryPlot: View {
     /// bucket mean for the primary trend curve alongside exact min–max envelope bounds.
     @inline(never)
     private static func prepareRenderSeries(samples: [MetricPoint], bucketSeconds: Double, plotWidth: CGFloat, span: Double) -> [MetricPoint] {
-        guard samples.count >= 2 else { return samples }
+        prepareRenderSeries(samples: samples[...], bucketSeconds: bucketSeconds, plotWidth: plotWidth, span: span, original: samples)
+    }
+
+    private static func prepareRenderSeries(samples: ArraySlice<MetricPoint>, bucketSeconds: Double, plotWidth: CGFloat,
+                                            span: Double, original: [MetricPoint]? = nil) -> [MetricPoint] {
+        guard samples.count >= 2 else { return original ?? Array(samples) }
         let targetBuckets = max(48, Int((plotWidth / 3.0).rounded()))
         let windowSpan = max(1, span)
         let bucketSpan = stableBucketSpan(max(bucketSeconds, windowSpan / Double(targetBuckets)))
         if bucketSpan <= bucketSeconds && samples.count <= targetBuckets {
-            return samples
+            return original ?? Array(samples)
         }
 
         var out: [MetricPoint] = []

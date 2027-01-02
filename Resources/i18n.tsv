@@ -1266,3 +1266,18 @@ PID %d · 未处理 SIGHUP 的进程默认会退出。	PID %d · 未處理 SIGHU
 向 %@ 发送 SIGHUP？	向 %@ 傳送 SIGHUP？	Send SIGHUP to %@?
 无法发送 SIGHUP，权限不足或进程受保护	無法傳送 SIGHUP，權限不足或行程受保護	Cannot send SIGHUP. Permission denied or protected process.
 未处理 SIGHUP 的进程默认会退出。	未處理 SIGHUP 的行程預設會結束。	Processes that do not handle SIGHUP exit by default.
+上次睡眠 %@ · 充入 +%d%%		Last Sleep %@ · +%d%%
+上次睡眠 %@ · 掉电 %d%%	上次睡眠 %@ · 掉電 %d%%	Last Sleep %@ · -%d%%
+上次睡眠 %@ · 掉电 %d%%（%.1f%%/h）	上次睡眠 %@ · 掉電 %d%%（%.1f%%/h）	Last Sleep %@ · -%d%% (%.1f%%/h)
+上次睡眠 %@ · 无掉电	上次睡眠 %@ · 無掉電	Last Sleep %@ · No drain
+上次睡眠 %@ · 电源供电	上次睡眠 %@ · 電源供電	Last Sleep %@ · On AC
+切换电池供电	切換電池供電	Switched to Battery
+唤醒 · %@	喚醒 · %@	Wake · %@
+唤醒 · %@ · 掉电 %d%%	喚醒 · %@ · 掉電 %d%%	Wake · %@ · -%d%%
+已唤醒	已喚醒	Woke Up
+接通电源	接通電源	AC Connected
+结束保持唤醒	結束保持喚醒	Keep Awake Stopped
+进入睡眠	進入睡眠	Entered Sleep
+上次睡眠 %@ · 供电方式有变化	上次睡眠 %@ · 供電方式有變化	Last Sleep %@ · Power source changed
+上次睡眠 %@ · 供电方式未知	上次睡眠 %@ · 供電方式未知	Last Sleep %@ · Unknown power source
+告警 · %@	警示 · %@	Alert · %@
